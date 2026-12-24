@@ -1752,7 +1752,7 @@ assert_lane_scan_only_after_npm() {
 assert_log_not_contains_fragment() {
   local fragment="$1"
   local label="$2"
-  if grep -Fq "${fragment}" "${LOG_FILE}"; then
+  if grep -Fq -- "${fragment}" "${LOG_FILE}"; then
     printf 'unexpected log fragment: %s\n' "${fragment}" >&2
     printf 'log:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "${label}"
@@ -1779,7 +1779,7 @@ assert_count() {
 assert_err_contains_fragment() {
   local fragment="$1"
   local label="$2"
-  if ! grep -Fq "${fragment}" "${ERR_FILE}"; then
+  if ! grep -Fq -- "${fragment}" "${ERR_FILE}"; then
     printf 'missing stderr fragment: %s\n' "${fragment}" >&2
     printf 'stderr:\n%s\n' "$(cat "${ERR_FILE}")" >&2
     fail "${label}"
@@ -1791,7 +1791,7 @@ assert_err_contains_fragment() {
 assert_err_not_contains_fragment() {
   local fragment="$1"
   local label="$2"
-  if grep -Fq "${fragment}" "${ERR_FILE}"; then
+  if grep -Fq -- "${fragment}" "${ERR_FILE}"; then
     printf 'unexpected stderr fragment: %s\n' "${fragment}" >&2
     printf 'stderr:\n%s\n' "$(cat "${ERR_FILE}")" >&2
     fail "${label}"
@@ -10610,6 +10610,372 @@ case_uv_plural_spellings_and_format_control() {
   assert_status 104 "$FUNCNAME run" || return
   SAFE_INSTALL_TEST_SCRIPT='uv tool run --no-binary --from blockme prog' run_zsh
   assert_status 104 "$FUNCNAME tool run" || return
+  pass "$FUNCNAME"
+}
+
+# One Python install spelling: the expected status of the command, then the command. The log holds that command only.
+py_spelling() {
+  local expected="$1" script="$2" label="$3"
+  : > "${LOG_FILE}"
+  SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
+  assert_status "${expected}" "${label} [${script}]"
+}
+
+# The spelling is refused by the gate before the tool or any audit sees it.
+py_refused() {
+  local script="$1" label="$2"
+  py_spelling 100 "${script}" "${label}" || return 1
+  assert_log_not_contains_fragment $'REAL\t' "${label} [${script}]" || return 1
+  assert_err_contains_fragment 'safe: BLOCKED' "${label} [${script}]"
+}
+
+# The spelling takes the requirements route: a project scan that carries the named files (the arguments after the
+# label, in order), then the tool with the words the caller typed.
+py_scanned() {
+  local script="$1" label="$2" file
+  shift 2
+  py_spelling 0 "${script}" "${label}" || return 1
+  assert_project_scan_logged "${label} [${script}]" || return 1
+  for file in "$@"; do
+    grep -Fq -- $'\t--pip-requirement\t'"${file}"$'\t' "${LOG_FILE}" ||
+      { fail "${label} [${script}]: ${file} did not reach the scan"; return 1; }
+  done
+  # shellcheck disable=SC2086 # the words of a plain command line
+  assert_log_contains "$(printf 'REAL'; printf '\t%s' ${script})" "${label} [${script}]"
+}
+
+# blockme is audited, and its verdict stops the command.
+py_blocks() {
+  local script="$1" label="$2"
+  py_spelling 104 "${script}" "${label}" || return 1
+  assert_log_has $'AUDIT\tpackage-audit\tblockme\t--ecosystem\tpython' "${label} [${script}]" || return 1
+  assert_log_not_contains_fragment $'REAL\t' "${label} [${script}]"
+}
+
+# The command reaches the tool as typed, with no audit.
+py_untouched() {
+  local script="$1" label="$2"
+  py_spelling 0 "${script}" "${label}" || return 1
+  assert_log_not_contains_fragment $'AUDIT\t' "${label} [${script}]" || return 1
+  # shellcheck disable=SC2086
+  assert_log_contains "$(printf 'REAL'; printf '\t%s' ${script})" "${label} [${script}]"
+}
+
+py_case() {
+  prepare_case "$1"
+  mkdir -p "${WORK_DIR}/deps" "${WORK_DIR}/sub" "${WORK_DIR}/localtool"
+  printf 'okpkg==1.0.0\n' | tee "${WORK_DIR}/deps/prod.txt" "${WORK_DIR}/deps/dev.txt" "${WORK_DIR}/sub/only.txt" \
+    "${WORK_DIR}/-dash.txt" > "${WORK_DIR}/req.txt"
+}
+
+# pip reads long options with optparse, which takes any unambiguous prefix (Fibery 1496). An abbreviation that could be
+# more than one option is refused whichever pip runs; one that can only be one option is read as that option.
+case_pip_option_abbreviations() {
+  local script
+  py_case "pip-option-abbreviations"
+  for script in 'pip install --req deps/prod.txt' 'pip install --requ=deps/prod.txt' 'pip install --requirem deps/prod.txt' \
+    'pip install --requiremen=deps/prod.txt' 'pip3 install --req deps/prod.txt' 'pip install okpkg --requirem=deps/prod.txt' \
+    'pip install -q --requirem deps/prod.txt okpkg' 'pip install --e .' 'pip --quiet install --requirem=deps/prod.txt' \
+    'pip install --requirements deps/prod.txt' 'pip install --requirements-from-script=tool.py' \
+    'pip install --requirements-from tool.py' 'uv pip install --requir deps/prod.txt' 'uv pip install --requir=deps/prod.txt'; do
+    py_refused "${script}" "$FUNCNAME" || return
+  done
+  py_refused 'pip install --requirem=deps/prod.txt' "$FUNCNAME" || return
+  assert_err_contains_fragment '--requirement' "$FUNCNAME names the full option" || return
+  # Exactly one option can be meant: its value is not a package, and the package beside it is audited.
+  for script in 'pip install --cons deps/prod.txt blockme' 'pip install --cons=deps/prod.txt blockme' \
+    'pip install --upgrade-s eager blockme' 'pip install --no-bin :all: blockme'; do
+    py_blocks "${script}" "$FUNCNAME" || return
+  done
+  py_scanned 'pip install --edi .' "$FUNCNAME" || return
+  py_scanned 'pip install --edi=./sub' "$FUNCNAME" || return
+  # A source selector reaches the audit however it is written.
+  for script in 'pip install --ind https://idx.example okpkg' 'pip install --index-u=https://idx.example okpkg' \
+    'pip install --extra-i https://idx.example okpkg' 'pip install --pypi-url https://idx.example okpkg' \
+    'pip install --find=https://idx.example okpkg' 'pip install -ihttps://idx.example okpkg' \
+    'pip install -qi https://idx.example okpkg' 'pip install -fhttps://idx.example okpkg' \
+    'uv pip install -ihttps://idx.example okpkg' 'uv pip install -i=https://idx.example okpkg'; do
+    py_spelling 0 "${script}" "$FUNCNAME" || return
+    assert_log_has $'\t--registry\thttps://idx.example' "$FUNCNAME ${script}" || return
+  done
+  pass "$FUNCNAME"
+}
+
+# Short options cluster and take an attached value.
+case_python_short_option_clusters() {
+  local script
+  py_case "python-short-option-clusters"
+  for script in 'pip install -rdeps/prod.txt' 'pip install -qrdeps/prod.txt' 'pip install -Ur deps/prod.txt' \
+    'uv pip install -qrdeps/prod.txt' 'uv pip install -r=deps/prod.txt' 'uv pip install -Ur deps/prod.txt'; do
+    py_scanned "${script}" "$FUNCNAME" deps/prod.txt || return
+  done
+  py_scanned 'pip install -e.' "$FUNCNAME" || return
+  py_scanned 'pip install -qe .' "$FUNCNAME" || return
+  py_blocks 'pip install -Uq blockme' "$FUNCNAME" || return
+  py_refused 'pip install -qZ okpkg' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+# A named package is audited whatever stands beside it: a requirements file, an editable or a local path took the
+# whole command past the package audit.
+case_python_named_package_beside_a_local_one() {
+  local script
+  py_case "python-named-package-beside-local"
+  printf 'wheel' > "${WORK_DIR}/deps/x-1.0-py3-none-any.whl"
+  for script in 'pip install ./sub blockme' 'pip install blockme .' 'pip install -e . blockme' 'pip install -r req.txt blockme' \
+    'pip install deps/x-1.0-py3-none-any.whl blockme' 'uv pip install -e ./sub blockme' 'uv pip install blockme ./sub' \
+    'uv pip install -r req.txt blockme' 'pip install -- blockme' 'uv pip install -- blockme' \
+    'pip install --some-new-option=1 blockme' 'pip install --some-new-option blockme'; do
+    py_blocks "${script}" "$FUNCNAME" || return
+  done
+  # A local path alone keeps its route: nothing to audit.
+  py_untouched 'pip install .' "$FUNCNAME" || return
+  py_untouched 'pip install ./sub' "$FUNCNAME" || return
+  py_untouched 'uv pip install ./sub' "$FUNCNAME" || return
+  # After the terminator nothing is an option; a word that starts with a dash is no package either.
+  py_refused 'pip install -- --req' "$FUNCNAME" || return
+  # An option the gate does not know, before another option: whether it takes that as its value cannot be told.
+  py_refused 'pip install --some-new-option -r req.txt' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+# pip and `uv pip` install a dependency group of a pyproject.toml: the project's own goes with its scan.
+case_python_dependency_groups() {
+  local script
+  py_case "python-dependency-groups"
+  printf '[project]\nname="x"\n' > "${WORK_DIR}/pyproject.toml"
+  for script in 'pip install --group dev' 'pip install --group=dev' 'pip install --group pyproject.toml:dev' \
+    'uv pip install --group dev' 'uv pip install --group=dev'; do
+    py_scanned "${script}" "$FUNCNAME" || return
+    assert_log_not_contains_fragment $'package-audit\t' "$FUNCNAME ${script}" || return
+  done
+  py_refused 'pip install --group sub/pyproject.toml:dev' "$FUNCNAME" || return
+  py_refused 'uv pip install --group=sub/pyproject.toml:dev' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+# A requirements source the scan cannot open again is refused; a missing file still gets the tool's own error.
+case_python_requirements_from_a_stream() {
+  local script
+  py_case "python-requirements-from-a-stream"
+  mkfifo "${WORK_DIR}/fifo"
+  for script in 'uv pip install -r -' 'uv pip sync -' 'uv pip sync req.txt -' 'uv add -r -' 'uv add --requirements=-' \
+    'pip install -r /dev/stdin' 'uv pip sync /dev/stdin' 'uv add -r /dev/fd/0' 'pip install -r /proc/self/fd/0' 'pip install -r fifo' \
+    'uv tool install okpkg --with-requirements -'; do
+    py_refused "${script} </dev/null" "$FUNCNAME" || return
+  done
+  py_refused 'uv pip sync /dev/stdin <req.txt' "$FUNCNAME" || return
+  for script in 'uv pip sync https://example.invalid/r.txt' 'uv add -r https://example.invalid/r.txt' \
+    'uv tool install okpkg --with-requirements https://example.invalid/r.txt'; do
+    py_refused "${script}" "$FUNCNAME" || return
+    assert_err_contains_fragment 'is remote and cannot be audited' "$FUNCNAME ${script}" || return
+  done
+  for script in 'uv pip sync missing.txt' 'uv add -r missing.txt'; do
+    py_scanned "${script}" "$FUNCNAME" || return
+    assert_log_not_contains_fragment $'--pip-requirement' "$FUNCNAME ${script}" || return
+  done
+  pass "$FUNCNAME"
+}
+
+# A word with a line break is one file or one package to the tool. The gate cut it at the break (--with-requirements)
+# and scanned another file than the one uv installs; it refuses before any audit or delegation, on every option.
+case_python_line_break_in_an_argument() {
+  local script
+  py_case "python-line-break-argument"
+  printf 'blockme==1.0.0\n' > "${WORK_DIR}/deps/prod.txt"$'\n'"extra.txt"
+  for script in "uv tool install okpkg --with-requirements \$'deps/prod.txt\\nextra.txt'" \
+    "uv tool install okpkg --with-requirements=\$'deps/prod.txt\\nextra.txt'" \
+    "uv tool install okpkg --with-requirements \$'req.txt,deps/prod.txt\\nextra.txt'" \
+    "uv tool install okpkg --with-requirements \$'deps/prod.txt\\nextra.txt,req.txt'" \
+    "uv tool install okpkg --with-requirements \$'deps/prod.txt\\nextra.txt,'" \
+    "uv tool install okpkg --with-requirements \$',,deps/prod.txt\\nextra.txt'" \
+    "uv tool install okpkg --with-requirements \$'deps/prod.txt\\n'" \
+    "uv tool install okpkg --with-requirements \$'deps/prod.txt\\rextra.txt'" \
+    "pip install -r \$'deps/prod.txt\\nextra.txt'" "pip install \$'-qrdeps/prod.txt\\nextra.txt'" \
+    "pip install okpkg -c \$'deps/prod.txt\\nextra.txt'" "uv pip install -r \$'deps/prod.txt\\nextra.txt'" \
+    "uv pip install --requirements=\$'deps/prod.txt\\nextra.txt'" "uv pip install okpkg --overrides \$'deps/prod.txt\\nextra.txt'" \
+    "uv pip install okpkg --build-constraints \$'deps/prod.txt\\nextra.txt'" "uv pip sync \$'deps/prod.txt\\nextra.txt'" \
+    "uv add -r \$'deps/prod.txt\\nextra.txt'" "uv tool install --from \$'okpkg\\n==2.0' okpkg" \
+    "uv tool install okpkg --with \$'okpkg\\n,blockme'" "uv tool install okpkg --with \$'okpkg,blockme\\n==1.0'" \
+    "uv tool install okpkg --with-editable \$'./sub\\n,./localtool'" \
+    "uv tool install okpkg --with-executables-from \$'okpkg\\n==2.0'" "uv tool install \$'okpkg\\n==2.0'" \
+    "pip install \$'okpkg\\nblockme'" "uv pip install \$'okpkg\\n==2.0'" "uv add \$'okpkg\\n==2.0'" \
+    "uv run --with \$'okpkg\\n==2.0' python" "uv tool run --from \$'okpkg\\n==2.0' okpkg" \
+    "uv tool run --with \$'okpkg\\n==2.0' okpkg" "uv tool run \$'okpkg\\n@2.0'" \
+    "bun x \$'okpkg\\nx'" "pnpm dlx \$'okpkg\\nx'"; do
+    py_refused "${script}" "$FUNCNAME" || return
+    assert_err_contains_fragment 'holds a line break' "$FUNCNAME ${script}" || return
+    assert_log_not_contains_fragment $'AUDIT\t' "$FUNCNAME ${script}" || return
+    [[ "$(wc -l < "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME ${script}: the refusal is not one line"; return; }
+  done
+  # What the run command passes to its own program is not the gate's to read.
+  for script in "uv run --with okpkg python -c \$'let\\nx'" "uv tool run okpkg \$'two\\nlines'"; do
+    py_spelling 0 "${script}" "$FUNCNAME" || return
+    assert_log_has $'REAL\tuv' "$FUNCNAME ${script}" || return
+  done
+  pass "$FUNCNAME"
+}
+
+# The files the scan was given, in order, one per line.
+py_scan_files() {
+  awk -F'\t' '$1 == "AUDIT" && $2 == "repo-audit" { for (i = 3; i < NF; i++) if ($i == "--pip-requirement") print $(i + 1) }' "${LOG_FILE}"
+}
+
+# One value that names several files: the scan gets every file uv reads, and nothing else.
+case_uv_file_lists_split_as_uv_splits_them() {
+  local row script expected
+  py_case "uv-file-lists"
+  cp "${WORK_DIR}/req.txt" "${WORK_DIR}/two words.txt"
+  for row in 'req.txt,deps/dev.txt|req.txt deps/dev.txt' 'req.txt,|req.txt' ',req.txt|req.txt' 'req.txt,,deps/dev.txt|req.txt deps/dev.txt' \
+    ',,req.txt,,|req.txt' ',|' 'req.txt,missing.txt|req.txt'; do
+    expected="${row#*|}"
+    for script in "uv tool install okpkg --with-requirements ${row%%|*}" "uv tool install okpkg --with-requirements=${row%%|*}"; do
+      py_spelling 0 "${script}" "$FUNCNAME" || return
+      assert_project_scan_logged "$FUNCNAME ${script}" || return
+      [[ "$(py_scan_files | paste -sd' ')" == "${expected}" ]] ||
+        { fail "$FUNCNAME ${script}: scanned '$(py_scan_files | paste -sd' ')', not '${expected}'"; return; }
+    done
+  done
+  py_spelling 0 "uv tool install okpkg --with-requirements 'two words.txt,req.txt'" "$FUNCNAME" || return
+  [[ "$(py_scan_files)" == $'two words.txt\nreq.txt' ]] || { fail "$FUNCNAME: a name with a space: $(py_scan_files)"; return; }
+  # Up to 0.12, uv splits these values on spaces; from 0.13 it does not. Both readings are scanned.
+  for script in "uv pip install -r req.txt --overrides 'deps/prod.txt deps/dev.txt'" "uv pip install -r req.txt -c 'deps/prod.txt  deps/dev.txt'" \
+    "uv pip install -r req.txt --build-constraints='deps/prod.txt deps/dev.txt'" "uv pip sync req.txt -c 'deps/prod.txt deps/dev.txt'" \
+    "uv add -r req.txt -c 'deps/prod.txt deps/dev.txt'" \
+    "uv tool install okpkg --with-requirements req.txt --override 'deps/prod.txt deps/dev.txt'"; do
+    py_spelling 0 "${script}" "$FUNCNAME" || return
+    [[ "$(py_scan_files | paste -sd' ')" == 'req.txt deps/prod.txt deps/dev.txt' ]] ||
+      { fail "$FUNCNAME ${script}: scanned '$(py_scan_files | paste -sd' ')'"; return; }
+  done
+  py_spelling 0 "uv pip install -r req.txt -c 'two words.txt'" "$FUNCNAME" || return
+  [[ "$(py_scan_files)" == $'req.txt\ntwo words.txt' ]] || { fail "$FUNCNAME: a constraint with a space: $(py_scan_files)"; return; }
+  py_refused "uv pip install okpkg --overrides 'req.txt /dev/stdin'" "$FUNCNAME" || return
+  py_refused "uv pip install okpkg -c 'req.txt https://example.invalid/c.txt'" "$FUNCNAME" || return
+  # pip reads one file, and `uv pip install -r` too.
+  for script in "pip install -r req.txt -c 'deps/prod.txt deps/dev.txt'" "uv pip install -r req.txt -r 'deps/prod.txt deps/dev.txt'"; do
+    py_spelling 0 "${script}" "$FUNCNAME" || return
+    [[ "$(py_scan_files)" == req.txt ]] || { fail "$FUNCNAME ${script}: scanned $(py_scan_files)"; return; }
+  done
+  # White space around a member of --with is dropped, as uv drops it.
+  py_spelling 104 "uv tool install okpkg --with 'okpkg , blockme , '" "$FUNCNAME" || return
+  assert_log_has $'AUDIT\tpackage-audit\tblockme\t--ecosystem\tpython' "$FUNCNAME with spaces" || return
+  pass "$FUNCNAME"
+}
+
+case_uv_pip_sync_audits_its_files() {
+  local script
+  py_case "uv-pip-sync-files"
+  for script in 'uv pip sync req.txt' 'uv pip sync --quiet req.txt' 'uv pip sync req.txt --system' \
+    'uv pip sync --python 3.12 req.txt' 'uv pip --quiet sync req.txt' 'uv --quiet pip sync req.txt' \
+    'uv pip sync -r req.txt' 'uv pip sync -- req.txt' 'uv pip sync --only-binary :all: req.txt'; do
+    py_scanned "${script}" "$FUNCNAME" req.txt || return
+    assert_log_not_contains_fragment $'package-audit\t' "$FUNCNAME ${script}" || return
+  done
+  py_scanned 'uv pip sync req.txt deps/dev.txt' "$FUNCNAME" req.txt deps/dev.txt || return
+  py_scanned 'uv pip sync req.txt --strict deps/dev.txt -c deps/prod.txt' "$FUNCNAME" req.txt deps/dev.txt deps/prod.txt || return
+  py_scanned 'uv pip sync -- -dash.txt' "$FUNCNAME" ./-dash.txt || return
+  # uv reads the file from --directory, so the gate does too.
+  py_spelling 0 'uv pip sync --directory sub only.txt' "$FUNCNAME" || return
+  assert_log_has $'\t--pip-requirement\tonly.txt' "$FUNCNAME directory" || return
+  py_spelling 0 'uv --directory=sub pip install -r only.txt' "$FUNCNAME" || return
+  assert_log_has $'\t--pip-requirement\tonly.txt' "$FUNCNAME directory global" || return
+  # A critical finding of that scan stops a session with no operator.
+  : > "${LOG_FILE}"
+  SAFE_AUDIT_SCAN_CRITICAL=1 SAFE_INSTALL_TEST_SCRIPT='uv pip sync req.txt' run_zsh
+  assert_status 102 "$FUNCNAME critical" || return
+  assert_log_not_contains_fragment $'REAL\t' "$FUNCNAME critical" || return
+  pass "$FUNCNAME"
+}
+
+case_uv_add_audits_files_and_packages() {
+  local script
+  py_case "uv-add-files-and-packages"
+  for script in 'uv add -r req.txt' 'uv add --requirements req.txt' 'uv add --requirements=req.txt' 'uv add --requirement req.txt' \
+    'uv add -rreq.txt' 'uv add -qr req.txt' 'uv add --dev -r req.txt' 'uv add -r req.txt --group lint' 'uv --quiet add -r req.txt'; do
+    py_scanned "${script}" "$FUNCNAME" req.txt || return
+    assert_log_not_contains_fragment $'package-audit\t' "$FUNCNAME ${script}" || return
+  done
+  py_scanned 'uv add -r req.txt -r deps/dev.txt -c deps/prod.txt' "$FUNCNAME" req.txt deps/dev.txt deps/prod.txt || return
+  # --editable, --no-binary and --dev are switches on `uv add`; -m, --group and --tag take a value.
+  for script in 'uv add blockme' 'uv add -r req.txt blockme' 'uv add blockme --requirements=req.txt' 'uv add --editable blockme' \
+    'uv add --no-binary blockme' 'uv add --dev blockme' 'uv add --group lint blockme' 'uv add ./sub blockme' 'uv add -- blockme'; do
+    py_blocks "${script}" "$FUNCNAME" || return
+  done
+  py_untouched 'uv add ./sub' "$FUNCNAME" || return
+  py_refused 'uv add --req req.txt' "$FUNCNAME" || return
+  # Like `uv sync`, it installs the project: its scan runs where there is one, --project included.
+  printf '[project]\nname="x"\n' > "${WORK_DIR}/pyproject.toml"
+  py_scanned 'uv add okpkg' "$FUNCNAME" || return
+  assert_log_has $'AUDIT\tpackage-audit\tokpkg\t--ecosystem\tpython' "$FUNCNAME" || return
+  : > "${LOG_FILE}"
+  SAFE_AUDIT_SCAN_CRITICAL=1 SAFE_INSTALL_TEST_SCRIPT='uv add -r req.txt' run_zsh
+  assert_status 102 "$FUNCNAME critical" || return
+  assert_log_not_contains_fragment $'REAL\t' "$FUNCNAME critical" || return
+  py_spelling 0 'uv add --project sub -r req.txt' "$FUNCNAME" || return
+  assert_log_has $'\t--pip-requirement\t'"${WORK_DIR}/req.txt" "$FUNCNAME project" || return
+  pass "$FUNCNAME"
+}
+
+# On `uv tool install` --editable is a switch and the package is the positional: the shared extractor read it as the
+# local route and let the whole command through.
+case_uv_tool_install_editable_is_a_switch() {
+  local script
+  py_case "uv-tool-install-editable-switch"
+  for script in 'uv tool install -e blockme' 'uv tool install --editable blockme' 'uv tool install blockme -e' \
+    'uv tool install -qe blockme' 'uv tool install -e . --with blockme' 'uv tool install -e ./sub --with=blockme' \
+    'uv tool install --editable --from blockme tool' 'uv tool --quiet install -e blockme' 'uv tool install -e -- blockme' \
+    'uv tool install . --with blockme' 'uv tool install --with=blockme okpkg' 'uv tool install -wblockme okpkg' \
+    'uv tool install --with okpkg,blockme okpkg' 'uv tool install --with-executables-from=blockme okpkg' \
+    'uv tool install --from=blockme tool' 'uv tool install --with-editable blockme okpkg'; do
+    py_blocks "${script}" "$FUNCNAME" || return
+  done
+  # The path uv installs in editable mode is a project: it takes the scan `pip install -e` takes.
+  for script in 'uv tool install -e .' 'uv tool install --editable ./sub' 'uv tool install -e localtool' \
+    'uv tool install . -e' 'uv tool install -e --from ./sub tool'; do
+    py_scanned "${script}" "$FUNCNAME" || return
+    assert_log_not_contains_fragment $'package-audit\t' "$FUNCNAME ${script}" || return
+  done
+  py_spelling 0 "uv tool install -e '.[extra]'" "$FUNCNAME" || return
+  assert_project_scan_logged "$FUNCNAME extras" || return
+  py_untouched 'uv tool install ./sub' "$FUNCNAME" || return
+  py_scanned 'uv tool install okpkg --with-requirements req.txt' "$FUNCNAME" req.txt || return
+  assert_log_has $'AUDIT\tpackage-audit\tokpkg\t--ecosystem\tpython' "$FUNCNAME" || return
+  py_scanned 'uv tool install okpkg --with-requirements=req.txt,deps/dev.txt' "$FUNCNAME" req.txt deps/dev.txt || return
+  # Code fetched from an address is no local artifact: it is audited as `uv tool run --from` audits it.
+  for script in 'uv tool install git+https://example.invalid/x' 'uv tool install -e git+https://example.invalid/x' \
+    'uv tool install https://example.invalid/x.whl' 'uv tool install . --with git+https://example.invalid/x'; do
+    py_spelling 0 "${script}" "$FUNCNAME" || return
+    assert_log_has $'AUDIT\tpackage-audit\t' "$FUNCNAME ${script}" || return
+  done
+  # A comma inside a version or an extras list separates nothing.
+  py_spelling 0 "uv tool install okpkg --with 'dep[a,b]>=1,<2,other'" "$FUNCNAME" || return
+  assert_log_has $'\tother\t' "$FUNCNAME with list" || return
+  assert_log_has $'\tdep[a,b]>=1,<2\t' "$FUNCNAME with list" || return
+  pass "$FUNCNAME"
+}
+
+# uv takes its global options between the two words of a command.
+case_uv_options_between_the_command_words() {
+  local script
+  py_case "uv-options-between-words"
+  for script in 'uv pip --quiet install blockme' 'uv pip --directory sub install blockme' 'uv tool --offline install blockme' \
+    'uv tool -q run blockme' 'uv --quiet pip -v install blockme' 'uv pip --color=never install blockme'; do
+    py_blocks "${script}" "$FUNCNAME" || return
+  done
+  py_refused 'uv pip --unknown-option install blockme' "$FUNCNAME" || return
+  py_untouched 'uv --managed-python pip --no-python-downloads list' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+case_python_non_install_commands_untouched() {
+  local script
+  py_case "python-non-install-untouched"
+  printf '[project]\nname="x"\n' > "${WORK_DIR}/pyproject.toml"
+  for script in 'pip list' 'pip --version' 'pip uninstall -r req.txt' 'pip download -r req.txt' 'pip show --files okpkg' \
+    'pip install --help' 'uv pip list' 'uv pip --quiet list' 'uv pip compile req.txt' 'uv pip uninstall -r req.txt' 'uv pip freeze' 'uv lock' \
+    'uv remove okpkg' 'uv tool list' 'uv tool uninstall okpkg' 'uv pip install --help' 'uv tool install --help' 'uv pip' 'uv tool'; do
+    py_untouched "${script}" "$FUNCNAME" || return
+  done
   pass "$FUNCNAME"
 }
 
@@ -25009,6 +25375,18 @@ main() {
     case_bun_eval_print_separate_value \
     case_catalog_specifiers_resolve_against_workspace \
     case_uv_plural_spellings_and_format_control \
+    case_pip_option_abbreviations \
+    case_python_short_option_clusters \
+    case_python_named_package_beside_a_local_one \
+    case_python_dependency_groups \
+    case_python_requirements_from_a_stream \
+    case_python_line_break_in_an_argument \
+    case_uv_file_lists_split_as_uv_splits_them \
+    case_uv_pip_sync_audits_its_files \
+    case_uv_add_audits_files_and_packages \
+    case_uv_tool_install_editable_is_a_switch \
+    case_uv_options_between_the_command_words \
+    case_python_non_install_commands_untouched \
     case_pnpm_run_verbs_cannot_auto_install \
     case_broken_scanner_warns_and_proceeds \
     case_scan_coverage_line_reads_the_status_not_the_note \

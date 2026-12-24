@@ -378,6 +378,7 @@ pnpm add example-package@1.2.3
 yarn global add example-package@1.2.3
 bun add -g cowsay@1.6.0
 uv tool install example-package==1.2.3
+uv add example-package==1.2.3
 uv pip install black==24.4.0
 pip install black==24.4.0
 pip3 install pytest==8.3.0
@@ -396,6 +397,8 @@ pnpm install
 yarn install
 bun install
 uv sync
+uv add -r requirements.txt
+uv pip sync requirements.txt
 uv pip install -r requirements.txt
 pip install -r requirements.txt
 cargo build
@@ -451,18 +454,67 @@ reads it. Any installing request (`install`,
 that `pnpm install` takes (scan, and the usual 102 at a non-terminal), and
 the verb's own arguments are never audited as packages.
 
-Any `-r` file on a pip / `uv pip` install — whatever its basename, and in
-uv's plural spelling `--requirements` as well — routes
-through the project scan, and the named `-r`/`-c` files (`--constraints`,
-`--overrides` and `--build-constraints` too) ride into the scan's
-pip-audit lane (`--pip-requirement`), so their packages are audited even when
-no conventionally-named requirements file exists. A remote (`https://…`)
-requirement file cannot be inventoried and refuses, with the download-locally
-recovery on the line; a missing local file delegates to pip's own error.
-`--only-binary` and `--no-binary` take a value on pip and `uv pip install`
-(`:all:`, `:none:`, package names), so the value is not read as a package;
-on `uv tool install`, `uv tool run` and `uv run` `--no-binary` is a switch,
-and `--no-binary-package`/`--no-build-package` take the value.
+Any `-r` file on `pip install`, `uv pip install` or `uv add` — whatever its
+basename — every file of `uv pip sync`, and the `--with-requirements` files
+of `uv tool install` route through the project scan. The named requirement
+and constraint files (`--overrides` and `--build-constraints` too) ride into
+the scan's pip-audit lane (`--pip-requirement`), so their packages are
+audited even when no conventionally-named requirements file exists. An
+editable install, and a dependency group (`--group`) of the project's own
+`pyproject.toml`, take the same scan. `uv add` installs the project it
+changes, so it is also scanned like `uv sync` where there is a project.
+
+A remote (`https://…`) requirement file cannot be inventoried and refuses,
+with the download-locally recovery on the line; so does one read from standard input or a pipe (`-`, `/dev/stdin`, `<(…)`),
+which only one program can read. A missing local file delegates to the
+tool's own error. With `uv --directory`, paths and the scan are read from
+that directory.
+
+A line break in an argument of these commands refuses, as it does for npm:
+the tool reads one file or package name, and the gate could audit another.
+The check covers every option and package. On `uv run` and `uv tool run` it
+covers the words that name a package, never the program's own arguments.
+Rename the file, or pass one value per argument.
+
+One value can name several files. `--with-requirements` is split on commas,
+and empty members are ignored. uv up to 0.12 also splits `--constraints`,
+`--overrides` and `--build-constraints` on spaces, and later releases do
+not, so the scan takes the files of both readings.
+
+A package named beside a requirements file, an editable or a local path is
+audited like any other: `pip install -r base.txt example-package==1.2.3`
+takes the scan and the package audit.
+
+The gate reads these command lines from one table of options per command,
+validated against pip and uv, with their aliases, clusters (`-qrfile`) and
+attached values:
+
+- **Abbreviations.** pip takes any unambiguous prefix of a long option.
+  One that can only be one option is read as that option (`--cons` is
+  `--constraint`). One that could be several refuses and lists them:
+  `--requirem` is `--requirement` for some versions of pip and an error for
+  others. uv takes no abbreviation, so there it refuses.
+- **Unrecognized options.** `--<name>=<value>` stands alone. A bare
+  `--<name>` before another option refuses, because that option could be its
+  value.
+- **Same spelling, other meaning.** `--only-binary` and `--no-binary` take a
+  value on pip and `uv pip` (`:all:`, `:none:`, package names); on `uv add`,
+  `uv tool install`, `uv tool run` and `uv run` `--no-binary` is a switch,
+  and `--no-binary-package`/`--no-build-package` take the value.
+  `-e`/`--editable` takes a path on pip and `uv pip install`; on `uv add`
+  (`--editable` only) and `uv tool install` it is a switch.
+- **uv's global options** may stand between the command words
+  (`uv pip --quiet install …`).
+
+`uv tool install` audits its package, `--from`, and every `--with`,
+`--with-editable` and `--with-executables-from`; a Git or HTTP address among
+them is audited as `uv tool run --from` audits it, never taken for a local
+artifact. With `--editable`, a path or the name of an existing directory is
+the local project; anything else is audited as a package.
+
+pip's `--requirements-from-script`, and a `--group` of another project's
+`pyproject.toml`, name packages the scan cannot see: they refuse with the
+way out on the line.
 
 A pip/uv argument naming a local archive (`.whl`, `.tar.gz`, `.tgz`, `.zip`)
 is a local artifact, not a package identity — including the bare-relative
