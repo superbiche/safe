@@ -104,6 +104,32 @@ type SocketRootReport struct {
 	Cached    bool     `json:"cached"`
 	Cleared   bool     `json:"cleared"`
 	ClearedBy []string `json:"cleared_by"`
+	// Unscored says why nobody asked Socket about the root: the operator's settings leave it out of Socket's scope. Such a root
+	// can be clear to the decision, and it was not looked at.
+	Unscored string `json:"unscored,omitempty"`
+}
+
+// Why a named root has no Socket result (SocketRootReport.Unscored).
+const (
+	UnscoredAge       = "older than the fresh window"
+	UnscoredMode      = "install.socket.mode is never"
+	UnscoredEcosystem = "ecosystem out of Socket's scope"
+)
+
+// unscored reads the auditor's line of a root: SKIP with the setting that left it out.
+func unscored(root SocketRoot) string {
+	note, skipped := strings.CutPrefix(root.Line, "SKIP (")
+	switch {
+	case !skipped || root.Cached || root.Outcome == SocketUnavailable:
+		return ""
+	case strings.Contains(note, "install.socket.mode=never"):
+		return UnscoredMode
+	case strings.Contains(note, "fresh_window_days") || strings.Contains(note, "fresh window"):
+		return UnscoredAge
+	case strings.Contains(note, "outside Socket scope") || strings.Contains(note, "Socket has no "):
+		return UnscoredEcosystem
+	}
+	return ""
 }
 
 // outcomeExit is the exit of the decision for an uncleared result: today's gate refuses an adverse finding as
@@ -148,7 +174,7 @@ func judgeSocket(in Input) (malice []MaliceItem, report SocketReport, class Clas
 		if _, ok := inTarget[identity]; !ok {
 			continue // a root the projected graph does not carry is not an artifact of this command
 		}
-		item := SocketRootReport{Name: root.Name, Version: root.Version, Outcome: root.Outcome, Line: root.Line, Cached: root.Cached, ClearedBy: []string{}}
+		item := SocketRootReport{Name: root.Name, Version: root.Version, Outcome: root.Outcome, Line: root.Line, Cached: root.Cached, ClearedBy: []string{}, Unscored: unscored(root)}
 		switch root.Outcome {
 		case SocketClear:
 			item.Cleared = true

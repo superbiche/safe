@@ -30,7 +30,9 @@ reader_of() { # $1 program -> a script text
 bash_answer() { # $1 program, $2 directory -> the core's format, or the refusal line, and the exit code on the last line
   local prog="$1" dir="$2"
   ( set +e
-    out="$(timeout 10 bash -c '
+    # SIGPIPE at its default action, whatever started the suite: the reader stops at the first bad line, and where the signal is
+    # ignored bash adds a "Broken pipe" line of its own for the rest of the record it was still writing.
+    out="$(timeout 10 env --default-signal=PIPE bash -c '
       set -euo pipefail
       eval "$1"
       safe_roots_load "$2"

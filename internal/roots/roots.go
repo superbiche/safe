@@ -188,6 +188,56 @@ func Load(dir string) (Roots, error) {
 	return r, nil
 }
 
+// ZshCompletions is where the releases that shipped a zsh completion put it.
+const ZshCompletions = ".local/share/zsh/site-functions"
+
+// Defaults are the roots of an installation in a home that names no other.
+func Defaults(home string) Roots {
+	at := func(name string) string { return filepath.Join(home, name) }
+	return Roots{
+		Home: home, Config: at(".config/safe"), Data: at(".local/share/safe"), Bin: at(".local/bin"),
+		Completions: at(".local/share/bash-completion/completions"), Cache: at(".cache/safe"), Zshrc: at(".zshrc"),
+	}
+}
+
+// Get returns a root by its key in the record.
+func (r Roots) Get(key string) string {
+	switch key {
+	case "home":
+		return r.Home
+	case "config":
+		return r.Config
+	case "data":
+		return r.Data
+	case "bin":
+		return r.Bin
+	case "completions":
+		return r.Completions
+	case "cache":
+		return r.Cache
+	case "zshrc":
+		return r.Zshrc
+	}
+	return ""
+}
+
+// Differing names the roots that are not the defaults of a home. The zsh
+// directory of earlier releases is still a default of theirs.
+func (r Roots) Differing(home string) []string {
+	want := Defaults(home)
+	keys := []string{}
+	for _, key := range Keys {
+		if Same(r.Get(key), want.Get(key)) || key == "completions" && Same(r.Completions, filepath.Join(home, ZshCompletions)) {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// Same reports whether two paths lead to one place, existing or not.
+func Same(a, b string) bool { return resolve(a) == resolve(b) }
+
 // resolve is readlink -f: symbolic links resolved as far as the path exists.
 func resolve(p string) string {
 	p = filepath.Clean(p)

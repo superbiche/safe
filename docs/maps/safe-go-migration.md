@@ -285,7 +285,9 @@ answer. Go interprets that answer.
 Bash still checks bootstrap dependencies before the core is available and
 classifies wrappers and version-manager shims for the report.
 `audit-bundle` builds v1 archives, stages local installs and prepares the
-checked files for upload. Bash runs version probes in the operator context.
+checked files for upload. It refuses a scanner that is not a standalone
+executable. Bash runs version probes in the operator context and follows a
+mise shim to its program.
 `audit-strategy` chooses each action from the last result. Bash runs the
 requested probes and actions, supplies the helper text and consumes the
 completed results. The remote host still uses Bash and tar.

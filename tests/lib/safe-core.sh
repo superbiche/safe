@@ -47,6 +47,25 @@ safe_core_test_prepare() {
   return 0
 }
 
+# safe_test_npm_lane <repo-root> <dir>: under SAFE_TEST_PORT=safe-npm-lane, the Bash gate of the layout runs the compiled project lane in place
+# of its own: the layout gets the built core under that name and a copy of the gate library whose lane is that program. Everything around the lane
+# (what reaches it, what takes the command after it) stays the Bash. Nothing happens without that port.
+safe_test_npm_lane() {
+  local root="$1" dir="$2"
+  [[ " ${SAFE_TEST_PORT:-} " == *" safe-npm-lane "* ]] || return 0
+  install -m 0755 "${SAFE_TEST_CORE:?build the core first (safe_core_test_prepare)}" "$dir/safe-npm-lane" || return 1
+  : > "$dir/safe-npm-lane.bash" || return 1   # the port covers every command: this is only what says the program is a port
+  rm -f "$dir/safe-gate-lib.sh" || return 1
+  install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
+  cat >> "$dir/safe-gate-lib.sh" <<'LANE'
+safe_gate_project_lane_in_subshell() {
+  local pass=run
+  [[ "${SAFE_GATE_NO_EXEC:-}" != 1 ]] || pass=audit
+  safe_exec_delegate "${SAFE_DIR}/safe-npm-lane" "${pass}" "${SAFE_GATE_PROJECT_DIR:-}" "$@"
+}
+LANE
+}
+
 # safe_test_layout <repo-root> <dir> [--tools-dir <dir>] [--floor <N>] [--roots-under <dir>] [--root key=<dir>]...
 # Lays out an installed-shaped copy of safe in <dir>: the dispatcher, safe-run,
 # safe-audit, the gate library, the agent contract and the tools list beside them (as install.sh writes them) and the
@@ -75,7 +94,13 @@ safe_test_installed_interpreter_line() {
 }
 
 safe_test_env_passthrough() {
-  local f="$1"
+  local f="$1" seams
+  seams="$(dirname "$f")/safe-test-seams"
+  if [[ "$(head -c 2 -- "${f}")" != '#!' ]]; then   # a compiled program: its test build reads the parameter from the file
+    grep -qs '^env_passthrough=' "$seams" || printf 'env_passthrough=fixture\n' >> "$seams" || return 1
+    [[ -f "$f.bash" ]] || return 0
+    f="$f.bash"
+  fi
   sed -i 's#^      \*) unset "\$__safe_n" 2>/dev/null || true ;;$#      *) ;;#' "$f" || return 1
   grep -q '^      \*) ;;$' "$f" || return 1
   sed -i 's#^      SAFE_TEST_\*) unset "\$__safe_n" 2>/dev/null || true ;;$#      SAFE_TEST_*) ;;#' "$f" || return 1
@@ -100,6 +125,26 @@ safe_test_env_passthrough_all() {
   grep -q '^      SAFE_\*) ;;$' "$f" || return 1
 }
 
+# safe_test_program <repo root> <dir> <name>: lays out one program (safe, safe-run or safe-audit), with nothing beside it.
+# A program is the Bash file of the checkout until it is ported, then the built core under that name: a copy, so that a suite can overwrite it with a stub.
+# SAFE_TEST_PORT names the programs being ported ("safe-audit", or several with spaces): <dir> then gets the built core, which runs the commands its port covers and hands the others to the
+# Bash beside it, <name>.bash (cmd/safe-core/programs_safetest.go). A suite that built no core gets one of its own, in <dir>.core.
+safe_test_program() {
+  local root="$1" dir="$2" prog="$3"
+  mkdir -p "$dir" && rm -f -- "$dir/$prog.bash" || return 1
+  if [[ -z "${SAFE_TEST_CORE:-}" && ( ! -f "$root/bin/$prog" || " ${SAFE_TEST_PORT:-} " == *" $prog "* ) ]]; then
+    safe_core_test_prepare "$root" "${dir%/}.core" || return 1
+  fi
+  if [[ -f "$root/bin/$prog" ]]; then
+    if [[ " ${SAFE_TEST_PORT:-} " != *" $prog "* ]]; then
+      install -m 0755 "$root/bin/$prog" "$dir/$prog"
+      return
+    fi
+    install -m 0755 "$root/bin/$prog" "$dir/$prog.bash" || return 1
+  fi
+  install -m 0755 "$SAFE_TEST_CORE" "$dir/$prog"
+}
+
 safe_test_layout() {
   local root="$1" dir="$2" tools_dir="" floor="" system_path="" probe_dir="" operator_home="" prog roots_under="" kv kev_url="" strict_env=0 seam_name seam_line
   local -a seams=()
@@ -121,23 +166,11 @@ safe_test_layout() {
     esac
   done
   mkdir -p "$dir" || return 1
-  # A program is the Bash file of the checkout until it is ported, then the built
-  # core under that name: a copy, so that a suite can overwrite it with a stub.
-  # SAFE_TEST_PORT names the programs being ported ("safe-audit", or several with
-  # spaces): the layout then starts the built core, which runs the commands its
-  # port covers and hands the others to the Bash (cmd/safe-core/programs_safetest.go).
   local -a shell_programs=()
   for prog in safe safe-run safe-audit; do
-    if [[ -f "$root/bin/$prog" && " ${SAFE_TEST_PORT:-} " == *" $prog "* ]]; then
-      install -m 0755 "$root/bin/$prog" "$dir/$prog.bash" || return 1
-      install -m 0755 "${SAFE_TEST_CORE:?build the core first (safe_core_test_prepare)}" "$dir/$prog" || return 1
-      shell_programs+=("$prog.bash")
-    elif [[ -f "$root/bin/$prog" ]]; then
-      install -m 0755 "$root/bin/$prog" "$dir/$prog" || return 1
-      shell_programs+=("$prog")
-    else
-      install -m 0755 "${SAFE_TEST_CORE:?build the core first (safe_core_test_prepare)}" "$dir/$prog" || return 1
-    fi
+    safe_test_program "$root" "$dir" "$prog" || return 1
+    if [[ -f "$dir/$prog.bash" ]]; then shell_programs+=("$prog.bash")
+    elif [[ -f "$root/bin/$prog" ]]; then shell_programs+=("$prog"); fi
   done
   [[ ! -f "$root/lib/gate-lib.sh" ]] || install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
   install -m 0644 "$root/docs/contract/agent-contract.json" "$dir/safe-agent-contract.json" || return 1
@@ -203,6 +236,7 @@ safe_test_layout() {
     for seam_name in ${seams[@]+"${seams[@]}"}; do printf 'keep.%s=1\n' "$seam_name"; done
     printf 'kev_url=%s\n' "$kev_url"
   } > "$dir/safe-test-seams" || return 1
+  safe_test_npm_lane "$root" "$dir" || return 1
   local -a defaults=()
   if [[ -z "$roots_under" ]]; then
     roots_under="${dir%/}.roots"
@@ -395,8 +429,6 @@ safe_test_shell() { if [[ -f "$1/$2.bash" ]]; then printf '%s\n' "$1/$2.bash"; e
 # (a program run from the checkout with no record uses the checkout's .safe-dev-roots, which parallel suites would share).
 safe_test_default_layout() {
   local root="$1" dir="${SAFE_TEST_ROOT:?}/default-layout"
-  # The runner of a layout is the built core.
-  [[ -n "${SAFE_TEST_CORE:-}" ]] || safe_core_test_prepare "$root" "${SAFE_TEST_ROOT}/default-core" >&2 || return 1
   [[ -f "$dir/safe-roots" ]] || safe_test_layout "$root" "$dir" >/dev/null || return 1
   printf '%s\n' "$dir"
 }
@@ -499,4 +531,30 @@ FRONT
     chmod +x "$front/$prog"
   done
   printf '%s\n' "$front"
+}
+
+# safe_test_native_scanner <name>...
+# Standalone executables that stand in for scanners, one per path, where a script does not do: a bundle takes no script (ticket 3420). Each prints
+# "<its file name> mock 1.2.3" and nothing else. The source is built outside the checkout's module, by the real toolchain and with no request.
+safe_test_native_scanner() {
+  local go src out
+  go="$(real_tool go)" || return 1
+  src="$(mktemp -d)" || return 1
+  cat > "$src/main.go" <<'GO'
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func main() { fmt.Println(filepath.Base(os.Args[0]), "mock 1.2.3") }
+GO
+  ( cd "$src" && env -u GOROOT GO111MODULE=off GOTOOLCHAIN=local CGO_ENABLED=0 "$go" build -o "$src/program" main.go ) || return 1
+  for out in "$@"; do
+    mkdir -p "$(dirname -- "$out")" && install -m 0755 "$src/program" "$out" || return 1
+    printf '%s' "$out" >> "$out"   # its own bytes: two of them are never the same file
+  done
+  rm -rf -- "$src"
 }

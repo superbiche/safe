@@ -65,6 +65,7 @@ SUITES=(
   tests/audit/scan_cache.sh
   tests/audit/scan_report.sh
   tests/audit/tool_resolution.sh
+  tests/audit/scanner_bundle.sh
   tests/audit/lockfile_coverage.sh
   tests/audit/cvss4_known_answers.sh
   tests/audit/scanner_batch.sh
@@ -80,11 +81,14 @@ SUITES=(
   tests/install/roots.sh
   tests/contract/docs_drift.sh
   tests/contract/lane_auditor.sh
+  tests/contract/lane_acceptance.sh
   tests/contract/gate_components.sh
   tests/contract/gate_interpreter.sh
   tests/contract/gate_tools.sh
   tests/contract/home_isolation.sh
+  tests/contract/isolation_environment.sh
   tests/contract/stale_root_cleanup.sh
+  tests/contract/aggregate_runner.sh
   tests/contract/wrapper_detect_parity.sh
   tests/contract/report_fp.sh
   tests/run/block.sh
@@ -134,6 +138,7 @@ EXCLUDED=(
   tests/lib/live-request-log.sh     # the live suites' request log: a "no request" row names what arrived, sourced by them, not a suite
   tests/lib/lane-npm-args.sh        # the live suites' source of the lane's remote-source argument (asks lib/gate-lib.sh), sourced by them and held by tests/install/run.sh, not a suite
   tests/lib/lane-config-stub.sh     # configuration replies shared by the install suites' npm and Node stand-ins, not a suite
+  tests/lib/hex.sh                  # bytes from hexadecimal digits and a lockfile's integrity, in bash alone, sourced by the suites, not a suite
   tests/lib/npm-bundles.sh          # tarballs of the packages that bundle others, and the npm stand-ins' `pack`, sourced by the install suites, not a suite
   tests/lib/npm-option-gate-oracle.sh # the gate-level half of tests/live/npm_option_oracle.sh (SAFE_ORACLE_GATE=1), not a suite
   tests/lib/npm-option-judge.sh     # the judge the gate-level oracle sources, not a suite
@@ -161,6 +166,38 @@ workers=$(nproc 2>/dev/null || echo 4)
 JOBS="${SAFE_TEST_JOBS:-$workers}"
 if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
   printf 'run-all: SAFE_TEST_JOBS must be a positive integer (got %s)\n' "$JOBS" >&2
+  exit 2
+fi
+# One aggregate at a time for one user: two of them share the processors and the
+# scratch file system, and each then fails on limits that have nothing to do
+# with the change under test. The lock goes with this process, however it ends.
+# Naming another lock file is how a second one is started on purpose.
+lock="${SAFE_TEST_AGGREGATE_LOCK:-}"
+if [[ -z "$lock" ]]; then
+  if [[ -d "/run/user/$UID" && -w "/run/user/$UID" ]]; then lock="/run/user/$UID/safe-run-all.lock"
+  else lock="/tmp/safe-run-all-$UID.lock"; fi
+fi
+if command -v flock >/dev/null 2>&1; then
+  { exec 9>>"$lock"; } 2>/dev/null || { printf 'run-all: the lock %s cannot be opened; nothing was run\n' "$lock" >&2; exit 2; }
+  if ! flock -n -x 9; then
+    printf 'run-all: another aggregate is running (%s); nothing was run. Start this one when it ends, or name another lock in SAFE_TEST_AGGREGATE_LOCK\n' "$(tail -n 1 "$lock" 2>/dev/null)" >&2
+    exit 2
+  fi
+  printf 'pid %s in %s\n' "$$" "$ROOT" > "$lock"
+fi
+# A full scratch file system shows as failed cases that name something else, so
+# the room is checked first. The largest suites were each seen to hold about
+# 1 GiB, and JOBS of them run at once.
+scratch_dir="${SAFE_TEST_PARENT_TMPDIR:-/tmp}"
+scratch_need="${SAFE_TEST_SCRATCH_GIB:-$JOBS}"
+if ! [[ "$scratch_need" =~ ^[0-9]{1,6}$ ]]; then
+  printf 'run-all: SAFE_TEST_SCRATCH_GIB must be a number of GiB (got %s)\n' "$scratch_need" >&2
+  exit 2
+fi
+scratch_free="$(df -Pk -- "$scratch_dir" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+if [[ "$scratch_free" =~ ^[0-9]+$ ]] && (( scratch_free < 10#$scratch_need * 1048576 )); then
+  printf 'run-all: %s has %s GiB free and this run needs %s (1 GiB for each of its %s jobs); nothing was run. Free some room, lower SAFE_TEST_JOBS, or set TMPDIR to a larger file system\n' \
+    "$scratch_dir" "$(( scratch_free / 1048576 ))" "$scratch_need" "$JOBS" >&2
   exit 2
 fi
 # Schedule install partitions as ordinary jobs so the global parallelism
@@ -226,7 +263,8 @@ for suite in "${SUITES[@]}"; do
     wait -n
     running=$((running - 1))
   fi
-  run_suite "$suite" &
+  # a process a suite leaves behind must not keep the lock
+  run_suite "$suite" 9>&- &
   running=$((running + 1))
 done
 wait

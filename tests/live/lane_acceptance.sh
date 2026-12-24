@@ -24,6 +24,11 @@
 # here from the registry's metadata (resolved URL and integrity read at run time), never written by hand and never produced by an npm command (the gate would judge it).
 # Each story first checks its PREMISE by reading the registry and OSV over HTTPS; a premise that no longer holds is reported `premise gone` with what was read and
 # the story is skipped (that is not the gate failing). Output: one line per story (ok | FAILED | premise gone | not shown), then a summary to paste into a pull request.
+# A failed story carries the gate's final line whole in both: what to do about a refusal is at its end.
+#
+# THE PRE-CHECK. Before the stories, one `npm ci` with stdin closed in a project that installs nothing: no story's premise, no package and no finding is in it. A gate that
+# refuses it refuses this machine (an npm configuration the lane does not carry, an npm it cannot follow), and would refuse every story for that one reason: the script
+# says `the lane cannot run on this machine: <the gate's line>` and stops (exit 2), with no story and no summary.
 #
 # THE CANARY. Every project's own package.json defines preinstall/postinstall/prepare scripts that append to a marker file under the scratch (the marker path is shell-quoted
 # with jq's @sh when each command is built, and the script refuses to start when the scratch path holds a character outside [A-Za-z0-9._/-]): a mark stops the script (exit 3).
@@ -65,7 +70,7 @@
 # confirmation word. A removal is verified (the list must be readable and must not name it) or the note stays. A run's cleanup acts only on the note THAT RUN created; the start-up recovery
 # acts on a note an earlier run left. ONE --operator RUN AT A TIME: a second one started while the first is in story 5 takes the first's note for a leftover and removes its entry (the first
 # then fails its story; nothing of yours is touched).
-# The summary lists these.
+# The summary and the plan list these, those of a story only when the run has that story.
 #
 #     SAFE_LIVE_NETWORK=1 bash tests/live/lane_acceptance.sh --installed-gate --agent
 #     SAFE_LIVE_NETWORK=1 bash tests/live/lane_acceptance.sh --installed-gate --operator
@@ -130,6 +135,8 @@ story_named() {
   for s in "${ONLY[@]}"; do [[ "${s}" == "$1" ]] && return 0; done
   return 1
 }
+# story_selected N: story N is one of this run's (the mode's stories, or those --story kept).
+story_selected() { [[ " ${STORIES[*]} " == *" $1 "* ]]; }
 
 # --- the plan: what each story runs and asks, nothing started --------------------------------------------------------------------------------
 plan_story() {
@@ -241,11 +248,15 @@ EOF
 }
 
 if (( PLAN )); then
+  if (( PLAN_BOTH )); then STORIES=("${AGENT_STORIES[@]}" "${OPERATOR_STORIES[@]}"); fi
   printf 'plan (nothing is started; the real run needs SAFE_LIVE_NETWORK=1 and --installed-gate)\n'
   printf 'every project: a fresh git work tree under one scratch directory, with canary scripts of its own; every command carries --ignore-scripts --no-audit --no-fund; npm and safe are the caller'"'"'s PATH\n'
   printf 'before any project: npm'"'"'s effective registry (and the scoped registries a story uses) must be https://registry.npmjs.org/\n%s\n' "${SOCKET_NOTE}"
-  printf 'what the run can leave: the scratch; the npm cache; audit receipts, lockfile baseline records, Socket cache entries and log lines of the installed gate; story 4: one approval and its receipt; story 5: a blocklist entry for is-odd while it runs (removed at the end, on error and on INT/TERM/HUP; after a kill the next --operator run removes it)\n\n'
-  if (( PLAN_BOTH )); then STORIES=("${AGENT_STORIES[@]}" "${OPERATOR_STORIES[@]}"); fi
+  printf 'before any story: npm ci --ignore-scripts --no-audit --no-fund in a project that installs nothing (stdin closed); a gate that refuses it cannot run the lane on this machine, and the run stops there with its line\n'
+  printf 'what the run can leave: the scratch; the npm cache; audit receipts, lockfile baseline records, Socket cache entries and log lines of the installed gate'
+  if story_selected 4; then printf '; story 4: one approval and its receipt'; fi
+  if story_selected 5; then printf '; story 5: a blocklist entry for is-odd while it runs (removed at the end, on error and on INT/TERM/HUP; after a kill the next --operator run removes it)'; fi
+  printf '\n\n'
   for s in "${STORIES[@]}"; do plan_story "${s}"; printf '\n'; done
   exit 0
 fi
@@ -551,10 +562,19 @@ gate_run() {
     SCRIPT_RAN=1
   fi
 }
-# final_line is the whole line and is what a check reads; last_line is its first 200 characters and is only what a report shows (a refusal of the lane is longer than that,
-# and a check on the cut line never saw how it ends).
+# final_line is the whole line, for the checks and for the reports alike: a refusal of the lane is several hundred characters long and ends with what to do about it.
 final_line() { grep -v '^[[:space:]]*$' "${G_ERR}" 2>/dev/null | tail -n 1; }
-last_line() { final_line | cut -c1-200; }
+# lane_runs_here: the pre-check. Fails, having said why in one line, when the gate does not let a command through that installs nothing.
+lane_runs_here() {
+  local dir="${WORK}/precheck" line
+  new_project "${dir}" '{}' 3 '{}' || { printf 'lane_acceptance: the empty project of the pre-check could not be built; not run\n' >&2; return 1; }
+  gate_run closed "${dir}" npm ci --ignore-scripts --no-audit --no-fund
+  (( SCRIPT_RAN == 0 )) || return 1
+  [[ "${G_STATUS}" != 0 ]] || return 0
+  if (( TIMED_OUT )); then line="a command that installs nothing ran past ${RUN_TIMEOUT}s and was ended"; else line="$(final_line)"; fi
+  printf 'lane_acceptance: the lane cannot run on this machine: %s\n' "${line:-exit ${G_STATUS}, with nothing on stderr}" >&2
+  return 1
+}
 WHY=""
 ck() { # <what must hold> <test command...>
   local d="$1"
@@ -584,7 +604,7 @@ conclude() { # <story>: records ok or FAILED from WHY
   if (( SCRIPT_RAN )); then record "${s}" FAILED "an install-time script ran"; WHY=""; return; fi
   if [[ -z "${WHY}" ]]; then record "${s}" ok ""; return; fi
   grep -qE 'safe: project lane:|\[lane: project\]|\[lane: one-shot' "${G_ERR}" 2>/dev/null || WHY+="${LANE_HINT}"
-  record "${s}" FAILED "exit ${G_STATUS}: $(last_line) — ${WHY}"
+  record "${s}" FAILED "exit ${G_STATUS}: $(final_line) — ${WHY}"
   WHY=""
 }
 
@@ -678,7 +698,7 @@ case9() {
   ck "the project is as it was" t_same "$(digest "${dir}")" "${before}"
   if [[ -n "${WHY}" ]]; then
     grep -qE 'safe: project lane:|\[lane: project\]|\[lane: one-shot' "${G_ERR}" 2>/dev/null || WHY+="${LANE_HINT}"
-    STORY9_BAD+=("${label}: exit ${G_STATUS}: $(last_line) — ${WHY}")
+    STORY9_BAD+=("${label}: exit ${G_STATUS}: $(final_line) — ${WHY}")
   fi
   WHY=""
 }
@@ -953,6 +973,12 @@ if [[ -n "${DOCTOR_LANE}" ]]; then LANE_STATE="safe doctor says: ${DOCTOR_LANE}"
 else LANE_STATE="ASSUMED on (the cutover's default): this safe's doctor does not state it; each story asserts the lane's own output, so a lane that is off fails them with a hint"; fi
 printf '# mode: %s; safe: %s; npm: %s (first on PATH: %s); node: %s\n# lane: %s\n# Socket policy of this machine: %s. %s\n' "${MODE}" "${SAFE_VERSION_LINE}" "${NPM_VERSION}" "${npm_first}" "${NODE_VERSION}" "${LANE_STATE}" "${SOCKET_POLICY}" "${SOCKET_NOTE}"
 
+if ! lane_runs_here; then
+  (( SCRIPT_RAN == 0 )) || exit 3
+  (( TIMED_OUT == 0 )) || exit 1
+  exit 2
+fi
+
 for s in "${STORIES[@]}"; do
   "story_${s}"
   (( SCRIPT_RAN == 0 && TIMED_OUT == 0 )) || break
@@ -965,9 +991,13 @@ for r in "${RESULTS[@]}"; do
     ok) shown+=("${n}") ;;
     "not shown") notshown+=("${n} (${detail})") ;;
     "premise gone") gone+=("${n} (${detail})") ;;
-    FAILED) failed+=("${n}") ;;
+    FAILED) failed+=("${n} (${detail})") ;;
   esac
 done
+# what the stories of this run leave, and no other story's
+LEFT='the npm cache; audit receipts, lockfile baseline records, Socket cache entries and lines of the append-only logs of the installed gate (not removed)'
+if story_selected 4; then LEFT+='; story 4: one approval for lodash@4.17.20 and its receipt (left: withdraw them as printed) and, on a machine that signs exports, an install allowance in the next signed statement'; fi
+if story_selected 5; then LEFT+='; story 5: the blocklist entry for is-odd (removed; left only if this line is followed by an error above)'; fi
 REPORT="${WORK}/lane-acceptance.md"
 {
   printf '\n### Lane acceptance on the installed gate (--%s)\n\n' "${MODE}"
@@ -976,8 +1006,8 @@ REPORT="${WORK}/lane-acceptance.md"
   printf -- '- stories shown (ok): %s\n' "${shown[*]:-none}"
   printf -- '- stories not shown: %s\n' "$(printf '%s; ' "${notshown[@]:-none}")"
   printf -- '- premise gone: %s\n' "$(printf '%s; ' "${gone[@]:-none}")"
-  printf -- '- FAILED: %s\n' "${failed[*]:-none}"
-  printf -- '- what this run can have left: the npm cache; audit receipts, lockfile baseline records, Socket cache entries and lines of the append-only logs of the installed gate (not removed); story 4: one approval for lodash@4.17.20 and its receipt (left: withdraw them as printed) and, on a machine that signs exports, an install allowance in the next signed statement; story 5: the blocklist entry for is-odd (removed; left only if this line is followed by an error above)\n'
+  printf -- '- FAILED: %s\n' "$(printf '%s; ' "${failed[@]:-none}")"
+  printf -- '- what this run can have left: %s\n' "${LEFT}"
   printf -- '- the other mode (--%s) covers stories %s\n' "$([[ ${MODE} == agent ]] && echo operator || echo agent)" "$([[ ${MODE} == agent ]] && echo "${OPERATOR_STORIES[*]}" || echo "${AGENT_STORIES[*]}")"
 } | tee "${REPORT}"
 printf '# the same, in %s (removed with the scratch unless SAFE_LIVE_KEEP=1)\n' "${REPORT}"

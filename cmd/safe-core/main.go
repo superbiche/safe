@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/superbiche/safe/internal/dispatch"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lockdiff"
 	"github.com/superbiche/safe/internal/projectlane"
@@ -44,7 +45,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return installSync(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "report-fp" {
-		return reportFP(args[1:], stdout, stderr)
+		return runProgram("safe", func(h *host.Host, _ string, args []string) int { return dispatch.ReportFP(h, args) }, args)
 	}
 	if len(args) > 0 && args[0] == "explain" {
 		return explain(args[1:], stdin, stdout)
@@ -159,7 +160,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		case "audit-history":
 			return auditHistory(args[1:], stdout)
 		case "audit-bundle":
-			return auditBundle(args[1:], stdin, stdout)
+			return auditBundle(args[1:], stdin, stdout, stderr)
 		case "audit-machines":
 			return auditMachines(args[1:], stdout)
 		case "audit-missing":
