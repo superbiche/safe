@@ -8,7 +8,7 @@ set -euo pipefail
 # The tools are the system's. The caller's PATH only finds Go, and is theirs again for the program.
 caller_path=${PATH-}
 export PATH=/usr/bin:/bin
-die() { printf 'install: %s; nothing was changed\n' "$1" >&2; exit 1; }
+die() { printf 'install: %s; nothing was changed\n' "${1//[[:cntrl:]]/?}" >&2; exit 1; }
 for tool in readlink mkdir mktemp rm stat; do type -P "$tool" >/dev/null || die "missing system tool in /usr/bin and /bin: $tool (package coreutils)"; done
 here=$(readlink -f -- "${BASH_SOURCE[0]}"); here=${here%/*}
 
