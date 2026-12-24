@@ -12990,8 +12990,9 @@ scan_prepare() { # <name>
   lane_prepare "$1" kept@1.0.0
   SCAN_LOCK="$(lane_lock kept@1.0.0 clean@2.0.0)"
 }
-scan_run() { # runs the named install with the lane, with no scan of the day; the environment decides what the scan does
-  rm -rf "${HOME_DIR}/.local/share/safe/project-lane/reports"
+# The next command scans: no scan of the day is left.
+scan_forget() { rm -rf "${HOME_DIR}/.local/share/safe/project-lane/reports"; }
+scan_run() { # runs the named install with the lane; the environment decides what the scan does
   NPM_LOCK_MUTATION_JSON="${SCAN_LOCK}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
 }
 scan_lines() { grep -c "^${SCAN_LINE}" "${ERR_FILE}" || true; }
@@ -13007,29 +13008,29 @@ case_project_lane_scan_report_prints_critical_findings_by_ecosystem_and_coverage
   [[ "$(grep -c $'^AUDIT\trepo-audit\t' "${LOG_FILE}")" == 1 ]] || { fail "$FUNCNAME: the scan did not run exactly once: $(grep -c repo-audit "${LOG_FILE}")"; return; }
   grep -q $'^AUDIT\trepo-audit\t.*\t--grype-local-db\t' "$LOG_FILE" || { fail "$FUNCNAME: bounded scan may start a database download"; return; }
   # critical findings: npm included, the others named, what the scan could not attribute counted
-  lane_reset_project; : > "${LOG_FILE}"
+  lane_reset_project; scan_forget; : > "${LOG_FILE}"
   SAFE_AUDIT_SCAN_CRITICAL=4 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":2},"python":{"critical":1},"mystery":{"critical":1}}' scan_run
   assert_status 0 "$FUNCNAME: critical" || return
   assert_err_contains_fragment "${SCAN_LINE} critical findings: npm 2, python 1, 1 not attributed to an ecosystem; detail: safe audit repo-audit ." "$FUNCNAME" || return
   # a breakdown that does not add up: the whole total is not attributed
-  lane_reset_project
+  lane_reset_project; scan_forget
   SAFE_AUDIT_SCAN_CRITICAL=3 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":1}}' scan_run
   assert_err_contains_fragment "${SCAN_LINE} critical findings: 3 not attributed to an ecosystem; detail" "$FUNCNAME: no sum" || return
   # coverage is the producer's own rule: a scanner whose status is not ok is a gap, whatever its note says; the status word is kept from a closed
   # list (anything else is counted), the names that read as names are printed, no note is read
-  lane_reset_project
+  lane_reset_project; scan_forget
   SAFE_AUDIT_SCAN_TOOL_STATUS='{"syft":{"status":"skipped","note":"a note with a token ghp_secret"},"osv-scanner":{"status":"partial","note":"one lockfile unreadable"},"bad name\u001b[31m":{"status":"skipped"},"grype":{"status":"ok","note":"it failed with an error"}}' \
     SAFE_AUDIT_SCAN_ECOSYSTEM_AUDITS='[{"scanner":"pip-audit","status":"error"},{"scanner":"npm-audit","status":"ok"}]' scan_run
   assert_status 0 "$FUNCNAME: coverage" || return
   assert_err_contains_fragment "${SCAN_LINE} scanner coverage: osv-scanner partial, pip-audit error, syft skipped, 1 other; that coverage is missing" "$FUNCNAME" || return
   assert_err_not_contains_fragment 'ghp_secret' "$FUNCNAME: a note of the scan reached the terminal" || return
   # a coverage section that cannot be read is said as unreadable, never as zero failures
-  lane_reset_project
+  lane_reset_project; scan_forget
   SAFE_AUDIT_SCAN_TOOL_STATUS='[1]' scan_run
   assert_status 0 "$FUNCNAME: unreadable coverage" || return
   assert_err_contains_fragment "${SCAN_LINE} scanner coverage could not be read; that coverage is unknown" "$FUNCNAME: unreadable" || return
   # a note that says "failed" under a status that is ok is not a gap
-  lane_reset_project
+  lane_reset_project; scan_forget
   SAFE_AUDIT_SCAN_TOOL_STATUS='{"syft":{"status":"ok","note":"it failed with an error"}}' scan_run
   [[ "$(scan_lines)" == 0 ]] || { fail "$FUNCNAME: a note was read as a coverage failure"; return; }
   [[ "$(scan_lines)" -le 3 ]] || { fail "$FUNCNAME: more than three lines"; return; }
