@@ -10,12 +10,12 @@ import (
 	"unicode"
 )
 
-// oneLine makes a text from outside safe to print: one line, no control and no
+// OneLine makes a text from outside safe to print: one line, no control and no
 // invisible format character. Those include the bidirectional controls, which
 // make a terminal show a text in another order than it is written. They go
 // without a space, since some stand inside a word. The Arabic number signs are
 // format characters too, but visible ones, and stay.
-func oneLine(v string) string {
+func OneLine(v string) string {
 	v = strings.Map(func(r rune) rune {
 		if unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r) {
 			return -1
@@ -50,13 +50,13 @@ func (r Report) advisories(b *strings.Builder) {
 	for _, row := range rows {
 		summary := ""
 		if row.Summary != nil {
-			summary = oneLine(*row.Summary)
+			summary = OneLine(*row.Summary)
 		}
 		summary = first(summary, "summary unavailable from scanner")
 		if chars := []rune(summary); len(chars) > 240 {
 			summary = string(chars[:237]) + "..."
 		}
-		field := func(s string) string { return oneLine(first(s, "unknown")) }
+		field := func(s string) string { return OneLine(first(s, "unknown")) }
 		fmt.Fprintf(b, "  - [%s] %s %s@%s (%s) — %s\n", strings.ToUpper(row.band), field(row.ID), field(row.Package), field(row.Version), field(row.Source), summary)
 	}
 }
@@ -106,7 +106,7 @@ func auditTotals(rows []Audit) string {
 // A note can quote a scanner's stderr. It gets one line of the report and
 // no say over the terminal.
 func withNote(note string) string {
-	note = oneLine(note)
+	note = OneLine(note)
 	if note == "" {
 		return ""
 	}
@@ -123,7 +123,7 @@ func renderAudits(b *strings.Builder, rows []auditRow) {
 		if row.Status != "unsupported" && row.Status != "covered" {
 			continue
 		}
-		k := key{row.Status, row.Scanner, oneLine(row.Note)}
+		k := key{row.Status, row.Scanner, OneLine(row.Note)}
 		if groups[k] == nil {
 			keys = append(keys, k)
 			groups[k] = map[string]bool{}
@@ -142,7 +142,7 @@ func renderAudits(b *strings.Builder, rows []auditRow) {
 		}
 		root := ""
 		if row.Root != "" && row.Root != "." {
-			root = " [" + oneLine(row.Root) + "]"
+			root = " [" + OneLine(row.Root) + "]"
 		}
 		fmt.Fprintf(b, "  %s%s: ", row.Scanner, root)
 		if row.Status == "ok" || row.Status == "" {
@@ -182,10 +182,10 @@ func (r Report) Render(display string) (string, error) {
 	renderAudits(&b, audits)
 	fmt.Fprintf(&b, "\nSOURCE SCAN:\n  %d files scanned; %d suspicious patterns\n", src.Scanned, src.Total)
 	for _, f := range src.Findings[:min(5, len(src.Findings))] {
-		fmt.Fprintf(&b, "  - [%s] %s %s:%d - %s\n", oneLine(f.Severity), oneLine(f.Rule), oneLine(f.File), f.Line, oneLine(f.Summary))
+		fmt.Fprintf(&b, "  - [%s] %s %s:%d - %s\n", OneLine(f.Severity), OneLine(f.Rule), OneLine(f.File), f.Line, OneLine(f.Summary))
 	}
 	if d := r.Delta; d.Previous != nil {
-		fmt.Fprintf(&b, "\nDELTA vs last scan (%s):\n  +%d packages added\n  -%d packages removed\n  +%d new CVEs (%s)\n", *d.Previous, d.Added, d.Removed, len(d.New), oneLine(strings.Join(d.New[:min(5, len(d.New))], ", ")))
+		fmt.Fprintf(&b, "\nDELTA vs last scan (%s):\n  +%d packages added\n  -%d packages removed\n  +%d new CVEs (%s)\n", *d.Previous, d.Added, d.Removed, len(d.New), OneLine(strings.Join(d.New[:min(5, len(d.New))], ", ")))
 	}
 	fmt.Fprintf(&b, "\nVERDICT: %s\n\nDetails: %s\n", r.Verdict, display)
 	return b.String(), nil
