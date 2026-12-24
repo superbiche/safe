@@ -271,16 +271,25 @@ func installSync(args []string, out, stderr io.Writer) int {
 	return readInstalls(r, host, out, stderr)
 }
 
-func readInstalls(r roots.Roots, self string, out, stderr io.Writer) int {
+// A peerInstall is one decision from the current statement of a peer.
+type peerInstall struct {
+	runstore.InstallDecision
+	origin, signer string
+	generation     int64
+}
+
+// peerInstalls gives what every other peer decided. A statement that is not
+// valid or not current gives nothing, and stderr says so.
+func peerInstalls(r roots.Roots, self string, stderr io.Writer) ([]peerInstall, error) {
 	pins, err := readInstallPeers(r)
 	if err != nil {
-		return 3
+		return nil, err
 	}
 	view := grantView(r.Config + "/run")
 	if view == nil {
-		return 3
+		return nil, os.ErrInvalid
 	}
-	fields := []string{installSchema, "read"}
+	var all []peerInstall
 	for _, host := range slices.Sorted(maps.Keys(pins)) {
 		if host == self {
 			continue
@@ -293,21 +302,32 @@ func readInstalls(r roots.Roots, self string, out, stderr io.Writer) int {
 			continue
 		}
 		for _, row := range doc.Decisions {
-			if view.Match(row.Ecosystem, row.Name).Lane != "none" {
-				continue
+			if view.Match(row.Ecosystem, row.Name).Lane == "none" {
+				all = append(all, peerInstall{row, host, hex.EncodeToString(pins[host]), doc.Generation})
 			}
-			kind := "install"
-			if row.Closure {
-				kind = "closure"
-				if row.ClosureBlock {
-					kind = "closure-block"
-				} else if row.Wait {
-					kind = "closure-wait"
-				}
-			}
-			ids, _ := json.Marshal(append([]string{}, row.Advisories...))
-			fields = append(fields, row.Ecosystem, row.Name, row.Version, host, fmt.Sprint(doc.Generation), hex.EncodeToString(pins[host]), kind, string(ids), row.Source)
 		}
+	}
+	return all, nil
+}
+
+func readInstalls(r roots.Roots, self string, out, stderr io.Writer) int {
+	decisions, err := peerInstalls(r, self, stderr)
+	if err != nil {
+		return 3
+	}
+	fields := []string{installSchema, "read"}
+	for _, row := range decisions {
+		kind := "install"
+		if row.Closure {
+			kind = "closure"
+			if row.ClosureBlock {
+				kind = "closure-block"
+			} else if row.Wait {
+				kind = "closure-wait"
+			}
+		}
+		ids, _ := json.Marshal(append([]string{}, row.Advisories...))
+		fields = append(fields, row.Ecosystem, row.Name, row.Version, row.origin, fmt.Sprint(row.generation), row.signer, kind, string(ids), row.Source)
 	}
 	return writeToolFields(out, fields)
 }

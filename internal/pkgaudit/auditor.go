@@ -63,6 +63,9 @@ type Auditor struct {
 	peers    Peers
 	noInit   bool // the caller asked that no store is created
 	readOnly bool // the command only reads: it writes no store and no cache
+	// bodyInFile keeps what is asked out of the arguments of curl, whatever
+	// its size.
+	bodyInFile bool
 
 	ctx     context.Context
 	stop    context.CancelFunc
@@ -79,17 +82,10 @@ type Auditor struct {
 }
 
 // New starts a run. Close it.
-func New(h *host.Host, entry auditcli.Entry, peers Peers) (*Auditor, error) {
-	scratch, err := h.MkdirTemp("safe-audit.*")
-	if err != nil {
-		return nil, err
-	}
-	a := &Auditor{
-		host: h, tools: audittool.New(h), lead: entry.Lead, peers: peers, noInit: entry.Stores == "skip",
-		scratch: scratch, now: time.Now,
-	}
+func New(h *host.Host, entry auditcli.Entry, peers Peers) *Auditor {
+	a := &Auditor{host: h, tools: audittool.New(h), lead: entry.Lead, peers: peers, noInit: entry.Stores == "skip", now: time.Now}
 	a.ctx, a.stop = signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	return a, nil
+	return a
 }
 
 // Close removes what the run wrote for itself, and gives the exit status: a
@@ -99,8 +95,23 @@ func (a *Auditor) Close(code int) int {
 		code = 130
 	}
 	a.stop()
-	os.RemoveAll(a.scratch)
+	if a.scratch != "" {
+		os.RemoveAll(a.scratch)
+	}
 	return code
+}
+
+// file is a path for one temporary file of the run. A command that needs none
+// makes no directory.
+func (a *Auditor) file(name string) (string, error) {
+	if a.scratch == "" {
+		dir, err := a.host.MkdirTemp("safe-audit.*")
+		if err != nil {
+			return "", err
+		}
+		a.scratch = dir
+	}
+	return a.scratch + "/" + name, nil
 }
 
 func (a *Auditor) runStore(name string) string { return a.host.Roots.Config + "/run/" + name }
@@ -119,10 +130,13 @@ func (a *Auditor) post(url string, seconds int, body any) ([]byte, error) {
 		return nil, err
 	}
 	argument := string(data)
-	if a.readOnly || len(data) > 64<<10 {
+	if a.bodyInFile || len(data) > 64<<10 {
 		// An argument has a limit, and other users can read it.
-		file := a.scratch + "/request.json"
-		if err := os.WriteFile(file, data, 0o600); err != nil {
+		file, err := a.file("request.json")
+		if err == nil {
+			err = os.WriteFile(file, data, 0o600)
+		}
+		if err != nil {
 			return nil, err
 		}
 		argument = "@" + file
@@ -143,7 +157,10 @@ func (a *Auditor) get(url string, seconds int, more ...string) ([]byte, error) {
 // download fetches a registry document in silence: the caller says what a
 // missing one means.
 func (a *Auditor) download(args ...string) ([]byte, error) {
-	file := a.scratch + "/download"
+	file, err := a.file("download")
+	if err != nil {
+		return nil, err
+	}
 	os.Remove(file)
 	if err := a.host.Command(a.ctx, "curl", append(args, "-o", file)...).Run(); err != nil {
 		return nil, err

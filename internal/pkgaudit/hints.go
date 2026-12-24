@@ -14,6 +14,10 @@ func onlyOutages(causes []string) bool {
 	return len(causes) > 0 && !slices.ContainsFunc(causes, func(cause string) bool { return !slices.Contains(outages, cause) })
 }
 
+func onlyRateLimit(causes []string) bool {
+	return !slices.ContainsFunc(causes, func(cause string) bool { return cause != "socket_rate_limited" })
+}
+
 // pinCommand is the command that would grant this exact version, empty when
 // no grant can: host-allow holds one version, of npm or Python.
 func (t *audit) pinCommand(version string) string {

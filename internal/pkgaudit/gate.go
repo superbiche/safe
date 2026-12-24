@@ -271,7 +271,7 @@ func (g *gateRun) warned() (int, error) {
 		g.hints(pin, g.fixes)
 		return exitWarn, nil
 	}
-	if !slices.ContainsFunc(g.Causes, func(cause string) bool { return cause != "socket_rate_limited" }) {
+	if onlyRateLimit(g.Causes) {
 		return exitRateLimit, nil
 	}
 	return exitInfra, nil

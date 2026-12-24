@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/runstore"
@@ -262,7 +263,8 @@ func union(a, b []string) []string {
 // artifact never makes an earlier one narrower, and never turns a dependency
 // into an install by name.
 func (a *Auditor) approve(id artifact, given answer) error {
-	return a.editInstalls(true, func(store map[string]any) error {
+	shared := true
+	err := a.editInstalls(true, func(store map[string]any) error {
 		all, err := child(store, "approvals")
 		if err != nil {
 			return err
@@ -315,9 +317,22 @@ func (a *Auditor) approve(id artifact, given answer) error {
 		if runstore.TravellingDecision(row) != "" {
 			row["allowed"] = a.stamp()
 		}
+		shared = !given.closure || projectlane.ValidClosureName(id.name) && projectlane.ExactClosureVersion(id.version) &&
+			closureAdvisories(accepted) && closureAdvisories(words(member(row, "closure", "advisories")))
 		all[id.key()] = append(rows, row)
 		return nil
 	})
+	if err == nil && !shared {
+		audittool.Warnf(a.host, "a dependency answer exceeds the sharing limits and may remain local")
+	}
+	return err
+}
+
+// closureAdvisories reports whether other machines accept the identifiers of
+// an answer about a dependency.
+func closureAdvisories(ids []string) bool {
+	return len(ids) <= projectlane.MaxClosureAdvisories &&
+		!slices.ContainsFunc(ids, func(id string) bool { return !projectlane.ValidClosureAdvisoryID(id) })
 }
 
 // closureRecords are the confirmed dependencies of the store, as they are.
@@ -399,15 +414,10 @@ func (a *Auditor) withdraw(id artifact) (removed int, err error) {
 		if all[id.key()] = kept; len(kept) == 0 {
 			delete(all, id.key())
 		}
-		packages, _ := store["packages"].(map[string]any)
-		if receipt := packages[id.key()]; text(member(receipt, "version")) == id.version && receiptSource(receipt) == id.source {
-			delete(packages, id.key())
-		}
+		dropReceipt(store, id)
 		if id.ecosystem == "npm" && id.source == implicitDefault {
 			delete(closureRecords(store), id.key()+"@"+id.version)
 		}
-		versions, _ := member(store, "install_versions", id.key(), id.version).(map[string]any)
-		delete(versions, id.source)
 		return nil
 	})
 	return removed, err
