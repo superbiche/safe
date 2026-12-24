@@ -351,8 +351,14 @@ remove_runner_links() {
   while IFS= read -r runner; do
     case "$runner" in npx|bunx|uvx) ;; *) continue ;; esac
     target="$BIN_DIR/$runner"
-    [[ -L "$target" ]] || continue
-    [[ "$(readlink -f -- "$target" 2>/dev/null)" == "$(readlink -f -- "$BIN_DIR/safe-run" 2>/dev/null)" ]] || continue
+    if [[ ! -L "$target" || "$(readlink -f -- "$target" 2>/dev/null)" != "$(readlink -f -- "$BIN_DIR/safe-run" 2>/dev/null)" ]]; then
+      # Not our link any more, so it stays and the original is not put back over
+      # it. Say where that one is: the manifest that listed the runner goes below.
+      if [[ -e "$target.original" || -L "$target.original" ]]; then
+        warn "left $target.original in place: $target no longer links to safe-run, so the original $runner was not put back — move it to $target yourself, or delete it if you do not need it"
+      fi
+      continue
+    fi
     rm -f -- "$target" && removed+=("$runner")
     # A displaced original (uvx) goes back where uv put it.
     if [[ -f "$target.original" && ! -e "$target" ]]; then
