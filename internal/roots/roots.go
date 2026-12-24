@@ -33,8 +33,11 @@ type Roots struct {
 // Refusal is a record that cannot be used: the caller prints it as one line and exits 100.
 type Refusal struct{ Reason string }
 
-func (r *Refusal) Error() string {
-	return "safe-core: BLOCKED — the roots record " + r.Reason + "; re-run install.sh from a release checkout, at your terminal, to write it; details: safe explain"
+func (r *Refusal) Error() string { return r.Line("safe-core") }
+
+// Line is the refusal as the named program prints it.
+func (r *Refusal) Line(program string) string {
+	return program + ": BLOCKED — the roots record " + r.Reason + "; re-run install.sh from a release checkout, at your terminal, to write it; details: safe explain"
 }
 
 func refuse(format string, a ...any) error { return &Refusal{Reason: fmt.Sprintf(format, a...)} }
@@ -54,13 +57,19 @@ func ForExecutable() (Roots, error) {
 
 func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 
+// checkout reports whether dir is a directory of a development checkout of
+// safe (its bin/), rather than an installation.
+func checkout(dir string) bool {
+	return exists(filepath.Join(dir, "..", "cmd", "safe-core", "main.go")) || exists(filepath.Join(dir, "..", "lib", "gate-lib.sh"))
+}
+
 // Load reads the record beside dir (the directory a program is in).
 func Load(dir string) (Roots, error) {
 	file := filepath.Join(dir, "safe-roots")
 	layout := "installed"
 	if exists(filepath.Join(dir, "safe-gate-lib.sh")) {
 		layout = "installed"
-	} else if exists(filepath.Join(dir, "..", "lib", "gate-lib.sh")) {
+	} else if checkout(dir) {
 		layout = "dev"
 	}
 	if !exists(file) {

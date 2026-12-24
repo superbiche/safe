@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lockdiff"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/strictjson"
@@ -21,6 +22,12 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == host.MirrorCommand {
+		os.Exit(host.Mirror())
+	}
+	if name, start := programFor(os.Args); start != nil {
+		os.Exit(runProgram(name, start, os.Args))
+	}
 	// If Bash exits before reading an allocation, let Scratch handle EPIPE
 	// and run its cleanup instead of dying on a write to stdout.
 	if len(os.Args) >= 3 && os.Args[1] == "audit-files" && os.Args[2] == "scratch" {

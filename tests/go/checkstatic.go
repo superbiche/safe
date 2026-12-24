@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"debug/elf"
 	"fmt"
 	"os"
@@ -30,6 +31,14 @@ func check(path string) error {
 		if p.Type == elf.PT_INTERP || p.Type == elf.PT_DYNAMIC {
 			return fmt.Errorf("unexpected program header %s", p.Type)
 		}
+	}
+	// The parameters of the test builds must not be readable in a release.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if bytes.Contains(raw, []byte("safe-test-seams")) {
+		return fmt.Errorf("the test parameter reader is in the release build")
 	}
 	return nil
 }
