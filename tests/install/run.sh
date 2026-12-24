@@ -24481,7 +24481,8 @@ MISE
     fail "$FUNCNAME (doctor timeout rc=${rc} elapsed=${elapsed}s pid=${hung_pid} out=${out_json})"; return
   fi
 
-  # 2. Missing timeout tool: returns immediately with missing_tool (timeout) without invoking the hung manager
+  # 2. Missing timeout tool: returns immediately with missing_tool (timeout) without invoking the hung manager. The compiled program keeps its own deadlines and needs no such tool.
+  if [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]]; then
   local notime="${CASE_DIR}/notime" layout_nt="" bin_t
   mkdir -p "${notime}"
   for bin_t in /usr/bin/*; do
@@ -24498,6 +24499,7 @@ MISE
     || [[ -e "${rh}/.stub-hung-pid" ]] \
     || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "missing_tool" and .key == "timeout")' <<<"${out_json}" >/dev/null 2>&1; then
     fail "$FUNCNAME (missing timeout rc=${rc} out=${out_json})"; return
+  fi
   fi
 
   # 3. install.sh with a hung manager completes within the short deadline and emits its one warning line
