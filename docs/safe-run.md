@@ -1383,7 +1383,7 @@ release.
 
 The npm project lane judges `install`, `update`, `ci`, `dedupe` and `prune` before they run. The operator can turn the lane OFF for a
 project (one it cannot drive: an npm older than 11.17.0, an environment it refuses, a graph it cannot bind): its npm commands then take
-today's gate with the one-shot line, and the closure is not judged on that route (`dedupe` and `prune` go to the older differential path).
+today's gate with the one-shot line, and the closure is not judged on that route.
 
 ```bash
 safe run one-shot-project add [<dir>…]            # default: the current directory (operator TTY)

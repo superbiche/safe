@@ -532,13 +532,12 @@ pass and warnings under `environment.release_follow`.
   judged and whether to run the command on the one-shot route. The question writes nothing and hands the command to today's gate as
   written, so it is asked whether or not the command is a dry run. Yes ends the lane at once (nothing is projected, read, recorded or
   published) and today's gate runs the command as it does on its own, its own receipts included, after the line `[lane:
-  one-shot, …] — the closure is not judged on this route` (for `dedupe` and `prune`, the older differential path, which judges them
-  where it can, refuses the rest and has no override of its own). A confirmable refusal's final line says the operator can confirm at
+  one-shot, …] — the closure is not judged on this route`. A confirmable refusal's final line says the operator can confirm at
   their terminal. A graph the lane cannot bind has no confirmation for one command: its way out is the standing decision below.
 
   **The standing decision per project.** `safe run one-shot-project add [dir…] | remove [dir…|key] | list`: the lane is OFF for a
   project, so a command npm will run on it goes to today's gate before the lane looks at anything, with the one-shot line (the
-  closure is not judged on that route; `dedupe` and `prune` go to the older differential path). It is for what the lane cannot drive
+  closure is not judged on that route). It is for what the lane cannot drive
   (an npm older than 11.17.0, an environment it refuses, a graph it cannot bind), worked on by agents who cannot confirm anything.
   It gives no approval, no receipt and no baseline. The Go writer shared by `safe run one-shot-project`,
   `safe-core run one-shot-project` and `safe-core one-shot-store` checks terminal stdin and the four agent markers
@@ -759,12 +758,8 @@ pass and warnings under `environment.release_follow`.
   --package-lock-only` refuses (npm does not define it), and so does `prune --package-lock-only` (the
   lockfile-only caller mode belongs to `install`, `update` and `dedupe`); `--dry-run` decides, reports and writes nothing.
   A clear `ci` records its lockfile as judged, like the other verbs. `dedupe` and `prune` name no
-  packages (that refuses). Their one-shot route is today's **older differential path** (one audit process per introduced
-  artifact, resolved again by npm after its checks; it judges them where it can, refuses the rest in its own words and has no
-  override of its own but one question, on an artifact its audit does not speak for): an established shape the lane cannot judge, a confirmed command, a project the operator put on the
-  one-shot lane and the switched-off lane send them there, as they send `install` and `ci` to today's gate. Nothing of that
-  path was deleted at the cutover (ticket 1641; held by `case_project_lane_routing_ci_dedupe_and_prune_follow_the_routing_rule`
-  and `case_project_lane_oneshot_dedupe_and_prune_go_to_the_older_differential_path`).
+  packages (that refuses). Their one-shot route is the one of `update`: a scan of the project
+  as it is, after the line that says the closure is not judged.
   **Condition of the default:** the host's npm configuration (the operator's user and global
   configuration, the environment) must be one the lane supports (the canonical public registry, no
   install strategy other than hoisted, no workspaces, no `legacy-peer-deps`, no cache or log destination
@@ -1033,12 +1028,7 @@ pass and warnings under `environment.release_follow`.
   ticket 2828). Three ways out hold for every command: keep `shims` and `installs`
   together under one data directory, use a Node installation the manager manages, or
   put the Node installation's `bin` directly on `PATH`. `safe run one-shot-project add`
-  and `install.project_lane: false` lead out for `npm install`, `update` and `ci`. They
-  do not for `npm dedupe` and `npm prune`, which then take the older differential path,
-  whose configuration audit uses the same resolver and refuses the same answer; nor,
-  with the lane off, for a `--package-lock-only` install or update that is judged on the
-  lockfile it would write (a critical finding in the project's lockfile and no operator
-  at the terminal), which runs the same audit.
+  and `install.project_lane: false` lead out for every command of the lane.
   **Limit:** the manager runs what a project's configuration tells it to (`[env]
   _.source`, Tera `exec(...)` in `[env]`, `[tools]` or `[vars]`) before it answers, in
   a project it trusts (mise ties its default non-paranoid trust to the file's path, not
@@ -1141,16 +1131,6 @@ pass and warnings under `environment.release_follow`.
   `userconfig`, `globalconfig` or `prefix` outside the installation's own
   configuration cannot grant variable names. A `globalconfig` or `userconfig`
   line in a user, global or project npmrc refuses as a startup setting.
-  When `npm dedupe` or `npm prune` takes the older differential path (their
-  one-shot route, or with `install.project_lane` off) — and when `npm install`
-  or `npm update` with `--package-lock-only` takes the lockfile-only
-  remediation route (`install.project_lane` off) — safe also audits npm's
-  loaded configuration inside Node through the selected npm's own
-  `@npmcli/config` loader instead of scanning `.npmrc` files as text (ticket
-  2828), and keeps the launcher parity check (`safe_gate_npm_lockdiff_config_parity`)
-  afterward to observe the launcher's own public view in both directories
-  (catching directory-dependent settings, and a launcher that answers otherwise
-  in the scratch directory).
   **No update check (ticket 3632).** npm looks for its own update beside every
   command it runs, `npm config list` included, at the registry of the
   configuration it has just loaded. The configuration probes run before the audit
@@ -1158,8 +1138,8 @@ pass and warnings under `environment.release_follow`.
   value of the caller's variable to that host. Every configuration probe now ends
   with `--update-notifier=false`, after the command's own arguments, so that no
   argument, environment variable or npmrc turns the check on again; an option
-  terminator in any spelling (`--`, `---`) is refused, or leaves the
-  lockfile-only route, before npm runs. The projections, and the two questions
+  terminator in any spelling (`--`, `---`) is refused before npm runs. The
+  projection, and the two questions
   about a project on the one-shot route (`npm prefix`, `npm root`), carry the
   setting before the command's arguments and once more right after each word
   that names the option (`--update-notifier=true`, `--update-notifier true`, a
@@ -1168,60 +1148,8 @@ pass and warnings under `environment.release_follow`.
   line, a `--fetch-retries` given no value would. No other argument moves. The
   setting is an argument and never a variable of npm's environment, which a
   configuration file could expand. The auditor's own npm runs (`npm config get`
-  for a private scope, the project scan's `npm audit`) carry it as well. The real
-  `npm dedupe` or `npm prune` keeps the command's arguments and the operator's
-  setting.
-  **One runtime on these two routes (ticket 2881).** Before their first npm run,
-  they resolve once, in the project, the npm the lane would run there (the same
-  resolver, with the same refusals and the same lines), and every npm run whose
-  result the judgement or the installation rests on is started with it: the
-  configuration probes, the projection, the lockfile-only route's questions
-  (`npm --version`, `npm prefix`) and the real `npm dedupe` or `npm prune`.
-  A launcher whose file is npm's CLI file (a Node script named `npm-cli.js`: the
-  file itself or a link to it, on `PATH` or in a version manager's installation)
-  has nothing of its own: the file is run by the Node beside the launcher, so its
-  `#!/usr/bin/env node` line picks nothing. What makes a file a Node script is its
-  first line (`#!/usr/bin/env node`, or `#!` and an absolute path to a `node`,
-  with no option), never its name: a shell launcher whose file is named
-  `npm-cli.js` is a program of its own, and a first line the gate does not read
-  as Node's makes one too. A launcher that is a program of its own (a version
-  manager's script, the operator's changes to it included) is started as it is, in the
-  project and in the scratch copy alike: what it sets up for npm stays. Its Node is
-  held all the same: a directory of safe's own scratch (`safe-gate-node.*`) that
-  holds one name, `node`, a link to the Node beside the launcher, comes first on
-  the `PATH` of the launcher's runs and of the real command, so a launcher that
-  asks the `PATH` for its Node (`exec node`, a `#!/usr/bin/env node` line) gets the
-  one the audit loads, whatever `node` the caller's `PATH` holds earlier (a version
-  manager's shim, which picks by directory, included). That directory is removed
-  when the route ends, when the gate's main shell ends however it ends, and, for
-  `npm dedupe` and `npm prune`, when the real command and what still holds its
-  keeper's descriptor have ended. **Limit:** a launcher that names its Node by an
-  absolute path of its own is not held by this; it runs that Node in every
-  directory, and the audit's anchors (npm's version, prefix and configuration
-  files, launcher against loader) are what remains. The configuration audit loads
-  the Node beside the launcher and its npm; the version manager is asked once and
-  starts no npm. The caller's environment is otherwise the delegate's, and nothing
-  else of `PATH` changes: the held directory holds no gated tool, so a program the
-  real command starts by name finds the gate's wrappers where it found them, and
-  `node` by name is the launcher's own Node. What no
-  longer happens: behind a version manager's shim, the scratch copy ran the
-  manager's default npm while the project ran the one it pins (a project that pins
-  another installation than the default was refused by the parity check, and now
-  goes through), and the manager's per-directory environment (`[env]` of a project
-  file) reached the real command. That environment reaches no npm run of these
-  routes now, as it reaches none of the lane's: an npm that needs a variable only
-  the manager's project configuration gives fails with its own status and message
-  (the projection, in the scratch copy, never had it). The way out is the variable
-  in the caller's own environment (`mise activate` puts it there). The caller's
-  `NODE_OPTIONS` goes through the lane's rule (`safe_node_options_token_admitted` /
-  `safe_gate_lane_check_node_options`) before the route's own npm and Node runs:
-  only `--max-old-space-size`, `--max-http-header-size`, `--stack-trace-limit` and
-  `--no-warnings` are carried, as they are; any other token (a preload, a loader,
-  an inspector, which would run code inside the gate's own Node and the
-  projection) refuses with exit 100 and one line (`NODE_OPTIONS has an option that
-  cannot be carried to the npm runs of this command`), never a question to the
-  operator; the way out is to unset it or keep only the listed options. A
-  lockfile-only command meets that refusal only when it takes the route. For the
+  for a private scope, the project scan's `npm audit`) carry it as well.
+  **`NODE_OPTIONS` in the gate's own steps.** For the
   gate's own steps (the project scan's `npm audit`, the private-registry question
   `npm config get`, the standing-pin `prefix`/`root` questions and
   the `scripts-allow` `npm --version` check — ticket 2906), the same allow-list
@@ -1232,51 +1160,9 @@ pass and warnings under `environment.release_follow`.
   through `/proc/self/environ`; where that file cannot be read it stays in the
   step's environment. The Socket CLI and the scanners are started without
   `NODE_OPTIONS` at all, the admitted tokens included; they are not npm, and the
-  npm spellings are not removed for them. The routes'
-  scratch copies (`safe-gate-lockdiff.*`, `safe-gate-lock-only.*`, holding the
-  project's manifest, lockfile and `.npmrc`) are removed however the gate's main
-  shell ends (HUP, INT, TERM, even KILL): a keeper process holds a pipe that only
-  that shell, and no npm, Node or manager run, holds open, and removes the copy
-  when the pipe closes before the route released it. No trap is set in the main
-  shell, whose status for a signal is unchanged. **Limit:** a program of safe the
-  route starts (the auditor, safe-core) holds the pipe while it runs: after a KILL
-  of the main shell alone, the copy is removed once that program has ended.
-  The probe input document (carrying the caller's command line) travels on an
-  anonymous pipe rather than a scratch file; the audit subshell owns its
-  temporary probe directory outside each deadline-killed child process group
-  and removes it from `EXIT`, `HUP`, `INT`, and `TERM` traps.
-  References (`${VAR}`, set or unset) in the operator's default `user`
-  or `global` npmrc pass for any variable and setting when the project load and
-  the scratch projection load agree key by key, including keys npm omits from
-  its public config report. A raw entry counts as an active reference whenever
-  changing a candidate variable alters either npm's `env-replace` text or the
-  parsed value (so Date-typed `before` and path-typed settings cannot hide an
-  expansion, while literal values such as `before=2026-01-01` and escaped
-  `\${...}` still pass). Those paths refuse (exit 100, single stderr line,
-  no prompt) when: a configuration file in the `project`, `user`, or `global`
-  layer cannot be read (audit-infrastructure breakage naming the layer); the
-  in-Node project load disagrees with the launcher's own project report on
-  `npm-version`, `prefix`, `globalconfig`, or `userconfig` (audit-infrastructure
-  breakage naming the key; an earlier `node` on `PATH` than the Node beside
-  `npm` no longer causes it, since the routes' runs take no Node from `PATH`,
-  ticket 2881); any loaded setting (hidden or visible) differs between
-  the project run and the scratch projection (including differences from `PWD`
-  or `SAFE_GATE_LOCKDIFF_PROJECTION`; a script-policy variable the gate removes
-  is removed for both runs, the projection being launched in the delegate's
-  environment, so a reference to one agrees) or
-  changes with a shell-synthesized `PWD`; **any** active `${...}` expansion —
-  visible or hidden, including Date-typed `before`, JSON-escaped `"\u0024{...}"`,
-  and `npm_config_//host/:...` — appears in a `project`, `env`, or `cli` layer
-  (the way out for a visible expansion in a project `.npmrc`, environment
-  variable, or CLI option is to write a literal value or move the reference to
-  the operator's default `user` or `global` npmrc); an expansion comes from an
-  alternate configuration file (`userconfig`, `globalconfig`, or `prefix`
-  outside the default operator files); a non-empty `certfile` or `keyfile`
-  (bare or per-registry) is relative rather than absolute; the launcher's own
-  public config report differs inside the scratch copy; or the npm launcher
-  cannot be followed by the runtime resolver (the way out is npm's own CLI file
-  with Node beside it, or a version manager's launcher the gate follows).
-  It supports credential and transport settings, including proxy and CA
+  npm spellings are not removed for them.
+
+  The lane supports credential and transport settings, including proxy and CA
   settings. A setting that could copy a value into a lockfile, a registry
   mapping or the binding command's arguments refuses.
   An empty value is carried as empty. An unset value stays unset in every
@@ -1326,8 +1212,8 @@ pass and warnings under `environment.release_follow`.
   project are read up to the filesystem root, whatever git says. A project that
   declares no `workspaces` is served under them unless one of them is a workspace
   root that selects it as a member, or holds a `package.json` the lane cannot read
-  as npm would (the line names that directory); once served, every npm command of
-  the lane carries `--no-workspaces`. A workspace root keeps the stricter rule: any
+  as npm would (the line names that directory). Every npm command of the lane carries
+  `--no-workspaces` for such a project, with or without a `package.json` above it. A workspace root keeps the stricter rule: any
   ancestor whose `package.json` declares `workspaces` or cannot be read refuses.
   In both cases `null`, `false`, `""` and `0` declare no workspaces, as for npm;
   any other value that is not a workspace list refuses.
@@ -1335,7 +1221,9 @@ pass and warnings under `environment.release_follow`.
   (gone, a link whose target is away, no longer regular or readable) refuses in
   both cases, and the way out is to retry. The content is read once: a regular
   `package.json` that appears or is rewritten above the project while the command
-  runs is not held (ticket 2134). safe's data directory
+  runs is not read again. A project that declares no `workspaces` is not affected,
+  because it is always pinned to itself. For a workspace root, npm's own configuration
+  is read again before the installation, and a new root above it refuses there. safe's data directory
   and the temporary directory must not overlap the project in either direction, the
   lane's directories are private and not links before they are used, the committed
   lockfile comparison reads the git objects with replacement refs disabled, and
@@ -1606,10 +1494,7 @@ which serves plain project commands, not a workspace selection, a global command
 | a **signal** (INT, TERM, HUP) before publication | 130 | not asked | rerun the command: the project is as it was | `case_project_lane_report_an_interruption_is_its_own_end_and_a_command_before_the_decision_leaves_none` |
 
 An agent session gets the same exits and the same line and is never asked. **Refusals of today's gate** (the one-shot route, the lane
-switched off, every other tool) keep their own words and their own ways out; the older differential path of `npm dedupe` and
-`npm prune` is the one that refuses what it cannot judge with no override of its own (it predates the lane), except for an
-artifact whose lockfile entry its audit does not speak for, which the operator can take for one command at their terminal
-([install wrappers](install-wrappers.md)).
+switched off, every other tool) keep their own words and their own ways out ([install wrappers](install-wrappers.md)).
 
 ### The npm project lane: machine readiness (`safe doctor`)
 
@@ -1697,7 +1582,7 @@ SAFE_RUN_PREFLIGHT_TIMEOUT
 SAFE_SCANNER_TIMEOUT_MS                 the scanner adapter's deadline, 5000 to 25000
 TERM, NO_COLOR                          how output looks
 SSH_AUTH_SOCK                           the agent socket, handed to the remote audit's ssh and scp and to no other tool of safe's own
-NODE_OPTIONS                            filtered to the lane's allow-list (--max-old-space-size, --max-http-header-size, --stack-trace-limit, --no-warnings): refused (100) outside the list on the project lane and the older differential/lockfile-only routes; other tokens (and npm_config_node_options) dropped without refusing for the gate's own Node-backed steps (project scan's npm audit, private-registry question, standing-pin and scripts-allow probes; the Socket CLI and the scanners get no NODE_OPTIONS at all), while the delegated command keeps the caller's value as it came
+NODE_OPTIONS                            filtered to the lane's allow-list (--max-old-space-size, --max-http-header-size, --stack-trace-limit, --no-warnings): refused (100) outside the list on the project lane; other tokens (and npm_config_node_options) dropped without refusing for the gate's own Node-backed steps (project scan's npm audit, private-registry question, standing-pin and scripts-allow probes; the Socket CLI and the scanners get no NODE_OPTIONS at all), while the delegated command keeps the caller's value as it came
 CODEX_THREAD_ID, CODEX_CI, CLAUDECODE, OPENCODE   an agent session (the operator-terminal check)
 ```
 
