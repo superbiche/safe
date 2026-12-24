@@ -103,6 +103,9 @@ type Registry struct {
 	// Parse reads one whole record, given the versions wanted. It fails on
 	// anything that is not one complete answer.
 	Parse func(r io.Reader, wanted []string) (Document, error)
+	// Nameless: a record does not say which package it is about. The address
+	// it was read at is then all that ties it to one.
+	Nameless bool
 }
 
 // NPM reads npm's full packument.
@@ -302,7 +305,7 @@ func (r *Reader) document(ctx context.Context, endpoint, name string, wanted []s
 		}
 		return Document{}, "the registry's answer is not one complete full packument (" + err.Error() + ")"
 	}
-	if doc.Name != name {
+	if doc.Name != name && !r.registry().Nameless {
 		return Document{}, "the registry's answer is for another package"
 	}
 	return doc, ""
