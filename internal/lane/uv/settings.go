@@ -6,12 +6,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
-	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/privtrust"
@@ -67,7 +67,7 @@ func (c *command) configure(r *lane.Run) *lane.Stop {
 	case err == nil:
 		doc, err := tomlread.Parse(raw)
 		if err != nil {
-			return lane.Refuse(host.Policy, "uv.toml cannot be parsed ("+err.Error()+")", "repair uv.toml and retry")
+			return c.beyond(r, "a uv.toml that safe cannot read ("+err.Error()+")")
 		}
 		c.fromFile = doc
 		settings, where = doc, "uv.toml"
@@ -77,7 +77,15 @@ func (c *command) configure(r *lane.Run) *lane.Stop {
 		}
 	}
 	if names := unknownSettings(settings); len(names) > 0 {
-		r.Collect(where+" with the uv setting "+strings.Join(names, ", "), where)
+		before, _ := tomlread.Parse(c.head(r, r.Project, where))
+		if where == "pyproject.toml" {
+			before = manifest{before}.uv()
+		}
+		same := !slices.ContainsFunc(names, func(name string) bool { return !reflect.DeepEqual(before[name], settings[name]) })
+		c.collect(r, where+" with the uv setting "+strings.Join(names, ", "), same, where)
+	}
+	if settings["offline"] == true {
+		return c.beyond(r, "the uv setting offline")
 	}
 	c.settings = settings
 	c.ownAge = c.line.ownAge
@@ -98,7 +106,7 @@ func (c *command) above(r *lane.Run) *lane.Stop {
 		if raw, err := os.ReadFile(dir + "/uv.toml"); err == nil {
 			name = dir + "/uv.toml"
 			if settings, err = tomlread.Parse(raw); err != nil {
-				return lane.Refuse(host.Policy, name+" cannot be parsed ("+err.Error()+")", "repair it and retry")
+				return c.beyond(r, "a "+name+" that safe cannot read ("+err.Error()+")")
 			}
 		} else if raw, err := os.ReadFile(dir + "/pyproject.toml"); err == nil {
 			if doc, err := tomlread.Parse(raw); err == nil && doc.Table("tool", "uv") != nil {
@@ -107,7 +115,7 @@ func (c *command) above(r *lane.Run) *lane.Stop {
 		}
 		if name != "" {
 			if unknown := unknownSettings(settings); len(unknown) > 0 {
-				return r.Unsupported("the uv setting " + strings.Join(unknown, ", ") + " of " + name).As(lane.ManagerSetting)
+				return c.beyond(r, "the uv setting "+strings.Join(unknown, ", ")+" of "+name)
 			}
 			c.fromFile = settings
 			return c.take(r, name)
@@ -159,11 +167,7 @@ func (c *command) credentials(r *lane.Run) (carried []string, stop *lane.Stop) {
 			if indexVariable(i.name) != m[1] {
 				continue
 			}
-			known := slices.Contains(own, i)
-			for _, registry := range view.Registries(ecosystem) {
-				known = known || privtrust.UnderOrigin(i.url, registry.Origin)
-			}
-			if !known {
+			if !slices.Contains(own, i) && !registered(view, i.url) {
 				foreign = i.url
 			}
 		}
@@ -174,6 +178,11 @@ func (c *command) credentials(r *lane.Run) (carried []string, stop *lane.Stop) {
 		carried = append(carried, name)
 	}
 	return carried, nil
+}
+
+// registered reports whether the operator registered an index with safe.
+func registered(view *privtrust.View, address string) bool {
+	return slices.ContainsFunc(view.Registries(ecosystem), func(registry privtrust.ListEntry) bool { return privtrust.UnderOrigin(address, registry.Origin) })
 }
 
 var notWord = regexp.MustCompile(`[^A-Z0-9]`)

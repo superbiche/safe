@@ -1750,7 +1750,7 @@ judged environment is in place, offline, with build requirements that were judge
 setuptools, flit, poetry-core, uv_build and pdm, whose demands are known without a run.
 
 **The interpreter.** The lane takes one that is on the machine: the one of `--python`, of `.python-version`, of your own configuration, or of the
-environment that is there. It downloads none: when none fits, the command stops and says which one the project asks for.
+environment that is there. It downloads none itself.
 
 **Cooldown.** uv leaves out versions younger than your window when it writes the plan (`exclude-newer`), and that filter does not stay in
 `uv.lock`. It only helps uv choose. What decides is safe's own reading of PyPI, by the newest file of a release, since a file can be added to an
@@ -1766,11 +1766,18 @@ Not proved: that a wheel already in the lane's cache still has the digest it had
 `--compile-bytecode` writes; and what the build backend of the project's own packages does. A `.pth` file of a package runs whenever Python starts,
 so a package that has one runs code at the first `uv run`.
 
-**Not covered.** A project with one of these takes the ordinary gate when that shape is committed: a package from git, from an address or from a
-file; a package without a wheel for this machine; another build backend (maturin, for example); an index that you did not register, or a
-`[tool.uv]` setting the lane does not know. When only an uncommitted change brings it, the command is refused, and the operator can confirm that
-one command at their terminal. So can they for a form the lane cannot carry (`uv add --editable`, `uv add git+https://…`, `--find-links`,
-`--no-binary`, `--active`, `--isolated`).
+**Not covered.** The ordinary gate takes the command, after one line that says so, when the project is an established one and the lane cannot
+carry one of these:
+
+- in the project: a package from git, from an address or from a file; a package without a wheel for this machine; another build backend (maturin,
+  for example); an index that you did not register; a `[tool.uv]` setting the lane does not know; a `.venv` that is a link; an interpreter that is
+  not on this machine;
+- in the command or the environment: `uv add` of a path, a git address or with `--editable`; `--find-links`, `--no-binary`, `--active`,
+  `--isolated`, `--offline`, `--no-build-isolation`; `UV_FIND_LINKS`, `UV_PROJECT_ENVIRONMENT` and the like; `mise exec -- uv`; a uv older than 0.11.
+
+What the project has counts as established when the committed files had the very same thing, whatever else was edited since. For the command and
+the environment, `pyproject.toml`, `uv.lock` and `uv.toml` must be the committed ones. Otherwise the command is refused, and the operator can
+confirm that one command at their terminal. `uv remove` is never refused for such a cause.
 
 **Private indexes and credentials.** An index registered with `safe run private-registry add` is followed. `UV_INDEX_<NAME>_USERNAME` and
 `_PASSWORD` are given to uv only for an index that you registered or that your own `uv.toml` defines, so a project cannot name one to receive

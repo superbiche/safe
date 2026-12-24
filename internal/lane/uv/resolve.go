@@ -35,7 +35,7 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 		return lane.Refuse(host.Policy, "uv wrote no uv.lock", "run uv lock once with the lane's own words, then retry").As(lane.ProjectShape)
 	}
 	if c.plan, err = readLock(raw); err != nil {
-		return lane.Refuse(host.Policy, "the uv.lock of the plan cannot be read ("+err.Error()+")", "repair uv.lock and retry")
+		return c.beyond(r, "a uv.lock that safe cannot read ("+err.Error()+")")
 	}
 	if stop := c.planShape(r); stop != nil {
 		return stop
@@ -50,7 +50,7 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 	if stop := c.readBuilds(r); stop != nil {
 		return stop
 	}
-	return r.Decide(c.snapshot)
+	return c.decide(r, c.snapshot)
 }
 
 // work is the directory of the projection that stands for the one uv was
@@ -77,6 +77,10 @@ func (c *command) keep(r *lane.Run) *lane.Stop {
 			return nil
 		}
 		if c.line.locked {
+			if c.unregistered(r) {
+				say(r, said)
+				return c.decide(r, c.snapshot)
+			}
 			return failed(r, "uv.lock does not fit the project any more, and --locked keeps it as it is", said, code, "run uv lock, look at the change, and retry")
 		}
 	} else if c.line.locked {
@@ -183,34 +187,29 @@ func (c *command) unresolved(r *lane.Run, said []byte, code int) *lane.Stop {
 		m = hasNoWheel.FindSubmatch(text)
 	}
 	if m == nil {
+		if c.unregistered(r) {
+			say(r, said)
+			return c.decide(r, c.snapshot)
+		}
 		return failed(r, "the resolution failed", said, code, "fix the cause uv printed and retry")
 	}
 	name := requirementName(string(m[1]))
-	if slices.ContainsFunc(c.line.named(), func(root projectlane.NamedRoot) bool { return root.Name == name }) {
-		return r.Unsupported(name + " has no wheel, and a build before the plan is judged").As(lane.CommandForm)
-	}
-	r.Collect("a package whose metadata only a build can tell ("+name+")", "pyproject.toml", "uv.lock")
-	return r.Decide(c.snapshot)
+	c.collect(r, "a package whose metadata only a build can tell ("+name+")", c.hadLocked(r, pkg{name: name}), "pyproject.toml", "uv.lock")
+	return c.decide(r, c.snapshot)
 }
 
-// planShape holds the plan to what the lane covers. What the committed files
-// bring decides the route. What only a word of this command brings is a
-// refusal: a word cannot choose the weaker route.
+// planShape holds the plan to what the lane covers.
 func (c *command) planShape(r *lane.Run) *lane.Stop {
 	view, stop := r.Private()
 	if stop != nil {
 		return stop
 	}
-	texts, odd := c.plan.outside(func(p pkg) bool { return view.Match(ecosystem, p.name).Lane != "none" })
-	for _, root := range c.line.named() {
-		if slices.Contains(odd, root.Name) {
-			return r.Unsupported(texts[0]).As(lane.CommandForm)
-		}
+	known := func(p pkg) bool { return view.Match(ecosystem, p.name).Lane != "none" }
+	for _, one := range c.plan.outside(known) {
+		before := !slices.ContainsFunc(one.packages, func(p pkg) bool { return !c.hadLocked(r, p) })
+		c.collect(r, one.text(), before, "pyproject.toml", "uv.lock")
 	}
-	for _, text := range texts {
-		r.Collect(text, "pyproject.toml", "uv.lock")
-	}
-	return r.Decide(c.snapshot)
+	return c.decide(r, c.snapshot)
 }
 
 // roots are the packages the command names with one exact version, as the plan
@@ -283,10 +282,7 @@ func (c *command) choose(r *lane.Run) *lane.Stop {
 	said, _, code := c.rt.start(c.work(), nil, c.sync("--dry-run", "--no-build", "--no-install-local")...)
 	if m := hasNoWheel.FindSubmatch(said); code != 0 && m != nil {
 		name := normal(string(m[1]))
-		if slices.ContainsFunc(c.line.named(), func(root projectlane.NamedRoot) bool { return root.Name == name }) {
-			return r.Unsupported(name + " has no wheel for this machine, and its build").As(lane.CommandForm)
-		}
-		r.Collect("a package without a wheel for this machine, which only a build can install ("+name+")", "uv.lock")
+		c.collect(r, "a package without a wheel for this machine, which only a build can install ("+name+")", c.hadLocked(r, pkg{name: name}), "pyproject.toml", "uv.lock")
 		return nil
 	}
 	if code != 0 {
@@ -298,7 +294,9 @@ func (c *command) choose(r *lane.Run) *lane.Stop {
 // sync is an installation of the plan as it is.
 func (c *command) sync(more ...string) []string { return syncWords(c.line.selection, more...) }
 
+// syncWords leaves out what the selection says already: uv takes a switch once.
 func syncWords(selection []string, more ...string) []string {
+	more = slices.DeleteFunc(slices.Clone(more), func(word string) bool { return word == "--no-install-local" && slices.Contains(selection, word) })
 	return slices.Concat([]string{"sync", "--frozen"}, selection, more)
 }
 
@@ -318,14 +316,14 @@ func (c *command) wouldInstall(r *lane.Run, selection []string) (found []install
 		if address := string(m[3]) + string(m[4]); address != "" {
 			dir, ok := directoryOf(address)
 			if !ok || !strings.HasPrefix(dir, c.projection+"/") {
-				return nil, r.Unsupported("the package " + item.name + ", which uv takes from an address of its own,")
+				return nil, c.beyond(r, "the package "+item.name+", which uv takes from an address of its own")
 			}
 			item.from = strings.TrimPrefix(dir, c.projection)
 		}
 		found = append(found, item)
 	}
 	if len(found) != count {
-		return nil, r.Unsupported(fmt.Sprintf("the answer of this uv about what it installs (%d packages, and it names %d)", count, len(found))).As(lane.ManagerCapability)
+		return nil, c.here(r, fmt.Sprintf("the answer of this uv about what it installs (%d packages, and it names %d)", count, len(found)))
 	}
 	return found, nil
 }

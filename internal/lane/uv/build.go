@@ -40,6 +40,8 @@ type build struct {
 	// committed manifest, and what it resolves to is older than the cooldown.
 	// Then nothing of it is new with this command.
 	committed bool
+	// asked: they are the ones of the committed manifests.
+	asked bool
 }
 
 // backends are the build backends whose own demands, beyond requires, are
@@ -119,22 +121,24 @@ func (c *command) readBuilds(r *lane.Run) *lane.Stop {
 		}
 		requires, why := m.buildRequirements()
 		if why != "" {
-			r.Collect(own.name+" with "+why, files...)
+			_, before := c.headManifest(r, own.from).buildRequirements()
+			c.collect(r, own.name+" with "+why, before == why, files...)
 			continue
 		}
-		if dir := own.from; setupRequires(dir) {
-			r.Collect(own.name+" with a setup_requires, which only a run can tell", files...)
+		if name := setupRequires(own.from); name != "" {
+			c.collect(r, own.name+" with a setup_requires, which only a run can tell", strings.Contains(string(c.head(r, own.from, name)), setupWord), files...)
 			continue
 		}
-		committed := c.asksTheSame(r, own.from, requires)
+		asked := c.asksTheSame(r, own.from, requires)
 		at := slices.IndexFunc(c.builds, func(b build) bool { return slices.Equal(b.requires, requires) })
 		if at >= 0 {
-			c.builds[at].committed = c.builds[at].committed && committed
+			c.builds[at].asked = c.builds[at].asked && asked
+			c.builds[at].committed = c.builds[at].asked
 			continue
 		}
-		c.builds = append(c.builds, build{requires: requires, committed: committed})
+		c.builds = append(c.builds, build{requires: requires, committed: asked, asked: asked})
 	}
-	if stop := r.Decide(c.snapshot); stop != nil {
+	if stop := c.decide(r, c.snapshot); stop != nil {
 		return stop
 	}
 	for i := range c.builds {
@@ -145,27 +149,23 @@ func (c *command) readBuilds(r *lane.Run) *lane.Stop {
 	return nil
 }
 
-// setupRequires: setuptools also fetches what setup.py asks for that way.
-func setupRequires(dir string) bool {
+const setupWord = "setup_requires"
+
+// setupRequires is the file with which setuptools also fetches what is asked
+// for that way.
+func setupRequires(dir string) string {
 	for _, name := range []string{"setup.py", "setup.cfg"} {
-		if raw, err := os.ReadFile(dir + "/" + name); err == nil && strings.Contains(string(raw), "setup_requires") {
-			return true
+		if raw, err := os.ReadFile(dir + "/" + name); err == nil && strings.Contains(string(raw), setupWord) {
+			return name
 		}
 	}
-	return false
+	return ""
 }
 
 func (c *command) asksTheSame(r *lane.Run, dir string, requires []string) bool {
-	committed, err := lane.ReadCommitted(r.Gate.Host, dir, "pyproject.toml")
-	if err != nil || !committed.Found {
-		return false
-	}
-	doc, err := tomlread.Parse(committed.Raw)
-	if err != nil {
-		return false
-	}
-	before, why := manifest{doc}.buildRequirements()
-	return why == "" && slices.Equal(before, requires)
+	head := c.headManifest(r, dir)
+	before, why := head.buildRequirements()
+	return len(head.Table) > 0 && why == "" && slices.Equal(before, requires)
 }
 
 // resolveBuild has uv lock one set of build requirements, as the only
@@ -183,9 +183,6 @@ func (c *command) resolveBuild(r *lane.Run, i int) *lane.Stop {
 		return lane.Broken("cannot prepare lane storage", "fix temporary storage and retry")
 	}
 	words := []string{"lock", "--no-build", "--no-config", "--default-index", publicIndex}
-	if slices.Contains(c.line.resolution, "--offline") {
-		words = append(words, "--offline")
-	}
 	cooldown := time.Duration(r.Policy.CooldownDays) * 24 * time.Hour
 	cutoff := time.Now().Add(-cooldown).UTC()
 	said, _, code := c.rt.start(dir, nil, append(slices.Clone(words), "--exclude-newer", cutoff.Format(time.RFC3339))...)
@@ -194,7 +191,8 @@ func (c *command) resolveBuild(r *lane.Run, i int) *lane.Stop {
 		said, _, code = c.rt.start(dir, nil, words...)
 	}
 	if code != 0 {
-		return failed(r, "the build requirements of the project's own packages ("+some(b.requires)+") cannot be resolved", said, code, "fix the cause uv printed and retry; uv sync --no-install-project leaves the project itself out")
+		say(r, said)
+		return c.beyond(r, "a build of the project's own packages whose requirements ("+some(b.requires)+") cannot be resolved from PyPI's wheels")
 	}
 	raw, err := lane.ReadFile(dir + "/uv.lock")
 	if err != nil {
@@ -209,7 +207,7 @@ func (c *command) resolveBuild(r *lane.Run, i int) *lane.Stop {
 			continue
 		}
 		if len(c.usable(p)) == 0 {
-			return r.Unsupported("the build requirement " + p.spec() + " without a wheel for this machine")
+			return c.beyond(r, "the build requirement "+p.spec()+" without a wheel for this machine")
 		}
 		b.packages = append(b.packages, p)
 	}
@@ -359,6 +357,11 @@ func (c *command) Finish(r *lane.Run) *lane.Stop {
 	if code == 0 {
 		r.Say("built and installed the project's own %s", some(names))
 		return nil
+	}
+	if !slices.ContainsFunc(c.builds, func(b build) bool { return !b.asked }) {
+		// The backend may ask for more than its source says, or for the network.
+		say(r, said.Bytes())
+		return r.OneShot("the judged packages are installed, and the project's own " + some(names) + " cannot be built with the judged build requirements alone")
 	}
 	stop := failed(r, "the judged packages are installed, and the build of the project's own "+some(names)+" failed", said.Bytes(), code, "")
 	stop.Line = fmt.Sprintf("safe: uv %s [lane: project] — %s; fix the cause and retry, or leave the project itself out with uv sync --no-install-local; no package was blocked", r.Verb, stop.Stake)

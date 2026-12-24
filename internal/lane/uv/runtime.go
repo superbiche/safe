@@ -134,16 +134,18 @@ func startup(env *callerenv.Env, project string) string {
 	return ""
 }
 
-func environment(r *lane.Run) *lane.Stop {
+// redirected is the first of these variables that says something, empty
+// without one.
+func redirected(r *lane.Run) string {
 	env := r.Gate.Host.Caller
 	for _, name := range elsewhere {
 		value := env.Get(name)
 		if value == "" || name == "UV_PROJECT_ENVIRONMENT" && filepath.Clean(value) == treeName {
 			continue
 		}
-		return r.Unsupported("the environment variable " + name + " (unset it and retry)").As(lane.CommandForm)
+		return name
 	}
-	return nil
+	return ""
 }
 
 // StartupInput: uv reads its settings before the lane can look at them.
@@ -263,8 +265,8 @@ func (b *sharedBuffer) Bytes() []byte { return b.text.Bytes() }
 var versionLine = regexp.MustCompile(`(?m)^uv ([0-9]+)\.([0-9]+)\.([0-9]+)`)
 
 // askVersion holds uv to the releases whose options the lane uses.
-func (rt *runtime) askVersion(r *lane.Run) *lane.Stop {
-	said, _, code := rt.start("/", nil, "--version")
+func (c *command) askVersion(r *lane.Run) *lane.Stop {
+	said, _, code := c.rt.start("/", nil, "--version")
 	found := versionLine.FindSubmatch(said)
 	if code != 0 || found == nil {
 		return failed(r, "the selected uv does not answer its own version", said, max(code, 1), "repair that uv and retry")
@@ -272,7 +274,7 @@ func (rt *runtime) askVersion(r *lane.Run) *lane.Stop {
 	major, _ := strconv.Atoi(string(found[1]))
 	minor, _ := strconv.Atoi(string(found[2]))
 	if major == 0 && minor < 11 {
-		return r.Unsupported("uv " + string(found[1]) + "." + string(found[2]) + " (the lane follows uv 0.11 and later)").As(lane.ManagerCapability)
+		return c.here(r, "uv "+string(found[1])+"."+string(found[2])+" (the lane follows uv 0.11 and later)")
 	}
 	return nil
 }
@@ -281,8 +283,8 @@ func (rt *runtime) askVersion(r *lane.Run) *lane.Stop {
 // of requirements takes some tens.
 const maxDiagnostic = 40
 
-// failed shows the end of what uv said and stops with its status.
-func failed(r *lane.Run, what string, said []byte, code int, todo string) *lane.Stop {
+// say shows the end of what uv said, and reports whether it said anything.
+func say(r *lane.Run, said []byte) bool {
 	var lines []string
 	for line := range strings.Lines(string(said)) {
 		if text := laneredact.Text(strings.TrimRight(line, "\r\n")); strings.TrimSpace(text) != "" {
@@ -292,8 +294,13 @@ func failed(r *lane.Run, what string, said []byte, code int, todo string) *lane.
 	for _, line := range lines[max(0, len(lines)-maxDiagnostic):] {
 		r.Gate.Host.Errorf("uv: %s", line)
 	}
+	return len(lines) > 0
+}
+
+// failed says why and stops with uv's status.
+func failed(r *lane.Run, what string, said []byte, code int, todo string) *lane.Stop {
 	where := "uv's own output is above"
-	if len(lines) == 0 {
+	if !say(r, said) {
 		where = "uv printed nothing"
 	}
 	return lane.Refuse(code, what+" (uv exit "+strconv.Itoa(code)+"); "+where, todo)
@@ -351,28 +358,37 @@ func (c *command) choosePython(r *lane.Run, requires string) *lane.Stop {
 		}
 		asks = append(asks, requires)
 	}
-	var said, out []byte
+	var out []byte
 	code := 0
 	for _, ask := range asks {
 		words := append([]string{"python", "find", "--system"}, c.line.pythonOptions...)
 		if ask != "" {
 			words = append(words, "--", ask)
 		}
-		if said, out, code = c.rt.start(r.Scratch+"/neutral", nil, words...); code == 0 {
+		if _, out, code = c.rt.start(r.Scratch+"/neutral", nil, words...); code == 0 {
 			break
 		}
 	}
 	if code != 0 {
-		what := "no interpreter on this machine is the one " + from + " asks for (" + request + ")"
+		what := "a Python that is not on this machine, which the lane does not download (" + from + " asks for " + request + ")"
 		if request == "" {
-			what = "no interpreter on this machine fits the project (" + requires + ")"
+			what = "a Python that is not on this machine, which the lane does not download (the project asks for " + requires + ")"
 		}
-		return failed(r, what+", and the lane downloads none", said, code, "install one (uv python install, or the system's packages) and retry")
+		if base := filepath.Base(from); request != "" && strings.HasPrefix(base, ".python-version") {
+			if inside, own := rel(r.Project, from); own {
+				r.Collect(what, inside)
+				return c.decide(r, c.snapshot)
+			}
+		}
+		if c.line.python == "" && (request != "" || c.headManifest(r, r.Project).Table.Table("project").Text("requires-python") == c.root.Table.Table("project").Text("requires-python")) {
+			return c.here(r, what)
+		}
+		return c.beyond(r, what)
 	}
 	c.rt.python = strings.TrimSpace(string(out))
 	real, err := filepath.EvalSymlinks(c.rt.python)
 	if err != nil || !plainProgram(real) || lane.Inside(real, r.Project) {
-		return r.Unsupported("a Python interpreter that lies in the project").As(lane.ManagerCapability)
+		return c.beyond(r, "a Python interpreter that lies in the project")
 	}
 	_, out, code = c.rt.start(r.Scratch+"/neutral", nil, "python", "find", "--system", "--show-version", "--", c.rt.python)
 	if m := pythonNumber.FindStringSubmatch(string(out)); code == 0 && m != nil {

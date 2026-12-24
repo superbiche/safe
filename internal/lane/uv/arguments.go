@@ -37,7 +37,7 @@ type line struct {
 	pkg          string // --package of add and remove
 
 	frozen, locked, noSync, dryRun, noCache, ownAge bool
-	inexact, exact                                  bool
+	inexact, exact, offline                         bool
 
 	// with: uv run fetches packages of its own beside the project's.
 	with bool
@@ -308,7 +308,9 @@ func (l *line) take(name, value string, refuse func(string)) {
 		if l.verb == "add" || l.verb == "remove" {
 			l.pkg = value
 		}
-	case "--offline", "--system-certs", "--native-tls", "--no-config", "--keyring-provider":
+	case "--offline":
+		l.offline = true
+	case "--system-certs", "--native-tls", "--no-config", "--keyring-provider":
 		// Every uv of the lane that reaches a registry gets these.
 		l.resolution = append(l.resolution, words...)
 		l.selection = append(l.selection, words...)
@@ -334,6 +336,7 @@ func (l *line) environment(get func(string) string) {
 	l.frozen = l.frozen || on("UV_FROZEN") && !l.locked
 	l.noSync = l.noSync || on("UV_NO_SYNC") && l.verb != "sync" && l.verb != "lock"
 	l.noCache = l.noCache || on("UV_NO_CACHE")
+	l.offline = l.offline || on("UV_OFFLINE")
 	if l.verb == "run" && on("UV_NO_PROJECT") {
 		l.inert = true
 	}
@@ -360,8 +363,8 @@ func (l line) idle() bool {
 	return l.inert || (l.verb == "add" || l.verb == "remove") && l.frozen || l.verb == "run" && l.noSync
 }
 
-// stop refuses a line the lane cannot judge.
-func (l line) stop(r *lane.Run) *lane.Stop {
+// foreign is what of a line the lane cannot judge, empty without anything.
+func (l line) foreign() string {
 	what := l.refused
 	if what == "" {
 		for _, word := range l.operands {
@@ -375,10 +378,7 @@ func (l line) stop(r *lane.Run) *lane.Stop {
 			}
 		}
 	}
-	if what == "" {
-		return nil
-	}
-	return r.Unsupported(what).As(lane.CommandForm)
+	return what
 }
 
 // name [extras] specifiers ; marker
@@ -414,9 +414,10 @@ func (l line) named() (names []projectlane.NamedRoot) {
 // readRequirements takes the lines of the files of uv add -r as if they had
 // been written on the command line. An option in such a file can name another
 // file or another index.
-func (l *line) readRequirements(r *lane.Run, at func(string) string) *lane.Stop {
+func (c *command) readRequirements(r *lane.Run) *lane.Stop {
+	l := &c.line
 	for _, name := range l.requirements {
-		raw, err := os.ReadFile(at(name))
+		raw, err := os.ReadFile(join(c.directory, name))
 		if err != nil {
 			return lane.Refuse(1, "the requirements file "+name+" cannot be read", "check the path and retry")
 		}
@@ -428,7 +429,7 @@ func (l *line) readRequirements(r *lane.Run, at func(string) string) *lane.Stop 
 			switch {
 			case text == "":
 			case text[0] == '-' || strings.HasSuffix(text, `\`) || !plainRequirement(text):
-				return r.Unsupported("the line \"" + text + "\" of " + name).As(lane.CommandForm)
+				return c.beyond(r, "the line \""+text+"\" of "+name)
 			default:
 				l.operands = append(l.operands, text)
 			}

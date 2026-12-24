@@ -11,7 +11,7 @@
 // (runtime.go). The project's files are copied once and every check reads the
 // copy (project.go). A setting, an index or a source with which something else
 // could come out than what is judged is a shape the lane does not cover:
-// today's gate keeps that project.
+// today's gate keeps that project (beyond.go).
 //
 // The project's own packages are its own code. uv builds them once the judged
 // environment is in place, with build requirements that were judged with the
@@ -62,6 +62,9 @@ type command struct {
 	ownAge, compiled bool
 
 	before, plan *lockfile
+	// headLock is the uv.lock of the head commit, once it was asked for.
+	headLock *lockfile
+	headRead bool
 	// wanted are the packages of the plan this machine gets, and own the
 	// project's own among what uv installs.
 	wanted, own []installed
@@ -126,7 +129,7 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 		return &lane.Stop{Route: lane.HandOver}
 	}
 	if name := startup(r.Gate.Host.Caller, r.Project); name != "" {
-		return r.Unsupported("the environment variable " + name + ", which names a place in the project, or a relative one, that uv reads when it starts")
+		return c.beyond(r, "the environment variable "+name+", which names a place in the project, or a relative one, that uv reads when it starts")
 	}
 	c.rt = runtime{run: r}
 	uv, err := c.rt.find("uv")
@@ -134,7 +137,7 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	case err == errNoUV:
 		return &lane.Stop{Code: 127, Line: "safe: gate: uv: command not found (" + err.Error() + ")"}
 	case err != nil:
-		return r.Unsupported(err.Error()).As(lane.ManagerCapability)
+		return c.here(r, err.Error())
 	}
 	c.rt.uv = uv
 	if stop := r.Prepare(); stop != nil {
@@ -151,14 +154,13 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 		return r.OneShot("the operator put this project on the one-shot route (safe run one-shot-project list)")
 	}
 	if r.Gate.AuditOnly && c.line.verb != "run" {
-		return lane.Refuse(host.Policy, "mise exec -- uv "+r.Verb+" is not covered by the project lane: mise would run the original command after an audit that binds nothing",
-			"run uv in the project directory instead (the mise shims select the same tools), then retry").As(lane.CommandForm)
+		return c.beyond(r, "mise exec, after which mise runs the command itself,")
 	}
-	if stop := environment(r); stop != nil {
-		return stop
+	if name := redirected(r); name != "" {
+		return c.beyond(r, "the environment variable "+name)
 	}
-	if stop := c.line.stop(r); stop != nil {
-		return stop
+	if what := c.line.foreign(); what != "" {
+		return c.beyond(r, what)
 	}
 	if c.line.verb == "run" {
 		r.Plan.Then = slices.Concat(c.args[:c.line.after], []string{"--no-sync"}, c.args[c.line.after:])
@@ -166,11 +168,13 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 			return &lane.Stop{Route: lane.HandOver, Args: r.Plan.Then}
 		}
 		if r.Gate.AuditOnly {
-			return lane.Refuse(host.Policy, "mise exec -- uv run would install packages first, and mise would run the original command after an audit that binds nothing",
-				"run uv sync in the project directory first, then retry").As(lane.CommandForm)
+			return c.beyond(r, "mise exec, after which mise runs the command itself,")
 		}
 	}
-	if stop := c.rt.askVersion(r); stop != nil {
+	if c.line.offline {
+		return c.beyond(r, "an installation without the network, from uv's own cache,")
+	}
+	if stop := c.askVersion(r); stop != nil {
 		return stop
 	}
 	if stop := r.Prepare(); stop != nil { // the root can be above the first guess
@@ -253,7 +257,7 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 	case c.line.noSync:
 		r.Plan.LockOnly, r.Plan.LockOnlyOption = true, "--no-sync"
 	}
-	if stop := c.line.readRequirements(r, func(name string) string { return join(c.directory, name) }); stop != nil {
+	if stop := c.readRequirements(r); stop != nil {
 		return stop
 	}
 	if stop := c.copyProject(r); stop != nil {
@@ -272,7 +276,7 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 		return stop
 	}
 	if c.root, err = readManifest(r.Plan.Manifest); err != nil {
-		return lane.Refuse(host.Policy, "pyproject.toml cannot be parsed ("+err.Error()+")", "repair pyproject.toml and retry")
+		return c.beyond(r, "a pyproject.toml that safe cannot read ("+err.Error()+")")
 	}
 	if stop := c.configure(r); stop != nil {
 		return stop
@@ -284,13 +288,13 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 			c.before, err = readLock(raw)
 		}
 		if err != nil {
-			return lane.Refuse(host.Policy, "uv.lock cannot be parsed ("+err.Error()+")", "repair uv.lock and retry")
+			return c.beyond(r, "a uv.lock that safe cannot read ("+err.Error()+")")
 		}
 		if requires == "" || len(c.members) > 1 {
 			requires = c.before.python
 		}
 	}
-	if stop := r.Decide(c.snapshot); stop != nil {
+	if stop := c.decide(r, c.snapshot); stop != nil {
 		return stop
 	}
 	credentials, stop := c.credentials(r)

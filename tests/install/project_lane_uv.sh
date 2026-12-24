@@ -74,6 +74,7 @@ known='${CASE}/advisories'
 log='${CASE}/audit.log'
 STUB
   cat >> "${LAYOUT}/safe-audit" <<'STUB'
+words="$*"
 while :; do case "${1:-}" in --no-init|--socket-consent) shift ;; --result-out|--artifact-lockfile|--scratch|--socket-budget|--fresh-budget) shift 2 ;; *) break ;; esac; done
 printf '%s\n' "$*" >> "${log}"
 case "$1" in
@@ -81,7 +82,9 @@ case "$1" in
     [[ "$2 $3" == "--ecosystem python" ]] || exit 9
     /usr/bin/jq -c --slurpfile known "${known}" '{schema_version: 1, policy: {block_severities: ["critical"]}, blocklist: [],
       identities: [.packages[] | {name, version, coverage: "complete", gap: "", advisories: ($known[0][.name + "@" + .version] // [])}]}' ;;
+  repo-audit) printf '{"audit_totals":{"critical":0,"by_ecosystem":{}},"tool_status":{},"ecosystem_audits":{}}' > "${words##* --result-out }" ;;
   package-audit)
+    [[ " $* " != *" --gate "* ]] || exit 0
     /usr/bin/jq -c '{schema_version: 1, roots: [.roots[] | {name, version, outcome: "clear", gate_exit: 0, line: "PASS (score=95)", causes: [], cached: false}], cached_blocks: [], cache_gap: ""}' ;;
   lane-acceptances) printf '{"schema_version":1,"acceptances":[]}\n' ;;
   lane-revoke) printf '{"revoked":[]}\n' ;;
@@ -312,7 +315,10 @@ case_the_projects_own_package_is_built_last() {
   holds "and is" absent demo
   MORE_ENV=(TINYBUILD_ASKS=acme-extra)
   lane sync
-  expect "a build that asks for something nobody judged fails" 1 "acme-extra" "no package was blocked"
+  expect "a build that asks for something nobody judged goes to today's gate" "${LEFT}" "acme-extra" "cannot be built with the judged build requirements alone"
+  sed -i 's/^requires = .*/requires = ["flit_core>=3.1"]/' "${PROJ}/pyproject.toml"
+  lane sync
+  expect "and fails when the build requirements are not the committed ones" 1 "acme-extra" "no package was blocked"
   holds "the judged packages are there" installed acme_app 2.0.0
 }
 
@@ -334,7 +340,7 @@ case_source_distributions() {
   packages '[{name: "only-src", version: "1.0.0", kinds: ["sdist"], build: ["flit_core"], backend: "flit_core.buildapi"}, {name: "acme-dev", version: "3.0.0"}]'
   manifest '"acme-dev"'
   lane add only-src
-  expect "a word that brings a package without a wheel is refused" 100 "only-src has no wheel"
+  expect "a package without a wheel, on an uncommitted project, is refused" 100 "only-src"
   holds "nothing was built" test ! -e "${BUILDS}"
   base_project '"only-src"' || return
   lane sync
@@ -431,14 +437,21 @@ case_what_the_lane_does_not_judge() {
   lane sync
   expect "a build backend that says its demands only when it runs leaves the lane" "${LEFT}" "maturin"
   manifest '"acme-dev"'; rm -f "${PROJ}/uv.lock"; commit_all
-  lane sync --no-build-isolation
-  expect "a word that builds before the judgement is refused" 100 "--no-build-isolation"
-  lane add ./somewhere
-  expect "a path as a word is refused" 100 "./somewhere"
-  MORE_ENV=(UV_FIND_LINKS=/tmp)
-  lane sync
-  expect "a variable that brings other files is refused" 100 "UV_FIND_LINKS"
-  MORE_ENV=()
+  local round status
+  for round in "an established project" "uncommitted changes"; do
+    status="${LEFT}"
+    [[ "${round}" == "an established project" ]] || { status=100; printf '# edited\n' >> "${PROJ}/pyproject.toml"; }
+    lane sync --no-build-isolation
+    expect "a word that builds before the judgement, from ${round}" "${status}" "--no-build-isolation"
+    lane add ./somewhere
+    expect "a path as a word, from ${round}" "${status}" "./somewhere"
+    MORE_ENV=(UV_FIND_LINKS=/tmp)
+    lane sync
+    expect "a variable that brings other files, from ${round}" "${status}" "UV_FIND_LINKS"
+    MORE_ENV=()
+  done
+  lane remove acme-dev --no-build-isolation
+  expect "uv remove is let through from there too" "${LEFT}" "--no-build-isolation"
   lane sync --help
   expect "asking for help is not the lane's" "${LEFT}"
   jq -n --arg path "$(realpath "${PROJ}")" --argjson dev "$(stat -c %d "${PROJ}")" --argjson inode "$(stat -c %i "${PROJ}")" \
@@ -475,7 +488,7 @@ case_the_project_chooses_no_program() {
   holds "the program never ran" test ! -e "${CASE}/ran"
   printf '3.2\n' > "${PROJ}/.python-version"
   lane sync
-  [[ "${RC}" != 0 && "${OUT}" == *"downloads none"* ]] && pass "an interpreter that is not here is not fetched" || fail "a missing interpreter: ${RC} ${OUT}"
+  [[ "${RC}" != 0 && "${OUT}" == *"does not download"* ]] && pass "an interpreter that is not here is not fetched" || fail "a missing interpreter: ${RC} ${OUT}"
 }
 
 case_the_gate_starts_the_lane() {
@@ -500,13 +513,314 @@ case_the_gate_starts_the_lane() {
   [[ "${OUT}" == *"the operator turned the project lane off"* ]] && pass "the operator's switch gives the command to the ordinary gate" || fail "the switch: ${RC} ${OUT}"
 }
 
+# --- what today's gate accepts ------------------------------------------------
+#
+# An agent is never worse off for having the lane. Each command runs twice through the compiled gate from the same project, with the lane off
+# and with it on. One that today's gate lets through and the lane does not is a failure.
+
+both_gates() {
+  mv "${LAYOUT}/safe" "${LAYOUT}/safe.bash"
+  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe"
+}
+# once <true|false: the lane> <uv words>: from the state "start" of the project.
+once() {
+  rm -rf "${PROJ}"; cp -a "${CASE}/start" "${PROJ}"
+  printf '{"install":{"cooldown_days":3,"project_lane":%s}}\n' "$1" > "${CONFIG}"
+  shift
+  OUT="$(cd "${DIR:-${PROJ}}" && caller ${MORE_ENV[@]+"${MORE_ENV[@]}"} timeout 120 "${LAYOUT}/safe" gate uv "$@" 2>&1 </dev/null)"; RC=$?
+}
+# as_before <uv words>, with the project as it is now. A first word "!" says that today's gate, or uv, ends the command: there is nothing to
+# lose then. Without it that is a failure, since a form that fails for a reason of the case would compare nothing.
+as_before() {
+  local note ends=0
+  [[ "$1" != "!" ]] || { ends=1; shift; }
+  note="${NOTE:+${NOTE}: }uv $*"
+  once false "$@"
+  if (( ends )); then
+    (( RC != 0 )) && pass "it ends with today's gate too: ${note}" || fail "today's gate lets it through after all: ${note}"
+    return
+  fi
+  if (( RC != 0 )); then fail "nothing to compare: ${note}: status ${RC}: ${OUT}"; return; fi
+  once true "$@"
+  if (( RC == 0 )); then pass "as before: ${note}"; else fail "worse than before: ${note}: status ${RC}: ${OUT}"; fi
+}
+start() { rm -rf "${CASE}/start"; cp -a "${PROJ}" "${CASE}/start"; }
+usual_project() {
+  setup "$1"; packages "${TWO}"; both_gates; own_code
+  base_project '"acme-app"' "[dependency-groups]\ndev = [\"acme-dev\"]\n[project.optional-dependencies]\nmore = [\"acme-extra\"]\n${OWN}" || return
+  mkdir -p "${PROJ}/lib/src/lib" "${PROJ}/files"
+  printf 'X = 1\n' > "${PROJ}/lib/src/lib/__init__.py"
+  printf '[project]\nname = "lib"\nversion = "1.0"\nrequires-python = ">=3.11"\n%b' "${OWN//demo/lib}" > "${PROJ}/lib/pyproject.toml"
+  printf 'acme-dev==3.0.0\n' > "${PROJ}/req.txt"
+  printf 'print(1)\n' > "${PROJ}/hello.py"
+  printf 'A=1\n' > "${PROJ}/env"
+  printf 'link-mode = "copy"\n' > "${PROJ}/other.toml"
+  commit_all; start
+}
+
+case_as_before_sync() {
+  usual_project "${FUNCNAME[0]}" || return
+  local words
+  while IFS= read -r words; do
+    # shellcheck disable=SC2086
+    if [[ "${words}" == "! "* ]]; then as_before ! sync ${words#! }; else as_before sync ${words}; fi
+  done <<'FORMS'
+
+--frozen
+--locked
+--no-dev
+--only-dev
+--no-default-groups
+--group dev
+--only-group dev
+--all-groups
+--extra more
+--all-extras
+--no-extra more
+--package demo
+--all-packages
+--inexact
+--upgrade
+--upgrade-package acme-base
+--reinstall
+--reinstall-package acme-base
+--refresh
+--no-editable
+--no-install-project
+--no-install-workspace
+--no-install-local
+--no-install-package acme-base
+--compile-bytecode
+--link-mode copy
+--active
+--dry-run
+--output-format json
+--no-cache
+! --no-build-isolation
+--no-build-package acme-base
+! --no-build
+! --no-binary
+! --no-binary-package acme-base
+--find-links files
+--config-file other.toml
+--no-config
+--index https://pypi.org/simple
+--default-index https://pypi.org/simple
+--index-url https://pypi.org/simple
+--extra-index-url https://pypi.org/simple
+--index-strategy unsafe-best-match
+--resolution lowest-direct
+--prerelease allow
+--exclude-newer 2026-06-01
+--no-sources
+--allow-insecure-host pypi.org
+--python 3
+--python /usr/bin/python3
+--no-python-downloads
+--python-preference only-system
+--python-platform linux
+--preview
+--quiet
+-v
+--no-progress
+--color never
+--keyring-provider disabled
+--config-setting a=b
+--frozen --no-dev --no-install-project
+--no-build-isolation --no-install-project
+--no-build --no-install-project
+--no-binary-package other-name
+--no-install-local --no-dev
+FORMS
+}
+
+case_as_before_add_and_remove() {
+  usual_project "${FUNCNAME[0]}" || return
+  local words
+  while IFS= read -r words; do
+    # shellcheck disable=SC2086
+    as_before ${words}
+  done <<'FORMS'
+add acme-dev==3.0.0
+add acme-dev
+add acme-dev>=3
+add acme-dev acme-extra
+add --dev acme-extra==4.0.0
+add --group docs acme-extra==4.0.0
+add --optional more acme-dev==3.0.0
+add --frozen acme-dev==3.0.0
+add --no-sync acme-dev==3.0.0
+add --bounds exact acme-dev
+add --raw acme-dev==3.0.0
+add --marker sys_platform=='linux' acme-dev==3.0.0
+add --editable ./lib
+add ./lib
+add --no-editable ./lib
+add --no-workspace ./lib
+add -r req.txt
+add acme-dev -c req.txt
+add --script hello.py acme-dev==3.0.0
+add --upgrade-package acme-base acme-dev==3.0.0
+add --no-install-project acme-dev==3.0.0
+add --active acme-dev==3.0.0
+add --package demo acme-dev==3.0.0
+add --default-index https://pypi.org/simple acme-dev==3.0.0
+add --locked acme-app
+remove acme-app
+remove --dev acme-dev
+remove --group dev acme-dev
+remove --optional more acme-extra
+remove --no-sync acme-app
+remove --frozen acme-app
+remove --active acme-app
+remove --package demo acme-app
+lock
+lock --check
+lock --locked
+lock --upgrade
+lock --upgrade-package acme-base
+lock --dry-run
+lock --script hello.py
+lock --no-binary
+lock --no-build
+lock --find-links files
+lock --resolution lowest
+lock --python 3
+FORMS
+}
+
+case_as_before_run() {
+  usual_project "${FUNCNAME[0]}" || return
+  local words
+  while IFS= read -r words; do
+    # shellcheck disable=SC2086
+    if [[ "${words}" == "! "* ]]; then as_before ! run ${words#! }; else as_before run ${words}; fi
+  done <<'FORMS'
+python hello.py
+hello.py
+-- python hello.py
+-m json.tool --help
+--frozen python hello.py
+--locked python hello.py
+--no-sync python hello.py
+--isolated python hello.py
+! --active python hello.py
+--exact python hello.py
+--no-project python hello.py
+--with acme-extra==4.0.0 python hello.py
+--with-editable ./lib python hello.py
+! --with-requirements req.txt python hello.py
+--no-dev python hello.py
+--only-dev python hello.py
+--group dev python hello.py
+--all-groups python hello.py
+--extra more python hello.py
+--all-extras python hello.py
+! --package demo python hello.py
+--all-packages python hello.py
+--no-editable python hello.py
+! --env-file env python hello.py
+! --no-env-file python hello.py
+--script hello.py
+--python 3 python hello.py
+--upgrade python hello.py
+--reinstall python hello.py
+! --no-build-isolation python hello.py
+! --find-links files python hello.py
+--no-cache python hello.py
+-q python hello.py
+--package=demo python hello.py
+--env-file=env python hello.py
+FORMS
+  as_before --quiet run python hello.py
+  as_before --directory lib run python -c 1
+  as_before --project lib run python -c 1
+  as_before --directory lib sync
+  as_before --project lib lock
+}
+
+case_as_before_variables() {
+  usual_project "${FUNCNAME[0]}" || return
+  local one ends
+  while IFS= read -r one; do
+    ends=()
+    [[ "${one}" != "! "* ]] || { ends=("!"); one="${one#! }"; }
+    MORE_ENV=("${one//PROJ/${PROJ}}"); NOTE="with ${one}"
+    as_before ${ends[@]+"${ends[@]}"} sync
+    as_before ${ends[@]+"${ends[@]}"} run python -c 1
+  done <<'VARIABLES'
+UV_FIND_LINKS=files
+UV_PROJECT_ENVIRONMENT=other
+UV_CONFIG_FILE=PROJ/other.toml
+UV_CONFIG_FILE=other.toml
+! UV_NO_BUILD_ISOLATION=1
+! UV_NO_BINARY_PACKAGE=acme-base
+UV_INSECURE_HOST=pypi.org
+UV_FROZEN=1
+UV_LOCKED=1
+UV_ISOLATED=1
+UV_NO_SYNC=1
+UV_LINK_MODE=symlink
+UV_PYTHON=/usr/bin/python3
+UV_COMPILE_BYTECODE=1
+VIRTUAL_ENV=/nowhere
+XDG_CONFIG_HOME=PROJ/files
+UV_NO_DEV=1
+UV_NO_BINARY_PACKAGE=other-name
+UV_OFFLINE=0
+UV_WORKING_DIR=PROJ/lib
+VARIABLES
+  MORE_ENV=(); NOTE=""
+}
+
+# Each shape is committed. Then the same with an edit that has nothing to do with it, which is how such a project is worked on.
+EDITS=0
+shape() {
+  NOTE="$1"
+  shift
+  commit_all; start
+  local words
+  # shellcheck disable=SC2086
+  for words in "$@"; do as_before ${words}; done
+  printf '\n[tool.other%s]\nx = 1\n' "$(( ++EDITS ))" >> "${PROJ}/pyproject.toml"; start
+  NOTE="${NOTE}, after another edit"
+  # shellcheck disable=SC2086
+  for words in "$@"; do as_before ${words}; done
+  NOTE=""
+}
+
+case_as_before_shapes() {
+  usual_project "${FUNCNAME[0]}" || return
+  packages '[{name: "acme-dev", version: "3.0.0"}, {name: "acme-extra", version: "4.0.0"}, {name: "only-src", version: "1.0.0", kinds: ["sdist"], build: ["flit_core"], backend: "flit_core.buildapi"}, {name: "corp-lib", version: "1.0.0", index: "private", kinds: ["wheel"]}]'
+  local every=(sync "add acme-extra==4.0.0" "remove acme-dev" lock "lock --upgrade" "run python hello.py")
+  rm -f "${PROJ}/uv.lock"; manifest '"acme-dev", "only-src"'; plain lock; shape "a package without a wheel" "${every[@]}"
+  rm -f "${PROJ}/uv.lock"; manifest '"acme-dev"' '[tool.uv]\nno-build-isolation = true\n'; plain lock; shape "a setting" "${every[@]}"
+  local corp='[[tool.uv.index]]\nname = "corp"\nurl = "https://packages.example/simple"\nexplicit = true\n[tool.uv.sources]\ncorp-lib = {index = "corp"}\n'
+  rm -f "${PROJ}/uv.lock"; manifest '"acme-dev", "corp-lib"' "${corp}"
+  MORE_ENV=(UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  (cd "${PROJ}" && caller "${MORE_ENV[@]}" UV_CACHE_DIR="${CASE}/plain-cache" "${REAL_UV}" --quiet lock) || fail "no lock for the private index"
+  shape "an index nobody registered" "${every[@]}"
+  MORE_ENV=()
+}
+
+case_as_before_places() {
+  usual_project "${FUNCNAME[0]}" || return
+  local every=(sync "sync --frozen" "add acme-extra==4.0.0" "remove acme-app" "run python hello.py")
+  mkdir -p "${CASE}/elsewhere"; ln -s "${CASE}/elsewhere" "${PROJ}/.venv"; printf '.venv\n' > "${PROJ}/.gitignore"
+  shape "a .venv that is a link" "${every[@]}"
+  rm "${PROJ}/.venv"; plain venv --quiet .venv; plain pip install --quiet acme-extra==4.0.0
+  shape "an environment made by hand" "${every[@]}"
+  rm -rf "${PROJ}/.venv"; git -C "${PROJ}" rm -q --cached uv.lock; printf '.venv\nuv.lock\n' > "${PROJ}/.gitignore"
+  shape "an ignored uv.lock" "${every[@]}"
+}
+
 case_private_indexes() {
   setup "${FUNCNAME[0]}"
   packages '[{name: "acme-dev", version: "3.0.0"}, {name: "corp-lib", version: "1.0.0", index: "private", kinds: ["wheel"]}]'
   manifest '"acme-dev", "corp-lib"' '[[tool.uv.index]]\nname = "corp"\nurl = "https://packages.example/simple"\nexplicit = true\n[tool.uv.sources]\ncorp-lib = {index = "corp"}\n'
   MORE_ENV=(UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
   lane sync
-  expect "a password does not go to an index the operator did not register" 1 "UV_INDEX_CORP_PASSWORD is not given to uv" "packages.example"
+  expect "a password does not go to an index the operator did not register" 100 "UV_INDEX_CORP_PASSWORD is not given to uv" "an index that the operator did not register (packages.example)"
   holds "no request carried it" not grep -q '^200 GET packages.example' "${REG}/log"
   "${LAYOUT}/safe-core" private-trust registry-add --policy "${CASE}/roots/config/run/private-registries.json" \
     --id corp --ecosystem python --origin https://packages.example --namespace corp-lib >/dev/null || { fail "the index cannot be registered"; return; }

@@ -91,7 +91,7 @@ func (c *command) findRoot(r *lane.Run) *lane.Stop {
 		if strings.Contains(string(said), "marked as unmanaged") {
 			return &lane.Stop{Route: lane.HandOver}
 		}
-		if stop := c.rt.askVersion(r); stop != nil {
+		if stop := c.askVersion(r); stop != nil {
 			return stop // an older uv has no such command
 		}
 		return failed(r, "uv cannot read the project", said, code, "fix the cause uv printed and retry")
@@ -134,7 +134,7 @@ func (c *command) take(r *lane.Run, name string) *lane.Stop {
 		return nil
 	}
 	if !lane.Regular(name) {
-		return r.Unsupported("a " + inside + " that is a link or a special file").As(lane.ProjectShape)
+		return c.beyond(r, "a "+inside+" that is a link or a special file")
 	}
 	raw, err := lane.ReadFile(name)
 	if err != nil {
@@ -179,7 +179,7 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 		member = strings.TrimRight(member, "\n")
 		inside, own := rel(r.Project, member)
 		if !own {
-			return r.Unsupported("a workspace member outside the project's root (" + member + ")").As(lane.ProjectShape)
+			return c.beyond(r, "a workspace member outside the project's root ("+member+")")
 		}
 		c.members = append(c.members, inside)
 		if stop := c.take(r, path.Join(member, "pyproject.toml")); stop != nil {
@@ -197,7 +197,7 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 		r.Plan.Before = c.snapshot + "/uv.lock"
 	}
 	if info, err := os.Lstat(r.Project + "/" + treeName); err == nil && !info.IsDir() && !r.Plan.LockOnly {
-		return r.Unsupported("a " + treeName + " that is a symbolic link or not a directory").As(lane.ProjectShape)
+		return c.here(r, "a "+treeName+" that is a symbolic link or not a directory")
 	}
 	return nil
 }
@@ -205,6 +205,7 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 // follow copies the manifests of the projects that a manifest names by a path,
 // and notes the sources the lane does not judge.
 func (c *command) follow(r *lane.Run, dir string) *lane.Stop {
+	head := c.headManifest(r, dir)
 	inside, own := rel(r.Project, dir+"/pyproject.toml")
 	var files []string
 	if own {
@@ -212,15 +213,16 @@ func (c *command) follow(r *lane.Run, dir string) *lane.Stop {
 	}
 	m, err := readManifest(c.at(dir + "/pyproject.toml"))
 	if err != nil {
-		return lane.Refuse(host.Policy, dir+"/pyproject.toml cannot be parsed ("+err.Error()+")", "repair it and retry")
+		return c.beyond(r, "a "+dir+"/pyproject.toml that safe cannot read ("+err.Error()+")")
 	}
 	names, entries := m.sources()
 	for i, entry := range entries {
+		before := head.hadSource(names[i], entry)
 		switch {
 		case entry["git"] != nil:
-			r.Collect("a package from git ("+names[i]+")", files...)
+			c.collect(r, "a package from git ("+names[i]+")", before, files...)
 		case entry["url"] != nil:
-			r.Collect("a package from an address of its own ("+names[i]+")", files...)
+			c.collect(r, "a package from an address of its own ("+names[i]+")", before, files...)
 		case entry["path"] != nil:
 			target := path.Clean(join(dir, entry.Text("path")))
 			info, err := os.Stat(target)
@@ -228,10 +230,10 @@ func (c *command) follow(r *lane.Run, dir string) *lane.Stop {
 			case err != nil:
 				continue // uv says so
 			case !info.IsDir():
-				r.Collect("a package from a file ("+names[i]+")", files...)
+				c.collect(r, "a package from a file ("+names[i]+")", before, files...)
 				continue
 			case !lane.Exists(target + "/pyproject.toml"):
-				r.Collect("a package of a directory without a pyproject.toml ("+names[i]+"), which only a build can read", files...)
+				c.collect(r, "a package of a directory without a pyproject.toml ("+names[i]+"), which only a build can read", before, files...)
 				continue
 			}
 			if _, known := c.taken[target+"/pyproject.toml"]; known {

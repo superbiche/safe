@@ -423,10 +423,27 @@ func canonical(version string) (string, bool) {
 	return out, true
 }
 
-// outside says what of a lockfile the lane does not judge, each with the names
-// it is about. known reports whether the operator registered an index.
-func (l *lockfile) outside(known func(p pkg) bool) (texts []string, names []string) {
-	kinds := map[string][]string{}
+// oddity is one reason why the lane does not judge a lockfile, and the packages
+// it is about.
+type oddity struct {
+	what     string
+	packages []pkg
+}
+
+func (o oddity) text() string {
+	var names []string
+	for _, p := range o.packages {
+		if !slices.Contains(names, p.name) {
+			names = append(names, p.name)
+		}
+	}
+	return o.what + " (" + some(names) + ")"
+}
+
+// outside says what of a lockfile the lane does not judge. known reports
+// whether the operator registered the index of a package.
+func (l *lockfile) outside(known func(p pkg) bool) (found []oddity) {
+	kinds := map[string][]pkg{}
 	for _, p := range l.packages {
 		what := ""
 		switch {
@@ -441,15 +458,12 @@ func (l *lockfile) outside(known func(p pkg) bool) (texts []string, names []stri
 		default:
 			continue
 		}
-		if !slices.Contains(kinds[what], p.name) {
-			kinds[what] = append(kinds[what], p.name)
-		}
-		names = append(names, p.name)
+		kinds[what] = append(kinds[what], p)
 	}
 	for _, what := range sortedKeys(kinds) {
-		texts = append(texts, what+" ("+some(kinds[what])+")")
+		found = append(found, oddity{what, kinds[what]})
 	}
-	return texts, names
+	return found
 }
 
 // some names the first of a list.
