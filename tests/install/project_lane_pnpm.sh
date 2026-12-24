@@ -484,7 +484,7 @@ case_shapes() {
 
 private_project() {
   "${LAYOUT}/safe-core" private-trust registry-add --policy "${CONFIG%/*}/private-registries.json" --id acme --ecosystem npm --origin https://npm.acme.test/npm --namespace '@acme/*' >/dev/null || fail "the private registry"
-  packages '{"a":{"1.0.0":{}},"@acme/lib":{"auth":"tok-very-secret","1.0.0":{}}}'
+  packages '{"a":{"1.0.0":{}},"@acme/lib":{"auth":"tok-very-secret","1.0.0":{}},"@acme/other":{"auth":"tok-very-secret","1.0.0":{}}}'
   manifest '{"name":"app","version":"1.0.0","dependencies":{"a":"1.0.0"}}'
   printf '@acme:registry=https://npm.acme.test/npm/\n' > "${PROJ}/.npmrc"
   printf '//npm.acme.test/npm/:_authToken=${ACME_TOKEN}\n' > "${USER_HOME}/.npmrc"
@@ -516,7 +516,8 @@ case_private() {
   printf '@acme:registry=https://npm.acme.test/npm/\n' > "${PROJ}/.npmrc"
   same "the project is as it was" "$(state)" "${before}"
   MORE_ENV=(ACME_TOKEN=wrong)
-  lane update @acme/lib
+  # One the lane never fetched: pnpm asks for nothing its cache has.
+  lane add @acme/other@1.0.0
   expect "a wrong credential is pnpm's failure" 1 "401"
   MORE_ENV=(ACME_TOKEN=tok-very-secret)
   printf '//npm.acme.test/npm/:_authToken=${ACME_TOKEN}\nstore-dir=${HOME}/x\n' > "${USER_HOME}/.npmrc"
