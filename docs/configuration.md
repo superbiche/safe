@@ -686,7 +686,7 @@ pass and warnings under `environment.release_follow`.
   The auditor takes the Socket tool from the operator's tool configuration (`tools.json`, then the standard install directories),
   never from `PATH`. Its answer is one document with no member repeated at any level, and exactly one consistent row for each
   artifact asked about; a row that is not counts as a missing score, and never as a clear one. A call may take 90 seconds, and
-  120 for the cache reading; `SAFE_INSTALL_TIMEOUT_SECONDS` overrides both. A named root's own advisories gate only when the command introduces them.
+  120 for the cache reading; `SAFE_INSTALL_TIMEOUT_SECONDS` can lengthen both, never shorten them. A named root's own advisories gate only when the command introduces them.
   **Bundled entries are held to the tarball (ticket 2601).** A lockfile entry with `inBundle: true` and no location of its own
   says what a package carries in its tarball. npm unpacks the tarball without comparing the two, while the advisories, the
   blocklist, the Socket cache and the scan all go by the entry, so an entry that names another version than the tarball's would
