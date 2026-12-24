@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/superbiche/safe/internal/callerenv"
@@ -283,7 +284,61 @@ func empty(value json.RawMessage) bool {
 // shorthand, and follows MISE_BACKENDS_* overrides and the project's
 // disable_backends, so it is asked under the command's context. The first
 // backend listed is mise's default pick.
+//
+// A plugin replaces the registry for the name it has, and the registry does
+// not know a name that only a plugin serves. For both, mise says what serves
+// the tool.
 func (r *run) resolveBare(name string) (string, bool) {
+	full, known := r.bare[name]
+	if !known {
+		if !r.servedByPlugin(name) {
+			full, known = r.registry(name)
+		}
+		if !known {
+			full = r.backend(name)
+		}
+		if r.bare == nil {
+			r.bare = map[string]string{}
+		}
+		r.bare[name] = full
+	}
+	return full, full != ""
+}
+
+// servedByPlugin is true when a plugin of that name is installed or in the
+// configuration. An answer that cannot be read is refused where the plugins
+// are gated.
+func (r *run) servedByPlugin(name string) bool {
+	if has, err := r.hasPlugin(name); err == nil && has {
+		return true
+	}
+	plugins, _ := r.declared("plugins")
+	return slices.ContainsFunc(plugins, func(p plugin) bool { return pluginName(p.name) == name })
+}
+
+// backend is what mise says serves a tool, "" when it does not say.
+func (r *run) backend(name string) string {
+	out, err := r.mise("tool", "--json", "--", name)
+	if err != nil {
+		return ""
+	}
+	members, err := object(out)
+	if err != nil {
+		return ""
+	}
+	full := ""
+	for _, m := range members {
+		if m.key == "backend" && json.Unmarshal(m.value, &full) != nil {
+			return ""
+		}
+	}
+	if !strings.Contains(full, ":") {
+		return ""
+	}
+	return full
+}
+
+func (r *run) registry(name string) (string, bool) {
 	out, err := r.mise("registry", "--", name)
 	if err != nil {
 		return "", false

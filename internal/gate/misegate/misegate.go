@@ -33,6 +33,19 @@ type Gate interface {
 	// runs it afterwards. What that gate sets for the command it did not
 	// start (a script hold, pnpm's dependency check) must reach mise.
 	Inner(Inner) int
+	// Approve puts something no audit covers to the operator. 0 lets the
+	// command go on; anything else is the status it ends with, its line
+	// already printed. Only an operator at a terminal can approve.
+	Approve(Approval) int
+}
+
+// Approval is one question to the operator.
+type Approval struct {
+	Subject string // what it is about, for the audit log
+	Event   string // its name there
+	// Says and Question are for the operator. Refusal is for a session that
+	// has none: what is refused, why, and the way out.
+	Says, Question, Refusal string
 }
 
 // Check is one package audit.
@@ -67,10 +80,15 @@ type Outcome struct {
 	// only prints: the npm script policy of the caller is then scrubbed from
 	// what mise gets.
 	Gated bool
+	// Args start mise in place of those of the command, when they are set.
+	Args []string
+	// Providers are the package managers mise starts on its own, nil when it
+	// starts none.
+	Providers *Providers
 }
 
 // Run gates one mise command line. When Code is 0 the caller runs the real
-// mise with the same arguments.
+// mise, with Args when they are set.
 func Run(g Gate, args []string) Outcome {
 	r := &run{g: g}
 	return r.top(args)
@@ -87,4 +105,20 @@ type run struct {
 	overlay  *overlay
 	released []string // release binaries passed without an audit, for one notice
 	cmd      subcommand
+	verb     string   // the subcommand, for messages
+	flags    []string // the leading switches that are not in ctx: -q, --locked...
+
+	configPaths []string
+	configsRead bool
+	files       map[string]string // the configuration files as mise prints them
+	plugins     map[string]bool   // the installed plugins
+	approved    map[string]bool   // those the operator let this command fetch
+	bare        map[string]string // the backends of bare names
+
+	tasks     []task
+	tasksRead bool
+	taskNames []string // the tasks the command names
+	tools     []string // the tools exec and run --tool name
+	noDeps    bool     // no provider of [deps] runs by itself
+	runAt     int      // the index after "run", behind "tasks"
 }
