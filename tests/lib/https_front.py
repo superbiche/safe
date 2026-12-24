@@ -5,8 +5,9 @@ usage: https_front.py <cert.pem> <key.pem> <server-port> <port-file> <log-file>
 
 A package manager under test keeps its real registry (https://registry.npmjs.org/) and gets this proxy with a test
 certificate: nothing of the program under test changes, and no request leaves the machine. The host asked is passed on
-in Host, and a location `http://<host>/` in a JSON answer becomes `https://<host>/`. Every host but registry.npmjs.org is a
-registry below the path /npm/, as a forge has one: the plain server hears its requests without that path. Each request is a line of the log:
+in Host, and a location `http://<host>/` in a JSON answer becomes `https://<host>/`. A host other than
+registry.npmjs.org can be a registry below the path /npm/, as a forge has one: the plain server hears its requests without
+that path. Each request is a line of the log:
 `<host> <path>`, with ` auth` after it when it carried an Authorization header.
 """
 import http.client
@@ -61,10 +62,7 @@ class Front(socketserver.StreamRequestHandler):
         headers = headers_of(stream)
         with open(log_file, "a") as log:
             log.write(host + " " + words[1] + (" auth" if "authorization" in headers else "") + "\n")
-        below = "" if host == "registry.npmjs.org" else "/npm"
-        if not words[1].startswith(below + "/"):
-            inner.sendall(b"HTTP/1.1 404 Answer\r\nContent-Length: 0\r\n\r\n")
-            return True
+        below = "/npm" if host != "registry.npmjs.org" and words[1].startswith("/npm/") else ""
         status, kind, body = self.ask(host, words[1][len(below):], headers)
         if status == 404 and "/-/" not in words[1]:
             # One version by its number or its tag, which the plain server has in the whole document alone.

@@ -355,7 +355,8 @@ func merge(near, far any) map[string]any {
 
 // alone is the project's file without what over put in the operator's.
 func (project settings) alone() settings {
-	rest := settings{doc: maps.Clone(project.doc)}
+	rest := settings{doc: map[string]any{}}
+	maps.Copy(rest.doc, project.doc)
 	for _, key := range append([]string{"npmRegistryServer"}, shared...) {
 		delete(rest.doc, key)
 	}
