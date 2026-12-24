@@ -10,20 +10,17 @@
 # side effects, and a hard failure when $HOME is read-only), and the belt is
 # harness, not a package install to audit. (PR #141 review F1.)
 #
-# Detection mirrors gate-lib.sh `safe_gate_is_wrapper` EXACTLY: a generated
-# wrapper carries `# safe-gate-wrapper` within the first TWO lines of its
-# leading 4096 bytes. The two-line scope is load-bearing — scanning the whole
-# probe would treat a real toolchain whose LATER content happens to contain the
-# marker bytes as a wrapper, so the belt would refuse a `go` the live gate
-# accepts as real (PR #142 review F1). Kept as a small self-contained copy so
-# the belt does not source — and so cannot be broken by — the gate library it
-# exists to test; `tests/contract/wrapper_detect_parity.sh` guards the two
-# detectors against drifting apart.
+# Detection is the rule of internal/wrapper: a generated wrapper carries
+# `# safe-gate-wrapper` within the first TWO lines of its leading 4096 bytes.
+# The two-line scope is load-bearing: scanning the whole probe would treat a
+# real toolchain whose later content happens to hold the marker bytes as a
+# wrapper, and the tests would refuse a `go` the gate accepts as real. A small
+# self-contained copy, so that the tests do not need the gate they test;
+# `tests/contract/wrapper_detect_parity.sh` holds it.
 
 # real_tool_is_wrapper <path> — 0 when <path> is a safe gate wrapper, 1 when
 # definitively not, 2 when it could not be opened or read.
-# Pure bash builtins: mirrors lib/gate-lib.sh `safe_gate_is_wrapper` EXACTLY
-# (ticket 2938, guarded by tests/contract/wrapper_detect_parity.sh).
+# Bash builtins only.
 real_tool_is_wrapper() {
   local path="$1" LC_ALL=C buf="" l1="" l2="" rest="" fd="" read_rc=0
   [[ -n "$path" ]] || return 1

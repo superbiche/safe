@@ -221,57 +221,6 @@ case_gated_tool_lists_stay_in_sync() {
   fi
 }
 
-function_block() {
-  local name="$1"
-  awk -v start="${name}() {" '
-    $0 == start { in_block=1; print; next }
-    in_block && /^[A-Za-z_][A-Za-z0-9_]*\(\) \{$/ { exit }
-    in_block { print }
-  ' "$ROOT/lib/gate-lib.sh"
-}
-
-case_npm_classifier_snapshot_routes_every_alias() {
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/gate-lib.sh"
-  local kind key target expected actual bad=""
-  while IFS=$'\t' read -r kind key target; do
-    if [[ "$kind" == "command" ]]; then
-      target="$key"
-    else
-      target="$(safe_gate_npm_deref_alias "$target")" || {
-        bad="${bad} ${key}(broken-alias)"
-        continue
-      }
-    fi
-    expected="$(safe_gate_npm_target_class "$target")" || expected=""
-    actual="$(safe_gate_npm_subcommand_class "$key")" || actual=""
-    [[ "$actual" == "$expected" ]] || bad="${bad} ${key}=${actual:-passthrough}/${expected:-passthrough}"
-  done < <(safe_gate_npm_dispatch_snapshot)
-
-  if [[ -z "$bad" ]]; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (classifier drift:${bad})"
-  fi
-}
-
-case_npm_literal_sites_consult_the_classifier() {
-  local audit_op lockdiff npm_like
-  audit_op="$(function_block safe_gate_audit_op)"
-  lockdiff="$(function_block safe_gate_npm_lockdiff_subcommand)"
-  npm_like="$(function_block safe_gate_npm_like)"
-
-  if [[ "$audit_op" == *safe_gate_npm_subcommand_class* &&
-        "$lockdiff" == *safe_gate_npm_subcommand_class* &&
-        "$npm_like" == *'npm_class="$(safe_gate_npm_subcommand_class'* &&
-        "$npm_like" == *'case "${npm_class}" in'* &&
-        "$npm_like" != *'npm:exec|npm:x'* ]]; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (a former npm literal route bypasses the classifier)"
-  fi
-}
-
 case_infra_cause_sets_match_between_gates() {
   # safe-audit routes an infra-only WARN to the TTY-override exit (11) using
   # GATE_INFRA_WARN_CAUSES; safe-run classifies the same causes for host-allow
@@ -317,19 +266,8 @@ case_closure_record_definition_is_identical_and_agrees_with_the_name_table() {
   fi
 }
 
-case_operator_terminal_helpers_match_between_gates() {
-  # bin/safe-run carries its own copy of the operator-terminal predicate and
-  # prompt writer. Both copies must stay byte-identical or the two gates
-  # disagree on who the operator is.
-  local fn lib_def safe_def
-  for fn in safe_gate_operator_terminal safe_gate_tty_printf safe_gate_mirror_stderr; do
-    lib_def="$(sed -n "/^${fn}() {$/,/^}$/p" "$ROOT/lib/gate-lib.sh")"
-    safe_def="$(sed -n "/^${fn}() {$/,/^}$/p" "$ROOT/bin/safe-run")"
-    if [[ -z "$lib_def" || "$lib_def" != "$safe_def" ]]; then
-      fail "$FUNCNAME ($fn differs between lib/gate-lib.sh and bin/safe-run)"
-      return
-    fi
-  done
+case_trust_changes_ask_at_the_operators_terminal() {
+  local safe_def
   # Capturing stdout must never suppress a trust question. Check that the
   # handlers actually use the shared predicate and terminal I/O helpers.
   safe_def="$(sed -n '/^require_operator_tty() {$/,/^}$/p' "$ROOT/bin/safe-run")"
@@ -407,7 +345,7 @@ case_operator_terminal_helpers_match_between_gates() {
   # the core's writer of the standing decision (cmd/safe-core/one_shot.go) checks the same predicate itself: its marker list is the
   # shells' list, name for name, so a fifth marker cannot be added to one and not the other
   local shell_markers core_markers
-  shell_markers="$(sed -n '/^safe_gate_operator_terminal() {$/,/^}$/p' "$ROOT/lib/gate-lib.sh" | grep -o '[A-Z_]*:-}' | sed 's/:-}//' | tr '\n' ' ')"
+  shell_markers="$(sed -n '/^safe_gate_operator_terminal() {$/,/^}$/p' "$ROOT/bin/safe-run" | grep -o '[A-Z_]*:-}' | sed 's/:-}//' | tr '\n' ' ')"
   core_markers="$(sed -n '/^var operatorMarkers = /p' "$ROOT/cmd/safe-core/one_shot.go" | grep -o '"[A-Z_]*"' | tr -d '"' | tr '\n' ' ')"
   if [[ -z "$shell_markers" || "$shell_markers" != "$core_markers" ]]; then
     fail "$FUNCNAME (the shells' agent markers [${shell_markers}] and the core's [${core_markers}] differ)"
@@ -435,25 +373,6 @@ case_roots_reader_is_identical_in_the_shell_programs() {
   fi
 }
 
-case_cooldown_reader_is_identical_in_safe_audit_and_gate_lib() {
-  # ONE reading of install.cooldown_days (ticket 1681): the auditor and the project lane must not be able to disagree on the window, or on what is a configuration error.
-  local def_audit def_lib
-  def_audit="$(sed -n '/^safe_cooldown_policy_read() {/,/^}$/p' "$ROOT/bin/safe-audit")"
-  def_lib="$(sed -n '/^safe_cooldown_policy_read() {/,/^}$/p' "$ROOT/lib/gate-lib.sh")"
-  if [[ -n "$def_audit" && "$def_audit" == "$def_lib" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (safe_cooldown_policy_read differs between bin/safe-audit and lib/gate-lib.sh)"; fi
-}
-case_node_options_filter_is_identical_in_safe_audit_and_gate_lib() {
-  # ONE allow-list and ONE filter for NODE_OPTIONS (ticket 2906): the gate library and the auditor must not drift apart.
-  local fn def_audit def_lib bad=""
-  for fn in safe_node_options_token_admitted safe_node_options_filter_value safe_node_options_prepare_step_env; do
-    def_audit="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-audit")"
-    def_lib="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/lib/gate-lib.sh")"
-    if [[ -z "$def_audit" || "$def_audit" != "$def_lib" ]]; then
-      bad+="${bad:+, }${fn}"
-    fi
-  done
-  if [[ -z "$bad" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (differs between bin/safe-audit and lib/gate-lib.sh: $bad)"; fi
-}
 case_environment_entry_is_identical_in_the_shell_programs() {
   # The environment entry (ticket 1682, B3) is one text in safe-run and safe-audit, from its marker to its end marker: a copy that drifts is a program that keeps another environment.
   local a b
@@ -462,347 +381,26 @@ case_environment_entry_is_identical_in_the_shell_programs() {
   if [[ -n "$a" && "$a" == "$b" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the entry differs between bin/safe-run and bin/safe-audit)"; fi
 }
 
-case_deadline_floors_equal_the_defaults_the_gate_computes() {
-  # The floor of a deadline name is the value safe uses when it is not set (ticket 1682, B3): the table of the entry and the values the library computes are one number.
-  local table leash socket fresh
+case_deadline_floors_are_the_same_in_safe_run_and_the_gate() {
+  # The floor of a deadline name is the value safe uses when it is not set: the table of the entry of safe-run and the one of internal/host are one number.
+  local table native name
   table="$(bash -c 'eval "$(sed -n "/^safe_deadline_default() {/,/^}/p" "$1")"; for n in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_INSTALL_TIMEOUT_SECONDS; do printf "%s=%s " "$n" "$(safe_deadline_default "$n")"; done' _ "$ROOT/bin/safe-run")"
-  leash="$(bash -c 'cd "$1"; . tests/lib/gate-lib-under-test.sh; SAFE_ROOT_RUN_CONFIG=/nonexistent; printf "%s %s %s" "$SAFE_GATE_SOCKET_BUDGET_DEFAULT" "$SAFE_GATE_SOCKET_FRESH_SCAN_BUDGET_DEFAULT" "$(safe_gate_audit_leash_seconds)"' _ "$ROOT" 2>/dev/null)"
-  read -r socket fresh leash <<<"$leash"
-  if [[ "$table" == "SAFE_AUDIT_SOCKET_TIMEOUT=$socket SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=$fresh SAFE_INSTALL_TIMEOUT_SECONDS=$leash " ]]; then pass "$FUNCNAME"
-  else fail "$FUNCNAME (table: $table; library: socket=$socket fresh=$fresh leash=$leash)"; fi
-}
-
-# The npm option snapshot (the front door's tables) is internally consistent, and the reading built on it
-# behaves as nopt does on the facts the front door exists for. The live oracle (tests/live/npm_option_oracle.sh)
-# compares the snapshot and the reading with the npm the gate delegates to; this is the hermetic half.
-case_npm_option_snapshot_is_consistent_and_reads_like_nopt() {
-  # shellcheck source=/dev/null
-  source "$ROOT/lib/gate-lib.sh"
-  local pair key letters tok bad="" prev="" short exp ok
-  local LC_ALL=C
-  # names sorted and unique, letters from the known set
-  for pair in "${SAFE_GATE_NPM_OPTIONS[@]}"; do
-    key="${pair%%=*}"; letters="${pair#*=}"
-    [[ "${letters}" =~ ^(-|[ABSNTY]+(:[A-Za-z0-9_.,-]*)?)$ ]] || bad="${bad} ${key}(letters:${letters})"
-    [[ -z "${prev}" || "${prev}" < "${key}" ]] || bad="${bad} ${key}(order)"
-    prev="${key}"
-  done
-  # every option a shorthand expands to is a known option (or a negation of one)
-  safe_gate_nopt_load
-  for pair in "${SAFE_GATE_NPM_SHORTHANDS[@]}"; do
-    short="${pair%%=*}"; exp="${pair#*=}"
-    for tok in ${exp}; do
-      [[ "${tok}" == --* ]] || continue
-      key="${tok#--}"; key="${key#no-}"
-      [[ -n "${SAFE_GATE_NOPT_FLAGS[${key}]+set}" ]] || bad="${bad} ${short}->${tok}(unknown option)"
-    done
-  done
-  # nopt's facts: (arguments => the values it leaves loose; its positional arguments; global mode)
-  check() { # <expected loose count> <expected remain, space-joined> <expected global> <args...>
-    local want_loose="$1" want_remain="$2" want_global="$3"; shift 3
-    safe_gate_nopt_parse "$@"
-    [[ "${#SAFE_GATE_NOPT_LOOSE[@]}" == "${want_loose}" && "${SAFE_GATE_NOPT_REMAIN[*]-}" == "${want_remain}" && "${SAFE_GATE_NOPT_GLOBAL}" == "${want_global}" ]] \
-      || bad="${bad} [$*]=>loose:${#SAFE_GATE_NOPT_LOOSE[@]},remain:${SAFE_GATE_NOPT_REMAIN[*]-},global:${SAFE_GATE_NOPT_GLOBAL}"
-  }
-  check 1 'install evil' 0 --json=install evil            # Boolean: the value stays an argument
-  check 1 'install evil' 0 install --json=evil
-  check 0 'install evil' 0 --json=true install evil       # true/false are consumed
-  check 0 'install evil' 0 --json=false install evil
-  check 0 'install evil' 0 --registry=https://r/ install evil   # a url-typed option consumes it
-  check 0 'install evil' 1 -g install evil
-  check 1 'install evil' 1 -g=install evil                # a shorthand is the Boolean it expands to
-  check 1 'x install evil' 1 -gf=x install evil           # a cluster, the value left over
-  check 1 'evil install' 0 --no-json=evil install         # --no- makes any option Boolean
-  check 1 'install evil' 0 install --jso=evil             # an abbreviated name
-  check 1 'install evil' 1 --tag=-g install evil          # a String option re-reads a value that looks like a flag (here: -g)
-  check 0 'install evil' 0 --location=global install evil   # the location never decides the gate's global mode (npm 8.1.0 does not act on it) ...
-  safe_gate_nopt_parse --location=global install evil
-  [[ "${SAFE_GATE_NOPT_LOCGLOBAL}" == 1 ]] || bad="${bad} (--location=global is not seen as a global location)"   # ... it is seen, and the gate refuses it
-  check 0 'install evil' 0 --frobnicate=x install evil    # an unknown name consumes it
-  check 0 'install --json=evil' 0 install -- --json=evil  # after the terminator nothing is an option
-  # the version-dependent names: each is a known option (or shorthand), has at least two distinct readings, and every
-  # reading is `@` (a version that does not define it) or the same letters the union holds; the oldest reference is 8.1.0
-  local r n
-  for pair in "${SAFE_GATE_NPM_VARIANT_OPTIONS[@]}"; do
-    key="${pair%%=*}"
-    [[ -n "${SAFE_GATE_NOPT_FLAGS[${key}]+set}" ]] || bad="${bad} ${key}(variant of no known option)"
-    IFS=';' read -r -a rs <<<"${pair#*=}"
-    (( ${#rs[@]} >= 2 )) || bad="${bad} ${key}(variant with one reading)"
-    for r in "${rs[@]}"; do
-      [[ "${r}" == @ || "${r}" =~ ^(-|[ABSNTY]+)(:[A-Za-z0-9_.,-]*)?$ ]] || bad="${bad} ${key}(reading ${r})"
-    done
-  done
-  for pair in "${SAFE_GATE_NPM_VARIANT_SHORTHANDS[@]}"; do
-    key="${pair%%=*}"
-    [[ -n "${SAFE_GATE_NOPT_SHORT[${key}]+set}" ]] || bad="${bad} ${key}(variant of no known shorthand)"
-  done
-  [[ " ${SAFE_GATE_NPM_REFERENCE_VERSIONS} " == *" 8.1.0 "* ]] || bad="${bad} (the reference versions do not include 8.1.0)"
-  n=0; for pair in "${SAFE_GATE_NPM_VARIANT_OPTIONS[@]}"; do n=$((n + 1)); done
-  (( n >= 40 )) || bad="${bad} (only ${n} version-dependent options)"
-  # a version-dependent option is read every way: the five lines of the review each refuse or audit the package
-  safe_gate_npm_variant_check install --allow-git evilpkg >/dev/null 2>&1 && bad="${bad} (--allow-git evilpkg went through)"
-  safe_gate_npm_variant_check install --allow-git=none evilpkg >/dev/null 2>&1 || bad="${bad} (--allow-git=none refused)"
-  if [[ -z "${bad}" ]]; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (${bad# })"
-  fi
-}
-
-# The project lane's refusals are terminal and its one question has one place (ticket 1686): tests/contract/lane_lint.py reads shell
-# COMMANDS and where they sit (quoted text blanked, continuations joined, the function tracked), not substrings of a line.
-case_lane_structure_lint_is_clean() {
-  local found
-  if found="$(python3 -I "${ROOT}/tests/contract/lane_lint.py" "${ROOT}/lib/gate-lib.sh" "${ROOT}/docs/configuration.md")"; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (${found//$'\n'/; })"
-  fi
-}
-
-# The mutations that slipped through the lints of earlier rounds are kept as fixtures the lint must reject: a diagnostic that contains
-# the word `return`, a second question whose wording is on the next shell line, the hand-over status raised inside the runner or by a
-# call of its helper, a second call of the question outside conclude, a plain removed return, a `return` that sits in a subshell
-# while its owner goes on, a refusal in a pipeline, and a refusal that passes a kind outside the closed list. Also the state a
-# confirmation rests on (the mark, the phase, the start-up-input flag) written anywhere but by its owner, a question asked through
-# the outcome handler from a function that may not ask, a prompt called outside its loop, and a reserved status as a literal.
-case_lane_structure_lint_rejects_the_known_mutations() {
-  local dir="${TEST_ROOT}/lane-lint" bad="" name
-  mkdir -p "${dir}"
-  python3 -I - "${ROOT}/lib/gate-lib.sh" "${dir}" <<'PY' || { fail "$FUNCNAME (the fixtures could not be written)"; return; }
-import re, sys
-src = open(sys.argv[1], encoding="utf-8").read()
-out = sys.argv[2]
-def write(name, text):
-    assert text != src, name
-    open(f"{out}/{name}.sh", "w", encoding="utf-8").write(text)
-def find(pattern):
-    m = re.search(pattern, src)
-    assert m, pattern
-    return m
-m = find(r'(safe_gate_project_lane_refuse 100 "\$\{verb\}" "admission returned no usable document[^\n]*\n)\s*return \$\?\n')
-write("diagnostic-with-the-word-return", src[:m.start()] + m.group(1) + src[m.end():])
-m = find(r'(safe_gate_project_lane_cleanup\(\) \{\n)')
-write("second-question-on-the-next-line", src[:m.end()] + '  safe_gate_confirm_infra x "a" "b" \\\n    "run this command on the one-shot route? [y/N] "\n' + src[m.end():])
-m = find(r'(safe_gate_project_lane_run\(\) \{\n)')
-write("hand-over-in-the-runner", src[:m.end()] + "  SAFE_GATE_LANE_PASS=1\n" + src[m.end():])
-c = find(r'(safe_gate_project_lane_cleanup\(\) \{\n)')
-write("hand-over-helper-called-outside-its-owners", src[:c.end()] + "  safe_gate_project_lane_hand_over_silent\n  return $?\n" + src[c.end():])
-write("question-outside-conclude", src[:m.end()] + "  safe_gate_project_lane_one_shot_question a b\n" + src[m.end():])
-m = find(r'(safe_gate_project_lane_refuse 100 "\$\{verb\}" "the project directory cannot be read"[^\n]*\n)\s*return \$\?\n')
-write("plain-return-removed", src[:m.start()] + m.group(1) + src[m.end():])
-write("return-in-a-subshell", src[:m.start()] + "    ( " + m.group(1).lstrip() .rstrip("\n") + "; return $? )\n" + src[m.end():])
-write("refusal-in-a-pipeline", src[:m.start()] + m.group(1).rstrip("\n").replace("safe_gate_project_lane_refuse 100", "safe_gate_project_lane_refuse 100", 1) + " | cat\n    return $?\n" + src[m.end():])
-m = find(r'(safe_gate_project_lane_unsupported_kind command_form "\$\{verb\}" "an option before the verb")')
-write("a-kind-outside-the-closed-list", src[:m.start()] + m.group(1).replace("command_form", "startup_input") + src[m.end():])
-# the state a confirmation rests on, its askers and the reserved statuses (R6, R7, R8)
-n = find(r'(safe_gate_project_lane_private_names\(\) \{\n)')
-def inside(name, line):
-    write(name, src[:n.end()] + line + src[n.end():])
-inside("mark-raised-outside-its-owner", "  SAFE_GATE_LANE_REFUSAL_MARK=1\n")
-inside("mark-from-a-variable", "  SAFE_GATE_LANE_REFUSAL_MARK=${one}\n")
-inside("mark-by-arithmetic", "  (( SAFE_GATE_LANE_REFUSAL_MARK = 1 ))\n")
-inside("start-up-flag-cleared", "  SAFE_GATE_LANE_CONFIG_NEVER=0\n")
-inside("start-up-flag-unset", "  unset SAFE_GATE_LANE_CONFIG_NEVER\n")
-inside("phase-declared-local", "  local SAFE_GATE_LANE_PHASE=routing\n")
-inside("question-through-the-outcome-handler", '  safe_gate_project_lane_query "declined" safe_gate_confirm_infra "this command" "a" "b" "run it? [y/N] " && return 253\n')
-inside("reserved-status-as-a-literal", "  exit 252\n")
-j = find(r'(  SAFE_GATE_LANE_PHASE=judging\n)')
-write("phase-set-back-to-routing", src[:j.end()] + "  SAFE_GATE_LANE_PHASE=routing\n" + src[j.end():])
-k = find(r'(safe_gate_project_lane_conclude\(\) \{\n)')
-write("mark-raised-where-the-question-is-asked", src[:k.end()] + "  SAFE_GATE_LANE_REFUSAL_MARK=1\n" + src[k.end():])
-r = find(r'(safe_gate_project_lane_run\(\) \{\n)')
-write("prompt-called-outside-its-loop", src[:r.end()] + "  safe_gate_project_lane_prompt_gap || return $?\n" + src[r.end():])
-c9 = re.search(r"(safe_gate_project_lane_cleanup\(\) \{\n)", src)
-write("pin-question-asked-outside-the-route", src[:c9.end()] + "  safe_gate_project_lane_pin_ask_npm \"$@\" || return 1\n" + src[c9.end():])
-write("pin-data-question-asked-outside-the-route", src[:c9.end()] + "  safe_gate_project_lane_pin_here || return 1\n" + src[c9.end():])
-write("pin-route-called-outside-the-runner", src[:c9.end()] + "  safe_gate_project_lane_pin_route x && return 1\n" + src[c9.end():])
-write("the-store-named-outside-the-two-questions", src[:c9.end()] + "  \"${SAFE_DIR}/safe-core\" one-shot-store check --home \"${HOME}\" || return 1\n" + src[c9.end():])
-r9 = re.search(r"  if \(\( ! plain_global \)\) && safe_gate_project_lane_pin_route \"\$\{verb\}\" \"\$@\"; then\n", src)
-assert r9, "the route call"
-write("pin-route-read-twice", src[:r9.start()] + '  if (( ! plain_global )) && safe_gate_project_lane_pin_route "${verb}" "$@"; then :; fi\n' + src[r9.start():])
-write("pin-route-never-read", src[:r9.start()] + '  if false; then\n' + src[r9.end():])
-blk = re.search(r"  if \(\( ! plain_global \)\) && safe_gate_project_lane_pin_route \"\$\{verb\}\" \"\$@\"; then\n[^\n]*\n[^\n]*\n  fi\n", src)
-assert blk, "the route block"
-tail = src.replace(blk.group(0), "", 1)
-anchor = tail.index("  if (( plain_global )); then\n    safe_gate_project_lane_hand_over_silent")
-write("pin-route-moved-below-the-spelled-global-guards", tail[:anchor] + blk.group(0) + tail[anchor:])
-write("a-refusal-before-the-pin-lookup", src[:blk.start()] + '  safe_gate_project_lane_unsupported_kind command_form "${verb}" "x"\n  return $?\n' + src[blk.start():])
-a = re.search(r"  safe_gate_project_lane_pin_npm_line prefix \"\$\{scratch\}\" \"\$@\" \|\| return 1\n", src)
-assert a, "the prefix question"
-write("prefix-question-asked-twice-in-its-owner", src[:a.end()] + a.group(0) + src[a.end():])
-b = re.search(r"  safe_gate_project_lane_pin_npm_line root \"\$\{scratch\}\" \"\$@\" \|\| return 1\n", src)
-assert b, "the root question"
-write("root-question-never-asked", src[:b.start()] + src[b.end():])
-write("a-question-asked-outside-its-owner", src[:c9.end()] + '  safe_gate_project_lane_pin_npm_line root "$@" || return 1\n' + src[c9.end():])
-# the reviewer's two mutations (round two): two prefix questions on ONE logical line; a refusal of the lint's whole set before the lookup
-write("two-prefix-questions-on-one-line", src[:a.start()] + '  safe_gate_project_lane_pin_npm_line prefix "${scratch}" "$@" || return 1; safe_gate_project_lane_pin_npm_line prefix "${scratch}" "$@" || return 1\n' + src[a.end():])
-write("pin-lookup-called-outside-the-bounded-route", src[:c9.end()] + '  safe_gate_project_lane_pin_lookup x || return 1\n' + src[c9.end():])
-write("pin-bounded-called-outside-the-route", src[:c9.end()] + '  safe_gate_project_lane_pin_bounded x || return 1\n' + src[c9.end():])
-# R11 (ticket 1638): the lane runs no lifecycle script
-fz = find(r'(safe_gate_project_lane_cleanup\(\) \{\n)')
-# each fixture breaks ONE rule: a script word inside an owner of npm that carries the flag; npm started outside the owners with the flag
-# and no script word; the flag missing inside an owner; the binder given another command
-fo = find(r'(safe_gate_project_lane_frozen_check\(\) \{\n)')
-# (the report function is where a helpful rebuild would be written: it is held like every other function of the lane, and the words
-# that run scripts live in its text function only)
-sr = find(r'(  local -a args=\(project-scripts --lock "\$\{lockfile\}" --limit 100000\)\n)')
-write("a-rebuild-in-the-lane", src[:sr.end()] + '  node-gyp rebuild >/dev/null 2>&1\n' + src[sr.end():])
-write("a-bare-npm-in-the-lane", src[:sr.end()] + '  npm ci --ignore-scripts >/dev/null 2>&1\n' + src[sr.end():])
-write("an-npm-run-started-by-an-owner", src[:fo.end()] + '  safe_gate_lane_npm_in "${frozen}" run prepare --ignore-scripts || return 1\n' + src[fo.end():])
-# ticket 2601: npm pack has one owner, which starts nothing else, with the flag
-write("a-pack-started-by-another-owner", src[:fo.end()] + '  safe_gate_lane_npm_in "${frozen}" pack "${spec}" --ignore-scripts || return 1\n' + src[fo.end():])
-bn = find(r'  safe_gate_lane_npm_in "\$\{proj\}" pack "\$\{spec\}" --ignore-scripts ')
-write("the-bundle-reading-starts-something-else", src[:bn.start()] + '  safe_gate_lane_npm_in "${proj}" ci "${spec}" --ignore-scripts ' + src[bn.end():])
-write("the-bundle-reading-without-ignore-scripts", src[:bn.start()] + '  safe_gate_lane_npm_in "${proj}" pack "${spec}" ' + src[bn.end():])
-fc = find(r'  frozen_args=\(ci --ignore-scripts ')
-write("a-frozen-command-that-is-not-ci", src[:fc.start()] + '  frozen_args=(install --ignore-scripts ' + src[fc.end():])
-tx = find(r"(safe_gate_project_lane_scripts_lines\(\) \{\n)  jq -rs '\n")
-write("the-report-text-names-the-shell", src[:tx.end(1)] + '  safe_gate_lane_clean x\n' + src[tx.end(1):])
-te = find(r"( +else empty end\)'\n)\}\n")
-write("the-report-text-does-not-slurp", src[:tx.start()] + src[tx.start():tx.end(0)].replace("jq -rs", "jq -r") + src[tx.end(0):])
-write("a-second-jq-in-the-report-text", src[:tx.end(0)] + '    def note: "a second jq";\n' + src[tx.end(0):])
-write("a-command-after-the-report-text", src[:te.end(1)] + '  true\n' + src[te.end(1):])
-write("an-npm-started-outside-the-lane-owners", src[:fz.end()] + '  "${SAFE_GATE_LANE_ENV[@]}" "${SAFE_GATE_LANE_NPM[@]}" --ignore-scripts ci || return 1\n' + src[fz.end():])
-write("an-npm-without-the-flag-in-an-owner", src[:fo.end()] + '  safe_gate_lane_npm_in "${frozen}" ci || return 1\n' + src[fo.end():])
-write("scripts-enabled-by-an-option", src[:fo.end()] + '  safe_gate_lane_npm_in "${frozen}" ci --ignore-scripts --dangerously-allow-all-scripts || return 1\n' + src[fo.end():])
-fr = find(r'  frozen_args=\(ci --ignore-scripts ')
-write("frozen-install-without-ignore-scripts", src[:fr.start()] + '  frozen_args=(ci ' + src[fr.end():])
-pj = find(r'    safe_gate_lane_npm_in "\$\{proj\}" --package-lock-only --ignore-scripts ')
-write("projection-without-ignore-scripts", src[:pj.start()] + '    safe_gate_lane_npm_in "${proj}" --package-lock-only ' + src[pj.end():])
-bd = find(r'"\$\{SAFE_GATE_LANE_NPM\[@\]\}" "\$\{frozen_args\[@\]\}"\)')
-write("binder-given-something-else", src[:bd.start()] + '"${SAFE_GATE_LANE_NPM[@]}" "${proj_args[@]}")' + src[bd.end():])
-staged = find(r' config-stage "\$\{config_input\}"')
-write("binder-skips-staging-config", src[:staged.start()] + ' npm-run "${config_input}"' + src[staged.end():])
-pipe = find(r'( --env-fd 3) "\$\{bind_selection\[@\]\}"')
-write("binder-without-environment-pipe", src[:pipe.start(1)] + src[pipe.end(1):])
-# R12 (ticket 1639): the scan after the lane is a report: it returns 0 and never exits, it is called once from the one path every end goes
-# through, as `|| true`, after the lock is released and before the report and the scratch; the facts it rests on have owners
-sc = find(r'(safe_gate_project_lane_scan_report\(\) \{\n)')
-write("the-scan-exits", src[:sc.end()] + '  exit 3\n' + src[sc.end():])
-write("the-scan-returns-a-status", src[:sc.end()] + '  [[ -n "${SAFE_GATE_LANE_SCRATCH:-}" ]] || return 1\n' + src[sc.end():])
-sh = find(r'    safe_gate_project_lane_scan_report \|\| true\n')
-write("the-scan-status-is-not-swallowed", src[:sh.start()] + '    safe_gate_project_lane_scan_report\n' + src[sh.end():])
-write("the-scan-is-called-outside-the-finishing-path", src[:fz.end()] + '  safe_gate_project_lane_scan_report || true\n' + src[fz.end():])
-fl = find(r'(safe_gate_project_lane_finish\(\) \{\n  local [^\n]*\n  SAFE_GATE_LANE_FINISHING=1\n[^\n]*\n[^\n]*\n)  safe_gate_project_lane_unlock\n')
-write("the-scan-before-the-lock-is-released", src[:fl.end(1)] + '  safe_gate_project_lane_scan_report || true\n' + src[fl.end(1):])
-pf = find(r'SAFE_GATE_LANE_FACT_PUBLISHED=tree; fi\n')
-write("the-published-fact-written-outside-its-owner", src[:fz.end()] + '  SAFE_GATE_LANE_FACT_PUBLISHED=tree\n' + src[fz.end():])
-write("the-finishing-path-started-outside-its-callers", src[:fz.end()] + '  safe_gate_project_lane_finish 0 normal\n' + src[fz.end():])
-fs = find(r'  SAFE_GATE_LANE_FINISHING=1\n')
-write("the-finishing-flag-raised-outside-its-owner", src[:fz.end()] + '  SAFE_GATE_LANE_FINISHING=1\n' + src[fz.end():])
-# R13 (ticket 1639): the report document has one writer, started once, called once from the finishing path, and the gate never names the reports directory
-wr = find(r'(safe_gate_project_lane_report_write\(\) \{\n)')
-write("the-report-writer-returns-a-status", src[:wr.end()] + '  [[ -n "${SAFE_GATE_LANE_SCRATCH:-}" ]] || return 1\n' + src[wr.end():])
-write("the-report-is-written-outside-the-finishing-path", src[:fz.end()] + '  safe_gate_project_lane_report_write 0 || true\n' + src[fz.end():])
-rw = find(r'    safe_gate_project_lane_report_write "\$\{public\}" "\$\{bound\}" \|\| true\n')
-write("the-report-status-is-not-swallowed", src[:rw.start()] + '    safe_gate_project_lane_report_write "${public}" "${bound}"\n' + src[rw.end():])
-write("the-report-core-command-outside-its-writer", src[:fz.end()] + '  "${SAFE_GATE_LANE_CORE}" project-report write\n' + src[fz.end():])
-write("a-reader-of-the-reports-in-the-gate", src[:fz.end()] + '  cat -- "${SAFE_DATA_DIR}/project-lane/reports/x" 2>/dev/null\n' + src[fz.end():])
-write("a-listing-of-the-reports-in-the-runner", src[:fo.end()] + '  ls -- "${lane_dir}/reports"\n' + src[fo.end():])
-write("the-runner-makes-the-reports-directory", src[:fo.end()] + '  safe_gate_lane_private_dir "${lane_dir}/reports" || return 1\n' + src[fo.end():])
-sd = find(r'(safe_gate_project_lane_scan_digest\(\) \{\n)')
-write("a-reader-of-the-reports-in-the-shared-scan-helper", src[:sd.end()] + '  ls -- "${SAFE_DATA_DIR}/project-lane/reports" >/dev/null 2>&1\n' + src[sd.end():])
-# R14 (ticket 1671): the advisory reading's cache is the reader's alone
-write("the-advisory-cache-directory-named-in-the-runner", src[:fo.end()] + '  ls -- "${state_dir}/advisory-records" >/dev/null 2>&1\n' + src[fo.end():])
-write("the-advisory-cache-command-started-in-a-shared-helper", src[:sd.end()] + '  "${SAFE_CORE}" project-advisory-get --state-dir "${SAFE_DATA_DIR}" </dev/null\n' + src[sd.end():])
-write("a-copy-of-the-reports-in-the-shared-scan-helper", src[:sd.end()] + '  cp -r -- "${SAFE_DATA_DIR}/project-lane/reports" "${TMPDIR}" 2>/dev/null\n' + src[sd.end():])
-sg = find(r'(safe_gate_scan_project\(\) \{\n)')
-write("a-second-scan-call-in-the-shared-project-scan-helper", src[:sg.end()] + '  safe_gate_project_lane_scan_report || true\n' + src[sg.end():])
-write("a-writer-call-in-the-shared-project-scan-helper", src[:sg.end()] + '  safe_gate_project_lane_report_write 0 || true\n' + src[sg.end():])
-write("the-finishing-path-started-from-the-shared-project-scan-helper", src[:sg.end()] + '  safe_gate_project_lane_finish 0 normal\n' + src[sg.end():])
-fu = find(r'(safe_gate_project_lane_finish\(\) \{\n  local [^\n]*\n  SAFE_GATE_LANE_FINISHING=1\n)')
-write("the-finishing-path-returns-before-the-document", src[:fu.end(1)] + '  [[ "${rc}" == 0 ]] && return 0\n' + src[fu.end(1):])
-fc = find(r'  safe_gate_project_lane_finish "\$\{rc\}" normal\n')
-write("the-finishing-path-started-twice-by-the-entry", src[:fc.end()] + '  safe_gate_project_lane_finish "${rc}" normal\n' + src[fc.end():])
-write("the-settled-flag-raised-outside-its-owner", src[:fz.end()] + '  SAFE_GATE_LANE_SETTLED=1\n' + src[fz.end():])
-write("the-scan-process-set-outside-its-owners", src[:fz.end()] + '  SAFE_GATE_LANE_SCAN_PID=1\n' + src[fz.end():])
-write("a-second-invocation-inside-the-writer", src[:wr.end()] + '  "${core}" "${args[@]}" >/dev/null 2>&1\n' + src[wr.end():])
-write("a-second-writer-function-names-the-core-command", src[:sd.end()] + '  printf "%s" project-report\n' + src[sd.end():])
-# the writer's call (rw, above) taken out of its place and put after the scratch is freed
-fn_ = find(r'  SAFE_GATE_LANE_SETTLED=1\n  safe_gate_project_lane_cleanup\n')
-assert rw.end() < fn_.start()
-write("the-report-is-written-after-the-scratch-is-freed", src[:rw.start()] + src[rw.end():fn_.end()] + '  safe_gate_project_lane_report_write "${public}" "${bound}" || true\n' + src[fn_.end():])
-write("the-finish-signal-written-outside-its-owners", src[:fz.end()] + '  SAFE_GATE_LANE_FINISH_SIGNAL=143\n' + src[fz.end():])
-write("the-generic-npm-launcher-started-by-another-lane-function", src[:fz.end()] + '  safe_gate_npm_delegate_run install x\n' + src[fz.end():])
-write("an-unsupported-refusal-before-the-pin-lookup", src[:blk.start()] + '  safe_gate_project_lane_unsupported 100 "${verb}" "x" "y"\n  return $?\n' + src[blk.start():])
-# R10: a step of the standing route under timeout(1) sits in a process group of its own and outlives the route's one deadline
-def under_timeout(name, plain):
-    assert src.count(plain) == 1, plain
-    write(name, src.replace(plain, plain.replace('"${', 'timeout --kill-after=2s 10s "${', 1)))
-under_timeout("the-question-under-timeout", '    safe_gate_as_delegate "${launch[@]}" "$@"')
-under_timeout("the-data-question-under-timeout", '  "${core}" one-shot-store check </dev/null')
-under_timeout("the-verification-under-timeout", '  "${core}" one-shot-store verify "${prefix_answer}"')
-# R16: the lane and the readiness reading cannot disagree on early checks
-r_body = find(r'safe_gate_lane_readiness\(\) \{\n')
-sel_call = find(r'  if value="\$\(safe_gate_lane_env_selectors\)"; then\n')
-write("a-lane-env-check-the-readiness-reading-does-not-call",
-      src[:sel_call.start()] + '  safe_gate_lane_env_extra || true\n' + src[sel_call.start():]
-      + '\nsafe_gate_lane_env_extra() {\n  return 1\n}\n')
-cap_in_r = re.search(r'        safe_gate_lane_capability \|\| rc=\$\?\n', src)
-assert cap_in_r is not None
-write("readiness-skips-capability-check", src[:cap_in_r.start()] + '        rc=0\n' + src[cap_in_r.end():])
-audit_in_r = re.search(r'            safe_gate_lane_config_audit "\$\{snap\}"[^\n]+\n[^\n]+\n[^\n]+\n', src)
-assert audit_in_r is not None
-write("readiness-skips-config-audit", src[:audit_in_r.start()] + '            rc=0\n' + src[audit_in_r.end():])
-audit_in_lane = re.search(r'  safe_gate_lane_config_audit "\$\{snap\}"', src)
-assert audit_in_lane is not None
-write("lane-bypasses-shared-config-audit",
-      src[:audit_in_lane.start()] + '  safe_gate_lane_probe_node config-audit "${config_input}" "${config_answer}"\n' + src[audit_in_lane.start():])
-write("readiness-touches-lane-data-dir",
-      src[:r_body.end()] + '  safe_gate_lane_private_dir "${SAFE_ROOT_DATA}/project-lane"\n' + src[r_body.end():])
-rcause_arm = re.search(r'(?m)^    startup\)\n      remedy=', src)
-assert rcause_arm is not None
-write("readiness-rewords-a-config-cause",
-      src[:rcause_arm.start()] + '    startup)\n      detail="a second copy of startup wording"\n      remedy=' + src[rcause_arm.end():])
-issue_call = re.search(r'(?m)^  safe_gate_lane_config_cause_detail "\$\{cause\}" "\$\{key\}" "\$\{layer\}" "\$\{variable\}" \|\| rc=\$\?\n', src)
-assert issue_call is not None
-write("lane-config-issue-bypasses-shared-wording",
-      src[:issue_call.start()] + '  rc=0\n' + src[issue_call.end():])
-issue_arg = re.search(r'safe_gate_project_lane_unsupported "\$\{verb\}" "\$\{SAFE_GATE_LANE_CONFIG_DETAIL\}"', src)
-assert issue_arg is not None
-write("lane-config-issue-appends-to-detail",
-      src[:issue_arg.start()] + 'safe_gate_project_lane_unsupported "${verb}" "${SAFE_GATE_LANE_CONFIG_DETAIL} extra"' + src[issue_arg.end():])
-ro_storage = re.search(r'safe_gate_lane_storage_check readonly', src)
-assert ro_storage is not None
-write("readiness-creates-lane-storage",
-      src[:ro_storage.start()] + 'safe_gate_lane_storage_check create' + src[ro_storage.end():])
-PY
-  # every fixture the program above wrote is checked: a fixture cannot be written and left out of a list
-  local file count=0
-  for file in "${dir}"/*.sh; do
-    [[ -f "${file}" ]] || continue
-    count=$((count + 1))
-    name="${file##*/}"
-    if python3 -I "${ROOT}/tests/contract/lane_lint.py" "${file}" >/dev/null; then
-      bad="${bad} ${name%.sh}"
-    fi
-  done
-  (( count >= 88 )) || bad="${bad} (only ${count} fixtures were written)"
-  if [[ -z "${bad}" ]]; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (the lint accepted:${bad})"
-  fi
+  native="$(for name in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_INSTALL_TIMEOUT_SECONDS; do
+    printf '%s=%s ' "$name" "$(sed -n "/^func DefaultDeadline/,/^}/{/\"$name\"/{n;s/[^0-9]*//p}}" "$ROOT/internal/host/host.go")"
+  done)"
+  if [[ "$table" == "$native" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (safe-run: $table; internal/host: $native)"; fi
 }
 
 
-# The switch of the npm project lane (ticket 1641): ONE rule, two readings in Bash (the gate, and the signed export of bin/safe-run). The
-# lane is on unless the run configuration is exactly one JSON object whose install.project_lane is the boolean false. The two do not
-# call each other, so the text is held identical here and the gate's own function is run on every spelling; the export's behaviour is held by
-# tests/run/host_allow_follow.sh, and what doctor says by the case below.
+# The switch of the npm project lane: the lane is on unless the run configuration is exactly one JSON object whose install.project_lane is the boolean false. The signed export of
+# bin/safe-run reads it by itself: its text is run here on every spelling. The gate's reading is held by internal/gate/npmgate, and what doctor says by the case below.
 lane_switch_program() { # <file>: the jq program of the switch's reading
   sed -n "s/.*jq -\(e -s\|s -e\) '\(length == 1 and (\.\[0\] | type == \"object\") and (\.\[0\]\.install\.project_lane? == false)\)'.*/\2/p" "$1" | head -n1
 }
-case_project_lane_switch_has_one_reading() {
-  local gate run value dir expect got bad="" n=0
-  gate="$(lane_switch_program "$ROOT/lib/gate-lib.sh")"
+case_the_export_reads_the_switch_of_the_project_lane() {
+  local run value dir expect got bad="" n=0
   run="$(lane_switch_program "$ROOT/bin/safe-run")"
-  if [[ -z "$gate" || "$gate" != "$run" ]]; then
-    fail "$FUNCNAME (the program differs between lib/gate-lib.sh and bin/safe-run, or is missing)"
-    return
-  fi
-  # what it says of every spelling of the file; the reading of the compiled gate is in internal/gate/npmgate
+  [[ -n "$run" ]] || { fail "$FUNCNAME (the program is missing in bin/safe-run)"; return; }
   for value in NOFILE '{}' '{"install":{}}' '{"install":{"project_lane":true}}' '{"install":{"project_lane":"false"}}' '{"install":{"project_lane":0}}' '{"install":{"project_lane":null}}' \
       '{"install":"false"}' '[]' '' '{"install":{"project_lane":false}}{}' '{"install":{"project_lane":false}}{"install"' '{"install":{"project_lane":false}} trailing' '{"install":{"project_lane":false}}'; do
     dir="$TEST_ROOT/switch-$((++n))"; mkdir -p "$dir"
@@ -831,20 +429,13 @@ case_doctor_says_the_state_of_the_project_lane_in_one_line() {
   if [[ -z "$bad" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME ($bad)"; fi
 }
 
-case_lane_lint_holds_the_refusal_table_to_the_code() {
-  local dir="$TEST_ROOT/refusal-table" doc="$ROOT/docs/configuration.md" bad="" lib="$ROOT/lib/gate-lib.sh"
-  mkdir -p "$dir"
-  python3 -I "$ROOT/tests/contract/lane_lint.py" "$lib" "$doc" >/dev/null || bad+=" (the table is not clean)"
-  # a kind that has no row
-  sed '/^| \*\*`npm_setting`\*\*/d' "$doc" > "$dir/no-row.md"
-  ! python3 -I "$ROOT/tests/contract/lane_lint.py" "$lib" "$dir/no-row.md" >/dev/null || bad+=" (a kind without a row was accepted)"
-  # a row for a kind the code does not have
-  sed 's/^| \*\*`npm_setting`\*\*/| **`made_up_kind`**/' "$doc" > "$dir/extra-row.md"
-  ! python3 -I "$ROOT/tests/contract/lane_lint.py" "$lib" "$dir/extra-row.md" >/dev/null || bad+=" (a row for an unknown kind was accepted)"
-  # an exit the table does not say
-  sed 's/safe_gate_project_lane_refuse 100 "${verb}" "the project directory cannot be read"/safe_gate_project_lane_refuse 105 "${verb}" "the project directory cannot be read"/' "$lib" > "$dir/gate-lib.sh"
-  ! python3 -I "$ROOT/tests/contract/lane_lint.py" "$dir/gate-lib.sh" "$doc" >/dev/null || bad+=" (an exit outside the table was accepted)"
-  if [[ -z "$bad" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME ($bad)"; fi
+# "The npm project lane: where each refusal leaves the operator" (docs/configuration.md): every kind of refusal the operator can confirm (internal/lane/stop.go) has a row, and every
+# row is one of them.
+case_the_refusal_table_names_the_kinds_of_the_lane() {
+  local code table
+  code="$(sed -n 's/^\t[A-Za-z]* *Kind = "\([a-z_]*\)".*/\1/p' "$ROOT/internal/lane/stop.go" | sort)"
+  table="$(sed -n 's/^| \*\*`\([a-z_]*\)`\*\*.*/\1/p' "$ROOT/docs/configuration.md" | sort)"
+  if [[ -n "$code" && "$code" == "$table" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (code: ${code//$'\n'/ }; table: ${table//$'\n'/ })"; fi
 }
 
 
@@ -860,56 +451,12 @@ case_contract_never_suggests_latest
 case_audit_version_constant_matches_version_file
 case_release_check_reads_the_versions_as_written
 case_gated_tool_lists_stay_in_sync
-case_npm_classifier_snapshot_routes_every_alias
-case_npm_literal_sites_consult_the_classifier
 case_infra_cause_sets_match_between_gates
 case_closure_record_definition_is_identical_and_agrees_with_the_name_table
-case_operator_terminal_helpers_match_between_gates
+case_trust_changes_ask_at_the_operators_terminal
 case_roots_reader_is_identical_in_the_shell_programs
 case_environment_entry_is_identical_in_the_shell_programs
-case_deadline_floors_equal_the_defaults_the_gate_computes
-case_cooldown_reader_is_identical_in_safe_audit_and_gate_lib
-case_npm_option_snapshot_is_consistent_and_reads_like_nopt
-case_lane_config_cause_vocabulary() {
-  local stub_causes
-  stub_causes="$(source "${ROOT}/tests/lib/lane-config-stub.sh"; safe_test_lane_config_causes)"
-  if python3 -I - "${ROOT}/lib/gate-lib.sh" "${stub_causes}" <<'VOCAB'
-from pathlib import Path
-import re
-import sys
-
-source = Path(sys.argv[1]).read_text()
-probe = source.split("const inspectReferences = ", 1)[1].split("} else if (mode === 'registries')", 1)[0]
-emitted = set(re.findall(r"(?:cause: |reason\()'([a-z_]+)'", probe))
-for left, right in re.findall(r"cause: [^\n]+? \? '([a-z_]+)' : '([a-z_]+)'", probe):
-    emitted.update((left, right))
-detail_fn = source.split('safe_gate_lane_config_cause_detail() {', 1)[1].split('\n}', 1)[0]
-detail_handled = {cause for arm in re.findall(r'^    ([a-z_|]+)\)$', detail_fn, re.M) for cause in arm.split('|')}
-issue_fn = source.split('safe_gate_lane_config_issue() {', 1)[1].split('\n}', 1)[0]
-readiness_fn = source.split('safe_gate_lane_readiness_config_cause() {', 1)[1].split('\n}', 1)[0]
-readiness_handled = {cause for arm in re.findall(r'^    ([a-z_|]+)\)$', readiness_fn, re.M) for cause in arm.split('|')}
-stub = set(sys.argv[2].split())
-if not emitted or emitted != detail_handled or emitted != readiness_handled or emitted != stub:
-    sys.exit(f"config cause mismatch: probe={sorted(emitted)}, stub={sorted(stub)}, detail={sorted(detail_handled)}, readiness={sorted(readiness_handled)}")
-for owner_name, owner_body in (('safe_gate_lane_config_issue', issue_fn), ('safe_gate_lane_readiness_config_cause', readiness_fn)):
-    if 'safe_gate_lane_config_cause_detail ' not in owner_body:
-        sys.exit(f"{owner_name} does not call safe_gate_lane_config_cause_detail")
-    for line in owner_body.splitlines():
-        s = line.strip()
-        if s.startswith('#'):
-            continue
-        if re.search(r'(?<![A-Za-z0-9_])detail=', s) and s != 'detail="${SAFE_GATE_LANE_CONFIG_DETAIL}"':
-            sys.exit(f"{owner_name} words a cause description outside safe_gate_lane_config_cause_detail: {s}")
-        if re.search(r'(?<![A-Za-z0-9_])SAFE_GATE_LANE_CONFIG_DETAIL=', s):
-            sys.exit(f"{owner_name} writes SAFE_GATE_LANE_CONFIG_DETAIL outside safe_gate_lane_config_cause_detail: {s}")
-VOCAB
-  then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME"
-  fi
-}
-
+case_deadline_floors_are_the_same_in_safe_run_and_the_gate
 # A supported host need not have the hex dumper that comes with vim, and where it is missing a suite does not say so: its fixtures come out empty and the
 # cases fail on something else (tickets 2414, 3777). No suite starts it; tests/lib/hex.sh and od do that work. lint_hex_dumper <tests directory>: the lines
 # that name it, comments aside; 2 when the directory cannot be read. Its name is put together here, so that this file is read like the others.
@@ -944,20 +491,21 @@ case_suites_need_no_hex_dumper_of_vim() {
 
 # The lane's acceptance on the installed gate (tests/live/lane_acceptance.sh, run by the operator, never by a suite) knows what happened at the operator's terminal from
 # lines of the gate's stderr, held in its GATE_SAYS_* constants. A reworded line would make a story report `premise gone` or FAILED on a gate that is right, and nothing
-# hermetic runs that script: hold here that the gate library still prints each constant verbatim.
+# hermetic runs that script: hold here that the lane still says each of them, without the words its printer puts in front ("safe: project lane: ", "; ").
 case_lane_acceptance_reads_lines_the_gate_prints() {
-  local script="${ROOT}/tests/live/lane_acceptance.sh" lib="${ROOT}/lib/gate-lib.sh" line name text n=0 bad=""
+  local script="${ROOT}/tests/live/lane_acceptance.sh" line name text said n=0 bad=""
   while IFS= read -r line; do
     name="${line%%=*}"
     text="${line#*=\'}"; text="${text%\'}"
+    said="${text#safe: project lane: }"
     n=$(( n + 1 ))
-    [[ -n "${text}" ]] && grep -qF -- "${text}" "${lib}" || bad+="${bad:+; }${name} (${text})"
+    [[ -n "${text}" ]] && grep -qF -- "${said#; }" "${ROOT}"/internal/lane/*.go || bad+="${bad:+; }${name} (${text})"
     grep -qE "t_err_fixed \"\\$\\{${name}\\}\"" "${script}" || bad+="${bad:+; }${name} is read by no story"
   done < <(grep -E "^GATE_SAYS_[A-Z_]+='[^']+'\$" "${script}")
   if (( n < 3 )); then
     fail "$FUNCNAME: ${n} GATE_SAYS_* constants found in tests/live/lane_acceptance.sh, at least 3 expected (resolved, declined, malice overridden)"
   elif [[ -n "${bad}" ]]; then
-    fail "$FUNCNAME: lib/gate-lib.sh no longer prints: ${bad}"
+    fail "$FUNCNAME: internal/lane no longer says: ${bad}"
   else
     pass "$FUNCNAME"
   fi
@@ -980,16 +528,12 @@ case_lane_acceptance_asks_no_word_for_a_named_story() {
   fi
 }
 
-case_lane_config_cause_vocabulary
 case_lane_acceptance_reads_lines_the_gate_prints
 case_suites_need_no_hex_dumper_of_vim
 case_lane_acceptance_asks_no_word_for_a_named_story
-case_lane_structure_lint_is_clean
-case_lane_structure_lint_rejects_the_known_mutations
-case_project_lane_switch_has_one_reading
+case_the_export_reads_the_switch_of_the_project_lane
 case_doctor_says_the_state_of_the_project_lane_in_one_line
-case_lane_lint_holds_the_refusal_table_to_the_code
-case_node_options_filter_is_identical_in_safe_audit_and_gate_lib
+case_the_refusal_table_names_the_kinds_of_the_lane
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]
