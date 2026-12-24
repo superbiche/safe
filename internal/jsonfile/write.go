@@ -30,6 +30,17 @@ func WithLock(file string, fn func() error) error {
 	return withLock(f, fn)
 }
 
+// WithDirectoryLock runs fn under an exclusive flock on the directory of a
+// store. It creates nothing: a store without a directory has nothing to edit.
+func WithDirectoryLock(dir string, fn func() error) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return withLock(f, fn)
+}
+
 func withLock(f *os.File, fn func() error) error {
 	deadline := time.Now().Add(lockTimeout)
 	for {
