@@ -38,7 +38,9 @@ func (r *Run) sayReport(d *decision) {
 	for _, line := range r.cooldownLines(*report.Cooldown) {
 		r.Say("%s", laneredact.Text(line))
 	}
-	r.Say("%s", laneredact.Text(socketLine(*report.Socket)))
+	for _, line := range r.socketLines(d) {
+		r.Say("%s", laneredact.Text(line))
+	}
 	if line := bundleLine(*report.Bundles); line != "" {
 		r.Say("%s", line)
 	}
@@ -153,40 +155,98 @@ func (r *Run) cooldownLines(c projectlane.CooldownReport) []string {
 	return lines
 }
 
-func socketLine(s projectlane.SocketReport) string {
-	var scored []string
-	left := map[string][]string{}
+// socketLines say what Socket knows of the packages the command introduces or
+// names. It is information: known malware, which holds the command back, is
+// said with the decision.
+func (r *Run) socketLines(d *decision) (lines []string) {
+	s := *d.report.Socket
+	all := slices.Concat(s.Roots, s.Introduced)
+	scored, cached := 0, 0
+	var findings []projectlane.SocketRootReport
 	var reasons []string
-	for _, root := range s.Roots {
-		label := root.Name + "@" + root.Version
-		if why := root.Unscored; why != "" {
+	left := map[string][]string{}
+	for _, row := range all {
+		label, why := row.Name+"@"+row.Version, row.Unscored
+		switch {
+		case why != "":
+		case row.Outcome == projectlane.SocketPending, row.Outcome == projectlane.SocketConsentRequired:
+			why = "Socket has not read them"
+		case row.Outcome == projectlane.SocketRateLimited:
+			why = "Socket is rate-limited"
+		case row.Outcome == projectlane.SocketUnavailable:
+			why = row.Line
+		}
+		if why != "" {
 			if left[why] == nil {
 				reasons = append(reasons, why)
 			}
 			left[why] = append(left[why], label)
 			continue
 		}
-		label += ": " + root.Outcome
-		if root.Cached {
-			label += " (cache)"
+		scored++
+		if row.Cached {
+			cached++
 		}
-		if root.Outcome == projectlane.SocketUnavailable {
-			label += " — " + root.Line
+		if row.Outcome != projectlane.SocketClear {
+			findings = append(findings, row)
 		}
-		scored = append(scored, label)
 	}
-	line := fmt.Sprintf("socket: %d named root(s) scored", len(scored))
-	if len(scored) > 0 {
-		line += " (" + strings.Join(scored, ", ") + ")"
+	switch {
+	case d.late:
+		lines = append(lines, "socket: not asked: an established block ended the command first")
+	case len(all) == 0:
+		lines = append(lines, "socket: the command introduces and names no public package to score")
+	default:
+		line := fmt.Sprintf("socket: %d of the %d package(s) the command introduces or names have a score (%d from the cache)", scored, len(all), cached)
+		for _, why := range reasons {
+			names := left[why]
+			shown := strings.Join(names[:min(len(names), maxNamed)], ", ") + andMore(len(names)-maxNamed, " and %d more")
+			line += fmt.Sprintf("; %d have none, which holds nothing back: %s (%s)", len(names), why, shown)
+		}
+		lines = append(lines, line)
 	}
-	for _, why := range reasons {
-		line += fmt.Sprintf("; %d not scored, %s (%s)", len(left[why]), why, strings.Join(left[why], ", "))
+	// About one public package in eight has a finding, most of them a low
+	// score: the worst are named.
+	slices.SortStableFunc(findings, func(a, b projectlane.SocketRootReport) int { return findingRank(a) - findingRank(b) })
+	for _, row := range findings[:min(len(findings), maxFindings)] {
+		line := "socket finding, for information: " + row.Name + "@" + row.Version + ": " + row.Line
+		if page := socketPage(r.Manager.Ecosystem(), row.Name, row.Version); page != "" {
+			line += " " + page
+		}
+		lines = append(lines, line)
 	}
-	line += "; no other artifact is scored, a blocking result already in the cache counts for any artifact of the target"
+	if more := len(findings) - maxFindings; more > 0 {
+		lines = append(lines, fmt.Sprintf("socket finding, for information: %d more package(s), none of them worse", more))
+	}
 	if s.CacheGap != "" {
-		line += "; the cache could not be read"
+		lines = append(lines, "socket: the Socket cache could not be read ("+s.CacheGap+"), so known malware it may name in the rest of the graph was not looked up")
 	}
-	return line
+	return lines
+}
+
+const maxFindings = 5
+
+// findingRank orders the findings by the line the auditor gave them, the worst
+// first.
+func findingRank(row projectlane.SocketRootReport) int {
+	starts := []string{"BLOCK", "WARN (critical supply-chain", "WARN (critical", "WARN (high"}
+	i := slices.IndexFunc(starts, func(start string) bool { return strings.HasPrefix(row.Line, start) })
+	if i < 0 {
+		return len(starts)
+	}
+	return i
+}
+
+var plainPackage = regexp.MustCompile(`^@?[A-Za-z0-9][A-Za-z0-9._/~-]*@[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// socketPage is Socket's public page of a version, where safe knows its
+// address.
+func socketPage(ecosystem, name, version string) string {
+	site := map[string]string{"npm": "npm", "python": "pypi", "php": "composer", "rust": "cargo"}[ecosystem]
+	if site == "" || !plainPackage.MatchString(name+"@"+version) {
+		return ""
+	}
+	return "https://socket.dev/" + site + "/package/" + name + "/overview/" + version
 }
 
 func bundleLine(b projectlane.BundleReport) string {
@@ -377,8 +437,6 @@ func (r *Run) outcomeText(report projectlane.Report) (stake, todo string) {
 			"choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval, a followed grant or a followed install allowance also clears it)")
 	case class == "wait":
 		return r.waitText(report)
-	case class == "socket_root":
-		return r.socketText(report)
 	case class == "private_origin_review":
 		return r.privateText(report)
 	case class == "missing_evidence":
@@ -422,6 +480,11 @@ func (r *Run) maliceText(report projectlane.Report) (string, string) {
 	if first.ID != "" {
 		why = first.ID
 		if page := advisoryPage(first.ID); first.Signal == "malware_record" && page != "" {
+			why += ", " + page
+		}
+	}
+	if first.Signal == "socket_block" {
+		if page := socketPage(r.Manager.Ecosystem(), first.Name, first.Versions[0]); page != "" {
 			why += ", " + page
 		}
 	}
@@ -471,36 +534,6 @@ func (r *Run) waitText(report projectlane.Report) (string, string) {
 	return text + r.extraneousNote(report, first.Name, first.Version) + andMore(len(left)-1, " (and %d more)"), todo
 }
 
-func (r *Run) socketText(report projectlane.Report) (string, string) {
-	var left []projectlane.SocketRootReport
-	for _, root := range report.Socket.Roots {
-		if !root.Cleared {
-			left = append(left, root)
-		}
-	}
-	if len(left) == 0 {
-		return "a named package has no clear Socket result", "retry once Socket answers"
-	}
-	first := left[0]
-	if i := slices.IndexFunc(left, func(root projectlane.SocketRootReport) bool { return root.Exit == report.Outcome.Exit }); i > 0 {
-		first = left[i]
-	}
-	var what, todo string
-	switch first.Outcome {
-	case projectlane.SocketAdverse:
-		what, todo = "safe audit verdict WARN (Socket: "+first.Line+")", "name a version without the finding, or run the command at an operator terminal to answer the lane's prompt"
-	case projectlane.SocketRateLimited:
-		what, todo = "Socket is rate-limited, so its score is missing", "retry once the rate limit clears, or run the command at an operator terminal to approve this command without Socket"
-	case projectlane.SocketConsentRequired:
-		what, todo = "fresh release inside the Socket window: Socket's behavioral check needs the operator's consent before it is called", "retry once the release is older than the Socket window, or run the command at an operator terminal to answer the Socket consent prompt"
-	case projectlane.SocketPending:
-		what, todo = "the Socket score for the fresh release is still pending, so this install is not all-green", "retry once Socket has scored the release, or run the command at an operator terminal to confirm the pending score"
-	default:
-		what, todo = "audit infrastructure is unavailable (not a package finding)", "fix the infra (socket login / wait / safe doctor), or run the command at an operator terminal to proceed without it"
-	}
-	return first.Name + "@" + first.Version + ": " + what + r.extraneousNote(report, first.Name, first.Version) + andMore(len(left)-1, " (and %d more named root(s))"), todo
-}
-
 func (r *Run) privateText(report projectlane.Report) (string, string) {
 	const todo = "run the command at an operator terminal to confirm once, or resolve the conflicting registrations with safe run private-registry list / remove"
 	var left []projectlane.PrivateReviewItem
@@ -521,15 +554,13 @@ func (r *Run) gapText(report projectlane.Report) (string, string) {
 		registry = "fix connectivity or retry once the registry answers"
 		doctor   = "fix connectivity or run safe doctor, then retry"
 	)
-	var advisories, bundles, cache, untied, sources []projectlane.CoverageGap
+	var advisories, bundles, untied, sources []projectlane.CoverageGap
 	for _, gap := range report.Coverage {
 		switch {
 		case gap.Cause == projectlane.GapUnattested:
 			sources = append(sources, gap)
 		case gap.Cause == "bundle":
 			bundles = append(bundles, gap)
-		case strings.HasPrefix(gap.Gap, "socket cache not read"):
-			cache = append(cache, gap)
 		case strings.HasPrefix(gap.Gap, "socket root not tied"):
 			untied = append(untied, gap)
 		case strings.HasPrefix(gap.Gap, "publish time not read: "):
@@ -558,10 +589,8 @@ func (r *Run) gapText(report projectlane.Report) (string, string) {
 		return "the command brings a package that no public record speaks for (" + about(first.Name, first.Version, first.Gap) + ")" + andMore(len(sources)-1, " and %d more"),
 			"run the command at an operator terminal to accept it once (commit the lockfile and later commands take it as the project's own), or register its origin there with safe run private-registry add"
 	case len(untied) > 0:
-		return strings.TrimPrefix(untied[0].Gap, "socket root not tied: ") + " - the named operand could not be tied to the package " + r.Manager.Tool() + " resolved, so its Socket score was not read" + andMore(len(untied)-1, " (and %d more)"),
+		return strings.TrimPrefix(untied[0].Gap, "socket root not tied: ") + " - the named operand could not be tied to the package " + r.Manager.Tool() + " resolved, so what was judged is not what was named" + andMore(len(untied)-1, " (and %d more)"),
 			"name the exact version the lockfile will hold (without build metadata or a spelling " + r.Manager.Tool() + " normalises), then retry"
-	case len(cache) > 0:
-		return "the Socket cache could not be read (" + report.Socket.CacheGap + "), so a known Socket block cannot be ruled out — " + breakage, "fix the Socket cache directory or run safe doctor, then retry"
 	case len(bundles) > 0:
 		first := bundles[0]
 		return "what the lockfile says " + first.Name + "@" + first.Version + " bundles could not be compared with its tarball (" + strings.TrimPrefix(first.Gap, "bundle not read: ") + ")" +

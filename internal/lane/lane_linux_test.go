@@ -1,8 +1,8 @@
 package lane
 
 import (
-	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -162,44 +162,84 @@ func TestANamedPackageIsTiedToTheEntryItsWorkspaceUses(t *testing.T) {
 
 // --- the Socket reader's rows ------------------------------------------------------
 
-func TestAFinalAnswerIsHeldToTheRowsWrittenOnTheWay(t *testing.T) {
+func TestOnlyOneSoundRowSpeaksForAPackage(t *testing.T) {
 	const clear = `{"name":"foo","version":"1.0.0","outcome":"clear","gate_exit":0,"line":"ok","causes":[],"cached":false}`
 	const adverse = `{"name":"foo","version":"1.0.0","outcome":"adverse","gate_exit":10,"line":"low score","causes":["socket_low_score"],"cached":false}`
-	const causeless = `{"name":"foo","version":"1.0.0","outcome":"adverse","gate_exit":10,"line":"","causes":[],"cached":false}`
+	const causeless = `{"name":"foo","version":"1.0.0","outcome":"adverse","gate_exit":10,"line":"low","causes":[],"cached":false}`
 	const other = `{"name":"bar","version":"1.0.0","outcome":"clear","gate_exit":0,"line":"ok","causes":[],"cached":false}`
-	rows := func(texts ...string) (out []json.RawMessage) {
-		for _, text := range texts {
-			out = append(out, json.RawMessage(text))
-		}
-		return out
-	}
-	const lost, disagree = "unavailable", "disagree"
 	for _, c := range []struct {
-		what            string
-		final, progress []json.RawMessage
-		failed          string
-		outcome, line   string
+		what, why     string
+		rows          []string
+		outcome, line string
+		more          string // after the rows
 	}{
-		{"a whole answer", rows(clear), rows(clear), "", "clear", "ok"},
-		{"no row on the way", rows(adverse), nil, "", "adverse", "low score"},
-		{"a row that says otherwise", rows(clear), rows(adverse), "", lost, disagree},
-		{"a row that is not whole", rows(clear), rows(causeless), "", lost, disagree},
-		{"the package twice", rows(clear, adverse), nil, "", lost, "inconsistently"},
-		{"an adverse row without a cause", rows(causeless), nil, "", lost, "inconsistently"},
-		{"another package only", rows(other), nil, "", lost, "does not hold this package"},
-		{"a row and no answer", rows(other), rows(clear), "", lost, "does not hold this package, a row"},
-		{"a reader that ended after its row", nil, rows(adverse), "ran out of time", "adverse", "low score"},
-		{"a reader that ended before", nil, nil, "ran out of time", lost, "ran out of time"},
-		{"a reader that ended after two rows", nil, rows(clear, adverse), "ran out of time", lost, "inconsistently"},
+		{"a whole answer", "", []string{clear}, "clear", "ok", ""},
+		{"a finding", "", []string{other, adverse}, "adverse", "low score", ""},
+		{"the package twice", "", []string{clear, adverse}, "unavailable", "inconsistently", ""},
+		{"an adverse row without a cause", "", []string{causeless}, "unavailable", "inconsistently", ""},
+		{"another package only", "", []string{other}, "unavailable", "does not hold this package", ""},
+		{"no answer", "ran out of time", nil, "unavailable", "ran out of time", ""},
+		{"a member twice", "", []string{clear}, "unavailable", "not one well-formed document", `,"roots":[]`},
 	} {
-		got := socketRoots([]identity{{Name: "foo", Version: "1.0.0"}}, c.final, c.progress, c.failed)
+		answer := `{"schema_version":1,"cached_blocks":[],"cache_gap":"","roots":[` + strings.Join(c.rows, ",") + `]` + c.more + `}`
+		got := socketResults([]identity{{Name: "foo", Version: "1.0.0"}}, []byte(answer), c.why)
 		if len(got) != 1 || got[0].Outcome != c.outcome || !strings.Contains(got[0].Line, c.line) {
 			t.Errorf("%s: %+v", c.what, got)
 		}
 	}
-	long := strings.Repeat(clear+"\n", 400)
-	if got := len(progressRows([]byte(long), 1)); got > 12 {
-		t.Errorf("%d rows were read for one package", got)
+}
+
+func TestAllThatIsIntroducedIsScoredAndNothingPrivate(t *testing.T) {
+	private := registry("node_modules/ours", "ours", "1.0.0")
+	private.Public = false
+	baseline := projectlane.Graph{Occurrences: []projectlane.Occurrence{registry("node_modules/kept", "kept", "1.0.0"), registry("node_modules/moved", "moved", "1.0.0")}}
+	target := projectlane.Graph{Occurrences: []projectlane.Occurrence{registry("node_modules/kept", "kept", "1.0.0"), registry("node_modules/moved", "moved", "2.0.0"),
+		registry("node_modules/added", "added", "1.0.0"), registry("node_modules/moved/node_modules/added", "added", "1.0.0"), private}}
+	got := introducedIdentities(&decision{target: target, difference: projectlane.Diff(baseline, target)})
+	if want := []identity{{Name: "added", Version: "1.0.0"}, {Name: "moved", Version: "2.0.0"}}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestWhatSocketSaysIsReportedInAFewLines(t *testing.T) {
+	r := &Run{Manager: tool{}}
+	row := func(name, outcome, line string, cached bool) projectlane.SocketRootReport {
+		return projectlane.SocketRootReport{Name: name, Version: "1.0.0", Outcome: outcome, Line: line, Cached: cached}
+	}
+	many := []projectlane.SocketRootReport{row("@s/bad", "adverse", "WARN (score=40)", false)}
+	for i := range 12 {
+		many = append(many, row(fmt.Sprintf("p%02d", i), "rate_limited", "x", false))
+	}
+	var bad []projectlane.SocketRootReport
+	for i, line := range []string{"WARN (score=1)", "WARN (score=2)", "WARN (score=3)", "WARN (high-severity alert: cve)", "WARN (critical vulnerability alert: x)", "WARN (critical supply-chain alert: y)", "WARN (score=4)"} {
+		bad = append(bad, row(fmt.Sprintf("b%d", i), "adverse", line, false))
+	}
+	finding := func(name, line string) string {
+		return "socket finding, for information: " + name + "@1.0.0: " + line + " https://socket.dev/npm/package/" + name + "/overview/1.0.0"
+	}
+	for _, c := range []struct {
+		what   string
+		socket projectlane.SocketReport
+		late   bool
+		want   []string
+	}{
+		{"nothing to score", projectlane.SocketReport{}, false, []string{"socket: the command introduces and names no public package to score"}},
+		{"a block came first", projectlane.SocketReport{}, true, []string{"socket: not asked: an established block ended the command first"}},
+		{"all scored", projectlane.SocketReport{Roots: []projectlane.SocketRootReport{row("a", "clear", "PASS", true)}, Introduced: []projectlane.SocketRootReport{row("b", "clear", "PASS", false)}}, false,
+			[]string{"socket: 2 of the 2 package(s) the command introduces or names have a score (1 from the cache)"}},
+		{"many findings", projectlane.SocketReport{Introduced: bad}, false, []string{
+			"socket: 7 of the 7 package(s) the command introduces or names have a score (0 from the cache)",
+			finding("b5", "WARN (critical supply-chain alert: y)"), finding("b4", "WARN (critical vulnerability alert: x)"), finding("b3", "WARN (high-severity alert: cve)"),
+			finding("b0", "WARN (score=1)"), finding("b1", "WARN (score=2)"), "socket finding, for information: 2 more package(s), none of them worse"}},
+		{"a limit and a finding", projectlane.SocketReport{Introduced: many, CacheGap: "denied"}, false, []string{
+			"socket: 1 of the 13 package(s) the command introduces or names have a score (0 from the cache); 12 have none, which holds nothing back: Socket is rate-limited (" +
+				"p00@1.0.0, p01@1.0.0, p02@1.0.0, p03@1.0.0, p04@1.0.0, p05@1.0.0, p06@1.0.0, p07@1.0.0, p08@1.0.0, p09@1.0.0 and 2 more)",
+			"socket finding, for information: @s/bad@1.0.0: WARN (score=40) https://socket.dev/npm/package/@s/bad/overview/1.0.0",
+			"socket: the Socket cache could not be read (denied), so known malware it may name in the rest of the graph was not looked up"}},
+	} {
+		if got := r.socketLines(&decision{late: c.late, report: projectlane.Report{Socket: &c.socket}}); !slices.Equal(got, c.want) {
+			t.Errorf("%s:\n%s", c.what, strings.Join(got, "\n"))
+		}
 	}
 }
 

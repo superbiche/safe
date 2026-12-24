@@ -244,3 +244,59 @@ func TestARootNobodyAskedSocketAboutIsNotScored(t *testing.T) {
 		t.Errorf("a cached result is one: %q", got)
 	}
 }
+
+// Where Socket only informs, no result but known malware holds the command back, and nothing but a clear result is recorded.
+func TestSocketInformsAndOnlyMalwareBlocks(t *testing.T) {
+	target := pkgs("pk", "1.0.0", "dep", "2.0.0")
+	ev := evidenceOf(read("pk", "1.0.0"), read("dep", "2.0.0"))
+	informs := func(root, introduced SocketRoot) *SocketEvidence {
+		sock := socketOf(root)
+		sock.Informs, sock.Introduced, sock.CacheGap = true, []SocketRoot{introduced}, "denied"
+		return sock
+	}
+	clear := sroot("dep", "2.0.0", SocketClear)
+	for outcome := range socketGateExit {
+		if outcome == SocketBlocked {
+			continue
+		}
+		root := decideSocket(t, nil, target, informs(sroot("pk", "1.0.0", outcome), clear), ev)
+		if root.Outcome.Status != "clear" || len(root.Outstanding) > 0 || len(root.Wanted) > 0 || len(root.Coverage) > 0 || root.Unjudged {
+			t.Errorf("a named %s: %+v, wanted %v, gaps %v", outcome, root.Outcome, root.Wanted, root.Coverage)
+		}
+		if recorded := len(root.Records) == 1; recorded != (outcome == SocketClear) {
+			t.Errorf("a named %s: records %v", outcome, root.Records)
+		}
+		dependency := decideSocket(t, nil, target, informs(sroot("pk", "1.0.0", SocketClear), sroot("dep", "2.0.0", outcome)), ev)
+		if dependency.Outcome.Status != "clear" || len(dependency.Socket.Introduced) != 1 || len(dependency.Records) != 1 {
+			t.Errorf("a dependency %s: %+v, %+v, records %v", outcome, dependency.Outcome, dependency.Socket, dependency.Records)
+		}
+	}
+	for name, sock := range map[string]*SocketEvidence{
+		"a named package": informs(sroot("pk", "1.0.0", SocketBlocked), clear),
+		"a dependency":    informs(sroot("pk", "1.0.0", SocketClear), sroot("dep", "2.0.0", SocketBlocked)),
+	} {
+		report := decideSocket(t, nil, target, sock, ev)
+		if report.Outcome.Class != ClassMalice || report.Outcome.Exit != ExitBlock || len(report.Malice) != 1 {
+			t.Errorf("known malware in %s: %+v, %v", name, report.Outcome, report.Malice)
+		}
+	}
+	elsewhere := decideSocket(t, nil, target, informs(clear, sroot("gone", "1.0.0", SocketBlocked)), ev)
+	if elsewhere.Outcome.Status != "clear" {
+		t.Errorf("a package the target does not hold: %+v", elsewhere.Outcome)
+	}
+}
+
+// An answer about an advisory says nothing about what Socket found: with a finding nobody was asked about, no record is written.
+func TestAConfirmedRootWithASocketFindingIsNotRecorded(t *testing.T) {
+	ev := evidenceOf(read("pk", "1.0.0", hit("GHSA-1", "high")))
+	ev.Answered = []Answered{{Name: "pk", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{"GHSA-1"}}}
+	ev = ev.accepting(accept(AcceptLocalExact, "pk", "1.0.0"))
+	for outcome, want := range map[string]int{SocketClear: 1, SocketAdverse: 0, SocketPending: 0} {
+		sock := socketOf(sroot("pk", "1.0.0", outcome))
+		sock.Informs = true
+		report := decideSocket(t, nil, pkgs("pk", "1.0.0"), sock, ev)
+		if report.Outcome.Status != "clear" || len(report.ConfirmedRecords) != want {
+			t.Errorf("%s: %+v, records %v", outcome, report.Outcome, report.ConfirmedRecords)
+		}
+	}
+}
