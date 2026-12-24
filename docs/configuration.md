@@ -1618,8 +1618,7 @@ artifact whose lockfile entry its audit does not speak for, which the operator c
 ### The pnpm project lane
 
 `internal/lane/pnpm` is the project lane for pnpm 11 and 12, on the same engine and the same rules as npm's: a command is judged on what it
-introduces, an advisory already there is reported, malice gates wherever it is. **No installed command reaches it yet**: the lane is in front of
-the compiled pnpm gate, under the same `install.project_lane` switch, and `safe gate pnpm` keeps today's gate until a release installs that one. The suite is
+introduces, an advisory already there is reported, malice gates wherever it is. It is on by default, in front of the pnpm gate, under the same `install.project_lane` switch. The suite is
 `tests/install/project_lane_pnpm.sh`, which runs the real pnpm 11 and 12 of the machine.
 
 **What it judges.** `install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci`, with their aliases, in a project or a workspace, with
@@ -1654,9 +1653,8 @@ the environment of pnpm alone. A project file never makes a variable carried.
 
 ### The Yarn Berry project lane
 
-`internal/lane/yarn` is the project lane for Yarn 3.3 to 4, on the same engine, rules and exits as npm's. **No installed command reaches it
-yet**: `safe gate yarn` keeps today's gate until a release runs the compiled gate, where the lane is on under the same
-`install.project_lane` switch. It covers `yarn` alone, `install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus`. Yarn Classic
+`internal/lane/yarn` is the project lane for Yarn 3.3 to 4, on the same engine, rules and exits as npm's. It is on by default,
+in front of the yarn gate, under the same `install.project_lane` switch. It covers `yarn` alone, `install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus`. Yarn Classic
 writes no lockfile without installing, so it keeps the ordinary gate. The suite is `tests/install/project_lane_yarn.sh`, with the real Yarn
 of the machine.
 

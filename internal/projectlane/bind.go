@@ -167,6 +167,16 @@ func bindReasons(eco Ecosystem, validHash func(string) bool, occurrence Occurren
 		}
 		return out
 	case KindRegistry:
+	case KindUnlisted:
+		if !eco.ValidName(occurrence.Name) || !eco.ValidVersion(occurrence.Version) {
+			out = append(out, ReasonIdentityInvalid)
+		}
+		if occurrence.Integrity == "" {
+			out = append(out, ReasonIntegrityMissing)
+		} else if !eco.hash(occurrence.Integrity) {
+			out = append(out, ReasonIntegrityMalformed)
+		}
+		return out
 	default:
 		return []string{ReasonKindNotAdmitted}
 	}

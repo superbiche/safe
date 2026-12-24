@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/seam"
@@ -134,6 +135,15 @@ func printable(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// shownPath is a path with every byte it has: as it is, or as a word of a shell
+// when a byte of it would act on a terminal.
+func shownPath(path string) string {
+	if printable(path) == path {
+		return path
+	}
+	return gate.ShellWord(path)
 }
 
 // readOwn reads a record safe wrote itself. A link in its place is not one.

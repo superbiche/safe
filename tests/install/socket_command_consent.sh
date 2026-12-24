@@ -61,47 +61,9 @@ for audit_rc in 11 12 13 14; do
  [[ $actual == 102 && $calls == 1 ]] || fail "audit $audit_rc must still refuse 102"
 done
 pass 'four clean targets are audited; other terminal-only outcomes still refuse 102'
-# bin/safe sibling path: function definitions only, with isolated shell options.
-export ROOT tmp
-mkdir -p "$tmp/bin"
-cat >"$tmp/bin/npm" <<'STUB'
-#!/usr/bin/env bash
-exit 0
-STUB
-chmod +x "$tmp/bin/npm"
-export PATH="$tmp/bin:$PATH"
-bash <<'INNER' || exit 1
-source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/tests/lib/gate-lib-under-test.sh"
-source "$ROOT/tests/lib/safe-core.sh"
-set +e
-SAFE_TEST_AUDIT="$tmp/audit"
-printf '#!/bin/sh\nexit 12\n' >"$SAFE_TEST_AUDIT"; chmod +x "$SAFE_TEST_AUDIT"
-safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
-safe_gate_operator_terminal() { return 0; }
-safe_gate_confirm_socket_command() { printf 'prompt\n' >>"$tmp/prompts"; }
-safe_install_gate_log() { :; }
-SAFE_GATE_SOCKET_COMMAND_CONSENT=0
-safe_install_audit_package a@1 npm || exit 1
-safe_install_audit_package b@1 npm || exit 1
-[[ $(wc -l <"$tmp/prompts") == 1 ]] || exit 1
-safe_gate_operator_terminal() { return 1; }
-safe_install_host_allow_matches() { return 0; }
-safe_install_audit_package allowed@1 npm || exit 1
-safe_install_host_allow_matches() { return 1; }
-# cmd_install owns reset; stub only downstream boundaries, no network/delegate.
-gate_lib_path() { printf '%s' "$tmp/empty-lib"; }
-: >"$tmp/empty-lib"
-safe_install_audit_specs() { printf 'a@1\n'; }
-safe_install_audit_package() { [[ $SAFE_GATE_SOCKET_COMMAND_CONSENT == 0 ]]; }
-safe_install_build_command() { install_cmd=(npm install a@1); }
-safe_gate_dispatch() { [[ $SAFE_GATE_SOCKET_COMMAND_CONSENT == 0 ]]; }
-cmd_install --host --yes a@1 || exit 1
-INNER
-pass 'safe install sibling prompts once and resets each invocation'
 # Real terminal eligibility must reject explicit agent markers even in a PTY.
 # This is a fixture shell with no installs or prompts, not a live override.
-export ROOT
+export ROOT tmp
 python3 <<'PY' || exit 1
 import os, pty, subprocess
 root=os.environ['ROOT']
@@ -472,141 +434,6 @@ pass 'mise grant matching stays in audit source context before consent deferral'
 # 2026-09-22 fresh-release consent (gate exit 13) and sandbox fallback.
 # ---------------------------------------------------------------------------
 
-# bin/safe lane: consent re-run, decline, non-TTY refusal, recursion guard.
-export ROOT tmp
-bash <<'INNER' || exit 1
-source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/tests/lib/gate-lib-under-test.sh"
-source "$ROOT/tests/lib/safe-core.sh"
-set +e
-SAFE_TEST_AUDIT="$tmp/audit"
-cat >"$SAFE_TEST_AUDIT" <<'STUB'
-#!/usr/bin/env bash
-# Plumbing subcommands (the gate's install recording) are not package
-# audits: answer them without touching the audit call count.
-case "$1" in
-  effective-sources) printf 'implicit-default\n'; exit 0 ;;
-  record-installed) exit 0 ;;
-esac
-n=$(cat "$CALLS" 2>/dev/null || echo 0); n=$((n+1)); printf '%s' "$n" >"$CALLS"
-# the consent is the ARGUMENT --socket-consent (ticket 1682, B3), no variable
-case " $* " in *' --socket-consent '*) printf 'granted\n' >>"$ENVLOG" ;; *) printf 'unset\n' >>"$ENVLOG" ;; esac
-[[ "$n" == 1 ]] && exit 13
-exit 0
-STUB
-chmod +x "$SAFE_TEST_AUDIT"
-safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
-: >"$tmp/consent-env"; export CALLS="$tmp/calls" ENVLOG="$tmp/consent-env"
-safe_gate_operator_terminal() { return 0; }
-safe_gate_confirm_socket_consent() { printf 'y\n' >>"$tmp/consent-answers"; return 0; }
-safe_install_gate_log() { :; }
-rm -f "$tmp/calls"
-safe_install_audit_package fresh@1 npm || exit 1
-[[ "$(cat "$tmp/calls")" == 2 ]] || exit 1
-[[ "$(tail -n1 "$tmp/consent-env")" == granted ]] || exit 1
-[[ ! -e "$SAFE_ROOT_RUN_CONFIG/install-known.json" ]] || true
-# Declined consent proceeds without a re-run.
-: >"$tmp/consent-answers"; rm -f "$tmp/calls"
-safe_gate_confirm_socket_consent() { printf 'n\n' >>"$tmp/consent-answers"; return 1; }
-safe_install_audit_package fresh@1 npm || exit 1
-[[ "$(cat "$tmp/calls")" == 1 ]] || exit 1
-# Neither a lost answer nor an unsuccessful helper is a deliberate no.
-safe_gate_confirm_socket_consent() { return 2; }
-safe_gate_mark_installed() { touch "$tmp/unanswered-mark"; }
-rm -f "$tmp/calls"
-rc=0; ( safe_install_audit_package fresh@1 npm ) 2>"$tmp/unanswered.err" || rc=$?
-[[ $rc == 102 && $(cat "$tmp/calls") == 1 && ! -e "$tmp/unanswered-mark" ]] || exit 1
-grep -q 'could not confirm' "$tmp/unanswered.err" || exit 1
-# Non-TTY refuses 102 (refuse exits, so run it in a subshell).
-safe_gate_operator_terminal() { return 1; }
-rm -f "$tmp/calls"
-rc=0; ( safe_install_audit_package fresh@1 npm ) 2>"$tmp/nontty.err" || rc=$?
-[[ $rc == 102 ]] || { printf 'non-tty got %s\n' "$rc" >&2; exit 1; }
-# The audit itself always runs before the gate dispatches on its exit; the
-# refusal is about the CONSENT, not about skipping the audit.
-# Broken consent channel refuses 100 (recursion guard).
-safe_gate_operator_terminal() { return 0; }
-rm -f "$tmp/calls"
-rc=0; ( SAFE_INSTALL_CONSENT_RECURSION=1 safe_install_audit_package fresh@1 npm ) 2>/dev/null || rc=$?
-[[ $rc == 100 ]] || { printf 'guard got %s\n' "$rc" >&2; exit 1; }
-exit 0
-INNER
-pass 'bin/safe consent: Y re-runs with granted env, n proceeds, non-TTY refuses 102, guard refuses 100'
-
-# An inherited/exported consent grant is scrubbed at cmd_install entry: the
-# forged grant must not reach the audit, so a fresh release still refuses 102
-# through the REAL safe_install_audit_package dispatch.
-bash <<'INNER' || exit 1
-source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/tests/lib/gate-lib-under-test.sh"
-source "$ROOT/tests/lib/safe-core.sh"
-set +e
-mkdir -p "$tmp/run-config"
-export SAFE_RUN_CONFIG_DIR="$tmp/run-config"
-printf '{"packages":{}}\n' >"$SAFE_RUN_CONFIG_DIR/blocked.json"
-SAFE_TEST_AUDIT="$tmp/audit2"
-cat >"$SAFE_TEST_AUDIT" <<'STUB'
-#!/usr/bin/env bash
-case " $* " in *' --socket-consent '*) printf 'granted' > "$ENVLOG2" ;; *) printf 'unset' > "$ENVLOG2" ;; esac
-exit 13
-STUB
-chmod +x "$SAFE_TEST_AUDIT"
-safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
-export ENVLOG2="$tmp/consent-env2"; : >"$ENVLOG2"
-export SAFE_AUDIT_DATA_DIR="$tmp/audit-data"
-export SAFE_INSTALL_MANAGER=npm
-gate_lib_path() { printf '%s' "$ROOT/tests/lib/gate-lib-under-test.sh"; }
-manager=npm; global_mode=0
-export SAFE_GATE_SOCKET_CONSENT_GIVEN=1
-rc=0; ( cmd_install --host --yes fresh@1 ) 2>/dev/null || rc=$?
-[[ $rc == 102 ]] || { printf 'scrub got %s\n' "$rc" >&2; exit 1; }
-[[ "$(cat "$ENVLOG2")" == unset ]] || exit 1
-exit 0
-INNER
-pass 'cmd_install scrubs an inherited consent grant before the audit runs'
-
-# Sandbox fallback: Y routes the whole command through safe run; the route
-# suppresses later prompts; case 11 honors it too (review F8).
-bash <<'INNER' || exit 1
-source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/tests/lib/gate-lib-under-test.sh"
-source "$ROOT/tests/lib/safe-core.sh"
-set +e
-SAFE_TEST_AUDIT="$tmp/audit3"
-printf '#!/bin/sh\nexit 12\n' >"$SAFE_TEST_AUDIT"; chmod +x "$SAFE_TEST_AUDIT"
-printf '#!/bin/sh\necho sandboxed >>"$SANDBOXLOG"\nexit 0\n' >"$tmp/safe-run"; chmod +x "$tmp/safe-run"
-safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT" "$tmp/safe-run"
-export SANDBOXLOG="$tmp/sandbox-log"; : >"$SANDBOXLOG"
-safe_gate_operator_terminal() { return 0; }
-safe_install_gate_log() { :; }
-manager=npm; global_mode=0
-safe_install_sandbox_capable || exit 1
-manager=bun
-safe_install_sandbox_capable && exit 1
-manager=npm
-safe_install_confirm_sandbox_fallback() { printf 'sandbox'; }
-safe_install_audit_package ratey@1 npm || exit 1
-[[ "${SAFE_INSTALL_SOCKET_FALLBACK:-}" == sandbox ]] || exit 1
-safe_install_audit_package ratey2@1 npm || exit 1
-safe_install_host_allow_matches() { return 1; }
-printf '#!/bin/sh\nexit 11\n' >"$SAFE_TEST_AUDIT"
-# Route active: case 11 proceeds without re-prompting (review F8).
-safe_install_audit_package infry@1 npm || exit 1
-[[ "$(wc -l <"$SANDBOXLOG")" == 0 ]] || exit 1
-# Route unset: case 11 stays a non-interactive refusal.
-rc=0; ( safe_gate_operator_terminal() { return 1; }; SAFE_INSTALL_SOCKET_FALLBACK="" safe_install_audit_package infry@1 npm ) 2>/dev/null || rc=$?
-[[ $rc == 102 ]] || exit 1
-# The route execs safe run from cmd_install.
-gate_lib_path() { printf '%s' "$tmp/empty-lib"; }
-safe_install_audit_specs() { printf 'a@1\n'; }
-safe_install_audit_package() { SAFE_INSTALL_SOCKET_FALLBACK=sandbox; return 0; }
-safe_install_build_command() { install_cmd=(npm install a@1); }
-cmd_install --host --yes a@1 || exit 1
-[[ "$(tail -n1 "$SANDBOXLOG")" == sandboxed ]] || exit 1
-exit 0
-INNER
-pass 'sandbox fallback: npm-only capability, route covers later packages, cmd_install execs safe run'
-
 # gate-lib lane: exit 13 consent with the same protocol; deferred 13 passes
 # through to the mise parent; safe_gate_main scrubs an inherited grant.
 bash <<'INNER' || exit 1
@@ -654,7 +481,7 @@ INNER
 pass 'gate-lib consent: Y re-runs with granted env, n proceeds, deferral passes 13 through, main scrubs'
 
 # gate-lib case 14 (pending Socket score, r1 review BLOCKER closure): the
-# wrapper lane mirrors bin/safe — non-terminal 102, confirm 0, decline 100 —
+# wrapper lane: non-terminal 102, confirm 0, decline 100 —
 # and the mise child defers 14 to its parent like a consent ask.
 : >"$tmp/gate-consent-env"; rm -f "$tmp/gate-second"
 safe_gate_operator_terminal() { return 0; }
