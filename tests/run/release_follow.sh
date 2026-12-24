@@ -689,19 +689,31 @@ git -C "$ROOT" archive "$old" | tar -x -C "$tmp/old-tree"
 upgrade_version="$(printf '%s.%d' "${base_version%.*}" "$(( ${base_version##*.} + 40 ))")"
 make_release "$upgrade_version"
 
-upgrade_case() { # <usual|other> [roots of the installation]
-  local kind="$1" t="$tmp/upgrade-$1" H bin cfg data rc=0 want run
-  shift
+stores() { # <directory>...: every file and what it holds, but for the logs, the state of the updater and what a release installs
+  find "$@" -type f ! -path '*/release-follow*' ! -path '*/release-state*' ! -path '*/skills/*' ! -name '*.log' ! -name '*.lock' ! -name '*.zsh' -exec sha256sum {} + | LC_ALL=C sort -k 2
+}
+
+upgrade_case() { # <usual|other|direct>: by the old updater with the usual or other roots, or by the new install.sh started over the old installation
+  local kind="$1" t="$tmp/upgrade-$1" H bin cfg data rc=0 want run name unit
   H="$t/home" bin="$t/home/.local/bin" cfg="$t/home/.config/safe" data="$t/home/.local/share/safe"
   mkdir -p "$H/.local/bin" "$t/tmp"
   if [[ "$kind" == other ]]; then cfg="$t/config" data="$t/data"; fi
   run=(env -i HOME="$H" PATH="$bin:/usr/bin:/bin" TMPDIR="$t/tmp")
+  # What was there before safe: a uvx that uv put at the path of the link, a yarn of the operator's, and the start file of their shell.
+  printf '#!/bin/sh\necho the real uvx\n' > "$bin/uvx"; printf '#!/bin/sh\necho mine\n' > "$bin/yarn"; chmod +x "$bin/uvx" "$bin/yarn"
+  printf 'export EDITOR=vi\n' > "$H/.zshrc"
   # The scratch home is not the passwd home, which 1.81.1 wants to be told.
   "${run[@]}" GOCACHE="$tmp/gocache-old" SAFE_RELEASE_FOLLOW_CHECKOUT="$checkout" \
-    bash "$tmp/old-tree/install.sh" --home-dir "$H" --config-dir "$cfg" --data-dir "$data" --all >"$t/install.log" 2>&1 || fail "$kind: the old installation failed: $(tail -n 3 "$t/install.log")"
+    bash "$tmp/old-tree/install.sh" --home-dir "$H" --config-dir "$cfg" --data-dir "$data" --all --review-timer --tools-scan-timer >"$t/install.log" 2>&1 || fail "$kind: the old installation failed: $(tail -n 3 "$t/install.log")"
   [[ "$("${run[@]}" "$bin/safe" --version | head -n 1)" == "safe $old_version" && "$(head -c 2 "$bin/safe")" == '#!' ]] || fail "$kind: the old dispatcher is not the Bash one of $old_version"
-  printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" > "$cfg/run/config.json"
+  [[ -e "$H/.local/share/zsh/site-functions/_safe" && -L "$bin/uvx" && -e "$H/.config/systemd/user/safe-tools-scan.timer" ]] || fail "$kind: the old installation lacks what this case is about"
+  # The configuration already says where the real uvx is.
+  jq -e --arg u "$bin/uvx.original" '.runners.uvx_real == $u' "$cfg/run/config.json" >/dev/null || fail "$kind: the old installation did not record the real uvx: $(cat "$cfg/run/config.json")"
+  jq --arg s "$fingerprint" '.follow = {signers: [$s]}' "$cfg/run/config.json" > "$t/config.json" && cp "$t/config.json" "$cfg/run/config.json"
   printf '{"packages":{"kept-pkg":{"version":"1.0.0","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$cfg/run/host-allow.json"
+  printf '{"schema":1,"packages":{"npm:kept":{"version":"2.0.0"}},"approvals":{}}\n' > "$cfg/run/install-known.json"
+  mkdir -p "$data/run"; printf '2026-08-27T00:00:00Z | kept line\n' >> "$data/run/audit.log"
+  cp "$data/run/audit.log" "$t/audit.before"; stores "$cfg" "$data" > "$t/stores.before"
   ln -sfn "$GNUPGHOME" "$H/.gnupg"
   if [[ "$kind" == usual ]]; then   # the operator's pinned Go, for the new installer to find by the arguments the old updater gives it
     mkdir -p "$H/.local/share/mise/installs/go"
@@ -710,17 +722,41 @@ upgrade_case() { # <usual|other> [roots of the installation]
   fi
   # The one root that moves: the completion of zsh, which no program of safe has any more.
   want="$(sed "s#^completions=$H/.local/share/zsh/site-functions\$#completions=$H/.local/share/bash-completion/completions#" "$bin/safe-roots")"
-  "${run[@]}" "$bin/safe" release follow >"$t/follow.out" 2>&1 || rc=$?
-  [[ "$rc" == 0 ]] || fail "$kind: the updater of $old_version did not install this tree: $(tail -n 6 "$t/follow.out")"
-  grep -q "installed v$upgrade_version signer=$fingerprint" "$t/follow.out" || fail "$kind: no word of the installation: $(cat "$t/follow.out")"
+  if [[ "$kind" == direct ]]; then
+    "${run[@]}" "$checkout/install.sh" --home-dir "$H" >"$t/follow.out" 2>&1 || rc=$?
+  else
+    "${run[@]}" "$bin/safe" release follow >"$t/follow.out" 2>&1 || rc=$?
+    grep -q "installed v$upgrade_version signer=$fingerprint" "$t/follow.out" || fail "$kind: no word of the installation: $(cat "$t/follow.out")"
+  fi
+  [[ "$rc" == 0 ]] || fail "$kind: $old_version was not replaced by this tree: $(tail -n 6 "$t/follow.out")"
   [[ "$("${run[@]}" "$bin/safe" --version | head -n 1)" == "safe $upgrade_version" ]] || fail "$kind: the dispatcher installed is not the new one"
   [[ "$(cat "$bin/safe-roots")" == "$want" ]] || fail "$kind: the upgrade changed the roots record: $(cat "$bin/safe-roots")"
-  local name
   for name in safe safe-run safe-audit; do [[ "$(readlink "$bin/$name")" == safe-core ]] || fail "$kind: $name is not the one binary"; done
   [[ ! -e "$bin/safe-gate-lib.sh" && ! -e "$data/install-wrappers.zsh" ]] || fail "$kind: files of the Bash programs were left"
-  [[ "$(sed -n 2p "$bin/npm")" == '# safe-gate-wrapper v1 tool=npm' ]] || fail "$kind: the npm wrapper is gone"
-  jq -e '.packages["kept-pkg"].version == "1.0.0"' "$cfg/run/host-allow.json" >/dev/null || fail "$kind: a store was changed"
-  jq -e --arg c "$checkout" '.checkout == $c and .install_flags == ["--all"]' "$cfg/release-follow.json" >/dev/null || fail "$kind: the next release would not be found: $(cat "$cfg/release-follow.json")"
+  for name in npm pnpm pnpx bun pip pip3 uv cargo go composer mise; do
+    [[ "$(sed -n 2p "$bin/$name")" == "# safe-gate-wrapper v1 tool=$name" ]] || fail "$kind: the $name wrapper is gone"
+  done
+  [[ "$("$bin/yarn")" == mine ]] || fail "$kind: a file of the operator's was replaced by a wrapper"
+  for name in npx bunx uvx; do [[ "$(readlink -f "$bin/$name")" == "$bin/safe-core" ]] || fail "$kind: $name does not lead to safe-run"; done
+  [[ "$("$bin/uvx.original")" == 'the real uvx' && "$(jq -r .runners.uvx_real "$cfg/run/config.json")" == "$bin/uvx.original" ]] || fail "$kind: the real uvx is lost: $(cat "$cfg/run/config.json")"
+  [[ "$(cat "$cfg/runner-links")" == $'npx\nbunx\nuvx' ]] || fail "$kind: the list of the runner links: $(cat "$cfg/runner-links")"
+  # A command that installs nothing goes through the wrapper to the tool.
+  mkdir -p "$t/real"; printf '#!/bin/sh\necho "the real npm: $*"\n' > "$t/real/npm"; chmod +x "$t/real/npm"
+  [[ "$(env -i HOME="$H" PATH="$bin:$t/real:/usr/bin:/bin" TMPDIR="$t/tmp" npm view left-pad 2>"$t/npm.err")" == 'the real npm: view left-pad' ]] || fail "$kind: npm does not answer through its wrapper: $(cat "$t/npm.err")"
+  # The completion of bash is there, the one of zsh is gone, and so are the lines that loaded it.
+  [[ -s "$H/.local/share/bash-completion/completions/safe" && ! -e "$H/.local/share/zsh/site-functions/_safe" ]] || fail "$kind: the completions"
+  grep -qx 'export EDITOR=vi' "$H/.zshrc" && ! grep -qi safe "$H/.zshrc" || fail "$kind: the start file of zsh: $(cat "$H/.zshrc")"
+  for name in safe-host-allow-review safe-tools-scan; do
+    unit="$H/.config/systemd/user/$name"
+    [[ -s "$unit.timer" ]] && grep -F "$bin/" "$unit.service" | grep -q '^ExecStart=' || fail "$kind: the units of $name: $(cat "$unit".*)"
+  done
+  # The operator's stores and records: the same bytes. The new release may add files, and lines at the end of a log.
+  stores "$cfg" "$data" > "$t/stores.after"
+  [[ -z "$(LC_ALL=C comm -23 "$t/stores.before" "$t/stores.after")" ]] || fail "$kind: stores were changed: $(diff "$t/stores.before" "$t/stores.after")"
+  cmp -s "$t/audit.before" <(head -c "$(stat -c %s "$t/audit.before")" "$data/run/audit.log") || fail "$kind: the audit log lost lines: $(cat "$data/run/audit.log")"
+  "${run[@]}" "$bin/safe" doctor --json >"$t/doctor.json" 2>"$t/doctor.err" || true
+  jq -e '.environment.install_wrappers | .runner_links_healthy and .gate_wrappers.npm == "installed" and .gate_wrappers.mise == "installed"' "$t/doctor.json" >/dev/null || fail "$kind: doctor: $(jq -c .environment.install_wrappers "$t/doctor.json") $(cat "$t/doctor.err")"
+  jq -e --arg c "$checkout" '.checkout == $c and .install_flags == ["--all","--review-timer","--tools-scan-timer"]' "$cfg/release-follow.json" >/dev/null || fail "$kind: the next release would not be found: $(cat "$cfg/release-follow.json")"
   [[ -z "$(find "$H/.cache" -maxdepth 1 -name 'safe-build.*')" ]] || fail "$kind: the build was left behind"
   [[ "$kind" != usual || "$(cat "$H/pinned-go-runs")" == $'env\nbuild' ]] || fail 'the pinned Go did not build the release'
   # The new updater does not go back: the release it came from is the newest one now.
@@ -728,9 +764,11 @@ upgrade_case() { # <usual|other> [roots of the installation]
   rc=0; "${run[@]}" "$bin/safe" release follow >"$t/again.out" 2>&1 || rc=$?
   git -c gpg.format=openpgp -c gpg.program=/usr/bin/gpg -C "$checkout" tag -s -u "$fingerprint" -m "$upgrade_version" "v$upgrade_version"; git -C "$checkout" push --quiet origin "refs/tags/v$upgrade_version"
   [[ "$("${run[@]}" "$bin/safe" --version | head -n 1)" == "safe $upgrade_version" ]] || fail "$kind: the new updater went back ($rc): $(cat "$t/again.out")"
-  pass "$old_version upgrades itself to this tree ($kind roots): one binary, the same roots and stores, and no way back"
+  if [[ "$kind" == direct ]]; then name="install.sh over $old_version"; else name="$old_version upgrades itself to this tree ($kind roots)"; fi
+  pass "$name: one binary, the same roots, wrappers, links, timers and stores, the completion of bash, and no way back"
 }
 upgrade_case usual
 upgrade_case other
+upgrade_case direct
 
 printf 'release-follow: all cases passed\n'
