@@ -29,6 +29,8 @@ done
 
 # shellcheck source=tests/lib/safe-core.sh
 source "${ROOT}/tests/lib/safe-core.sh"
+# shellcheck source=tests/lib/npm-bundles.sh
+source "${ROOT}/tests/lib/npm-bundles.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-lane-closure-hermetic.XXXXXX")" || exit 1
 closure_suite_cleanup() {
   # the chain case's throwaway key has an agent of its own, under the suite's scratch: it ends with the suite
@@ -361,6 +363,8 @@ if [[ "${1:-}" == "ci" ]]; then
   /usr/bin/jq -c 'del(.packages[""])' "${PWD}/package-lock.json" > "${PWD}/node_modules/.package-lock.json"
   exit 0
 fi
+# The tarball of a package that carries a bundle (ticket 2601)
+if [[ "${1:-}" == "pack" ]]; then exec /usr/bin/bash "@NPM_BUNDLES@" "@NPM_TARBALLS@" "$@"; fi
 # Projection (--package-lock-only)
 printf 'PROJECTION\t%s\t%s\n' "${PWD}" "$*" >> "${LOG}"
 if [[ -n "${STUB_PROJECTED_LOCK:-}" && -r "${STUB_PROJECTED_LOCK}" ]]; then
@@ -371,6 +375,7 @@ if [[ -n "${STUB_PROJECTED_MANIFEST:-}" && -r "${STUB_PROJECTED_MANIFEST}" ]]; t
 fi
 exit 0
 STUB
+  sed -i -e "s|@NPM_BUNDLES@|${ROOT}/tests/lib/npm-bundles.sh|" -e "s|@NPM_TARBALLS@|${CASE}/npm-tarballs|" "${CASE}/lib/node_modules/npm/bin/npm-cli.js"
   chmod +x "${CASE}/lib/node_modules/npm/bin/npm-cli.js"
   ln -s "../lib/node_modules/npm/bin/npm-cli.js" "${STUB_BIN}/npm"
   [[ "$("${STUB_BIN}/npm" --self-test)" == "STUB_NPM_OK" ]] || { fail "${name}: stub npm self-test failed"; return 1; }
@@ -510,6 +515,9 @@ lock_entry() { # <key> <name> <version> [extra json object]
   jq -cn --arg k "$1" --arg v "$3" --arg r "${url}" --arg i "$(sri_of "$2@$3")" --argjson x "${4:-{\}}" '{($k): ({version: $v, resolved: $r, integrity: $i} + $x)}'
 }
 bundled_entry() { jq -cn --arg k "$1" --arg v "$2" '{($k): {version: $v, inBundle: true}}'; }
+bundle_lock() { # <file>: each package that carries bundled entries gets the integrity of a tarball that holds them
+  npm_bundles_lock "${CASE}/npm-tarballs" < "$1" > "$1.new" && mv -- "$1.new" "$1"
+}
 write_lock() { # <file> <root deps json> <entries...>: a v3 lockfile
   local file="$1" deps="$2" entries
   shift 2
@@ -532,6 +540,7 @@ setup_project() { # <case name>: a committed baseline (kept, inherited with a st
     "$(lock_entry node_modules/parent/node_modules/ndep ndep 1.0.0)" \
     "$(lock_entry node_modules/cover cover 1.0.0 '{"hasInstallScript":false}')" "$(bundled_entry node_modules/cover/node_modules/inner 0.1.0)" \
     "$(lock_entry node_modules/clean-dep clean-dep 1.0.0)"
+  bundle_lock "${CASE}/projected-lock.json"
   commit_proj
 }
 ADVISORIES_JSON() { jq -cn --argjson a "$(adv_of GHSA-h1)" --argjson n "$(adv_of GHSA-n1)" --argjson b "$(adv_of GHSA-b1)" --argjson i "$(adv_of GHSA-i1)" \

@@ -115,6 +115,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "project-decide" {
 		return projectDecide(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "project-bundles" {
+		return projectBundles(args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "project-releases" {
 		return projectReleases(args[1:], stdout, stderr)
 	}

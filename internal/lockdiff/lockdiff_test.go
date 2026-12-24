@@ -458,3 +458,89 @@ func TestLoadHoldsEveryEntryToTheExactNameRules(t *testing.T) {
 		t.Fatalf("LoadRecords() error = %v", err)
 	}
 }
+
+// Ticket 2601: a bundled entry says nothing of the bytes it stands for; the artifact whose tarball carries it does.
+func TestCompareABundledEntryByTheTarballThatCarriesIt(t *testing.T) {
+	const child = `"node_modules/p/node_modules/in": {"version": "1.0.0", "inBundle": true}`
+	parent := func(version, host, hash string) string {
+		return `"node_modules/p": {"version": "` + version + `", "resolved": "https://` + host + `/p/-/p-` + version + `.tgz", "integrity": "` + hash + `"}`
+	}
+	base := parent("1.0.0", "registry.npmjs.org", "sha512-one") + "," + child
+	load := func(t *testing.T, entries string) []Package {
+		t.Helper()
+		packages, err := LoadWithRegistryHosts(writeLockfile(t, t.TempDir(), `{"lockfileVersion": 3, "packages": {"": {"name": "root"},`+entries+`}}`), []string{"npm.example"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return packages
+	}
+	for name, tc := range map[string]struct {
+		before, after string
+		want          string // what the difference says of the child: its version and what carries it now
+	}{
+		"nothing changed":                  {before: base, after: base},
+		"the parent takes another version": {before: base, after: parent("2.0.0", "registry.npmjs.org", "sha512-two") + "," + child, want: "in 1.0.0 -> 1.0.0 in p@2.0.0"},
+		"the parent takes another hash":    {before: base, after: parent("1.0.0", "registry.npmjs.org", "sha512-two") + "," + child, want: "in 1.0.0 -> 1.0.0 in p@1.0.0"},
+		"the parent moves":                 {before: base, after: parent("1.0.0", "npm.example", "sha512-one") + "," + child, want: "in 1.0.0 -> 1.0.0 in p@1.0.0"},
+		"the parent is hoisted elsewhere, the same tarball": {
+			before: base,
+			after:  strings.ReplaceAll(base, `"node_modules/p`, `"node_modules/q/node_modules/p`),
+		},
+		"the same child at another place of the same tarball": {
+			before: base + `,"node_modules/p/node_modules/x": {"version": "1.0.0", "inBundle": true}`,
+			after: parent("1.0.0", "registry.npmjs.org", "sha512-one") + `,"node_modules/p/node_modules/x": {"version": "1.0.0", "inBundle": true}` +
+				`,"node_modules/p/node_modules/x/node_modules/in": {"version": "1.0.0", "inBundle": true}`,
+			want: "in 1.0.0 -> 1.0.0 in p@1.0.0",
+		},
+		"a child of a child follows the tarball": {
+			before: base + `,"node_modules/p/node_modules/in/node_modules/deep": {"version": "3.0.0", "inBundle": true}`,
+			after: parent("2.0.0", "registry.npmjs.org", "sha512-two") + "," + child +
+				`,"node_modules/p/node_modules/in/node_modules/deep": {"version": "3.0.0", "inBundle": true}`,
+			want: "deep 3.0.0 -> 3.0.0 in p@2.0.0; in 1.0.0 -> 1.0.0 in p@2.0.0",
+		},
+		"a child under the name it declares": {
+			before: base,
+			after: parent("1.0.0", "registry.npmjs.org", "sha512-one") +
+				`,"node_modules/p/node_modules/in": {"name": "real", "version": "1.0.0", "inBundle": true}`,
+			want: "+ real 1.0.0 in p@1.0.0",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			diff := Compare(load(t, tc.before), load(t, tc.after))
+			var got []string
+			for _, added := range diff.Added {
+				if added.Source == SourceBundled {
+					got = append(got, "+ "+added.Name+" "+added.Version+" in "+added.CoveredBy)
+				}
+			}
+			for _, changed := range diff.Changed {
+				if changed.Source == SourceBundled {
+					got = append(got, changed.Name+" "+changed.From+" -> "+changed.To+" in "+changed.CoveredBy)
+				}
+			}
+			if strings.Join(got, "; ") != tc.want {
+				t.Fatalf("the children in the difference: %q, want %q", strings.Join(got, "; "), tc.want)
+			}
+		})
+	}
+
+	// under an artifact with no hash, nothing says what the child is: it is introduced each time, with its parent
+	bare := `"node_modules/p": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/p/-/p-1.0.0.tgz"},` + child
+	if diff := Compare(load(t, bare), load(t, bare)); len(diff.Changed) != 2 {
+		t.Fatalf("a bundle with no hash is taken as unchanged: %+v", diff)
+	}
+	// what no registry tarball carries keeps its unknown source: an orphan, and a member of a git package
+	for _, entries := range []string{child, `"node_modules/p": {"version": "1.0.0", "resolved": "git+https://h.example/p.git#0123456789"},` + child} {
+		for _, pkg := range load(t, entries) {
+			if pkg.Name == "in" && (pkg.Source != "unknown" || pkg.CoveredBy != "") {
+				t.Fatalf("a member no registry tarball carries: %+v", pkg)
+			}
+		}
+	}
+	// the tarball's location can hold credentials: it is compared, never printed
+	secret := `"node_modules/p": {"version": "1.0.0", "resolved": "https://user:hunter2@npm.example/p/-/p-1.0.0.tgz", "integrity": "sha512-one"},` + child
+	printed, err := json.Marshal(Compare(nil, load(t, secret)))
+	if err != nil || strings.Contains(string(printed), "hunter2") || !strings.Contains(string(printed), `"covered_by":"p@1.0.0"`) {
+		t.Fatalf("printed = %s, %v", printed, err)
+	}
+}

@@ -320,7 +320,9 @@ projected lockfile, changed or not, is bindable by the project lane's rule
 (`safe-core project-graph`) with the public registry as the only expected
 host: a tarball with its integrity at the canonical location, on
 registry.npmjs.org, of the very name and version the audit and the scans
-read, or a bundled entry its bound parent covers; a `resolved` or an alias's
+read, or a bundled entry its bound parent covers and whose name and version
+are those of the `package.json` in that parent's tarball (ticket 2601; below,
+**Bundled entries on these two routes**); a `resolved` or an alias's
 `name` that points elsewhere, a tarball on a registry configured for a scope,
 an entry with no integrity, or any other source, a link or a local directory
 included, stops the route (102); the projected lockfile is scanned afresh (no scan cache) and must carry no critical finding in npm
@@ -501,6 +503,20 @@ lacks it, must be tied to it by its own entry: an integrity npm can compare; on 
 of that name and version; on another registry of npm's configuration, for a version the project's lockfile already holds,
 the integrity recorded there. An artifact that is not tied refuses 102 on one line that names it, with nothing run. At the
 operator's terminal one question covers all of them, for that command alone; a no refuses 100.
+
+A bundled entry (`inBundle: true`, no location) is compared by the artifact that carries it, name, version, location and
+integrity (ticket 2601): when the parent changes, what it bundles is introduced and audited, even at the same version. The
+same parent installed at another path carries the same bundle. An introduced bundled entry that no registry artifact covers
+is still refused as one that is not a registry artifact.
+
+**Bundled entries on these two routes.** The older lock-diff path and the lockfile-only route hold every bundled entry of the
+lockfile the command would write to the tarball that carries it, as the project lane does (`safe-core project-bundles`,
+[configuration](configuration.md)): the route's npm fetches the tarball of each package that bundles others, with the
+configuration of the projection, and the tarball's bytes must match the lockfile's integrity before its content is read. An entry
+the tarball does not hold with that name and version refuses 102 with nothing run or written; `dedupe` and `prune` put it in the
+same question at the operator's terminal as an artifact that is not tied. A tarball that could not be fetched or read is
+audit-infrastructure breakage: 102 unattended, one question for that command at the operator's terminal, 100 when the answer
+is no.
 
 When an operator-authorized private registry exists, project operations also
 check the origin binding of their private identities before delegating

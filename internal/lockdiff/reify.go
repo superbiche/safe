@@ -20,6 +20,7 @@ type Candidate struct {
 	Integrity string `json:"integrity,omitempty"`
 	Host      string `json:"host,omitempty"`
 	Unbound   string `json:"unbound,omitempty"`
+	CoveredBy string `json:"covered_by,omitempty"`
 	Reason    string `json:"reason"`
 	Resolved  string `json:"-"`
 }
@@ -74,6 +75,15 @@ func ReifyCandidates(entries []Entry, projectDir string, platform Platform) Cand
 	target := platform.effective()
 	probe := newTreeProbe(projectDir)
 
+	// What npm never fetches on this platform, by install path: the members of
+	// its bundle are never fetched either, whatever their own entries say.
+	skipped := map[string]bool{}
+	for _, entry := range entries {
+		if entry.Optional && !platformInstalls(entry.OS, entry.CPU, target) {
+			skipped[entry.Path] = true
+		}
+	}
+
 	for _, entry := range entries {
 		// The root project and workspace sources never carry a path key under
 		// node_modules, so the loader has already dropped them. Link entries
@@ -89,7 +99,7 @@ func ReifyCandidates(entries []Entry, projectDir string, platform Platform) Cand
 		// not exempt: npm fails that install outright, and over-auditing a
 		// command that cannot succeed costs nothing. devOptional is likewise
 		// not exempt — it is reachable as a plain dev dependency.
-		if entry.Optional && !platformInstalls(entry.OS, entry.CPU, target) {
+		if skipped[entry.Path] || (entry.CoverPath != "" && skipped[entry.CoverPath]) {
 			continue
 		}
 
@@ -104,6 +114,7 @@ func ReifyCandidates(entries []Entry, projectDir string, platform Platform) Cand
 			Source:    entry.Package.Source,
 			Integrity: entry.Package.Integrity,
 			Host:      entry.Package.Host,
+			CoveredBy: entry.Package.CoveredBy,
 			Reason:    reason,
 			Resolved:  entry.Package.Resolved,
 		})

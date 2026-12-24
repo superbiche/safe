@@ -71,6 +71,9 @@ type Input struct {
 	// Socket is the Socket evidence of the named roots and the cached blocks (nil:
 	// Socket is not judged and the report has no socket_root class).
 	Socket *SocketEvidence
+	// Bundles is the reading of the bundled entries in the tarballs that carry them (nil: they are not judged and the report has
+	// no bundles member, which the gate refuses).
+	Bundles *Bundles
 	// Confirmations are the operator's answers for THIS command alone (see confirmations.go).
 	Confirmations Confirmations
 }
@@ -88,7 +91,9 @@ type Report struct {
 	// Cooldown is the release-age judgement, present when a reading was given.
 	Cooldown *CooldownReport `json:"cooldown,omitempty"`
 	// Socket is the Socket judgement of the named roots, present when evidence was given.
-	Socket  *SocketReport  `json:"socket,omitempty"`
+	Socket *SocketReport `json:"socket,omitempty"`
+	// Bundles says how many bundled entries were compared with the tarball that carries them, present when a reading was given.
+	Bundles *BundleReport  `json:"bundles,omitempty"`
 	Classes []ClassOutcome `json:"classes"`
 	Outcome Outcome        `json:"outcome"`
 	// Records are the named roots of a clear decision that are eligible for an install record. It is a FILTER, necessary and
@@ -262,6 +267,7 @@ const (
 	GapSocketUntied       = "socket_untied"
 	GapSocketCache        = "socket_cache"
 	GapBaselineUnreadable = "baseline_unreadable"
+	GapBundle             = "bundle"
 )
 
 // ClassOutcome is one class of the decision table.
@@ -330,6 +336,7 @@ func Decide(in Input) Report {
 		PrivateReview:           privReviews,
 		ExtraneousOnly:          extraneousOnly(in.Target),
 	}
+	judgeBundles(in, &report)
 	namedRoots := namedRootSet(in)
 	baseline := in.Baseline
 	switch {

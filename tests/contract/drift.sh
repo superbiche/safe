@@ -839,6 +839,11 @@ sr = find(r'(  local -a args=\(project-scripts --lock "\$\{lockfile\}" --limit 1
 write("a-rebuild-in-the-lane", src[:sr.end()] + '  node-gyp rebuild >/dev/null 2>&1\n' + src[sr.end():])
 write("a-bare-npm-in-the-lane", src[:sr.end()] + '  npm ci --ignore-scripts >/dev/null 2>&1\n' + src[sr.end():])
 write("an-npm-run-started-by-an-owner", src[:fo.end()] + '  safe_gate_lane_npm_in "${frozen}" run prepare --ignore-scripts || return 1\n' + src[fo.end():])
+# ticket 2601: npm pack has one owner, which starts nothing else, with the flag
+write("a-pack-started-by-another-owner", src[:fo.end()] + '  safe_gate_lane_npm_in "${frozen}" pack "${spec}" --ignore-scripts || return 1\n' + src[fo.end():])
+bn = find(r'  safe_gate_lane_npm_in "\$\{proj\}" pack "\$\{spec\}" --ignore-scripts ')
+write("the-bundle-reading-starts-something-else", src[:bn.start()] + '  safe_gate_lane_npm_in "${proj}" ci "${spec}" --ignore-scripts ' + src[bn.end():])
+write("the-bundle-reading-without-ignore-scripts", src[:bn.start()] + '  safe_gate_lane_npm_in "${proj}" pack "${spec}" ' + src[bn.end():])
 fc = find(r'  frozen_args=\(ci --ignore-scripts ')
 write("a-frozen-command-that-is-not-ci", src[:fc.start()] + '  frozen_args=(install --ignore-scripts ' + src[fc.end():])
 tx = find(r"(safe_gate_project_lane_scripts_lines\(\) \{\n)  jq -rs '\n")

@@ -43,6 +43,8 @@ done
 
 # shellcheck source=tests/lib/safe-core.sh
 source "${ROOT}/tests/lib/safe-core.sh"
+# shellcheck source=tests/lib/npm-bundles.sh
+source "${ROOT}/tests/lib/npm-bundles.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-lane-priv-hermetic.XXXXXX")" || exit 1
 safe_test_compose_exit_trap "rm -rf -- \"${WORK}\""
 
@@ -373,6 +375,8 @@ if [[ "${1:-}" == "ci" ]]; then
   /usr/bin/jq -c 'del(.packages[""])' "${PWD}/package-lock.json" > "${PWD}/node_modules/.package-lock.json"
   exit 0
 fi
+# The tarball of a package that carries a bundle (ticket 2601)
+if [[ "${1:-}" == "pack" ]]; then exec /usr/bin/bash "@NPM_BUNDLES@" "@NPM_TARBALLS@" "$@"; fi
 # Projection (--package-lock-only)
 printf 'PROJECTION\t%s\t%s\n' "${PWD}" "$*" >> "${LOG}"
 if [[ -n "${STUB_PROJECTED_LOCK:-}" && -r "${STUB_PROJECTED_LOCK}" ]]; then
@@ -383,6 +387,7 @@ if [[ -n "${STUB_PROJECTED_MANIFEST:-}" && -r "${STUB_PROJECTED_MANIFEST}" ]]; t
 fi
 exit 0
 STUB
+  sed -i -e "s|@NPM_BUNDLES@|${ROOT}/tests/lib/npm-bundles.sh|" -e "s|@NPM_TARBALLS@|${CASE}/npm-tarballs|" "${CASE}/lib/node_modules/npm/bin/npm-cli.js"
   chmod +x "${CASE}/lib/node_modules/npm/bin/npm-cli.js"
   ln -s "../lib/node_modules/npm/bin/npm-cli.js" "${STUB_BIN}/npm"
   [[ "$("${STUB_BIN}/npm" --self-test)" == "STUB_NPM_OK" ]] || { fail "${name}: stub npm self-test failed"; return 1; }
@@ -548,6 +553,7 @@ cat > "${CASE}/projected-lock.json" <<JSON
   }
 }
 JSON
+npm_bundles_lock "${CASE}/npm-tarballs" < "${CASE}/projected-lock.json" > "${CASE}/projected-lock.new" && mv -- "${CASE}/projected-lock.new" "${CASE}/projected-lock.json"
 commit_proj
 set_knobs "STUB_PROJECTED_LOCK=${CASE}/projected-lock.json" "STUB_PROJECTED_MANIFEST=${CASE}/projected-manifest.json"
 run_gate install @corp/lib@1.0.0

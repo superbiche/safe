@@ -399,17 +399,14 @@ func annotatePrivate(occ *Occurrence, view *privtrust.View, candidates ...string
 // coveringRoot walks up the bundled chain of a path to the first entry that is
 // not itself bundled: the artifact whose tarball carries the whole chain.
 func coveringRoot(occurrences []Occurrence, byPath map[string]int, path string) (int, bool) {
-	for depth := 0; depth < 64; depth++ {
-		parent, ok := byPath[bundledParentPath(path)]
-		if !ok {
-			return 0, false
-		}
-		if !occurrences[parent].covered() {
-			return parent, true
-		}
-		path = occurrences[parent].Path
+	root, ok := lockdiff.CoveringPath(path, func(path string) (bool, bool) {
+		i, present := byPath[path]
+		return present && occurrences[i].covered(), present
+	})
+	if !ok {
+		return 0, false
 	}
-	return 0, false
+	return byPath[root], true
 }
 
 func keyText(key ArtifactKey) string {

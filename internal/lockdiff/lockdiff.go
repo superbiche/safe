@@ -29,9 +29,45 @@ type Package struct {
 	// artifact, empty when it does. Compare leaves it empty: the command that
 	// prints the difference fills it (projectlane.MarkUnaudited).
 	Unbound string `json:"unbound,omitempty"`
+	// CoveredBy is, for a member of a bundle, the artifact whose tarball carries
+	// it ("name@version"), for the operator to read.
+	CoveredBy string `json:"covered_by,omitempty"`
 	// Resolved is the location as the lockfile writes it. It can carry
 	// credentials, so it is compared and never printed.
 	Resolved string `json:"-"`
+	// Cover is what npm fetches for a member of a bundle, zero for an artifact
+	// fetched on its own. Like Resolved it is compared and never printed.
+	Cover Cover `json:"-"`
+}
+
+// SourceBundled is the source class of a member of a registry artifact's
+// bundle: an entry with no location of its own, whose bytes are in the tarball
+// of the artifact that covers it.
+const SourceBundled = "bundled"
+
+// Cover is the artifact whose tarball carries a member of a bundle, as the
+// lockfile writes it, and the place of the member in it. The same child under
+// another tarball is other bytes, whatever its own entry says (ticket 2601);
+// under the same tarball installed in another directory it is the same.
+type Cover struct {
+	Name      string
+	Version   string
+	Resolved  string
+	Integrity string
+	Member    string
+}
+
+// sameBytes reports whether two equal entries stand for the same bytes. A
+// registry artifact with no integrity, and what it carries, can be anything npm
+// is served: nothing says it is what was fetched before.
+func (p Package) sameBytes() bool {
+	switch p.Source {
+	case "registry":
+		return p.Integrity != ""
+	case SourceBundled:
+		return p.Cover.Integrity != ""
+	}
+	return true
 }
 
 // Change records a package name whose sole old and new occurrences differ.
@@ -45,7 +81,9 @@ type Change struct {
 	Integrity string `json:"integrity,omitempty"`
 	Host      string `json:"host,omitempty"`
 	Unbound   string `json:"unbound,omitempty"`
+	CoveredBy string `json:"covered_by,omitempty"`
 	Resolved  string `json:"-"`
+	Cover     Cover  `json:"-"`
 }
 
 // Diff is the versioned lockfile delta emitted by safe-core lockdiff.
@@ -61,13 +99,16 @@ type Diff struct {
 // all. Load drops all of it; the reify lane needs every field to tell an
 // artifact the delegated command would fetch from one it never will.
 type Entry struct {
-	Path     string
-	Package  Package
-	Link     bool
-	Optional bool
-	Dev      bool
-	OS       []string
-	CPU      []string
+	Path string
+	// CoverPath is the install path of the artifact whose tarball carries a
+	// member of a bundle, empty for any other entry.
+	CoverPath string
+	Package   Package
+	Link      bool
+	Optional  bool
+	Dev       bool
+	OS        []string
+	CPU       []string
 }
 
 // Load reads package occurrences using npm's default registry host.
@@ -106,25 +147,95 @@ func LoadEntries(path string, registryHosts []string) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	byPath := make(map[string]int, len(records))
+	for i, record := range records {
+		byPath[record.Path] = i
+	}
 	loaded := make([]Entry, 0, len(records))
 	for _, record := range records {
 		if record.Link {
 			loaded = append(loaded, Entry{Path: record.Path, Link: true})
 			continue
 		}
+		pkg := Package{
+			Name: record.Name, Version: record.Version, Source: record.Source, Integrity: record.Integrity,
+			Host: HostOf(record.Resolved), Resolved: record.Resolved,
+		}
+		coverPath, err := cover(&pkg, record, records, byPath)
+		if err != nil {
+			return nil, fmt.Errorf("parse %q: .packages[%q] %w", path, record.Path, err)
+		}
 		loaded = append(loaded, Entry{
-			Path: record.Path,
-			Package: Package{
-				Name: record.Name, Version: record.Version, Source: record.Source, Integrity: record.Integrity,
-				Host: HostOf(record.Resolved), Resolved: record.Resolved,
-			},
-			Optional: record.Optional,
-			Dev:      record.Dev,
-			OS:       record.OS,
-			CPU:      record.CPU,
+			Path:      record.Path,
+			CoverPath: coverPath,
+			Package:   pkg,
+			Optional:  record.Optional,
+			Dev:       record.Dev,
+			OS:        record.OS,
+			CPU:       record.CPU,
 		})
 	}
 	return loaded, nil
+}
+
+// member reports whether the entry rides in another artifact's tarball: it is
+// marked as bundled and names no location of its own.
+func (r Record) member() bool { return r.InBundle && !r.Link && r.Resolved == "" }
+
+// cover fills what a member of a registry artifact's bundle is compared by and
+// returns the install path of that artifact. A member whose covering artifact
+// is not in the lockfile, or is not a registry artifact, stays an entry of
+// unknown source.
+func cover(pkg *Package, record Record, records []Record, byPath map[string]int) (string, error) {
+	if !record.member() {
+		return "", nil
+	}
+	root, ok := CoveringPath(record.Path, func(path string) (bool, bool) {
+		i, present := byPath[path]
+		return present && records[i].member(), present
+	})
+	if !ok || records[byPath[root]].Source != "registry" {
+		return "", nil
+	}
+	by := records[byPath[root]]
+	if record.DeclaredName != "" {
+		// The member is the package it declares to be: its directory can be an alias.
+		if err := validatePackageName(record.DeclaredName); err != nil {
+			return "", err
+		}
+		pkg.Name = record.DeclaredName
+	}
+	pkg.Source = SourceBundled
+	pkg.Host = HostOf(by.Resolved)
+	pkg.CoveredBy = by.Name + "@" + by.Version
+	pkg.Cover = Cover{
+		Name: by.Name, Version: by.Version, Resolved: by.Resolved, Integrity: by.Integrity,
+		Member: strings.TrimPrefix(record.Path, by.Path+"/"),
+	}
+	return by.Path, nil
+}
+
+// CoveringPath walks up from the install path of a member of a bundle to the
+// first entry that is not one itself: the artifact whose tarball carries the
+// whole chain. member says, for an install path, whether the lockfile holds an
+// entry there and whether that entry is a member.
+func CoveringPath(path string, member func(path string) (isMember, present bool)) (string, bool) {
+	const marker = "/node_modules/"
+	for depth := 0; depth < 64; depth++ {
+		i := strings.LastIndex(path, marker)
+		if i < 0 {
+			return "", false
+		}
+		path = path[:i]
+		isMember, present := member(path)
+		if !present {
+			return "", false
+		}
+		if !isMember {
+			return path, true
+		}
+	}
+	return "", false
 }
 
 // Record is one .packages occurrence with every lockfile fact the project
@@ -418,18 +529,21 @@ func validatePackageName(value string) error {
 // removals.
 //
 // Identical means the same bytes: the name, the version, the class of source,
-// the resolved location and the integrity. A registry entry with no integrity
-// is identical to nothing, itself included: nothing says that what npm fetches
-// for it today is what it fetched before, so the new lockfile introduces it.
-// An entry with no resolved location is not a registry entry (a member of a
-// bundle, or an entry npm wrote without its location); it is compared as it is
-// written, and the reader of the tree refuses it when npm would fetch it.
+// the resolved location and the integrity, and for a member of a bundle those
+// of the artifact that covers it with its place in it: a child whose own entry
+// did not change is introduced when its parent's tarball is another one. A
+// registry entry with no integrity is identical to nothing, itself included:
+// nothing says that what npm fetches for it today is what it fetched before, so
+// the new lockfile introduces it, with what it carries. Any other entry with no
+// resolved location (one npm wrote without it, a member whose covering artifact
+// is not a registry artifact) is compared as it is written, and the reader of
+// the tree refuses it when npm would fetch it.
 func Compare(oldPackages, newPackages []Package) Diff {
 	oldCounts := count(oldPackages)
 	newCounts := count(newPackages)
 
 	for pair, oldCount := range oldCounts {
-		if pair.Source == "registry" && pair.Integrity == "" {
+		if !pair.sameBytes() {
 			continue
 		}
 		if newCount := newCounts[pair]; newCount > 0 {
@@ -458,6 +572,7 @@ func Compare(oldPackages, newPackages []Package) Diff {
 				Name: name, From: oldResidual[0].Version, To: newResidual[0].Version,
 				Source: newResidual[0].Source, Integrity: newResidual[0].Integrity,
 				Host: newResidual[0].Host, Resolved: newResidual[0].Resolved,
+				CoveredBy: newResidual[0].CoveredBy, Cover: newResidual[0].Cover,
 			})
 			continue
 		}
@@ -519,7 +634,21 @@ func packageLess(a, b Package) bool {
 	if a.Integrity != b.Integrity {
 		return a.Integrity < b.Integrity
 	}
-	return a.Resolved < b.Resolved
+	if a.Resolved != b.Resolved {
+		return a.Resolved < b.Resolved
+	}
+	return a.Cover.less(b.Cover)
+}
+
+func (c Cover) less(other Cover) bool {
+	mine := [...]string{c.Name, c.Version, c.Member, c.Integrity, c.Resolved}
+	theirs := [...]string{other.Name, other.Version, other.Member, other.Integrity, other.Resolved}
+	for i := range mine {
+		if mine[i] != theirs[i] {
+			return mine[i] < theirs[i]
+		}
+	}
+	return false
 }
 
 // EntryFields are the members of a lockfile entry that decide what is

@@ -43,6 +43,8 @@ SAFE_CORE_TEST_AVAILABLE=0
 # (real-tool.sh): the belt is harness, not a package install to audit.
 # shellcheck source=tests/lib/real-tool.sh
 source "${ROOT_DIR}/tests/lib/real-tool.sh"
+# shellcheck source=tests/lib/npm-bundles.sh
+source "${ROOT_DIR}/tests/lib/npm-bundles.sh"
 if GO_BIN="$(real_tool go)"; then
   if ( cd "${ROOT_DIR}" && "${GO_BIN}" build -trimpath -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
     SAFE_CORE_TEST_AVAILABLE=1
@@ -349,6 +351,10 @@ if [[ "${tool}" == "npm" && "$#" -eq 1 && "${1}" == "--version" ]]; then
   if [[ -n "${NPM_STUB_VERSION_BY_DIR:-}" && "$(pwd -P)" == "${NPM_STUB_VERSION_BY_DIR%=*}" ]]; then printf '%s\n' "${NPM_STUB_VERSION_BY_DIR##*=}"; exit 0; fi
   printf '%s\n' "${NPM_STUB_VERSION:-12.2.3}"; exit 0
 fi
+
+# The tarballs of the packages that carry a bundle (ticket 2601): what lane_bundles put in the suite's store, or npm's error. The
+# gate's own question names where the tarball goes; the user's plain `npm pack` is logged like any other command.
+if [[ "${tool}" == "npm" && "${1:-}" == "pack" && "$*" == *" --pack-destination="* ]]; then exec /usr/bin/bash "@NPM_BUNDLES@" "@NPM_TARBALLS@" "$@"; fi
 
 # Emulate npm 12's REAL config output shapes, not a convenient fiction: only
 # `config list --json` emits JSON; `config get` always emits key=value text
@@ -764,8 +770,13 @@ if [[ "${tool}" == "npm" && -n "${NPM_LOCK_MUTATION_JSON:-}" ]]; then
 fi
 exit "${SAFE_INSTALL_REAL_STATUS:-0}"
 STUB
+  sed -i -e "s|@NPM_BUNDLES@|${ROOT_DIR}/tests/lib/npm-bundles.sh|" -e "s|@NPM_TARBALLS@|${TEST_ROOT}/npm-tarballs|" "${bin_dir}/${tool}"
   chmod +x "${bin_dir}/${tool}"
 }
+
+# A lockfile with bundled entries, on stdin, made one npm could have written: each artifact that carries some gets the integrity
+# of a tarball that holds them, which the stand-in npm serves (tests/lib/npm-bundles.sh).
+lane_bundles() { npm_bundles_lock "${TEST_ROOT}/npm-tarballs"; }
 
 write_safe_audit_stub() {
   local bin_dir="$1"
@@ -6189,6 +6200,134 @@ case_npm_lock_only_remediation_audits_an_entry_that_changes_registry() {
   pass "$FUNCNAME"
 }
 
+# A package that carries another in its tarball, in the shape of a real one of the public registry (ticket 2601). $1 the version
+# of the package, $2 the package.json the tarball holds for the bundled entry in place of the one the lockfile states ("" for
+# the one it states, '"absent"' for none). The tarball is put where the stand-in npm serves it.
+watcher_lock() {
+  lane_lock kept@1.0.0 "@parcel/watcher-wasm@$1" \
+    | jq -c --arg x "${2:-}" '.packages["node_modules/@parcel/watcher-wasm/node_modules/napi-wasm"]
+        = ({version: "1.1.0", inBundle: true} + (if $x == "" then {} else {"x-tarball": ($x | fromjson)} end))' | lane_bundles
+}
+watcher_unserved() { rm -f -- "$(npm_bundles_file "${TEST_ROOT}/npm-tarballs" "@parcel/watcher-wasm@$1")"; }
+
+# The older differential path: a bundled entry whose own lines did not change follows the tarball that carries it, is audited under
+# the name and version the lockfile gives it, and is held to that tarball first.
+case_npm_lockdiff_a_bundled_entry_follows_the_tarball_that_carries_it() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local label holds after status fragment verb row before
+  local -a rows=(
+    'honest||0|'
+    'another-version|{"name":"napi-wasm","version":"1.0.1"}|102|napi-wasm@1.1.0: its lockfile entry says it is bundled, and @parcel/watcher-wasm@2.5.1 holds napi-wasm@1.0.1 there, so its audit does not speak for what npm would fetch'
+    'another-name|{"name":"left-pad","version":"1.1.0"}|102|napi-wasm@1.1.0: its lockfile entry says it is bundled, and @parcel/watcher-wasm@2.5.1 holds left-pad@1.1.0 there, so its audit does not speak for what npm would fetch'
+    'no-manifest|"absent"|102|napi-wasm@1.1.0: its lockfile entry says it is bundled, and @parcel/watcher-wasm@2.5.1 holds no package.json there, so its audit does not speak for what npm would fetch'
+    'other-bytes||102|napi-wasm@1.1.0: its lockfile entry says it is bundled, and the registry npm reads serves other bytes for @parcel/watcher-wasm@2.5.1 than the integrity in the lockfile, so its audit does not speak for what npm would fetch'
+    'unserved||102|what the lockfile says is bundled could not be compared with the tarballs (@parcel/watcher-wasm@2.5.1: npm did not fetch its tarball; audit-infrastructure breakage, not a package finding)'
+  )
+  for verb in dedupe prune; do
+    for row in "${rows[@]}"; do
+      IFS='|' read -r label holds status fragment <<<"${row}"
+      prepare_lockdiff_case "npm-lockdiff-bundled-${verb}-${label}"
+      lane_off
+      install_lockdiff_package kept 1.0.0
+      install_lockdiff_package @parcel/watcher-wasm 2.5.0
+      install_lockdiff_package @parcel/watcher-wasm/node_modules/napi-wasm 1.1.0
+      printf '{"name":"lane-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+      before="$(watcher_lock 2.5.0)"; printf '%s\n' "${before}" > "${WORK_DIR}/package-lock.json"
+      after="$(watcher_lock 2.5.1 "${holds}")"
+      case "${label}" in
+        other-bytes) watcher_lock 2.5.1 '{"name":"napi-wasm","version":"1.1.0","more":true}' >/dev/null ;;
+        unserved) watcher_unserved 2.5.1 ;;
+      esac
+      label="$FUNCNAME (${verb}, ${label})"
+      NPM_LOCK_MUTATION_JSON="${after}" SAFE_INSTALL_TEST_SCRIPT="npm ${verb}" run_zsh
+      assert_status "${status}" "${label}" || return
+      if [[ "${status}" == 0 ]]; then
+        assert_log_contains $'AUDIT\tpackage-audit\tnapi-wasm@1.1.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "${label}" || return
+        assert_log_contains $'AUDIT\tpackage-audit\t@parcel/watcher-wasm@2.5.1\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "${label}" || return
+        assert_log_contains $'REAL\tnpm\t'"${verb}" "${label}" || return
+      else
+        [[ "$(tail -n 1 "${ERR_FILE}")" == "safe: BLOCKED npm ${verb} — ${fragment}; "*"; details: safe explain" && "$(err_lines)" -eq 1 ]] \
+          || { cat "${ERR_FILE}" >&2; fail "${label}: the final line"; return; }
+        assert_log_not_contains_fragment $'AUDIT\t' "${label}" || return
+        assert_count 0 $'REAL\tnpm\t'"${verb}" "${LOG_FILE}" "${label}" || return
+      fi
+    done
+  done
+  # nothing changes and the tree holds everything: npm fetches nothing, and neither does the gate
+  prepare_lockdiff_case "npm-lockdiff-bundled-unchanged"
+  lane_off
+  install_lockdiff_package kept 1.0.0
+  install_lockdiff_package @parcel/watcher-wasm 2.5.0
+  install_lockdiff_package @parcel/watcher-wasm/node_modules/napi-wasm 1.1.0
+  printf '{"name":"lane-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+  before="$(watcher_lock 2.5.0)"; printf '%s\n' "${before}" > "${WORK_DIR}/package-lock.json"
+  NPM_LOCK_MUTATION_JSON="${before}" SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
+  assert_status 0 "$FUNCNAME (unchanged)" || return
+  assert_log_not_contains_fragment $'AUDIT\t' "$FUNCNAME (unchanged)" || return
+  assert_log_not_contains_fragment $'REAL\tnpm\tpack' "$FUNCNAME (unchanged)" || return
+  pass "$FUNCNAME"
+}
+
+# At the operator's terminal both are one question, for that command alone: a tarball that could not be read, and an entry that is
+# not what it holds.
+case_npm_lockdiff_a_bundled_entry_not_compared_asks_the_operator() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local mode answer status after asked
+  for mode in unserved another-version; do
+    for answer in y n; do
+      prepare_lockdiff_case "npm-lockdiff-bundled-operator-${mode}-${answer}"
+      lane_off
+      install_lockdiff_package kept 1.0.0
+      printf '{"name":"lane-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+      lane_lock kept@1.0.0 > "${WORK_DIR}/package-lock.json"
+      if [[ "${mode}" == unserved ]]; then
+        after="$(watcher_lock 2.5.1)"; watcher_unserved 2.5.1
+        asked='@parcel/watcher-wasm@2.5.1: npm did not fetch its tarball'
+      else
+        after="$(watcher_lock 2.5.1 '{"name":"napi-wasm","version":"1.0.1"}')"
+        asked='@parcel/watcher-wasm@2.5.1 holds napi-wasm@1.0.1 there'
+      fi
+      status=0; [[ "${answer}" == y ]] || status=100
+      LANE_PTY=1 LANE_PTY_ANSWERS="${answer}"$'\n' NPM_LOCK_MUTATION_JSON="${after}" SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
+      assert_status "${status}" "$FUNCNAME (${mode}, ${answer})" || return
+      [[ "$(<"${OUT_FILE}")" == *"${asked}"*'[y/N]'* ]] || { cat "${OUT_FILE}" >&2; fail "$FUNCNAME (${mode}, ${answer}): the question"; return; }
+      if [[ "${answer}" == y ]]; then assert_log_contains $'REAL\tnpm\tdedupe' "$FUNCNAME (${mode}, y)" || return
+      else assert_count 0 $'REAL\tnpm\tdedupe' "${LOG_FILE}" "$FUNCNAME (${mode}, n)" || return; fi
+    done
+  done
+  pass "$FUNCNAME"
+}
+
+# The lockfile-only route: the lockfile it would write is what the scans and audits read, so each bundled entry of it is held to its
+# tarball, changed or not.
+case_npm_lock_only_remediation_holds_a_bundled_entry_to_its_tarball() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local label holds before after watcher status fragment manifest row
+  manifest="$(jq -c '.dependencies["@parcel/watcher-wasm"] = "^2.5.0"' <<<"${LOCK_ONLY_MANIFEST}")"
+  carrying() { jq -c --argjson w "$2" '.packages[""].dependencies["@parcel/watcher-wasm"] = "^2.5.0" | .packages += ($w.packages | with_entries(select(.key | contains("watcher"))))' <<<"$1"; }
+  for row in 'honest||0|' \
+      'another-version|{"name":"napi-wasm","version":"1.0.1"}|102|napi-wasm@1.1.0: @parcel/watcher-wasm@2.5.1 holds napi-wasm@1.0.1 there' \
+      'no-manifest|"absent"|102|napi-wasm@1.1.0: @parcel/watcher-wasm@2.5.1 holds no package.json there' \
+      'unserved||102|@parcel/watcher-wasm@2.5.1: npm did not fetch its tarball; audit-infrastructure breakage, not a package finding'; do
+    IFS='|' read -r label holds status fragment <<<"${row}"
+    prepare_lock_only_case "npm-lock-only-remediation-bundled-${label}"
+    watcher="$(watcher_lock 2.5.1 "${holds}")"
+    [[ "${label}" != unserved ]] || watcher_unserved 2.5.1
+    before="$(carrying "${LOCK_ONLY_BEFORE}" "${watcher}")"; after="$(carrying "${LOCK_ONLY_AFTER}" "${watcher}")"
+    printf '%s\n' "${manifest}" > "${WORK_DIR}/package.json"
+    printf '%s\n' "${before}" > "${WORK_DIR}/package-lock.json"
+    SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${after}" SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+    assert_status "${status}" "$FUNCNAME (${label})" || return
+    if [[ "${status}" == 0 ]]; then
+      assert_project_lockfile_is "${after}" "$FUNCNAME (${label})" || return
+    else
+      assert_err_contains_fragment "${fragment}" "$FUNCNAME (${label})" || return
+      assert_project_lockfile_is "${before}" "$FUNCNAME (${label})" || return
+    fi
+  done
+  pass "$FUNCNAME"
+}
+
 case_npm_lockdiff_safe_core_is_pinned_and_strict() {
   skip_lockdiff_case "$FUNCNAME" || return
   prepare_lockdiff_case "npm-lockdiff-safe-core-pinned"
@@ -11000,6 +11139,9 @@ case "${tamper}:${sub}" in
   decide-no-cooldown:project-decide)     jq -c 'del(.cooldown)' <<<"${out}"; exit "${rc}" ;;
   # a clear decision that still carries a publish time nobody asked for (a reading set aside for a block that did not come)
   decide-clear-on-skipped:project-decide) jq -c '.cooldown.skipped = 1' <<<"${out}"; exit "${rc}" ;;
+  # and one that still carries bundled entries nobody compared, or says nothing of them
+  decide-clear-on-skipped-bundles:project-decide) jq -c '.bundles.skipped = 1' <<<"${out}"; exit "${rc}" ;;
+  decide-no-bundles:project-decide)      jq -c 'del(.bundles)' <<<"${out}"; exit "${rc}" ;;
   diff-bad-request:project-diff)         jq -c '.evidence_request = [{"name": 1}]' <<<"${out}"; exit "${rc}" ;;
   admit-ok-with-refusals:project-admit)  jq -c '.ok = true | .refusals = [{"where": "x", "text": "", "reason": "y"}]' <<<"${out}"; exit 0 ;;
   admit-two-documents:project-admit)     printf '%s\n%s\n' "${out}" "${out}"; exit "${rc}" ;;
@@ -11052,12 +11194,12 @@ assert_lane_final_line() {
   return 0
 }
 
-# The guards probe npm's configuration (REAL ... config list); nothing else of
-# npm may have run: not the user's verb and not the frozen one.
+# The guards probe npm's configuration (REAL ... config list) and the tarballs of the packages that carry a bundle are fetched
+# (REAL ... pack, into the lane's own scratch); nothing else of npm may have run: not the user's verb and not the frozen one.
 assert_lane_no_delegate() {
   local label="$1"
-  if grep -P '^REAL\tnpm\t(?!config\t|ci\t--dry-run\t)' "${LOG_FILE}" >/dev/null; then
-    printf 'npm was delegated to:\n%s\n' "$(grep -P '^REAL\tnpm\t(?!config\t|ci\t--dry-run\t)' "${LOG_FILE}")" >&2
+  if grep -P '^REAL\tnpm\t(?!config\t|pack\t|ci\t--dry-run\t)' "${LOG_FILE}" >/dev/null; then
+    printf 'npm was delegated to:\n%s\n' "$(grep -P '^REAL\tnpm\t(?!config\t|pack\t|ci\t--dry-run\t)' "${LOG_FILE}")" >&2
     fail "${label}"
     return 1
   fi
@@ -11863,8 +12005,8 @@ case_project_lane_scripts_report_names_a_bundled_member_when_its_host_is_updated
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-scripts-bundled-update" kept@1.0.0
   local member='{"version":"1.0.0","inBundle":true,"hasInstallScript":true}' before after
-  before="$(lane_lock kept@1.0.0 host@1.0.0:install | jq -c --argjson m "${member}" '.packages["node_modules/host/node_modules/member"] = $m')"
-  after="$(lane_lock kept@1.0.0 host@2.0.0:install | jq -c --argjson m "${member}" '.packages["node_modules/host/node_modules/member"] = $m')"
+  before="$(lane_lock kept@1.0.0 host@1.0.0:install | jq -c --argjson m "${member}" '.packages["node_modules/host/node_modules/member"] = $m' | lane_bundles)"
+  after="$(lane_lock kept@1.0.0 host@2.0.0:install | jq -c --argjson m "${member}" '.packages["node_modules/host/node_modules/member"] = $m' | lane_bundles)"
   printf '%s\n' "${before}" > "${WORK_DIR}/package-lock.json"
   lane_commit
   mkdir -p "${WORK_DIR}/node_modules"
@@ -11980,7 +12122,7 @@ case_project_lane_scripts_report_lists_a_bundled_member_its_entry_does_not_decla
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-scripts-bundled-undeclared" kept@1.0.0
   local lock
-  lock="$(lane_lock kept@1.0.0 host@1.0.0 | jq -c '.packages["node_modules/host/node_modules/member"] = {version: "1.0.0", inBundle: true}')"
+  lock="$(lane_lock kept@1.0.0 host@1.0.0 | jq -c '.packages["node_modules/host/node_modules/member"] = {version: "1.0.0", inBundle: true}' | lane_bundles)"
   printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
   lane_commit
   # the host has no script of its own; the member has a postinstall and its entry does not declare it
@@ -12754,7 +12896,7 @@ case_project_lane_report_two_bundled_members_of_two_hosts_are_two_rows() {
   local tag ver lock baseline target
   for tag in before after; do
     ver=1.0.0; [[ "${tag}" == before ]] || ver=2.0.0
-    lock="$(lane_lock kept@1.0.0 "alpha@${ver}" "beta@${ver}" | jq -c 'reduce ["alpha","beta"][] as $h (.; .packages["node_modules/"+$h+"/node_modules/member"]={"version":"1.0.0","inBundle":true})')"
+    lock="$(lane_lock kept@1.0.0 "alpha@${ver}" "beta@${ver}" | jq -c 'reduce ["alpha","beta"][] as $h (.; .packages["node_modules/"+$h+"/node_modules/member"]={"version":"1.0.0","inBundle":true})' | lane_bundles)"
     if [[ "${tag}" == before ]]; then baseline="${lock}"; else target="${lock}"; fi
   done
   lane_prepare "lane-report-dual-bundle" kept@1.0.0
@@ -13120,6 +13262,81 @@ case_project_lane_tty_a_prompt_on_an_extraneous_entry_says_so() {
       esac
     done
   done
+  pass "$FUNCNAME"
+}
+
+# The lane (ticket 2601): what the lockfile says a package bundles is held to its tarball, on every verb, before anything is written.
+case_project_lane_a_bundled_entry_is_held_to_the_tarball_that_carries_it() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local label holds fragment row verb cmd lock before
+  local -a rows=(
+    'honest||'
+    'another-version|{"name":"napi-wasm","version":"1.0.1"}|(napi-wasm@1.1.0: bundled_identity_mismatch, @parcel/watcher-wasm@2.5.1 holds napi-wasm@1.0.1 there)'
+    'another-name|{"name":"left-pad","version":"1.1.0"}|(napi-wasm@1.1.0: bundled_identity_mismatch, @parcel/watcher-wasm@2.5.1 holds left-pad@1.1.0 there)'
+    'no-manifest|"absent"|(napi-wasm@1.1.0: bundled_manifest_missing, @parcel/watcher-wasm@2.5.1 holds no package.json there)'
+    'other-bytes||(@parcel/watcher-wasm@2.5.1: bundled_parent_mismatch, the registry npm reads serves other bytes for @parcel/watcher-wasm@2.5.1 than the integrity in the lockfile)'
+    'unserved||what the lockfile says @parcel/watcher-wasm@2.5.1 bundles could not be compared with its tarball (npm did not fetch its tarball) — audit-infrastructure breakage, not a package finding'
+  )
+  for verb in lock-only install ci; do
+    for row in "${rows[@]}"; do
+      IFS='|' read -r label holds fragment <<<"${row}"
+      # one refusal of each kind is enough beside the lockfile-only command, where nothing else would see it
+      [[ "${verb}" == lock-only || "${label}" == honest || "${label}" == another-version ]] || continue
+      lane_prepare "lane-bundle-${verb}-${label}" kept@1.0.0
+      lock="$(watcher_lock 2.5.1 "${holds}")"
+      case "${label}" in
+        other-bytes) watcher_lock 2.5.1 '{"name":"napi-wasm","version":"1.1.0","more":true}' >/dev/null ;;
+        unserved) watcher_unserved 2.5.1 ;;
+      esac
+      case "${verb}" in
+        lock-only) cmd='npm install @parcel/watcher-wasm@2.5.1 --package-lock-only' ;;
+        install) cmd='npm install @parcel/watcher-wasm@2.5.1' ;;
+        ci) cmd='npm ci'; printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"; lane_commit ;;
+      esac
+      label="$FUNCNAME: ${verb} ${label}"
+      before="$(lane_digests)"
+      NPM_LOCK_MUTATION_JSON="${lock}" lane_run "${cmd}"
+      if [[ -z "${fragment}" ]]; then
+        assert_status 0 "${label}" || return
+        assert_err_contains_fragment 'bundles: 1 of 1 bundled entries are what the tarball that carries them holds' "${label}" || return
+      else
+        assert_status 102 "${label}" || return
+        assert_lane_final_line "${cmd#npm }" "${label}" 2>/dev/null || assert_lane_final_line "$([[ "${verb}" == ci ]] && echo ci || echo install)" "${label}" || return
+        assert_err_contains_fragment "${fragment}" "${label}" || return
+        assert_lane_untouched "${before}" "${label}" || return
+      fi
+    done
+  done
+  pass "$FUNCNAME"
+}
+
+# A tarball that could not be read is missing evidence like any other: the operator can go on without it, for this command.
+case_project_lane_tty_a_bundle_that_was_not_read_is_confirmed_for_this_command_only() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local stored lock
+  lane_prepare "lane-tty-bundle" kept@1.0.0
+  lane_safe_run_stub
+  lock="$(watcher_lock 2.5.1)"; watcher_unserved 2.5.1
+  stored="$(lane_stored_digest)"
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' NPM_LOCK_MUTATION_JSON="${lock}" lane_run 'npm install @parcel/watcher-wasm@2.5.1'
+  assert_status 0 "$FUNCNAME: confirmed" || return
+  lane_tty_out | grep -q '@parcel/watcher-wasm@2.5.1: bundle not read: npm did not fetch its tarball' || { fail "$FUNCNAME: $(lane_tty_out)"; return; }
+  [[ "$(lane_stored_digest)" == "${stored}" ]] || { fail "$FUNCNAME: the lockfile was recorded as judged"; return; }
+  # an entry that is not what the tarball holds is not evidence that is missing: no question lets it through
+  lane_prepare "lane-tty-bundle-mismatch" kept@1.0.0
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' NPM_LOCK_MUTATION_JSON="$(watcher_lock 2.5.1 '{"name":"napi-wasm","version":"1.0.1"}')" lane_run 'npm install @parcel/watcher-wasm@2.5.1'
+  assert_status 102 "$FUNCNAME: another version" || return
+  pass "$FUNCNAME"
+}
+
+# No tarball is fetched for a command an established block ends.
+case_project_lane_a_block_ends_the_command_before_the_bundles_are_read() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  lane_prepare "lane-bundle-blocked" kept@1.0.0
+  SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"napi-wasm","reason":"operator blocklist"}]' NPM_LOCK_MUTATION_JSON="$(watcher_lock 2.5.1)" lane_run 'npm install @parcel/watcher-wasm@2.5.1'
+  assert_status 104 "$FUNCNAME" || return
+  assert_log_not_contains_fragment $'REAL\tnpm\tpack' "$FUNCNAME" || return
+  assert_err_contains_fragment 'bundles: 1 bundled entries not compared with the tarballs that carry them: an established block ended the command first' "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
@@ -15466,7 +15683,7 @@ case_project_lane_large_graph_reaches_a_verdict() {
 case_project_lane_success_needs_a_whole_decision_and_a_whole_bind_document() {
   skip_lockdiff_case "$FUNCNAME" || return
   local SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_EVIDENCE_HITS kind before
-  for kind in decide-clear-with-gaps decide-two-documents decide-clear-nonzero decide-stopped-zero decide-empty-classes decide-clear-on-skipped \
+  for kind in decide-clear-with-gaps decide-two-documents decide-clear-nonzero decide-stopped-zero decide-empty-classes decide-clear-on-skipped decide-clear-on-skipped-bundles decide-no-bundles \
       bind-published-nonzero bind-label-and-status bind-no-verification bind-not-committed bind-two-documents; do
     lane_prepare "lane-tamper-${kind}" kept@1.0.0
     before="$(lane_digests)"
@@ -20419,7 +20636,7 @@ case_project_lane_socket_a_cached_block_on_a_bundled_member_is_malice() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-socket-bundled" kept@1.0.0
   local target
-  target="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}')"
+  target="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}' | lane_bundles)"
   SAFE_AUDIT_SOCKET_CACHED_BLOCKS='["bund@1.0.0"]' NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
   assert_log_contains $'SOCKET_REQUEST\t{"roots":[],"cached":["bund@1.0.0","clean@2.0.0","kept@1.0.0"]}' "$FUNCNAME: the member is in the cache request" || return
   assert_status 104 "$FUNCNAME" || return
@@ -20912,7 +21129,7 @@ case_project_lane_bundled_bytes_are_judged_under_their_covering_artifact() {
   skip_lockdiff_case "$FUNCNAME" || return
   local SAFE_AUDIT_REAL_GATE SAFE_AUDIT_REAL_GATE_MOCKBIN
   local bundled_hit='[{"id":"GHSA-bund-0001","severity":"critical","malware":false}]' target
-  target="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}')"
+  target="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}' | lane_bundles)"
   lane_prepare "lane-bundled-none" kept@1.0.0
   SAFE_AUDIT_EVIDENCE_HITS="{\"bund@1.0.0\":${bundled_hit}}" NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
   assert_status 104 "$FUNCNAME: no acceptance" || return
@@ -20927,7 +21144,7 @@ case_project_lane_bundled_bytes_are_judged_under_their_covering_artifact() {
   assert_status 104 "$FUNCNAME: an approval of a namesake does not cover bytes it does not carry" || return
   # inherited: clean@1.0.0 already carries the bundled high advisory; the upgrade to 2.0.0 passes on it and is not recorded
   local high='[{"id":"GHSA-bund-0002","severity":"high","malware":false}]' base
-  base="$(lane_lock kept@1.0.0 clean@1.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}')"
+  base="$(lane_lock kept@1.0.0 clean@1.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}' | lane_bundles)"
   lane_prepare "lane-bundled-inherited" kept@1.0.0 clean@1.0.0
   printf '%s\n' "${base}" > "${WORK_DIR}/package-lock.json"
   lane_commit
@@ -21040,7 +21257,7 @@ case_project_lane_revocation_follows_the_bytes_and_has_no_limit() {
   dir="$(lane_store)"; file="${dir}/install-known.json"
   mkdir -p "${dir}"
   jq -n --argjson r "${receipt//VER/2.0.0}" '{packages: {"npm:clean": $r, "npm:bund": $r}}' > "${file}"
-  target="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "2.0.0", inBundle: true}')"
+  target="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "2.0.0", inBundle: true}' | lane_bundles)"
   SAFE_AUDIT_EVIDENCE_HITS="{\"bund@2.0.0\":${hit}}" NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
   assert_status 104 "$FUNCNAME: a critical advisory on the bundled member" || return
   [[ -z "$(lane_known bund)" && -z "$(lane_known clean)" ]] || { fail "$FUNCNAME: the covering artifact's receipt survived: $(lane_known clean)"; return; }
@@ -21069,8 +21286,8 @@ case_project_lane_revocation_follows_the_bytes_and_has_no_limit() {
 case_project_lane_a_followed_override_covers_the_whole_set_under_the_bytes() {
   skip_lockdiff_case "$FUNCNAME" || return
   local base target label hits
-  base="$(lane_lock kept@1.0.0 clean@1.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}')"
-  target="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "2.0.0", inBundle: true}')"
+  base="$(lane_lock kept@1.0.0 clean@1.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}' | lane_bundles)"
+  target="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "2.0.0", inBundle: true}' | lane_bundles)"
   hits='{"bund@1.0.0":[{"id":"GHSA-old-0001","severity":"critical","malware":false}],"bund@2.0.0":[{"id":"GHSA-old-0001","severity":"critical","malware":false},{"id":"GHSA-new-0002","severity":"critical","malware":false}]}'
   for label in only-new both; do
     lane_prepare "lane-override-set-${label}" kept@1.0.0 clean@1.0.0
@@ -21092,7 +21309,7 @@ case_project_lane_a_followed_override_covers_the_whole_set_under_the_bytes() {
 case_project_lane_a_tolerance_is_vetoed_by_an_advisory_on_a_bundled_member() {
   skip_lockdiff_case "$FUNCNAME" || return
   local target
-  target="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}')"
+  target="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}' | lane_bundles)"
   lane_prepare "lane-tolerance-bundled" kept@1.0.0
   lane_seed tolerance clean 2.0.0 socket_low_score
   SAFE_AUDIT_EVIDENCE_HITS="{\"bund@1.0.0\":${LANE_HIT_MEDIUM}}" SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"adverse"}' NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
@@ -22326,8 +22543,8 @@ case_project_lane_tty3_a_confirmed_root_is_recorded_under_the_ordinary_eligibili
       inherited) hits="{\"clean@1.0.0\":${LANE_HIT_HIGH},\"clean@2.0.0\":${LANE_HIT_HIGH}}" ;;
       bundled)
         # the member's advisory, present in the baseline and the target, rides on the root's own bytes
-        jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}' "${WORK_DIR}/package-lock.json" > "${CASE_DIR}/base.json" && cp "${CASE_DIR}/base.json" "${WORK_DIR}/package-lock.json" && lane_commit
-        lock="$(jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}' <<<"${lock}")"
+        jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}' "${WORK_DIR}/package-lock.json" | lane_bundles > "${CASE_DIR}/base.json" && cp "${CASE_DIR}/base.json" "${WORK_DIR}/package-lock.json" && lane_commit
+        lock="$(jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}' <<<"${lock}" | lane_bundles)"
         hits="{\"bund@1.0.0\":${LANE_HIT_HIGH}}" ;;
       not-introduced) lock="$(lane_lock kept@1.0.0 clean@1.0.0)"; cmd='npm install clean@1.0.0' ;;
     esac
@@ -22410,7 +22627,7 @@ case_project_lane_tty3_a_block_mixed_across_bundled_members_is_never_recordable(
   lane_prepare "lane-tty3-mixed" kept@1.0.0
   lane_safe_run_stub
   local lock
-  lock="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/x"] = {version: "1.0.0", inBundle: true} | .packages["node_modules/clean/node_modules/y"] = {version: "1.0.0", inBundle: true}')"
+  lock="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/x"] = {version: "1.0.0", inBundle: true} | .packages["node_modules/clean/node_modules/y"] = {version: "1.0.0", inBundle: true}' | lane_bundles)"
   LANE_PTY=1 LANE_PTY_ANSWERS=$'y@1.0.0\nclean@2.0.0\n' SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"y","reason":"operator blocklist"}]' SAFE_AUDIT_EVIDENCE_HITS="{\"x@1.0.0\":${LANE_HIT_CRITICAL}}" \
     NPM_LOCK_MUTATION_JSON="${lock}" lane_run 'npm install clean@2.0.0'
   lane_tty_out | grep -q 'clean@2.0.0' || { fail "$FUNCNAME: the parent was not asked about: $(lane_tty_out)"; return; }
@@ -24896,6 +25113,9 @@ main() {
     case_project_lane_introduced_high_refuses_100_untouched \
     case_project_lane_a_finding_on_an_extraneous_entry_says_so_and_still_refuses \
     case_project_lane_tty_a_prompt_on_an_extraneous_entry_says_so \
+    case_project_lane_a_bundled_entry_is_held_to_the_tarball_that_carries_it \
+    case_project_lane_tty_a_bundle_that_was_not_read_is_confirmed_for_this_command_only \
+    case_project_lane_a_block_ends_the_command_before_the_bundles_are_read \
     case_project_lane_below_high_introduction_informs_and_passes \
     case_project_lane_known_malware_on_an_untouched_package_blocks \
     case_project_lane_blocklisted_untouched_package_blocks \
@@ -25189,6 +25409,9 @@ main() {
     case_npm_lockdiff_an_entry_kept_at_its_version_is_judged_on_its_registry_and_hash \
     case_npm_lockdiff_an_unbound_artifact_asks_the_operator \
     case_npm_lock_only_remediation_audits_an_entry_that_changes_registry \
+    case_npm_lockdiff_a_bundled_entry_follows_the_tarball_that_carries_it \
+    case_npm_lockdiff_a_bundled_entry_not_compared_asks_the_operator \
+    case_npm_lock_only_remediation_holds_a_bundled_entry_to_its_tarball \
     case_npm_lockdiff_safe_core_is_pinned_and_strict \
     case_npm_lockdiff_refuses_missing_scan_coverage \
     case_npm_lockdiff_warn_matches_install_lane \
