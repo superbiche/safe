@@ -218,3 +218,24 @@ func TestABlocklistTornMeanwhileStillBlocks(t *testing.T) {
 		}
 	}
 }
+
+func TestTheEvidenceOfAnotherEcosystem(t *testing.T) {
+	d := newDesk(t)
+	d.answers["querybatch"] = `{"results":[{"vulns":[{"id":"GHSA-1","modified":"m"}]}]}`
+	d.answers[osvAPI+"vulns/GHSA-1"] = `{"id":"GHSA-1","affected":[
+		{"package":{"ecosystem":"npm","name":"a/b"},"ecosystem_specific":{"severity":"LOW"}},
+		{"package":{"ecosystem":"Packagist","name":"a/b"},"ecosystem_specific":{"severity":"CRITICAL"}}]}`
+	d.give(packages("a/b"))
+	code, out, errOut := d.run(d.Batch, "--ecosystem", "composer", "--evidence")
+	if code != exitGO || !strings.Contains(out, `"severity":"critical"`) || !strings.Contains(out, `"coverage":"complete"`) {
+		t.Errorf("exit %d, %s\n%s", code, out, errOut)
+	}
+	if asked := strings.Join(d.asked, "\n"); !strings.Contains(asked, "Packagist") || strings.Contains(asked, `"npm"`) {
+		t.Errorf("asked:\n%s", asked)
+	}
+	d.asked = nil
+	d.give(packages("a/b"))
+	if code, out, _ := d.run(d.Batch, "--ecosystem", "nope", "--evidence"); code != 2 || out != "" || len(d.asked) != 0 {
+		t.Errorf("an unknown ecosystem: exit %d, %q, asked %q", code, out, d.asked)
+	}
+}

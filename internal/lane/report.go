@@ -23,6 +23,11 @@ func (r *Run) sayReport(d *decision) {
 			len(report.Difference.Added), len(report.Difference.Changed), len(report.Difference.Removed))
 	}
 	r.Say("%s", advisoryLine(report.Advisories))
+	if !r.npm() {
+		for _, line := range advisoryNames(report.Advisories) {
+			r.Say("%s", laneredact.Text(line))
+		}
+	}
 	complete := 0
 	for _, id := range d.evidence.Identities {
 		if id.Coverage == "complete" {
@@ -83,6 +88,40 @@ func advisoryLine(a projectlane.AdvisoryReport) string {
 	}
 	return line
 }
+
+// npm reports whether the command is npm's, whose text scripts already read:
+// what the lane says better for the others leaves npm's as it was.
+func (r *Run) npm() bool { return r.Manager.Ecosystem() == "npm" }
+
+// advisoryNames names the fixed advisories, and those that stay, that are high
+// or worse: they are why an operator runs an update.
+func advisoryNames(a projectlane.AdvisoryReport) (lines []string) {
+	var fixed, stay []string
+	for _, f := range a.Fixed {
+		if severityRank[f.Severity] >= severityRank["high"] {
+			fixed = append(fixed, fmt.Sprintf("%s@%s %s (%s)", f.Name, strings.Join(f.Versions, ", "), f.ID, f.Severity))
+		}
+	}
+	for _, p := range a.AlreadyPresent {
+		if severityRank[p.Severity] >= severityRank["high"] {
+			stay = append(stay, fmt.Sprintf("%s@%s %s (%s)", p.Name, strings.Join(p.VersionsAfter, ", "), p.ID, p.Severity))
+		}
+	}
+	for _, list := range []struct {
+		what  string
+		names []string
+	}{{"fixed", fixed}, {"still there", stay}} {
+		if more := len(list.names) - maxNamed; more > 0 {
+			list.names = append(list.names[:maxNamed], fmt.Sprintf("and %d more", more))
+		}
+		if len(list.names) > 0 {
+			lines = append(lines, list.what+": "+strings.Join(list.names, "; "))
+		}
+	}
+	return lines
+}
+
+const maxNamed = 10
 
 func (r *Run) cooldownLines(c projectlane.CooldownReport) []string {
 	var line string

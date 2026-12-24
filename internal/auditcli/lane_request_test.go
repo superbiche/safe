@@ -33,12 +33,13 @@ func TestLaneRequest(t *testing.T) {
 		want        []LaneRow
 	}{
 		{"lane-acceptances", `{"extra":true,"candidates":[` + candidate + `,{"name":"","version":"","host":"","blocking_advisories":[]}]}`,
-			[]LaneRow{{"x", "1", "end", []string{"a", "a", "\n"}, false}, {Advisories: []string{}}}},
+			[]LaneRow{{"npm", "x", "1", "end", []string{"a", "a", "\n"}, false}, {Ecosystem: "npm", Advisories: []string{}}}},
 		{"lane-revoke", `{"identities":[` + id + `,{` + common + `,"own_cleared":true},{` + common + `,"other":0,"own_cleared":false}]}`,
-			[]LaneRow{{"x", "1", "end", nil, false}, {"x", "1", "end", nil, true}, {"x", "1", "end", nil, false}}},
+			[]LaneRow{{"npm", "x", "1", "end", nil, false}, {"npm", "x", "1", "end", nil, true}, {"npm", "x", "1", "end", nil, false}}},
 		{"lane-acceptances", `{"candidates":[]}`, []LaneRow{}},
-		{"lane-revoke", `{"identities":[{"name":"\ud83d\ude00","version":"\\udc00","host":"h"}]}`, []LaneRow{{"😀", `\udc00`, "h", nil, false}}},
+		{"lane-revoke", `{"identities":[{"name":"\ud83d\ude00","version":"\\udc00","host":"h"}]}`, []LaneRow{{"npm", "😀", `\udc00`, "h", nil, false}}},
 		{"lane-revoke", `{"identities":[]}`, []LaneRow{}},
+		{"lane-revoke", `{"ecosystem":"composer","identities":[` + id + `]}`, []LaneRow{{"composer", "x", "1", "end", nil, false}}},
 	} {
 		got, err := ParseLaneRequest(tc.verb, []byte(tc.input))
 		if err != nil || !reflect.DeepEqual(got, tc.want) {

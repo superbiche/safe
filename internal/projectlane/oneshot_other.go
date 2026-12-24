@@ -35,6 +35,7 @@ var (
 )
 
 func (s OneShotStore) CheckHere() int                               { return OneShotNotPin }
+func (s OneShotStore) CheckDir(string) int                          { return OneShotNotPin }
 func (s OneShotStore) VerifyAnswer(prefix, root []byte) int         { return OneShotNotPin }
 func (s OneShotStore) List() ([]OneShotRow, error)                  { return nil, errOneShot }
 func (s OneShotStore) Add([]OneShotPlan) error                      { return errOneShot }
