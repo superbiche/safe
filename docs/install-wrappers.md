@@ -675,55 +675,44 @@ pnpm 12 and yarn 4 reject the form; bun consumes the value or rejects it.
 ## npm script-policy hold (rebuild and sibling verbs)
 
 The npm verbs that can rebuild or reinstall a dependency without being a gated
-install route — `rebuild` (`rb`), `edit`, `link` (`ln`), `patch`, `uninstall`
-(`un`, `remove`, `rm`, `r`, `unlink`), and `audit`, plus their camel-case and
-abbreviated spellings — are routed through the gate for script-policy
-enforcement only (no audit, no project scan, no project lane).
+install route (`rebuild` (`rb`), `edit`, `link` (`ln`), `patch`, `uninstall`
+(`un`, `remove`, `rm`, `r`, `unlink`) and `audit`, plus their camel-case and
+abbreviated spellings) go through the gate for the script policy. Two of them
+can also fetch a package nobody audited:
 
-- **By construction:** the gate asks the delegate `npm` once (from an empty
-  scratch directory of the gate's own holding a minimal `package.json`, with
-  `HOME` set to the record's home and without caller `npm_config_*`, `PREFIX`,
-  `DESTDIR`, or `NODE_OPTIONS`) for the operator's own `ignore-scripts`
-  setting. The policy holds for every node version when it is in the user file;
-  a policy that lives only in one installation's global file holds for the npm
-  of that installation. When that setting is `true` (or the query fails,
-  reported on one stderr line as a config-query failure, never as a package
-  finding), or when the caller's environment already narrows
-  `npm_config_ignore_scripts=true`, the delegate receives
-  `npm_config_ignore_scripts=true`. When the query answers `false`, the gate
-  checks `userconfig` and `globalconfig` from the JSON (must be absolute paths
-  without `${`), asks the same `npm` for its plain `config list` (same
-  directory, environment, and four options), requires the exact `cli` header
-  and this call's random `cache` entry (an unforgeable per-call canary), no
-  `project` or unknown layer, and no `userconfig` entry anywhere in the listing
-  (including an npm installation whose own `builtin` file sets `userconfig`,
-  which is treated as unknown and held with the general config-query-failed
-  notice), and inspects each listed `builtin`, `user`, and `global` file as well
-  as any existing file named by `userconfig` or `globalconfig`. Because a file
-  npm reads can add arbitrary raw lines to the plain listing through quoted ini
-  keys, no rule depends on where a line stands in the listing and adding lines
-  can only move the answer to unknown. If any inspected file
-  cannot be read or contains `${` other than `${HOME}` or `${HOME?}` (comments
-  and escaped forms included, safe direction), the gate cannot establish the
-  operator's value independently of the session and holds `ignore-scripts=true`
-  for the command with a notice naming the file (never a line or value) and the
-  two ways out (a script-policy option on the command line at an operator
-  terminal, or a configuration file that does not interpolate environment
-  variables). The inspection reads the file's bytes, and npm decodes a value or
-  a key before it interpolates it (a quoted `"\u0024{NAME}"` is `${NAME}` to
-  npm), so an inspected file is held the same way, with a notice that names the
-  escape, when it contains a backslash that does not start one of the sequences
-  standing for one fixed character other than `$` and `{`: `\\`, `\n`, `\r`,
-  `\t`, `\"`, `\/`, `\b`, `\f`, `\;`, `\#` (an inline `ca` certificate with
-  `\n` is therefore not held). The npm installation's own `builtin` file is read only when npm
-  lists it; one holding nothing but `globalconfig` (and, on npm 12,
-  `global-ignore-file`) is not listed. Nothing is added when the operator's
-  value is `false` or absent and no inspected file interpolates another
-  variable. In npm's precedence the
-  environment sits above project `.npmrc`, `userconfig=`, `--userconfig`,
-  `--prefix`, `-C`, and the global file selected by `PREFIX` or `DESTDIR`, so a
-  project file or existing `package.json#allowScripts` entry cannot run scripts
-  unattended.
+- `npm link <name>` installs the package globally when it is not there yet: the
+  gate audits it first. A directory, or a package that is already global, passes.
+- `npm audit fix` installs the versions npm chooses. Without an operator it is
+  refused (100): run `npm audit fix --package-lock-only`, then `npm ci`, which
+  judges what the new lockfile introduces. An operator terminal is asked `[y/N]`.
+
+The policy works as follows:
+
+- **By construction:** the gate asks npm for the operator's own `ignore-scripts`,
+  and passes `npm_config_ignore_scripts=true` to the command when it is `true`.
+  In npm's precedence the environment stands above a project `.npmrc`,
+  `userconfig=`, `--userconfig`, `--prefix` and the global file that `PREFIX` or
+  `DESTDIR` selects, so no file of a project runs scripts unattended. A gated
+  install that takes the ordinary gate (not the project lane) is held the same way
+  when such a file or selection exists.
+- **Who answers:** the npm that runs the command. Behind a mise shim that is the
+  one mise names for the project's directory. A policy in the user file
+  (`~/.npmrc`) holds for every npm; one that is only in the global file of an
+  installation holds for the npm of that installation. Keep it in the user file.
+- **How it is asked:** from an empty directory, with the `HOME` of the record and
+  without the caller's `npm_config_*`, `PREFIX`, `DESTDIR` or `NODE_OPTIONS`.
+  `true` is taken as it is. `false` counts only when npm's plain listing is the one
+  of this very call and names no layer but the operator's, every file it read is
+  readable, and no variable of the caller decides the policy in one of them.
+  Otherwise scripts are held, with one line that says why; a failed question is
+  never a package finding.
+- **Variables in the operator's files:** `${NAME}` holds the scripts only in a
+  setting that is the script policy, that chooses the files npm reads
+  (`userconfig`, `globalconfig`, `prefix`, `global`, `local`, `location`), or in a key.
+  A credential or a registry taken from the environment does not. `${HOME}` is
+  always accepted. A backslash escape that npm could decode into a reference counts
+  as one. The line names the file, never its content.
+- **The caller's environment:**
   Widening `npm_config_*` script-policy variables are removed with one notice
   naming the operator's lane; narrowing values
   (`npm_config_ignore_scripts=true`,
@@ -750,6 +739,15 @@ enforcement only (no audit, no project scan, no project lane).
   operator-terminal confirmation (102 unattended, 100 on decline) for writing
   forms (`approve`, `deny`, `prune`, or unknown subcommands).
 
+## The operator's own npm configuration
+
+`npm config set|delete|edit|fix` and `npm set` need an operator terminal (102
+anywhere else) when they touch what the gate relies on: the script policy,
+`registry` and scoped registries, credentials (`//host/…`, `_…`), `userconfig` and
+`globalconfig`. Other settings pass, and so do a value that narrows the script
+policy and `--location=project`. At an operator terminal the gate asks nothing.
+The gate sees npm's commands only: another program can still edit the file.
+
 ## Wrapped Exec and Update Commands
 
 Exec-style subcommands that fetch and run registry packages are audited the
@@ -759,6 +757,7 @@ before the real tool runs:
 ```bash
 npm exec --no -- create-vite  # local-only: refuses if the binary is absent
 npm x cowsay@1.6.0
+npm init vite@7.0.0            # audits create-vite@7.0.0
 npm exec --package=cowsay@1.6.0 -- cowsay hi
 pnpm dlx cowsay@1.6.0
 yarn dlx example-package@1.2.3
