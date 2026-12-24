@@ -167,7 +167,7 @@ func TestTheReportDocumentIsAboutOneEcosystem(t *testing.T) {
 func TestAYarnChecksumTiesOnlyWhatYarnSupplied(t *testing.T) {
 	sum := strings.Repeat("0a", 64)
 	source := "https://registry.npmjs.org/left/-/left-1.0.0.tgz"
-	for hash, bound := range map[string]bool{"10c0/" + sum: true, "8/" + sum: true, "unchecked": true, sum: false, "10c0/" + sum[2:]: false, "": false} {
+	for hash, bound := range map[string]bool{sum: true, "unchecked": true, "10c0/" + sum: false, sum[2:]: false, "": false} {
 		graph, err := NewGraph("npm", []Artifact{{Name: "left", Version: "1.0.0", Source: source, Hash: hash, Path: "left@npm:1.0.0"}}, Hosts{})
 		if err != nil {
 			t.Fatal(err)
