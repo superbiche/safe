@@ -802,14 +802,14 @@ case_project_lane_switch_has_one_reading() {
     fail "$FUNCNAME (the program differs between lib/gate-lib.sh and bin/safe-run, or is missing)"
     return
   fi
-  # the gate's own function, on every spelling of the file (no file: the roots of the suite name a directory with none)
+  # what it says of every spelling of the file; the reading of the compiled gate is in internal/gate/npmgate
   for value in NOFILE '{}' '{"install":{}}' '{"install":{"project_lane":true}}' '{"install":{"project_lane":"false"}}' '{"install":{"project_lane":0}}' '{"install":{"project_lane":null}}' \
       '{"install":"false"}' '[]' '' '{"install":{"project_lane":false}}{}' '{"install":{"project_lane":false}}{"install"' '{"install":{"project_lane":false}} trailing' '{"install":{"project_lane":false}}'; do
     dir="$TEST_ROOT/switch-$((++n))"; mkdir -p "$dir"
     [[ "$value" == NOFILE ]] || printf '%s\n' "$value" > "$dir/config.json"
     expect=on; [[ "$value" == '{"install":{"project_lane":false}}' ]] && expect=off
-    got="$(SAFE_RUN_CONFIG_DIR="$dir" bash -c 'source "$1"; if safe_gate_project_lane_switched_off; then echo off; else echo on; fi; if safe_gate_project_lane_enabled; then echo enabled; else echo disabled; fi' _ "$ROOT/tests/lib/gate-lib-under-test.sh" 2>&1 | tr '\n' ' ')"
-    if [[ "$expect" == on && "$got" != "on enabled " ]] || [[ "$expect" == off && "$got" != "off disabled " ]]; then bad+=" [${value:-EMPTY}: want $expect, got $got]"; fi
+    got=on; ! jq -e -s "$run" "$dir/config.json" >/dev/null 2>&1 || got=off
+    [[ "$got" == "$expect" ]] || bad+=" [${value:-EMPTY}: want $expect, got $got]"
   done
   if [[ -z "$bad" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME ($bad)"; fi
 }
