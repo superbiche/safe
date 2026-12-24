@@ -346,6 +346,20 @@ safe_test_as_dispatcher() {
   safe_roots_load "$dir"
 }
 
+# safe_test_ported_installer <repo-root> <dest> [<passwd-home>]
+# <dest>/install.sh and <dest>/uninstall.sh that start the installer of the built core, as the bootstraps of a release do after their build. With <passwd-home> the installer takes that
+# directory for the home the system gives the user.
+safe_test_ported_installer() {
+  local root="$1" dest="$2" home="${3:-}"
+  mkdir -p "$dest/built" || return 1
+  [[ -n "${SAFE_TEST_CORE:-}" ]] || safe_core_test_prepare "$root" "${dest%/}.core" || return 1
+  install -m 0755 "$SAFE_TEST_CORE" "$dest/built/safe-core" || return 1
+  [[ -z "$home" ]] || printf 'passwd_home=%s\n' "$home" > "$dest/built/safe-test-seams" || return 1
+  printf '#!/usr/bin/env bash\nexec %q self-install --checkout %q "$@"\n' "$dest/built/safe-core" "$dest" > "$dest/install.sh" || return 1
+  printf '#!/usr/bin/env bash\nexec %q self-uninstall "$@"\n' "$dest/built/safe-core" > "$dest/uninstall.sh" || return 1
+  chmod 0755 "$dest/install.sh" "$dest/uninstall.sh"
+}
+
 # safe_test_installer_copy <repo-root> <dest> <passwd-home>
 # A COPY the suite owns of everything the installer and the uninstaller read, whose ONE passwd-home lookup (safe_installer_passwd_home) answers <passwd-home>
 # (ticket 1682, B2): the real installer writes the passwd home's defaults, so a suite never runs it unmodified over anything but --print-record. The edit is

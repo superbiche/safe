@@ -64,7 +64,37 @@ type Host struct {
 // process and loads the roots record. On failure it has printed the refusal
 // and code is the exit status.
 func Start(name, version string) (h *Host, code int) {
-	h = &Host{
+	h, code = capture(name, version)
+	if h == nil {
+		return nil, code
+	}
+	h.readDeadlines()
+	record, err := roots.Load(h.Dir)
+	if err != nil {
+		var refusal *roots.Refusal
+		if errors.As(err, &refusal) {
+			return nil, h.Refuse(Policy, "%s", refusal.Line("safe"))
+		}
+		return nil, h.Refuse(Policy, "safe: BLOCKED — %v; details: safe explain", err)
+	}
+	h.Roots = record
+	h.readNetwork()
+	h.leaveEnvironment()
+	return h, 0
+}
+
+// StartInstaller is Start for the installer: it runs where there is no record
+// yet, or one that cannot be read, and chooses the roots itself.
+func StartInstaller(name, version string) (h *Host, code int) {
+	h, code = capture(name, version)
+	if h != nil {
+		h.leaveEnvironment()
+	}
+	return h, code
+}
+
+func capture(name, version string) (*Host, int) {
+	h := &Host{
 		Name: name, Version: version, Caller: callerenv.Capture(os.Environ()),
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 	}
@@ -76,24 +106,18 @@ func Start(name, version string) (h *Host, code int) {
 		return nil, h.Refuse(Policy, "safe: BLOCKED — the program cannot find its own path (%v); re-run install.sh; details: safe doctor", err)
 	}
 	h.Exe, h.Dir = exe, filepath.Dir(exe)
-	h.readDeadlines()
-	h.Roots, err = roots.Load(h.Dir)
-	if err != nil {
-		var refusal *roots.Refusal
-		if errors.As(err, &refusal) {
-			return nil, h.Refuse(Policy, "%s", refusal.Line("safe"))
-		}
-		return nil, h.Refuse(Policy, "safe: BLOCKED — %v; details: safe explain", err)
-	}
-	h.readNetwork()
-	// Nothing inherits the caller's environment by omission: a command started
-	// without one of the functions of this package gets the tools' environment.
+	return h, 0
+}
+
+// leaveEnvironment makes sure that nothing inherits the caller's environment
+// by omission: a command started without one of the functions of this package
+// gets the tools' environment.
+func (h *Host) leaveEnvironment() {
 	os.Clearenv()
 	for _, entry := range h.ToolEnv() {
 		key, value, _ := strings.Cut(entry, "=")
 		os.Setenv(key, value)
 	}
-	return h, 0
 }
 
 // Refuse prints one line on stderr and returns the exit code.
