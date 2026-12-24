@@ -23,9 +23,12 @@ import (
 func (r *Run) finish(stop *Stop, ended syscall.Signal) gate.LaneResult {
 	r.unlock()
 	r.deferred = true // nothing below unwinds
-	if ended == 0 && stop == nil && r.facts.published != "" {
+	if r.scanning != nil {
+		// A signal ends the scan too, and the report says so.
 		r.scan()
-		ended = r.signalled()
+		if ended == 0 {
+			ended = r.signalled()
+		}
 	}
 	if stop == nil || stop.Route == Refused {
 		status := 0
@@ -75,15 +78,32 @@ func (r *Run) finish(stop *Stop, ended syscall.Signal) gate.LaneResult {
 
 const scanLimit = 60 // seconds
 
-// scan runs the whole-project scan as a report: it decides nothing, asks
-// nothing and leaves the command's status alone.
-func (r *Run) scan() {
+// startScan starts the whole-project scan as soon as the project is what the
+// command makes of it, beside the audits that record what was installed: both
+// take seconds.
+func (r *Run) startScan() {
 	r.facts.expected = append(r.facts.expected, "scan")
-	result := filepath.Join(r.Scratch, "scan-result.json")
-	lockfile := filepath.Join(r.Project, r.Manager.Lockfile())
-	before, reason := digestOf(lockfile), r.runScan(result)
-	raw, _ := ReadFile(result)
-	doc, err := projectlane.AssembleReportScan(raw, reason, projectlane.LockfilePublished(r.judgedDigests(), before, digestOf(lockfile)))
+	r.scanning = make(chan scanned, 1)
+	go func(done chan<- scanned) {
+		defer close(done)
+		lockfile := filepath.Join(r.Project, r.Manager.Lockfile())
+		before := digestOf(lockfile)
+		reason := r.runScan(r.scanResult())
+		done <- scanned{reason, before, digestOf(lockfile)}
+	}(r.scanning)
+}
+
+// scanned is how the scan ended, and the lockfile before and after it.
+type scanned struct{ reason, before, after string }
+
+func (r *Run) scanResult() string { return filepath.Join(r.Scratch, "scan-result.json") }
+
+// scan waits for the scan and says what it found, as a report: it decides
+// nothing, asks nothing and leaves the command's status alone.
+func (r *Run) scan() {
+	end := <-r.scanning
+	raw, _ := ReadFile(r.scanResult())
+	doc, err := projectlane.AssembleReportScan(raw, end.reason, projectlane.LockfilePublished(r.judgedDigests(), end.before, end.after))
 	var lines []string
 	if err == nil {
 		lines, err = projectlane.RenderReportScan(doc)

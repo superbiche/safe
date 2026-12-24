@@ -2,6 +2,7 @@ package npm
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -119,13 +120,90 @@ func TestEveryNpmLineHoldsTheLanesSettings(t *testing.T) {
 			t.Errorf("the %s line: a carried option %v", what, omit)
 		}
 	}
+	if args := l.archive("a@1.0.0", "/d"); !slices.Contains(args, "--no-workspaces") || !slices.Contains(args, "--ignore-scripts") || !slices.Contains(args, "--cache=/c") {
+		t.Errorf("the archive line: %v", args)
+	}
 	if args := l.projection(); args[0] != "--package-lock-only" || l.install()[0] != "ci" || l.check()[1] != "--dry-run" {
 		t.Errorf("%v", args)
 	}
 	l.excludes, l.alone, l.allowRemote = []string{"b", "a"}, false, false
 	args := strings.Join(l.projection(), " ")
+	if !slices.Contains(l.archive("a@1.0.0", "/d"), "--no-workspaces") {
+		t.Error("the archive of a workspace root's package is asked for without the pin")
+	}
 	if !strings.Contains(args, "--min-release-age-exclude=b --min-release-age-exclude=a") || strings.Contains(args, "exclude= ") || strings.Contains(args, "--no-workspaces") || strings.Contains(args, "remote=") {
 		t.Errorf("%s", args)
+	}
+}
+
+// A package.json that appears above the project after the check must not reach
+// npm, so the pin does not wait for one to be there.
+func TestAProjectWithoutWorkspacesIsPinnedWhateverIsAbove(t *testing.T) {
+	for _, c := range []struct {
+		own, above string
+		pinned     bool
+	}{
+		{`{"name":"p"}`, "", true},
+		{`{"name":"p"}`, `{"name":"above"}`, true},
+		{`{"name":"p","workspaces":null}`, "", true},
+		{`{"name":"p","workspaces":["a"]}`, "", false},
+		{`{"name":"p","workspaces":["a"]}`, `{"name":"above"}`, false},
+	} {
+		cmd, r, _ := newCommand(t, "ci")
+		write(t, r.Project+"/package.json", c.own)
+		if c.above != "" {
+			write(t, filepath.Dir(r.Project)+"/package.json", c.above)
+		}
+		if stop := cmd.above(r); stop != nil {
+			t.Fatalf("%s under %q: %v", c.own, c.above, stop)
+		}
+		if cmd.alone != c.pinned {
+			t.Errorf("%s under %q: pinned %v", c.own, c.above, cmd.alone)
+		}
+	}
+}
+
+// A manifest above the project that is one thing when it is listed and another
+// when it is read leaves the question open: the lane stops, for a project and
+// for a workspace root alike, before npm is asked anything.
+func TestAManifestThatChangesWhileItIsReadStopsTheCommand(t *testing.T) {
+	const selects = `{"name":"outer","workspaces":["p"]}`
+	for _, c := range []struct {
+		name, want string
+		linked     bool
+		change     func(manifest, target string) error
+	}{
+		{"removed", "it was there, then gone", false, func(manifest, _ string) error { return os.Remove(manifest) }},
+		{"its target removed", "its link's target was there, then not", true, func(_, target string) error { return os.Remove(target) }},
+		{"unreadable", "it was readable, then not", false, func(manifest, _ string) error { return os.Chmod(manifest, 0) }},
+		{"a directory", "it was a regular file, then not", false, func(manifest, _ string) error {
+			return errors.Join(os.Remove(manifest), os.Mkdir(manifest, 0o755))
+		}},
+	} {
+		for _, root := range []bool{false, true} {
+			if c.name == "unreadable" && (root || os.Geteuid() == 0) || root && c.name != "removed" {
+				continue // a workspace root is refused for these shapes even when they stand
+			}
+			cmd, r, _ := newCommand(t, "ci")
+			dir := filepath.Dir(r.Project)
+			manifest, target := dir+"/package.json", dir+"/outer.json"
+			if c.linked {
+				write(t, target, selects)
+				if err := os.Symlink("outer.json", manifest); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				write(t, manifest, selects)
+			}
+			listed := ancestors(r.Project)
+			if err := c.change(manifest, target); err != nil {
+				t.Fatal(err)
+			}
+			_, stop := cmd.memberOf(r, listed[0], 0, root)
+			if stop == nil || stop.Code != host.Policy || !strings.Contains(stop.Stake, "changed between the lane's listing and its reading ("+c.want+")") {
+				t.Errorf("%s, root %v: %+v", c.name, root, stop)
+			}
+		}
 	}
 }
 
