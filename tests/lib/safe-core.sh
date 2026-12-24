@@ -75,7 +75,13 @@ safe_test_installed_interpreter_line() {
 }
 
 safe_test_env_passthrough() {
-  local f="$1"
+  local f="$1" seams
+  seams="$(dirname "$f")/safe-test-seams"
+  if [[ "$(head -c 2 -- "${f}")" != '#!' ]]; then   # a compiled program: its test build reads the parameter from the file
+    grep -qs '^env_passthrough=' "$seams" || printf 'env_passthrough=fixture\n' >> "$seams" || return 1
+    [[ -f "$f.bash" ]] || return 0
+    f="$f.bash"
+  fi
   sed -i 's#^      \*) unset "\$__safe_n" 2>/dev/null || true ;;$#      *) ;;#' "$f" || return 1
   grep -q '^      \*) ;;$' "$f" || return 1
   sed -i 's#^      SAFE_TEST_\*) unset "\$__safe_n" 2>/dev/null || true ;;$#      SAFE_TEST_*) ;;#' "$f" || return 1
@@ -100,6 +106,23 @@ safe_test_env_passthrough_all() {
   grep -q '^      SAFE_\*) ;;$' "$f" || return 1
 }
 
+# safe_test_program <repo root> <dir> <name>: lays out one program (safe, safe-run or safe-audit), with nothing beside it.
+# A program is the Bash file of the checkout until it is ported, then the built core under that name: a copy, so that a suite can overwrite it with a stub.
+# SAFE_TEST_PORT names the programs being ported ("safe-audit", or several with spaces): <dir> then gets the built core, which runs the commands its port covers and hands the others to the
+# Bash beside it, <name>.bash (cmd/safe-core/programs_safetest.go).
+safe_test_program() {
+  local root="$1" dir="$2" prog="$3" core="${SAFE_TEST_CORE:-}"
+  mkdir -p "$dir" && rm -f -- "$dir/$prog.bash" || return 1
+  if [[ -f "$root/bin/$prog" ]]; then
+    if [[ " ${SAFE_TEST_PORT:-} " != *" $prog "* ]]; then
+      install -m 0755 "$root/bin/$prog" "$dir/$prog"
+      return
+    fi
+    install -m 0755 "$root/bin/$prog" "$dir/$prog.bash" || return 1
+  fi
+  install -m 0755 "${core:?build the core first (safe_core_test_prepare)}" "$dir/$prog"
+}
+
 safe_test_layout() {
   local root="$1" dir="$2" tools_dir="" floor="" system_path="" probe_dir="" operator_home="" prog roots_under="" kv kev_url="" strict_env=0 seam_name seam_line
   local -a seams=()
@@ -121,23 +144,11 @@ safe_test_layout() {
     esac
   done
   mkdir -p "$dir" || return 1
-  # A program is the Bash file of the checkout until it is ported, then the built
-  # core under that name: a copy, so that a suite can overwrite it with a stub.
-  # SAFE_TEST_PORT names the programs being ported ("safe-audit", or several with
-  # spaces): the layout then starts the built core, which runs the commands its
-  # port covers and hands the others to the Bash (cmd/safe-core/programs_safetest.go).
   local -a shell_programs=()
   for prog in safe safe-run safe-audit; do
-    if [[ -f "$root/bin/$prog" && " ${SAFE_TEST_PORT:-} " == *" $prog "* ]]; then
-      install -m 0755 "$root/bin/$prog" "$dir/$prog.bash" || return 1
-      install -m 0755 "${SAFE_TEST_CORE:?build the core first (safe_core_test_prepare)}" "$dir/$prog" || return 1
-      shell_programs+=("$prog.bash")
-    elif [[ -f "$root/bin/$prog" ]]; then
-      install -m 0755 "$root/bin/$prog" "$dir/$prog" || return 1
-      shell_programs+=("$prog")
-    else
-      install -m 0755 "${SAFE_TEST_CORE:?build the core first (safe_core_test_prepare)}" "$dir/$prog" || return 1
-    fi
+    safe_test_program "$root" "$dir" "$prog" || return 1
+    if [[ -f "$dir/$prog.bash" ]]; then shell_programs+=("$prog.bash")
+    elif [[ -f "$root/bin/$prog" ]]; then shell_programs+=("$prog"); fi
   done
   [[ ! -f "$root/lib/gate-lib.sh" ]] || install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
   install -m 0644 "$root/docs/contract/agent-contract.json" "$dir/safe-agent-contract.json" || return 1

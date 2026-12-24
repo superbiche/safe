@@ -9,6 +9,16 @@ type Route struct {
 	Skip    int
 }
 
+// Reports is true for the commands that describe the installation: they run on
+// a machine that lacks a tool, and say so.
+func (r Route) Reports() bool {
+	switch r.Handler {
+	case "doctor", "status", "version", "explain", "help", "audit-help":
+		return true
+	}
+	return false
+}
+
 // Select takes the basename and the first two arguments (empty if absent).
 // Only audit help and release follow inspect the second argument.
 func Select(name, first, second string) Route {

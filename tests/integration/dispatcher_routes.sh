@@ -29,7 +29,10 @@ probe() {
   [[ $rc == 37 && ! -s err ]] || { cat err >&2; echo "unexpected $entry status $rc" >&2; exit 1; }
   { printf '%s\0' "$child" "${expected[@]}"; cat input; } | cmp - out
 }
-for mode in built standalone; do
+# The compiled dispatcher routes by itself: it has no reply of a core to check, and no route for a name safe does not install.
+ported=0; [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]] || ported=1
+modes=(built standalone); (( ! ported )) || modes=(built)
+for mode in "${modes[@]}"; do
   if [[ $mode == standalone ]]; then mv "$layout/safe-core" "$layout/real-core"; fi
   entry=safe
   expected=(install '' 'two words' $'line\nbreak' '--help')
@@ -44,9 +47,11 @@ for mode in built standalone; do
   probe safe-audit audit "${expected[@]}"
   expected=(setup '--a b')
   probe safe-audit "${expected[@]}"
-  entry=safe-probe
-  expected=(audit help)
-  probe safe-run "${expected[@]}"
+  if (( ! ported )); then
+    entry=safe-probe
+    expected=(audit help)
+    probe safe-run "${expected[@]}"
+  fi
   rc=0
   "$layout/safe" release unknown >out 2>err || rc=$?
   [[ $rc == 1 && ! -s out ]]
@@ -54,6 +59,15 @@ for mode in built standalone; do
   "$layout/safe" --help >"$mode.help"
   echo "ok - $mode routes preserve argument boundaries, input and child status"
 done
+if (( ported )); then
+  rm "$layout/safe-run"
+  rc=0
+  "$layout/safe" run anything >out 2>err || rc=$?
+  [[ $rc == 100 && ! -s out && $(wc -l <err) == 1 ]]
+  grep -q 'safe-run is missing beside the dispatcher.*install.sh' err
+  echo 'ok - a missing runner is one refusal'
+  exit 0
+fi
 cmp built.help standalone.help
 cat >"$layout/safe-core" <<'STUB'
 #!/usr/bin/env bash

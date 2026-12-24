@@ -31,7 +31,7 @@ set -eu
 dir=${0%/*}
 [[ ! -v FIBERY_ROUTE_TOKEN && ! -v FIBERY_API_BASE_URL ]] || exit 99
 printf '%s\0' "$@" > "$dir/argv"
-cat "$dir/payload"
+/usr/bin/cat "$dir/payload"   # a program of safe gets the caller's PATH and sets its own
 exit 104
 STUB
 cat > "$TEST_ROOT/payload.json" <<'JSON'

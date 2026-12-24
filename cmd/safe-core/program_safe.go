@@ -1,26 +1,72 @@
 package main
 
-import "github.com/superbiche/safe/internal/host"
+import (
+	"github.com/superbiche/safe/internal/dispatch"
+	"github.com/superbiche/safe/internal/host"
+)
 
-// safeCommands are the ported commands of the dispatcher, except gate.
-var safeCommands = map[string]command{}
+// safeCommands are the handlers of the dispatcher's routes, except gate. A
+// route with none is not ported.
+var safeCommands = map[string]command{
+	"audit":         sibling("safe-audit"),
+	"audit-help":    func(h *host.Host, _ []string) int { return h.ExecSibling("safe-audit", "--help") },
+	"explain":       explainCommand,
+	"help":          dispatch.Help,
+	"implicit":      dispatch.Run,
+	"release-usage": dispatch.ReleaseUsage,
+	"report-fp":     dispatch.ReportFP,
+	"run":           dispatch.Run,
+	"setup":         sibling("safe-audit", "setup"),
+	"status":        dispatch.Status,
+	"vendor":        dispatch.Vendor,
+	"version":       dispatch.Version,
+}
 
 // gateTools are the package managers whose gate is ported: "safe gate npm ...".
 var gateTools = map[string]command{}
 
 func init() {
-	ports["safe"] = port{
-		start: func(h *host.Host, _ string, args []string) int {
-			if args[0] == "gate" {
-				return gateTools[args[1]](h, args[2:])
-			}
-			return safeCommands[args[0]](h, args[1:])
-		},
-		covers: func(_ string, args []string) bool {
-			if len(args) > 1 && args[0] == "gate" {
-				return gateTools[args[1]] != nil
-			}
-			return len(args) > 0 && safeCommands[args[0]] != nil
-		},
+	ports["safe"] = port{start: safeProgram, covers: func(_ string, args []string) bool { return safeHandler(args) != nil }}
+}
+
+func safeProgram(h *host.Host, _ string, args []string) int {
+	dispatch.SayIgnored(h)
+	if route(args).Reports() {
+		dispatch.SayMissingTools(h)
 	}
+	return safeHandler(args)(h)
+}
+
+func route(args []string) dispatch.Route {
+	words := append(args[:len(args):len(args)], "", "")
+	return dispatch.Select("safe", words[0], words[1])
+}
+
+// safeHandler is the command a line selects, with its arguments.
+func safeHandler(args []string) func(h *host.Host) int {
+	to := route(args)
+	rest := args[min(to.Skip, len(args)):]
+	run := safeCommands[to.Handler]
+	if to.Handler == "gate" && len(rest) > 0 {
+		run, rest = gateTools[rest[0]], rest[1:]
+	}
+	if run == nil {
+		return nil
+	}
+	return func(h *host.Host) int { return run(h, rest) }
+}
+
+// sibling hands a command to another program of safe.
+func sibling(name string, first ...string) command {
+	return func(h *host.Host, args []string) int {
+		return h.ExecSibling(name, append(first[:len(first):len(first)], args...)...)
+	}
+}
+
+func explainCommand(h *host.Host, args []string) int {
+	code := explain(args, h.Stdin, h.Stdout)
+	if code == 2 {
+		h.Errorf("usage: safe explain [--json]")
+	}
+	return code
 }
