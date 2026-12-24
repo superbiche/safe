@@ -70,6 +70,13 @@ type command struct {
 	exempt  []string // the names Yarn's release-age filter lets through
 	own     bool     // the project's own release-age window is the longer one
 
+	// format and cacheKey are those of the lockfile on disk, and before is its
+	// text. moved is the settings file with what a newer Yarn adds to it.
+	format        int
+	cacheKey      string
+	before, moved []byte
+	added         []string
+
 	plan    *plan
 	changed []string
 	// at is where each package of the plan is in the installed tree.
