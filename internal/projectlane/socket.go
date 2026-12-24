@@ -78,6 +78,11 @@ type SocketEvidence struct {
 	// Untied are the named operands that could not be tied to a package the projected lockfile holds: nothing
 	// could be asked for them, which is a gap of the command (missing evidence), never a skipped root.
 	Untied []SocketUntied `json:"untied"`
+	// Informs is the rule of the compiled lane: a Socket result holds no command back and asks nothing, and only known malware
+	// is a block. A caller in this process sets it: the document of the Bash lane, which still gates on Socket, has no such member.
+	Informs bool `json:"-"`
+	// Introduced are the results of the artifacts the command introduces and did not name.
+	Introduced []SocketRoot `json:"-"`
 }
 
 // SocketUntied is a named operand the projection does not hold.
@@ -90,6 +95,8 @@ type SocketUntied struct {
 type SocketReport struct {
 	// Roots are the named roots whose Socket result was read, with what each came to.
 	Roots []SocketRootReport `json:"roots"`
+	// Introduced are the results of the artifacts the command introduces and did not name.
+	Introduced []SocketRootReport `json:"introduced,omitempty"`
 	// CacheGap is set when the cache could not be read.
 	CacheGap string `json:"cache_gap"`
 }
@@ -182,6 +189,10 @@ func judgeSocket(in Input) (malice []MaliceItem, report SocketReport, class Clas
 			blocked[identity] = root.Line
 			item.Exit = ExitBlock
 		default:
+			if sock.Informs {
+				item.Cleared = true // by nobody: it holds nothing back
+				break
+			}
 			item.Exit = outcomeExit(root.Outcome)
 			var causes []string
 			if root.Outcome == SocketAdverse || root.Outcome == SocketRateLimited || root.Outcome == SocketUnavailable {
@@ -207,6 +218,17 @@ func judgeSocket(in Input) (malice []MaliceItem, report SocketReport, class Clas
 	}
 	if worst != 0 {
 		class.Exit = worst
+	}
+	for _, row := range sock.Introduced {
+		identity := Identity{Name: row.Name, Version: row.Version}
+		if _, ok := inTarget[identity]; !ok {
+			continue
+		}
+		item := SocketRootReport{Name: row.Name, Version: row.Version, Outcome: row.Outcome, Line: row.Line, Cached: row.Cached, Cleared: true, ClearedBy: []string{}, Unscored: unscored(row)}
+		if row.Outcome == SocketBlocked {
+			blocked[identity], item.Cleared, item.Exit = row.Line, false, ExitBlock
+		}
+		report.Introduced = append(report.Introduced, item)
 	}
 	for identity, line := range blocked {
 		malice = append(malice, MaliceItem{Signal: "socket_block", Name: identity.Name, Versions: []string{identity.Version}, Reason: line})

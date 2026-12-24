@@ -33,6 +33,10 @@ type Entry struct {
 	// optional or platform-conditional dependency, or one only optional
 	// packages need).
 	Optional bool
+	// Source is where the lockfile says the package comes from: an address, or
+	// another protocol than a registry's. It is empty when the lockfile leaves
+	// that to the settings of the manager. npm's lockfiles are not read for it.
+	Source string
 	// ids are the descriptors this entry resolves ("nopt@npm:^10.0.0"),
 	// deps and optDeps the descriptors it depends on; a descriptor no entry
 	// claims falls back to every entry of that name.
@@ -390,9 +394,11 @@ func loadYarnClassic(raw []byte) (Lockfile, error) {
 		if strings.HasPrefix(rng, "file:") || strings.HasPrefix(rng, "link:") {
 			continue
 		}
+		source, _ := field(b.lines, "resolved", 2, " ")
 		lf.Entries = append(lf.Entries, Entry{
 			Name:    name,
 			Version: version,
+			Source:  source,
 			ids:     patterns,
 			deps:    section(b.lines, "dependencies", 2),
 			optDeps: section(b.lines, "optionalDependencies", 2),
@@ -436,10 +442,14 @@ func loadBerry(raw []byte) (Lockfile, error) {
 			continue
 		}
 		version, _ := field(b.lines, "version", 2, ": ")
-		name, _ := splitDescriptor(resolution)
+		name, source := splitDescriptor(resolution)
+		if version, ok := strings.CutPrefix(source, "npm:"); ok {
+			// Yarn names the archive when it is not at the usual address.
+			_, source, _ = strings.Cut(version, "::")
+		}
 		conditions, _ := field(b.lines, "conditions", 2, ": ")
 		conditional := conditions != "" && !berryConditionsHold(conditions)
-		e := Entry{Name: name, Version: version, Optional: conditional,
+		e := Entry{Name: name, Version: version, Optional: conditional, Source: source,
 			ids:     headerPatterns(b.header),
 			optDeps: berryDescriptors(section(b.lines, "optionalDependencies", 2))}
 		e.optDeps = append(e.optDeps, berryDescriptors(berryOptionalMeta(b.lines))...)
@@ -528,6 +538,10 @@ var pnpmName = regexp.MustCompile(`^(@[^/@]+/)?[^/@]+$`)
 // project's node_modules.
 var pnpmEnvDocument = regexp.MustCompile(`(?m)^    (configDependencies|packageManagerDependencies):`)
 
+// pnpmSource is the part of a resolution that says where the bytes are, when
+// that is not the usual address of the registry.
+var pnpmSource = regexp.MustCompile(`\b(?:tarball|repo|directory): *[^,}]+`)
+
 func loadPnpm(raw []byte) (Lockfile, error) {
 	lf := Lockfile{Format: "pnpm"}
 	var docs [][]byte
@@ -586,6 +600,10 @@ func loadPnpm(raw []byte) (Lockfile, error) {
 				// where it does not apply to this machine.
 				if !platformAllows(k, inlineList(v)) {
 					current.Optional = true
+				}
+			case "resolution":
+				if from := pnpmSource.FindString(v); sectionName == "packages" {
+					current.Source = from
 				}
 			case "name":
 				// Tarball and git packages carry their real name and version.
@@ -673,6 +691,9 @@ func loadBun(raw []byte) (Lockfile, error) {
 			continue
 		}
 		e := Entry{Name: name, Version: version, ids: []string{key}}
+		if len(tuple) > 1 {
+			_ = json.Unmarshal(tuple[1], &e.Source) // the registry, empty for npm's; an object in the entries that have none
+		}
 		for _, el := range tuple[1:] {
 			var meta struct {
 				Dependencies         map[string]string `json:"dependencies"`
