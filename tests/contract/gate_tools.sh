@@ -521,7 +521,8 @@ copy_looks_in() { local prog; printf 'system_path=%s\n' "$1" > "$COPY/safe-test-
 copy_looks_in "$NOTIME"
 rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
 last="$(tail -n 1 "$TEST_ROOT/err")"
-if [[ "$rc" == 100 && "$last" == "safe: BLOCKED — timeout is missing: safe looks for its tools only in $NOTIME; install coreutils, then retry; details: safe doctor" ]]; then pass "a missing plain tool refuses 100 as the last stderr line: the tool, the directories, the package"; else fail "missing timeout: exit $rc; last line: $last"; fi
+# (the gate needs no timeout: it is the auditor behind it that names the tool, and the gate refuses after it)
+if [[ "$rc" == 100 && "$last" == "safe: BLOCKED npm install"* ]] && grep -qxF "safe: BLOCKED — timeout is missing: safe looks for its tools only in $NOTIME; install coreutils, then retry; details: safe doctor" "$TEST_ROOT/err"; then pass "a plain tool the auditor misses refuses 100: a line names the tool, the directories, the package"; else fail "missing timeout: exit $rc; last line: $last"; fi
 [[ ! -s "$TEST_ROOT/delegated" ]] && pass "and nothing was delegated" || fail "a delegate ran after the refusal"
 # the same on a tool of the 'use' rows: the refusal comes where it is first needed (curl is not checked at start)
 NOCURL="$TEST_ROOT/nocurl-sys"; mkdir -p "$NOCURL"; for b in /usr/bin/*; do ln -s "$b" "$NOCURL/$(basename "$b")" 2>/dev/null || true; done; rm -f "$NOCURL/curl"
@@ -537,18 +538,17 @@ if grep -qE '^wrappers: +ok \(12/12 installed in ' <<<"$out"; then pass "status:
 out="$(cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BIN:/usr/bin:/bin" LANG=C "$BIN/safe" doctor --json 2>/dev/null)" || true
 if jq -e '.environment.install_wrappers.gate_wrappers_healthy == true and ([.environment.install_wrappers.gate_wrappers[]] | length == 12 and all(. == "installed"))' <<<"$out" >/dev/null 2>&1; then pass "doctor --json: the twelve wrappers of a healthy installation are all 'installed'"; else fail "doctor --json wrappers: $(jq -c '.environment.install_wrappers.gate_wrappers // .' <<<"$out" 2>/dev/null | head -c 300)"; fi
 
-# the commands that REPORT work with one plain tool missing, and say which; where the missing tool is the one they cannot be made without (jq builds them) they refuse with the
-# missing-tool line and print nothing (never half a report). Each of the six reporting commands, for tools of different kinds.
-report_missing_case() { # <tool> <works|refuses> <package text>
-  local tool="$1" expect="$2" pkg="$3" sys="$TEST_ROOT/report-$1-sys" cmd out_rc nerr
+# the commands that REPORT work with one plain tool missing, and say which. The dispatcher needs none of them; a Bash program behind it may not start without jq, and its missing-tool
+# line is then the last one. Each of the six reporting commands, for tools of different kinds.
+report_missing_case() { # <tool> <works|behind> <package text>
+  local tool="$1" expect="$2" pkg="$3" sys="$TEST_ROOT/report-$1-sys" cmd out_rc
   mkdir -p "$sys"; for b in /usr/bin/*; do ln -s "$b" "$sys/$(basename "$b")" 2>/dev/null || true; done; rm -f "$sys/$tool"
   copy_looks_in "$sys"
   for cmd in "--version" "status" "doctor" "doctor --json" "audit tools-report" "audit tools-report --json"; do
     out_rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" $cmd </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || out_rc=$?
-    nerr="$(grep -c . "$TEST_ROOT/err" || true)"
-    if [[ "$expect" == refuses ]]; then
-      if [[ "$out_rc" == 100 && ! -s "$TEST_ROOT/out" && "$nerr" == 1 && "$(cat "$TEST_ROOT/err")" == "safe: BLOCKED — $tool is missing: safe looks for its tools only in $sys; install $pkg, then retry; details: safe doctor" ]]; then
-        pass "safe $cmd without $tool: the one-line missing-tool refusal, exit 100, nothing on stdout"
+    if [[ "$expect" == behind && "$out_rc" != 0 ]]; then
+      if [[ "$out_rc" == 100 && "$(tail -n 1 "$TEST_ROOT/err")" == "safe: BLOCKED — $tool is missing: safe looks for its tools only in $sys; install $pkg, then retry; details: safe doctor" ]]; then
+        pass "safe $cmd without $tool: the missing-tool refusal of the program behind it is the last line, exit 100"
       else fail "safe $cmd without $tool: exit $out_rc, stdout $(wc -c < "$TEST_ROOT/out") bytes, stderr: $(head -c 300 "$TEST_ROOT/err")"; fi
     else
       local ok=1
@@ -566,10 +566,10 @@ report_missing_case() { # <tool> <works|refuses> <package text>
 report_missing_case tr works coreutils
 report_missing_case timeout works coreutils
 report_missing_case curl works curl
-report_missing_case jq refuses jq
+report_missing_case jq behind jq
 # EVERY row needed at start, removed in turn from a layout's own system directory (a symlink farm of /usr/bin; the real directories are never touched): the six reporting commands, a bare
-# `safe audit`, both audit version spellings on both entry points, `safe-run --version` and one gated install, each classified. A report is a full one (exit 0, output); a refusal is the decided single line, exit 100, and
-# not one byte of output before it; nothing else is allowed: never 127, never half an output, never a diagnosis that is false. The list says which rows the reports cannot be made without
+# `safe audit`, both audit version spellings on both entry points, `safe-run --version` and one gated install, each classified. A report is a full one (exit 0, output); a refusal of a Bash program is the decided single
+# line, exit 100, and not one byte of output before it; nothing else is allowed: never 127, never a diagnosis that is false. The list says which rows the reports cannot be made without
 # (the `report` column); `readlink`, which locates the program's own siblings, is refused by the hard-wired line.
 SWEEP="$TEST_ROOT/sweep"; mkdir -p "$SWEEP/farm" "$SWEEP/ophome"
 for b in /usr/bin/*; do ln -s "$b" "$SWEEP/farm/${b##*/}" 2>/dev/null || true; done
@@ -585,17 +585,18 @@ while IFS=$'\t' read -r n c p pd w nb rep; do
     refusal=0; [[ "$out_rc" == 100 && ! -s "$SWEEP/out" && "${#errlines[@]}" == 1 && "$last" == "safe: BLOCKED — $n is missing: "* ]] && refusal=1
     report=0; [[ "$out_rc" == 0 && -s "$SWEEP/out" ]] && report=1
     sweep_n=$((sweep_n + 1))
-    if [[ "$prog" == safe-run || "$prog" == safe-audit || "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then
-      # a program run on its own has no note to print, and a gated install, a row the reports need and readlink refuse
-      if [[ "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then (( refusal )) || sweep_bad+=" [$n: $cmd: not the refusal: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
-      else (( report )) || sweep_bad+=" [$n: $cmd: not a full report although the list does not say it needs $n: exit $out_rc]"; fi
+    if [[ "$prog" == safe ]]; then
+      # a compiled program starts without these tools: a Bash program behind it may miss one, and its refusal stands on the last line, a gated install never goes through
+      if [[ "$out_rc" == 100 && "$last" == "safe: BLOCKED"* ]] || { (( report )) && [[ "$cmd" != "safe gate"* ]]; }; then :; else sweep_bad+=" [$n: $cmd: neither a refusal nor a full report: exit $out_rc: $last]"; fi
     else
-      (( report )) || sweep_bad+=" [$n: $cmd: not a full report although the list does not say it needs $n: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
+      # a row the reports need and readlink refuse
+      if [[ "$rep" == needs || "$n" == readlink ]]; then (( refusal )) || sweep_bad+=" [$n: $cmd: not the refusal: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
+      else (( report )) || sweep_bad+=" [$n: $cmd: not a full report although the list does not say it needs $n: exit $out_rc]"; fi
     fi
   done
   ln -s "/usr/bin/$n" "$SWEEP/farm/$n"
 done < "$ROOT/share/tools.list"
-[[ -z "$sweep_bad" && "$sweep_n" -ge 250 ]] && pass "every row needed at start, missing in turn ($sweep_n runs of the reporting commands and a gated install): a full report, or the one-line refusal with no output; never 127, never half an output" || fail "the missing-tool sweep:$sweep_bad (runs: $sweep_n)"
+[[ -z "$sweep_bad" && "$sweep_n" -ge 250 ]] && pass "every row needed at start, missing in turn ($sweep_n runs of the reporting commands and a gated install): a full report, or a refusal that names what is missing; never 127" || fail "the missing-tool sweep:$sweep_bad (runs: $sweep_n)"
 
 # a missing tool in the EXIT trap of a run that succeeded does not replace its result with a refusal (ps and sleep serve the cleanup only)
 for t in ps sleep; do

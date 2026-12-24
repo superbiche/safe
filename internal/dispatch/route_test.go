@@ -27,3 +27,16 @@ func TestSelect(t *testing.T) {
 		}
 	}
 }
+
+func TestReports(t *testing.T) {
+	for line, want := range map[string]bool{
+		"doctor --json": true, "status": true, "--version": true, "explain": true, "": true, "audit help": true,
+		"audit": true, "audit tools-report --json": true, "audit --version": true, "audit -h": true,
+		"audit repo-audit": false, "install --help": false, "gate npm": false, "run status": false,
+	} {
+		words := append(strings.Fields(line), "", "")
+		if got := Select(words[0], words[1]).Reports(words[1]); got != want {
+			t.Errorf("%q: %t", line, got)
+		}
+	}
+}

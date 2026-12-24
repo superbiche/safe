@@ -36,7 +36,7 @@ func safeProgram(h *host.Host, _ string, args []string) int {
 	dispatch.SayIgnored(h)
 	words := append(args[:len(args):len(args)], "", "")
 	to := dispatch.Select(words[0], words[1])
-	if to.Reports() {
+	if to.Reports(words[1]) {
 		dispatch.SayMissingTools(h)
 	}
 	return safeCommands[to.Handler](h, args[min(to.Skip, len(args)):])

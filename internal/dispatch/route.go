@@ -2,17 +2,21 @@
 // for, and holds the commands that are not another program's.
 package dispatch
 
+import "slices"
+
 type Route struct {
 	Handler string
 	Skip    int
 }
 
 // Reports is true for the commands that describe the installation: they run on
-// a machine that lacks a tool, and say so.
-func (r Route) Reports() bool {
+// a machine that lacks a tool, and say so. second is the word after the first.
+func (r Route) Reports(second string) bool {
 	switch r.Handler {
 	case "doctor", "status", "version", "explain", "help", "audit-help":
 		return true
+	case "audit":
+		return slices.Contains([]string{"", "tools-report", "-h", "--help", "-v", "-V", "--version", "version"}, second)
 	}
 	return false
 }
