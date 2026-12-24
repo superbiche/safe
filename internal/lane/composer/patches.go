@@ -4,6 +4,7 @@ package composer
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -161,7 +162,7 @@ func (one patch) moves() bool { return addsFiles.Match(one.content) }
 
 // apply puts the patches in a package that was just held to its source, and
 // returns the digest of what it is afterwards.
-func (c *command) apply(scratch, vendor string, p pkg, cloned bool) (content string, problem *projectlane.TreeProblem) {
+func (c *command) apply(ctx context.Context, scratch, vendor string, p pkg, cloned bool) (content string, problem *projectlane.TreeProblem) {
 	fail := func(kind, why string) (string, *projectlane.TreeProblem) {
 		t := trouble(p, kind, why)
 		return "", &t
@@ -177,7 +178,7 @@ func (c *command) apply(scratch, vendor string, p pkg, cloned bool) (content str
 			return fail(projectlane.TreeWrongOrigin, "it brings a git repository of its own, so the lane puts no patch in it")
 		}
 		// Outside a repository of its own, git would take the project's.
-		if _, code := c.rt.git(dir, "init", "--quiet", "--template="); code != 0 {
+		if _, code := c.rt.git(ctx, dir, "init", "--quiet", "--template="); code != 0 {
 			return fail(projectlane.TreeUnreadable, "git cannot prepare it for its patches")
 		}
 	}
@@ -187,9 +188,9 @@ func (c *command) apply(scratch, vendor string, p pkg, cloned bool) (content str
 			return fail(projectlane.TreeUnreadable, err.Error())
 		}
 		at := "-p" + strconv.Itoa(one.depth)
-		said, code := c.rt.git(dir, "apply", "--check", "--verbose", at, file)
+		said, code := c.rt.git(ctx, dir, "apply", "--check", "--verbose", at, file)
 		if code == 0 && !bytes.HasPrefix(said, []byte("Skipped")) {
-			_, code = c.rt.git(dir, "apply", at, file)
+			_, code = c.rt.git(ctx, dir, "apply", at, file)
 		} else {
 			code = max(code, 1)
 		}
@@ -241,10 +242,11 @@ func readTree(dir string) (contents, error) {
 	return files, err
 }
 
-// capture runs a program to its end and returns what it said on both outputs.
-func (rt *runtime) capture(cmd *exec.Cmd) (out []byte, code int) {
+// capture runs a program until it or ctx ends and returns what it said on both
+// outputs. It stops nothing else: several packages are read at once.
+func capture(ctx context.Context, cmd *exec.Cmd) (out []byte, code int) {
 	var said bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &said, &said
-	code = lane.Limited(cmd, gitLimit)
+	code = lane.Limited(ctx)(cmd, gitLimit)
 	return said.Bytes(), code
 }

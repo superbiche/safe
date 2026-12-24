@@ -4,6 +4,7 @@
 
 - The timers of `install.sh --review-timer` and `--tools-scan-timer` start when safe is installed under a path with a space. The units named the program and its `PATH` without quotes, so systemd cut the path at the space.
 
+- `safe run private-registry add` accepts `--ecosystem composer`, with `vendor/*` or `vendor/project` as namespace. Only the project lane for Composer uses such a registry, and no installed command uses that lane yet. Update the machines that follow this one first: an older safe refuses a signed statement that carries a Composer registry.
 - The project lane for pnpm 11 and 12 is in the code, and no installed command uses it yet. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. `safe gate pnpm` keeps today's gate until a release installs the compiled one, which has the lane in front of it.
 - The project lane for Yarn 3.3 to 4 is in the code, and no installed command uses it yet. It judges `yarn install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus` on what they introduce, and installs from the lockfile it judged. `safe gate yarn` keeps today's gate until a release runs the compiled gate. Yarn Classic stays with that gate.
 

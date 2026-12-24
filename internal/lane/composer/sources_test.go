@@ -3,6 +3,7 @@
 package composer
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -264,7 +265,7 @@ func TestAPatchedPackageIsRecorded(t *testing.T) {
 	p := lockOf(t, entry("acme/shop", "1.0.0", ""), "").packages[0]
 	c.patches = map[string][]patch{"acme/shop": {{rel: "patches/one.patch", digest: "d", depth: 1, content: []byte(onePatch)}}}
 	write(t, vendor+"/acme/shop/f.txt", "old\n")
-	first, problem := c.apply(scratch, vendor, p, false)
+	first, problem := c.apply(context.Background(), scratch, vendor, p, false)
 	if raw, _ := os.ReadFile(vendor + "/acme/shop/f.txt"); problem != nil || string(raw) != "new\n" {
 		t.Fatalf("%+v: %q", problem, raw)
 	}
@@ -274,15 +275,15 @@ func TestAPatchedPackageIsRecorded(t *testing.T) {
 	if c.patched(p).same(p) || (archiveStore{}).file(c.patched(p)) == (archiveStore{}).file(p) {
 		t.Error("the patched package is recorded as the archive")
 	}
-	if _, problem = c.apply(scratch, vendor, p, false); problem == nil || problem.Problem != projectlane.TreeWrongOrigin {
+	if _, problem = c.apply(context.Background(), scratch, vendor, p, false); problem == nil || problem.Problem != projectlane.TreeWrongOrigin {
 		t.Errorf("a patch that does not apply: %+v", problem)
 	}
-	if _, problem = c.apply(scratch, vendor, p, false); problem == nil || !strings.Contains(problem.Detail, "repository of its own") {
+	if _, problem = c.apply(context.Background(), scratch, vendor, p, false); problem == nil || !strings.Contains(problem.Detail, "repository of its own") {
 		t.Errorf("a repository that came with the archive: %+v", problem)
 	}
 	write(t, vendor+"/acme/shop/f.txt", "old\n")
 	os.RemoveAll(vendor + "/acme/shop/.git")
-	if again, _ := c.apply(scratch, vendor, p, false); again != first {
+	if again, _ := c.apply(context.Background(), scratch, vendor, p, false); again != first {
 		t.Error("the same patch gives another content")
 	}
 }
@@ -308,7 +309,7 @@ func TestAClone(t *testing.T) {
 	git("add", "-A")
 	git("commit", "-qm", "x")
 	p := pkg{name: "acme/shop", version: "1.0.0", clone: "https://example.invalid/shop.git", cloneRef: git("rev-parse", "HEAD")}
-	if problem := c.checkClone(vendor, p); problem != nil {
+	if problem := c.checkClone(context.Background(), vendor, p); problem != nil {
 		t.Fatalf("%+v", problem)
 	}
 	for what, change := range map[string]func(){
@@ -318,7 +319,7 @@ func TestAClone(t *testing.T) {
 		"a missing file":  func() { os.Remove(dir + "/f.txt") },
 	} {
 		change()
-		if c.checkClone(vendor, p) == nil {
+		if c.checkClone(context.Background(), vendor, p) == nil {
 			t.Errorf("%s passes", what)
 		}
 		git("checkout", "-q", "--", ".")
@@ -326,7 +327,7 @@ func TestAClone(t *testing.T) {
 	}
 	other := p
 	other.cloneRef = ref
-	if c.checkClone(vendor, other) == nil {
+	if c.checkClone(context.Background(), vendor, other) == nil {
 		t.Error("another commit passes")
 	}
 }

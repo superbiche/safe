@@ -96,7 +96,7 @@ func (c *command) treeCheck(r *lane.Run) func(context.Context, map[string]string
 				turn <- struct{}{}
 				defer func() { <-turn }()
 				if ctx.Err() == nil {
-					contents[i], found[i] = c.hold(vendor, p, cloned[p.name], store, r.Scratch)
+					contents[i], found[i] = c.hold(ctx, vendor, p, cloned[p.name], store, r.Scratch)
 				}
 			})
 		}
@@ -263,9 +263,9 @@ type kept struct {
 // hold compares a package with its source, puts its patches in, and returns
 // the contents to record. git's objects speak for a clone, so nothing of one
 // is recorded.
-func (c *command) hold(vendor string, p pkg, cloned bool, store archiveStore, scratch string) (all []kept, problem *projectlane.TreeProblem) {
+func (c *command) hold(ctx context.Context, vendor string, p pkg, cloned bool, store archiveStore, scratch string) (all []kept, problem *projectlane.TreeProblem) {
 	if cloned {
-		problem = c.checkClone(vendor, p)
+		problem = c.checkClone(ctx, vendor, p)
 	} else {
 		var content string
 		if content, problem = c.compare(vendor, p, store); problem == nil {
@@ -275,7 +275,7 @@ func (c *command) hold(vendor string, p pkg, cloned bool, store archiveStore, sc
 	if problem != nil || len(c.patches[p.name]) == 0 {
 		return all, problem
 	}
-	content, problem := c.apply(scratch, vendor, p, cloned)
+	content, problem := c.apply(ctx, scratch, vendor, p, cloned)
 	if problem != nil {
 		return nil, problem
 	}

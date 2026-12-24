@@ -3,6 +3,7 @@
 package composer
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -329,15 +330,15 @@ const gitLimit = 5 * time.Minute
 
 // git runs git in a directory, in the environment of the lane's Composer, with
 // nothing of the clone's own configuration that starts a program.
-func (rt *runtime) git(dir string, args ...string) (out []byte, code int) {
+func (rt *runtime) git(ctx context.Context, dir string, args ...string) (out []byte, code int) {
 	words := append([]string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
 	cmd := &exec.Cmd{Path: rt.gitProgram(), Args: words, Dir: dir, Env: append(slices.Clone(rt.env), "GIT_OPTIONAL_LOCKS=0", "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))}
-	return rt.capture(cmd)
+	return capture(ctx, cmd)
 }
 
 // checkClone holds a package that was cloned to its commit: git's own objects
 // say what every file has to be.
-func (c *command) checkClone(vendor string, p pkg) *projectlane.TreeProblem {
+func (c *command) checkClone(ctx context.Context, vendor string, p pkg) *projectlane.TreeProblem {
 	wrong := func(kind, why string) *projectlane.TreeProblem {
 		t := trouble(p, kind, why)
 		return &t
@@ -349,11 +350,11 @@ func (c *command) checkClone(vendor string, p pkg) *projectlane.TreeProblem {
 	if info, err := os.Lstat(dir + "/.git"); err != nil || !info.IsDir() {
 		return wrong(projectlane.TreeWrongOrigin, "it is not the clone that composer.lock names")
 	}
-	head, code := c.rt.git(dir, "rev-parse", "--verify", "HEAD^{commit}")
+	head, code := c.rt.git(ctx, dir, "rev-parse", "--verify", "HEAD^{commit}")
 	if code != 0 || strings.TrimSpace(string(head)) != p.cloneRef {
 		return wrong(projectlane.TreeWrongOrigin, "its clone is not at the commit "+p.cloneRef)
 	}
-	changed, code := c.rt.git(dir, "status", "--porcelain", "--ignored", "--untracked-files=all")
+	changed, code := c.rt.git(ctx, dir, "status", "--porcelain", "--ignored", "--untracked-files=all")
 	if code != 0 {
 		return wrong(projectlane.TreeUnreadable, "git cannot compare the clone with its commit")
 	}

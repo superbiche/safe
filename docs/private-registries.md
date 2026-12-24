@@ -337,7 +337,9 @@ Rules for the policy fields:
     package, so the origin is where its archives and clones come from, written
     as the repository is on the web: `https://github.com/acme`,
     `https://gitlab.example.com/group` or `https://packages.example.com`. The
-    API and SSH addresses of the same repository count as that origin.
+    API and SSH addresses of the same repository count as that origin. A
+    machine whose safe does not know Composer registries refuses a whole
+    signed statement that carries one: update the followers first.
 - **Overlaps.** Two registries whose namespaces overlap with different origins
   are refused at `add`. If they meet through fleet propagation, they fail
   closed (19).
