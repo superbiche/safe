@@ -493,9 +493,11 @@ case_store() {
   expect "the second one, without a tree" 0
   same "downloads nothing again" "$(grep -c tgz "${CASE}/front.log")" 0
   same "no file of the tree is one of the store" "$(find "${PROJ}/node_modules" -type f -links +1 | wc -l)" 0
+  rm -r "${PROJ}/node_modules"
+  plain install >/dev/null
   local cached
-  cached="$(find "${USER_HOME}/.bun/install/cache" -maxdepth 1 -name 'stays@2.0.0*' 2>/dev/null | head -1)"
-  [[ -n "${cached}" ]] || { plain install >/dev/null; cached="$(find "${USER_HOME}/.bun/install/cache" -maxdepth 1 -name 'stays@2.0.0*' | head -1)"; }
+  cached="$(find "${USER_HOME}/.bun/install/cache" -maxdepth 1 -name 'stays@2.0.0*' | head -1)"
+  [[ -f "${cached}/index.js" ]] || { fail "Bun's own cache holds the package"; return; }
   printf 'poisoned\n' > "${cached}/index.js"
   rm -r "${PROJ}/node_modules" "${CASE}/roots/data/project-lane/bun-packages"
   lane install
@@ -510,7 +512,7 @@ open(sys.argv[1], "w").write(re.sub(r'("stays@2\.0\.0".*?)sha512-[^"]+', lambda 
 PY
   rm -rf "${PROJ}/node_modules"
   lane install --frozen-lockfile
-  expect "a lockfile with another hash" 100 "nothing was published"
+  expect "a lockfile with another hash ends as Bun ends" 1 "Integrity check failed" "nothing was published"
   fails "installs nothing" test -e "${PROJ}/node_modules"
   sed -E 's/("stays@2\.0\.0".*)sha512-[^"]+/\1/' "${CASE}/kept.lock" > "${PROJ}/bun.lock"
   lane install

@@ -246,6 +246,7 @@ func (c *command) RunScripts(paths []string, truncated bool) string {
 	}
 	var ask, lines []string
 	for _, at := range paths {
+		at = strings.TrimPrefix(at, "./")
 		w, ok := c.waiting[at]
 		switch {
 		case !ok || slices.Contains(ask, w.name):

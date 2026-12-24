@@ -154,3 +154,20 @@ func TestASettingOfBunInADotenvIsSeen(t *testing.T) {
 		}
 	}
 }
+
+// The engine names a place of the tree with "./" in front.
+func TestTheCommandsForScriptsThatDidNotRun(t *testing.T) {
+	c := &command{waiting: map[string]unrun{
+		"node_modules/built":                   {"built", []string{"install"}, false},
+		"node_modules/user/node_modules/built": {"built", []string{"install"}, false},
+		"node_modules/known":                   {"known", []string{"install", "postinstall"}, false},
+		"node_modules/native":                  {"native", nil, true},
+	}}
+	c.plan = &lockfile{trusted: []string{"known", "native"}}
+	got := c.RunScripts([]string{"./node_modules/built", "./node_modules/known", "./node_modules/native", "./node_modules/user/node_modules/built"}, false)
+	want := "bun pm trust built; bun run --cwd node_modules/known install; bun run --cwd node_modules/known postinstall; " +
+		"node-gyp rebuild --directory node_modules/native; bun pm trust also adds the names to trustedDependencies of package.json"
+	if got != want {
+		t.Errorf("got %q", got)
+	}
+}
