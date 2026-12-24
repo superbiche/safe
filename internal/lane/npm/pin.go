@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/gate/npmgate"
 	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/projectlane"
 )
@@ -60,7 +61,10 @@ func (c *command) pinned(r *lane.Run) bool {
 // operator's cache or ask a registry for its own update. The first options are
 // out of reach of any option of the command that takes a word.
 func (c *command) askWhere(r *lane.Run, word, scratch string, until time.Time) (answer []byte, ok bool) {
-	inner := r.Gate.In("", gate.StepEnv(r.Gate.Host.Caller))
+	// The environment is the one the command would get.
+	env := gate.StepEnv(r.Gate.Host.Caller)
+	npmgate.DropWidening(env)
+	inner := r.Gate.In("", env)
 	npm, refusal := inner.FindDelegate("npm")
 	if refusal != nil {
 		return nil, false
