@@ -11875,6 +11875,8 @@ case_project_lane_off_says_so_once_on_stderr_and_never_as_the_final_line() {
     [[ "$(grep -Fc '[lane: one-shot, the operator turned the project lane off in the configuration' "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: ${script}: not said once: $(cat "${ERR_FILE}")"; return; }
   done
   for script in 'npm install -g leftpad@1.3.0' 'npm install-test' 'pnpm install' 'mise exec -- node script.js' 'mise exec -- npm install -g leftpad@1.3.0'; do
+    # the compiled pnpm has a lane of its own, which says it too (project_lane_pnpm.sh)
+    [[ "${script}" != 'pnpm install' ]] || bash_only || continue
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
     ! grep -Fq 'the operator turned the project lane off' "${ERR_FILE}" || { fail "$FUNCNAME: ${script}: said it"; return; }
