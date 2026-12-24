@@ -141,32 +141,29 @@ func (r *run) top(args []string) Outcome {
 	if !taskLike(name) && noop(name, rest) {
 		return Outcome{}
 	}
-	code, hold := r.dispatch(name, rest)
-	if code != 0 {
-		return Outcome{Code: code}
-	}
-	return Outcome{Gated: true, ScriptHold: hold}
+	code := r.dispatch(name, rest)
+	return Outcome{Code: code, Gated: code == 0}
 }
 
-func (r *run) dispatch(name string, rest []string) (int, string) {
+func (r *run) dispatch(name string, rest []string) int {
 	switch name {
 	case "install", "i":
-		return r.gateInstall("install", rest), ""
+		return r.gateInstall("install", rest)
 	case "upgrade", "up":
-		return r.gateInstall("upgrade", rest), ""
+		return r.gateInstall("upgrade", rest)
 	case "use", "u":
-		return r.gateUse(rest), ""
+		return r.gateUse(rest)
 	case "exec", "x":
 		return r.gateExec(rest)
 	}
 	if installs, ok := installers[name]; ok {
-		return installs(r, rest), ""
+		return installs(r, rest)
 	}
 	if quiet[name] {
-		return 0, ""
+		return 0
 	}
 	// Any other word is a task: `mise <task>` is `mise run <task>`.
-	return r.gateTask(nil), ""
+	return r.gateTask(append([]string{name}, rest...), nil)
 }
 
 // noop is true for help, version and dry runs: mise prints or plans and
@@ -187,13 +184,13 @@ func noop(sub string, args []string) bool {
 	return false
 }
 
-var dryRunSubs = words("install i upgrade up use u bootstrap bs")
+var dryRunSubs = words("install i upgrade up use u bootstrap bs deps dep prepare")
 
-// taskLike is true for run, watch and a task named alone, whose flags
-// gateRun reads itself.
+// taskLike is true for run, watch, a tool stub and a task named alone: the
+// words after the name of the task or the file are not mise's.
 func taskLike(sub string) bool {
 	switch sub {
-	case "run", "r", "watch", "w":
+	case "run", "r", "watch", "w", "tasks", "t", "tool-stub":
 		return true
 	case "install", "i", "upgrade", "up", "use", "u", "exec", "x":
 		return false

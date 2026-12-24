@@ -30,9 +30,9 @@ type Gate interface {
 	// the status the command ends with, its line already printed.
 	Check(Check) int
 	// Inner gates the command behind mise exec -- without running it: mise
-	// runs it afterwards. It returns the status and the npm verb whose
-	// operator script hold the outer mise must carry ("" for none).
-	Inner(Inner) (code int, scriptHold string)
+	// runs it afterwards. What that gate sets for the command it did not
+	// start (a script hold, pnpm's dependency check) must reach mise.
+	Inner(Inner) int
 }
 
 // Check is one package audit.
@@ -63,12 +63,10 @@ type Inner struct {
 type Outcome struct {
 	// Code ends the command when it is not 0. Its line is printed.
 	Code int
-	// Gated is true when the command went through the gate: the npm script
-	// policy is scrubbed from what mise gets, and ScriptHold applied.
+	// Gated is true when the command went through the gate, not when it
+	// only prints: the npm script policy of the caller is then scrubbed from
+	// what mise gets.
 	Gated bool
-	// ScriptHold is the npm verb of an inner command whose operator
-	// ignore-scripts hold carries over to mise.
-	ScriptHold string
 }
 
 // Run gates one mise command line. When Code is 0 the caller runs the real

@@ -35,10 +35,7 @@ func (r *run) gateInstall(sub string, args []string) int {
 			return code
 		}
 	}
-	if len(specs) == 0 {
-		return 0
-	}
-	return r.checkAll(specs, nil, fromConfig)
+	return r.audit(targetsOf(specs, nil, fromConfig))
 }
 
 // gateUse gates use, which installs its targets and records them.
@@ -54,25 +51,44 @@ func (r *run) gateUse(args []string) int {
 		}
 		return r.refuse("safe: BLOCKED mise use — interactive tool selection cannot be audited; rerun as: mise use <tool>@<version>; details: safe explain")
 	}
-	return r.checkAll(r.cmd.specs, r.cmd.specOpts, false)
+	return r.audit(targetsOf(r.cmd.specs, r.cmd.specOpts, false))
 }
 
-// checkAll audits targets in order and stops at the first that does not
-// let the command go on. Release binaries share one notice at the end.
-func (r *run) checkAll(specs, opts []string, fromConfig bool) int {
-	if code := r.minAgeGuard(specs); code != 0 {
+// target is one tool an operation fetches.
+type target struct {
+	spec    string
+	options string // the option keys given beside it, comma-joined
+	// configured: collect already asked about the options mise's
+	// configuration gives this tool.
+	configured bool
+}
+
+func targetsOf(specs, options []string, configured bool) []target {
+	targets := make([]target, len(specs))
+	for i, spec := range specs {
+		targets[i] = target{spec: spec, configured: configured}
+		if i < len(options) {
+			targets[i].options = options[i]
+		}
+	}
+	return targets
+}
+
+// audit audits targets in order and stops at the first that does not let
+// the command go on. Release binaries share one notice at the end.
+func (r *run) audit(targets []target) int {
+	if len(targets) == 0 {
+		return 0
+	}
+	if code := r.minAgeGuard(targets); code != 0 {
 		return code
 	}
 	if code := r.loadOverlay(); code != 0 {
 		return code
 	}
 	r.released = nil
-	for i, spec := range specs {
-		cli := ""
-		if i < len(opts) {
-			cli = opts[i]
-		}
-		if code := r.checkSpec(spec, fromConfig, cli); code != 0 {
+	for _, t := range targets {
+		if code := r.checkSpec(t.spec, t.configured, t.options); code != 0 {
 			return code
 		}
 	}
@@ -83,54 +99,46 @@ func (r *run) checkAll(specs, opts []string, fromConfig bool) int {
 var innerGated = words("npm pnpm pnpx bun yarn pip pip3 uv cargo go composer")
 
 // gateExec gates the tools exec installs on demand (its targets, and the
-// missing configured tools unless exec_auto_install is false) and the
+// missing configured tools unless a setting turns that off) and the
 // command behind --, which mise runs afterwards.
-func (r *run) gateExec(args []string) (int, string) {
+func (r *run) gateExec(args []string) int {
 	if code := r.parseSub("exec", args); code != 0 {
-		return code, ""
+		return code
 	}
-	audit := append([]string(nil), r.cmd.specs...)
-	if r.autoInstall("exec_auto_install") {
+	targets := targetsOf(r.cmd.specs, nil, false)
+	if r.autoInstall("exec_auto_install") && r.autoInstall("auto_install") {
 		configured, code := r.collect(0, "exec auto-install")
 		if code != 0 {
-			return code, ""
+			return code
 		}
-		audit = append(audit, configured...)
+		targets = append(targets, targetsOf(configured, nil, true)...)
+	}
+	if code := r.audit(targets); code != 0 {
+		return code
 	}
 	inner := r.cmd.inner
-	gateInner := len(inner) > 0 && innerGated[inner[0]]
-	if len(audit) > 0 || gateInner {
-		if code := r.loadOverlay(); code != 0 {
-			return code, ""
-		}
+	if len(inner) == 0 || !innerGated[inner[0]] {
+		return 0
 	}
-	r.released = nil
-	for i, spec := range audit {
-		// The collector already asked about the options of its entries.
-		if code := r.checkSpec(spec, i >= len(r.cmd.specs), ""); code != 0 {
-			return code, ""
-		}
-	}
-	r.flushReleased()
-	if !gateInner {
-		return 0, ""
+	if code := r.loadOverlay(); code != 0 {
+		return code
 	}
 	// CARGO_HOME points cargo at a config.toml safe does not read.
 	if inner[0] == "cargo" && r.effective("CARGO_HOME") != "" {
 		r.say("safe: mise exec %s: %s selects a %s source safe cannot resolve advisories against — not audit-gated; review manually", inner[0], "CARGO_HOME", "cargo")
-		return 0, ""
+		return 0
 	}
 	// mise applies its [env] after the gate scrubbed the script policy: a
 	// policy variable there would bring back what the scrub removed.
 	switch inner[0] {
 	case "npm", "pnpm", "bun":
 		if name := r.overlay.scriptPolicy(); name != "" {
-			return r.refuse("safe: BLOCKED mise exec %s — the mise [env] overlay sets %s, which overrides the operator's script policy; remove it from the mise config (operator) and retry; details: safe explain", inner[0], name), ""
+			return r.refuse("safe: BLOCKED mise exec %s — the mise [env] overlay sets %s, which overrides the operator's script policy; remove it from the mise config (operator) and retry; details: safe explain", inner[0], name)
 		}
 	}
 	dir, code := r.enter("to scan from the same place mise runs")
 	if code != 0 {
-		return code, ""
+		return code
 	}
 	return r.g.Inner(Inner{Args: inner, Env: r.env(), Dir: dir})
 }
@@ -343,17 +351,17 @@ func (r *run) flushReleased() {
 // minAgeGuard refuses a target that is not an exact pin when
 // --minimum-release-age makes mise pick an older release than the newest
 // matching one: safe would audit a version mise will not install.
-func (r *run) minAgeGuard(specs []string) int {
+func (r *run) minAgeGuard(targets []target) int {
 	if !r.cmd.minAge {
 		return 0
 	}
-	for _, spec := range specs {
+	for _, t := range targets {
 		version := ""
-		if at := strings.LastIndex(spec, "@"); at >= 0 {
-			version = spec[at+1:]
+		if at := strings.LastIndex(t.spec, "@"); at >= 0 {
+			version = t.spec[at+1:]
 		}
 		if !exactPin.MatchString(version) {
-			return r.refuse("safe: BLOCKED mise — --minimum-release-age selects an older release than safe would check for '%s'; pin the exact version you want installed; details: safe explain", spec)
+			return r.refuse("safe: BLOCKED mise — --minimum-release-age selects an older release than safe would check for '%s'; pin the exact version you want installed; details: safe explain", t.spec)
 		}
 	}
 	return 0

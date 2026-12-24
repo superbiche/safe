@@ -1,13 +1,14 @@
 package misegate
 
 import (
+	"slices"
 	"strings"
 )
 
 // The subcommands below install tools too: their own targets, or the
-// configured tools that are missing. They went to mise unaudited (ticket
-// 875): a command that installs without the gate leaves no trace, and looks
-// like the gate let it through.
+// configured tools that are missing. Each was seen to start an install with
+// mise 2026.12.15. A command that installs without the gate leaves no trace,
+// and looks like the gate let it through.
 var installers = map[string]func(*run, []string) int{
 	"run": (*run).gateRun, "r": (*run).gateRun,
 	"watch": (*run).gateRun, "w": (*run).gateRun,
@@ -18,17 +19,22 @@ var installers = map[string]func(*run, []string) int{
 	"install-into":   (*run).gateInstallInto,
 	"test-tool":      (*run).gateTestTool,
 	"hook-not-found": (*run).gateNotFound,
+	"tool-stub":      (*run).gateToolStub,
+	"asdf":           (*run).gateAsdf,
+	"tasks":          (*run).gateTasks, "t": (*run).gateTasks,
+	"deps": (*run).gateProject, "dep": (*run).gateProject, "prepare": (*run).gateProject,
+	"daemons": (*run).gateDaemons, "daemon": (*run).gateDaemons,
 }
 
 // quiet are the subcommands that install nothing (mise 2026.12), with their
 // aliases. Any other word is a task, which mise runs with its tools.
 var quiet = words(`activate audit backends b backend backend-list bin-paths cache completion complete completions
-	config cfg toml current daemons daemon deactivate deps dep prepare direnv doctor dr dotfiles dot edit fmt
+	config cfg toml current deactivate direnv doctor dr dotfiles dot edit fmt
 	generate gen g global help hook-env implode installs latest link ln local lock ls list ls-remote list-all
 	list-remote lsp mcp nix oci outdated packages pkg packslip patrons plugins p plugin plugin-list prune
 	registry render-help reshim sbom search secrets self-update set ev env-vars settings shell-alias skills
-	skill sponsors ssh status sync tasks t task token tool tool-alias alias aliases tool-stub trust uninstall
-	unset untrust unuse rm remove usage vars version v where which asdf`)
+	skill sponsors ssh status sync task token tool tool-alias alias aliases trust uninstall
+	unset untrust unuse rm remove usage vars version v where which`)
 
 func init() {
 	subTables["shell"] = subTable{
@@ -59,10 +65,10 @@ func (r *run) gateShell(args []string) int {
 	if code := r.parseSub("shell", args); code != 0 {
 		return code
 	}
-	if has(args, "-u", "--unset") || len(r.cmd.specs) == 0 {
+	if has(args, "-u", "--unset") {
 		return 0
 	}
-	return r.checkAll(r.cmd.specs, nil, false)
+	return r.audit(targetsOf(r.cmd.specs, nil, false))
 }
 
 // gateEnv gates `mise env <tool>@<version>`: the tools named are installed
@@ -71,10 +77,7 @@ func (r *run) gateEnv(args []string) int {
 	if code := r.parseSub("env", args); code != 0 {
 		return code
 	}
-	if len(r.cmd.specs) == 0 {
-		return 0
-	}
-	return r.checkAll(r.cmd.specs, nil, false)
+	return r.audit(targetsOf(r.cmd.specs, nil, false))
 }
 
 // gateInstallInto gates `mise install-into <tool>@<version> <path>`.
@@ -85,7 +88,7 @@ func (r *run) gateInstallInto(args []string) int {
 	if len(r.cmd.specs) == 0 {
 		return 0
 	}
-	return r.checkAll(r.cmd.specs[:1], nil, false)
+	return r.audit(targetsOf(r.cmd.specs[:1], nil, false))
 }
 
 // gateEn gates `mise en [DIR]`, a subshell with the tools of DIR's
@@ -97,7 +100,10 @@ func (r *run) gateEn(args []string) int {
 	if len(r.cmd.specs) > 0 {
 		r.record("en", "-C", r.cmd.specs[0])
 	}
-	return r.preflight(0, "mise en", nil)
+	if !r.autoInstall("auto_install") {
+		return 0
+	}
+	return r.preflight(0, "mise en")
 }
 
 // gateTestTool gates `mise test-tool`, which deletes each tool it tests and
@@ -110,12 +116,77 @@ func (r *run) gateTestTool(args []string) int {
 		return r.refuse("safe: BLOCKED mise test-tool — --all installs every tool of the registry, which cannot be audited one by one; name the tools to test, or use --all-config; details: safe explain")
 	}
 	if has(args, "--all-config") {
-		return r.preflight(2, "mise test-tool --all-config", r.cmd.specs)
+		return r.preflight(2, "mise test-tool --all-config", targetsOf(r.cmd.specs, nil, false)...)
 	}
-	if len(r.cmd.specs) == 0 {
+	return r.audit(targetsOf(r.cmd.specs, nil, false))
+}
+
+// gateTasks gates `mise tasks run`, which is `mise run`. The other
+// subcommands of tasks only read or write definitions.
+func (r *run) gateTasks(args []string) int {
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if arg == "run" || arg == "r" {
+			return r.gateRun(args[i+1:])
+		}
 		return 0
 	}
-	return r.checkAll(r.cmd.specs, nil, false)
+	return 0
+}
+
+// gateAsdf gates the asdf names plugins call: `asdf install NAME VERSION`
+// installs one tool, any other install is mise's.
+func (r *run) gateAsdf(args []string) int {
+	if len(args) == 0 || args[0] != "install" {
+		return 0
+	}
+	if len(args) == 3 && !strings.HasPrefix(args[1], "-") && !strings.HasPrefix(args[2], "-") {
+		return r.audit([]target{{spec: args[1] + "@" + args[2]}})
+	}
+	return r.gateInstall("install", args[1:])
+}
+
+// gateProject gates `mise deps`, which installs the missing configured tools
+// before it runs the package managers of the project.
+func (r *run) gateProject(args []string) int {
+	r.context(args)
+	return r.preflight(0, "mise deps")
+}
+
+// gateDaemons gates the daemons commands that start a program with the tools
+// of the project.
+func (r *run) gateDaemons(args []string) int {
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if arg == "start" || arg == "restart" {
+			r.context(args)
+			return r.preflight(0, "mise daemons "+arg)
+		}
+		return 0
+	}
+	return 0
+}
+
+// context records the flags that select a configuration, wherever they are
+// among the words of a subcommand.
+func (r *run) context(args []string) {
+	for i := 0; i < len(args) && args[i] != "--"; i++ {
+		flag, value, eq := strings.Cut(args[i], "=")
+		switch flag {
+		case "-C", "--cd", "-E", "--env":
+			if !eq {
+				if i++; i >= len(args) {
+					return
+				}
+				value = args[i]
+			}
+			r.record("", flag, value)
+		}
+	}
 }
 
 // gateNotFound gates the shell's command-not-found hook, which installs a
@@ -124,16 +195,7 @@ func (r *run) gateNotFound([]string) int {
 	if !r.autoInstall("not_found_auto_install") {
 		return 0
 	}
-	return r.preflight(0, "the command-not-found hook", nil)
-}
-
-// gateTask gates a task run by its name alone: mise installs the missing
-// configured tools first unless task.run_auto_install is false.
-func (r *run) gateTask(tools []string) int {
-	if !r.autoInstall("task.run_auto_install") {
-		return r.checkTargets(tools)
-	}
-	return r.preflight(0, "a task run", tools)
+	return r.preflight(0, "the command-not-found hook")
 }
 
 // runValue are the value flags of run and watch. Their grammar is large and
@@ -149,11 +211,16 @@ var runValue = words(`--affected-base --affected-head --at --at-setup -C --cd -j
 
 // gateRun gates run and watch.
 func (r *run) gateRun(args []string) int {
-	var tools []string
+	var tools, words []string
 	skip := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if arg == "--" || !strings.HasPrefix(arg, "-") {
+		if arg == "--" {
+			words = args[i+1:]
+			break
+		}
+		if !strings.HasPrefix(arg, "-") {
+			words = args[i:]
 			break
 		}
 		flag, value, eq := strings.Cut(arg, "=")
@@ -178,9 +245,9 @@ func (r *run) gateRun(args []string) int {
 		}
 	}
 	if skip {
-		return r.checkTargets(tools)
+		return r.audit(targetsOf(tools, nil, false))
 	}
-	return r.gateTask(tools)
+	return r.gateTask(words, tools)
 }
 
 // bootstrapValue are the value flags of bootstrap.
@@ -222,43 +289,20 @@ func (r *run) gateBootstrap(args []string) int {
 			skip = append(skip, strings.Split(value, ",")...)
 		}
 	}
-	if len(only) > 0 && !contains(only, "tools") || contains(skip, "tools") {
+	if len(only) > 0 && !slices.Contains(only, "tools") || slices.Contains(skip, "tools") {
 		return 0
 	}
-	return r.preflight(mode, "mise bootstrap", nil)
+	return r.preflight(mode, "mise bootstrap")
 }
 
-// preflight audits the configured tools an operation fetches, and the
-// targets named beside them.
-func (r *run) preflight(mode int, what string, targets []string) int {
+// preflight audits the targets given and the configured tools an operation
+// fetches.
+func (r *run) preflight(mode int, what string, targets ...target) int {
 	configured, code := r.collect(mode, what)
 	if code != 0 {
 		return code
 	}
-	if len(targets) == 0 {
-		if len(configured) == 0 {
-			return 0
-		}
-		return r.checkAll(configured, nil, true)
-	}
-	if code := r.loadOverlay(); code != 0 {
-		return code
-	}
-	r.released = nil
-	for i, spec := range append(append([]string(nil), targets...), configured...) {
-		if code := r.checkSpec(spec, i >= len(targets), ""); code != 0 {
-			return code
-		}
-	}
-	r.flushReleased()
-	return 0
-}
-
-func (r *run) checkTargets(targets []string) int {
-	if len(targets) == 0 {
-		return 0
-	}
-	return r.checkAll(targets, nil, false)
+	return r.audit(append(targets, targetsOf(configured, nil, true)...))
 }
 
 func has(args []string, flags ...string) bool {
@@ -266,16 +310,7 @@ func has(args []string, flags ...string) bool {
 		if arg == "--" {
 			return false
 		}
-		if contains(flags, arg) {
-			return true
-		}
-	}
-	return false
-}
-
-func contains(list []string, word string) bool {
-	for _, w := range list {
-		if w == word {
+		if slices.Contains(flags, arg) {
 			return true
 		}
 	}
