@@ -35,6 +35,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-lane-closure-hermetic.XXXXXX")" || exit 
 closure_suite_cleanup() {
   # the chain case's throwaway key has an agent of its own, under the suite's scratch: it ends with the suite
   [[ ! -d "${WORK}/chain/gnupg" ]] || gpgconf --homedir "${WORK}/chain/gnupg" --kill all >/dev/null 2>&1 || true
+  [[ -z "${REGISTRY_PID:-}" ]] || kill "${REGISTRY_PID}" 2>/dev/null || true
   rm -rf -- "${WORK}"
 }
 safe_test_compose_exit_trap closure_suite_cleanup
@@ -681,7 +682,27 @@ fi
 # ---- 4. a cooldown wait on an unnamed dependency, alone and with an advisory ------------------------------------------------------
 # The release times come from the registry the core reads; the stand-in answers them from a knob (a young release is 10 hours old),
 # for the exact names the case lists, and every other version is old. Nothing leaves the machine.
+# The compiled lane asks a registry itself: a loopback one, whose packuments say the same of the same names.
+YOUNG_REGISTRY=""
+young_registry() { # sets YOUNG_REGISTRY, once for the suite
+  local dir="${WORK}/registry" name at="2000-01-01T00:00:00.000Z"
+  [[ -z "${YOUNG_REGISTRY}" ]] || return 0
+  mkdir -p "${dir}/packuments"
+  for name in kept inherited parent hdep young combo; do
+    case "${name}" in young | combo) at="$(date -u -d '10 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)" ;; esac
+    printf '{"name":"%s","time":{"modified":"%s","1.0.0":"%s"},"versions":{"1.0.0":{}}}\n' "${name}" "${at}" "${at}" > "${dir}/packuments/${name}.json"
+  done
+  python3 "${ROOT}/tests/lib/fake_registry.py" "${dir}" "${dir}/port" "${dir}/log" >/dev/null 2>&1 &
+  REGISTRY_PID=$!
+  for _ in $(seq 1 50); do [[ ! -s "${dir}/port" ]] || break; sleep 0.1; done
+  [[ -s "${dir}/port" ]] || return 1
+  YOUNG_REGISTRY="http://127.0.0.1:$(cat "${dir}/port")"
+}
 young_core() { # <layout>: safe-core with a stand-in release reader
+  if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
+    young_registry && printf 'releases_base=%s\n' "${YOUNG_REGISTRY}" >> "$1/safe-test-seams"
+    return
+  fi
   mv "$1/safe-core" "$1/safe-core.real"
   cat > "$1/safe-core" <<'WRAP'
 #!/usr/bin/env bash

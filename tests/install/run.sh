@@ -1385,8 +1385,7 @@ prepare_case() {
 # What harness_lower_floor and harness_tools_dir write into the copies of the Bash programs, for the compiled ones (SAFE_TEST_PORT). run_zsh names the
 # registry of the case's publish times there too: a compiled reader has no wrapper to answer in its place.
 harness_port_seams() {
-  printf 'env_passthrough=all\ndeadline_floor=1\nkev_url=http://127.0.0.1:1/closed.json\n' > "${BIN_DIR}/safe-test-seams" || return 1
-  safe_test_npm_lane "${ROOT_DIR}" "${BIN_DIR}"
+  printf 'env_passthrough=all\ndeadline_floor=1\nkev_url=http://127.0.0.1:1/closed.json\n' > "${BIN_DIR}/safe-test-seams"
 }
 harness_port_case() {
   local seams="${BIN_DIR}/safe-test-seams"

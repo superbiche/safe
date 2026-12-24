@@ -462,14 +462,23 @@ func (r *Run) record(a approval) {
 // holds it.
 func (r *Run) approve(a approval) bool {
 	r.record(a)
-	approvals, _ := gate.Member(r.store("install-known.json"), "approvals", r.key(a.item.Name)).([]any)
-	for _, entry := range approvals {
-		if gate.Text(gate.Member(entry, "version")) == a.item.Version && gate.Text(gate.Member(entry, "source")) == ordinarySource {
-			return true
-		}
+	if r.approved(a.item) {
+		return true
 	}
 	r.Say("the acceptance of %s could not be recorded (the writer reported no approval)", named(a.item.Name, a.item.Version))
 	return false
+}
+
+func (r *Run) approved(id identity) bool {
+	approvals, _ := gate.Member(r.store("install-known.json"), "approvals", r.key(id.Name)).([]any)
+	return slices.ContainsFunc(approvals, func(entry any) bool {
+		return gate.Text(gate.Member(entry, "version")) == id.Version && gate.Text(gate.Member(entry, "source")) == ordinarySource
+	})
+}
+
+// pinned: the operator let this version run on the host.
+func (r *Run) pinned(id identity) bool {
+	return gate.Text(gate.Member(r.store("host-allow.json"), "packages", id.Name, "version")) == id.Version
 }
 
 func (r *Run) key(name string) string { return r.Manager.Ecosystem() + ":" + name }
@@ -504,8 +513,7 @@ func (r *Run) grant(id identity, what string, options ...string) {
 	cmd.Cancel = func() error { return killTree(cmd.Process.Pid) }
 	err := cmd.Run()
 	r.checkpoint()
-	held := gate.Text(gate.Member(r.store("host-allow.json"), "packages", id.Name, "version")) == id.Version
-	if err == nil && held {
+	if err == nil && r.pinned(id) {
 		r.Say("the %s of %s was recorded", what, laneredact.Text(spec))
 	} else {
 		r.Say("the %s of %s was NOT recorded", what, laneredact.Text(spec))

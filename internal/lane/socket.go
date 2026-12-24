@@ -72,16 +72,39 @@ func readSocketAnswer(raw []byte) (answer socketAnswer, whole bool) {
 	return answer, answer.SchemaVersion == projectlane.SocketSchema && answer.Roots != nil && answer.CachedBlocks != nil && answer.CacheGap != nil
 }
 
+// readSocket asks the auditor for what a request names. progress is a file the
+// reader appends each result of a root to as it has it, so that a deadline
+// loses only what was not read yet.
+func (r *Run) readSocket(request socketRequest, consent bool, progress string) (raw []byte, why string) {
+	what, limit := "Socket cache reader", r.Gate.AtLeast(localReading)
+	args := []string{"package-audit", "--ecosystem", r.Manager.Ecosystem(), "--evidence-only"}
+	if len(request.Roots) > 0 {
+		what, limit = "Socket evidence reader", r.Gate.Leash(len(request.Roots))
+		args = append(args, "--evidence-progress", progress)
+	}
+	return r.auditorCall(what, limit, consent, request, args...)
+}
+
 // readSocketCache asks whether the cache holds a blocking result for a public
-// artifact of the graph. What cannot be read is a gap beside the sound rows.
+// artifact of the graph.
 func (r *Run) readSocketCache(target projectlane.Graph) projectlane.SocketEvidence {
 	asked := publicIdentities(target)
-	doc := projectlane.SocketEvidence{SchemaVersion: projectlane.SocketSchema, Roots: []projectlane.SocketRoot{}, CachedBlocks: []projectlane.SocketBlock{}, Untied: []projectlane.SocketUntied{}}
 	if len(asked) == 0 {
-		return doc
+		return noSocketEvidence()
 	}
-	raw, why := r.auditorCall("Socket cache reader", r.Gate.AtLeast(localReading), false, socketRequest{Roots: []identity{}, Cached: asked},
-		"package-audit", "--ecosystem", r.Manager.Ecosystem(), "--evidence-only")
+	raw, why := r.readSocket(socketRequest{Roots: []identity{}, Cached: asked}, false, "")
+	return cachedBlocks(asked, raw, why)
+}
+
+func noSocketEvidence() projectlane.SocketEvidence {
+	return projectlane.SocketEvidence{SchemaVersion: projectlane.SocketSchema, Roots: []projectlane.SocketRoot{}, CachedBlocks: []projectlane.SocketBlock{}, Untied: []projectlane.SocketUntied{}}
+}
+
+// cachedBlocks reads the cache reader's answer about the asked artifacts (none
+// when the call failed: why). What cannot be read is a gap beside the sound
+// rows.
+func cachedBlocks(asked []identity, raw []byte, why string) projectlane.SocketEvidence {
+	doc := noSocketEvidence()
 	if why != "" {
 		doc.CacheGap = why
 		return doc
@@ -232,14 +255,21 @@ func (r *Run) readSocketRoots(asked []identity, consent bool) ([]projectlane.Soc
 	if len(asked) == 0 {
 		return []projectlane.SocketRoot{}, nil
 	}
-	// The reader appends each result as it has it, so a deadline loses only
-	// what was not read yet.
 	progress := r.Scratch + "/socket-roots.progress"
 	if err := os.WriteFile(progress, nil, 0o600); err != nil {
 		return nil, err
 	}
-	raw, why := r.auditorCall("Socket evidence reader", r.Gate.Leash(len(asked)), consent, socketRequest{Roots: asked, Cached: []identity{}},
-		"package-audit", "--ecosystem", r.Manager.Ecosystem(), "--evidence-only", "--evidence-progress", progress)
+	raw, why := r.readSocket(socketRequest{Roots: asked, Cached: []identity{}}, consent, progress)
+	written, err := os.ReadFile(progress)
+	if err != nil {
+		written = nil
+	}
+	return socketResults(asked, raw, written, why), nil
+}
+
+// socketResults reads the reader's answer about the asked packages (none when
+// the call failed: why) beside what it wrote on the way.
+func socketResults(asked []identity, raw, written []byte, why string) []projectlane.SocketRoot {
 	var final []json.RawMessage
 	if why == "" {
 		answer, whole := readSocketAnswer(raw)
@@ -249,11 +279,7 @@ func (r *Run) readSocketRoots(asked []identity, consent bool) ([]projectlane.Soc
 			why = "the Socket evidence reader's answer is not one well-formed document"
 		}
 	}
-	written, err := os.ReadFile(progress)
-	if err != nil {
-		written = nil
-	}
-	return socketRoots(asked, final, progressRows(written, len(asked)), why), nil
+	return socketRoots(asked, final, progressRows(written, len(asked)), why)
 }
 
 // progressRows are the rows the reader wrote on its way. One reader writes one
