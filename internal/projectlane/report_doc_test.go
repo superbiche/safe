@@ -170,7 +170,7 @@ func TestReportKeepsTheJudgedEvidenceAsTypedValues(t *testing.T) {
             {"name":"s","version":"1.0.0","sides":["target"],"gap":"z","cause":"invented"}],
 "cooldown":{"days":3,"security_fix":"exempt","checked":4,"waits":[{"name":"young","version":"1.2.3","published":"2026-11-25T01:02:03.456789Z","age_days":1,"installable":"2026-11-28T01:02:03Z","root":true,"bounded":false,"cleared":false}],
             "waived":[{"name":"fix","version":"2.0.0","published":"2026-11-24T00:00:00Z","age_days":2,"remediates":["GHSA-fix"]}],"missing":[{"name":"m","version":"1.0.0","gap":"ghp_t"}]},
-"socket":{"roots":[{"name":"blocked","version":"1.0.0","outcome":"blocked","exit":20,"line":"ghp_line","cached":false,"cleared":false},{"name":"ok","version":"1.0.0","outcome":"clear","exit":0,"line":"","cached":true,"cleared":true},
+"socket":{"roots":[{"name":"blocked","version":"1.0.0","outcome":"blocked","exit":20,"line":"ghp_line","cached":false,"cleared":false},{"name":"ok","version":"1.0.0","outcome":"clear","exit":0,"line":"","cached":true,"cleared":true,"unscored":"older than the fresh window"},
                    {"name":"weird","version":"1.0.0","outcome":"shrug","exit":0,"line":"","cached":false,"cleared":false}],"cache_gap":"ghp_gap"},
 "classes":[{"class":"malice","exit":104,"at_stake":1,"outstanding":1},{"class":"wait","exit":102,"at_stake":1,"outstanding":1},{"class":"socket_root","exit":102,"at_stake":1,"outstanding":1},{"class":"bogus","exit":1,"at_stake":1,"outstanding":1}],
 "outcome":{"status":"stopped","class":"malice","exit":104},"adverse":[{"name":"new","version":"1.0.0","host":"registry.npmjs.org"}]}`
@@ -203,6 +203,9 @@ func TestReportKeepsTheJudgedEvidenceAsTypedValues(t *testing.T) {
 	// a Socket block on a named root is in the document as one
 	if len(d.Socket) != 2 || d.Socket[0].Outcome != "blocked" || d.Socket[1].Outcome != "clear" || d.SocketOther != 1 {
 		t.Errorf("socket: %+v other %d", d.Socket, d.SocketOther)
+	}
+	if d.Socket[1].Unscored != UnscoredAge {
+		t.Errorf("a root that was not scored: %+v", d.Socket[1])
 	}
 	if len(d.Malice) != 1 || d.Malice[0].Signal != "socket_block" {
 		t.Errorf("malice: %+v", d.Malice)
