@@ -39,7 +39,7 @@ SAFE_CORE_TEST_BIN="${TEST_ROOT}/safe-core"
 SAFE_CORE_TEST_AVAILABLE=0
 # One Go build cache for every case that runs the installer, outside TEST_ROOT so that no case's end removes it. Without it each run of the
 # installer compiles the core and the standard library again in its own home: most of the time of such a case and 200 MB of scratch.
-INSTALL_GO_CACHE="${SAFE_TEST_ROOT}/install-go-cache"
+INSTALL_GO_CACHE="${SAFE_TEST_GO_CACHE:-${SAFE_TEST_ROOT}/install-go-cache}"
 
 # Build safe-core with the real go toolchain, never safe's own gate wrapper
 # (real-tool.sh): the belt is harness, not a package install to audit.
@@ -53,7 +53,7 @@ source "${ROOT_DIR}/tests/lib/lane-calls.sh"
 source "${ROOT_DIR}/tests/lib/hex.sh"
 if GO_BIN="$(real_tool go)"; then
   # With SAFE_TEST_PORT the build is the one that reads test parameters from the file safe-test-seams beside it (internal/seam): see harness_port_seams.
-  if ( cd "${ROOT_DIR}" && "${GO_BIN}" build -trimpath ${SAFE_TEST_PORT:+-tags safetest} -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
+  if ( cd "${ROOT_DIR}" && GOCACHE="${INSTALL_GO_CACHE}" "${GO_BIN}" build -trimpath ${SAFE_TEST_PORT:+-tags safetest} -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
     SAFE_CORE_TEST_AVAILABLE=1
     SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}"
   else

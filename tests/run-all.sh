@@ -24,6 +24,8 @@ export SAFE_TEST_DRIFT_BIN
 safe_test_setup_isolation aggregate || exit 1
 # the aggregate owns the check of the checkout's .safe-dev-roots (once, below); the suites do not repeat it
 export SAFE_TEST_AGGREGATE=1
+# one Go build cache for all of them: each suite builds safe-core from the same tree
+export SAFE_TEST_GO_CACHE="${SAFE_TEST_GO_CACHE:-$SAFE_TEST_ROOT/go-cache}"
 
 SUITES=(
   tests/go/run.sh
