@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A remote `machine-audit --full` that stages the target on this machine no longer transfers linked worktrees and nested clones, which could be gigabytes that the local scan then skipped. Submodules, installed trees and the target's own `.git` are still sent.
+
 - Project scans keep the submodules of a linked worktree. Git puts their gitdir in `.git/worktrees/<name>/modules/`, and the scan knew only `.git/modules/`: scanning a worktree skipped its submodules and their lockfiles as if they were clones. Local discovery and both SSH helpers now resolve the `.git` entries, which also covers worktrees of a bare repository. A linked worktree of a submodule, and a nested repository whose `.git` file only claims to be a submodule, are now skipped.
 
 - A remote `machine-audit --full` that builds its SBOM over the SSH tunnel no longer runs the source-risk checks on nested repositories, `vendor/` or `node_modules/`. Each linked worktree or clone repeated the findings of the project, and every installed dependency added its own. Submodules and all other files of the target are still read. `safe-core scan-discover` has a new `first-party` mode for this list: update `safe-audit` and `safe-core` together with `install.sh`.

@@ -4232,8 +4232,21 @@ find_pruned_files() {
   \) -prune -o -type f -print0
 }
 
+# A full stage keeps installed trees, submodules and .git, but not the nested
+# repositories. Prune them in the walk, so nothing below them is even listed.
+# -path takes a glob: escape a real directory name to match only itself. The C
+# locale compares bytes, whatever the encoding of the name.
 find_all_files() {
-  find . -samefile "$scratch" -prune -o -type f -print0 2>/dev/null
+  local nested
+  local -a prunes=(-samefile "$scratch")
+  for nested in "${nested_paths[@]}"; do
+    nested="${nested//\\/\\\\}"
+    nested="${nested//\*/\\*}"
+    nested="${nested//\?/\\?}"
+    nested="${nested//\[/\\[}"
+    prunes+=(-o -path "./$nested")
+  done
+  LC_ALL=C find . \( "${prunes[@]}" \) -prune -o -type f -print0 2>/dev/null
 }
 
 # A linked worktree or a nested clone under the target is a second copy of a
@@ -4314,10 +4327,11 @@ in_nested_repository() {
   return 1
 }
 
+bounded_walk find_git_entries git
+stage_nested_repo_roots > "$scratch/nested"
+mapfile -d '' -t nested_paths < "$scratch/nested"
+
 if [[ "$scan_mode" != "full" ]]; then
-  bounded_walk find_git_entries git
-  stage_nested_repo_roots > "$scratch/nested"
-  mapfile -d '' -t nested_paths < "$scratch/nested"
   bounded_walk find_pruned_files files
   while IFS= read -r -d '' cfg; do
     [[ "${cfg##*/}" == .safe-audit ]] || continue

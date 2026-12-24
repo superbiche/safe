@@ -1057,6 +1057,70 @@ for target in "$modules_root/"{main,review,bare-review} "$modules_copy"; do
 done
 pass "submodules of linked worktrees are kept by local discovery and both SSH helpers"
 
+# A full stage carries installed trees and submodules, and none of the nested
+# repositories: they used to cross the wire for the local scan to skip. The
+# names below are find globs, tar options or line breaks unless taken literally;
+# each has a sibling that a glob reading would drop with it.
+full_fixture="$tmp/nested-full/app"
+full_stage="$tmp/nested-full/stage"
+mkdir -p "$full_stage" "$full_fixture/.git/modules/sub" "$full_fixture/.task/wt" "$full_fixture/sub" \
+  "$full_fixture/vendor/source-dep/.git" "$full_fixture/node_modules/dep"
+printf 'gitdir: %s/.git/worktrees/wt\n' "$full_fixture" > "$full_fixture/.task/wt/.git"
+printf 'gitdir: ../.git/modules/sub\n' > "$full_fixture/sub/.git"
+printf '[core]\n\tworktree = ../../../sub\n' > "$full_fixture/.git/modules/sub/config"
+printf 'ref: refs/heads/main\n' > "$full_fixture/.git/HEAD"
+full_kept=(. sub vendor/source-dep node_modules/dep 'clone1' 'star-any' 'markX' 'backslash' 'brace' 'space')
+full_nested=('nested-clone' 'clone[1]' 'star-*' 'mark?' 'back\slash' 'br{ac,}e' 'space d' $'line\nbreak' '-czf' 'deep/er/clone')
+for dir in "${full_nested[@]}"; do mkdir -p "$full_fixture/$dir/.git"; done
+full_nested+=(.task/wt sub/inner)
+mkdir -p "$full_fixture/sub/inner/.git"
+for dir in "${full_kept[@]}" "${full_nested[@]}"; do
+  mkdir -p "$full_fixture/$dir"
+  printf 'x\n' > "$full_fixture/$dir/payload"
+done
+SAFE_TEST_AUDIT="$SAFE_AUDIT" FULL_FIXTURE="$full_fixture" FULL_STAGE="$full_stage" \
+  bash -c 'set -o pipefail; set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; remote_stage_helper_script | bash -s -- "$FULL_FIXTURE/" full 1 | tar -xzf - -C "$FULL_STAGE"' ||
+  fail "remote full staging failed on nested repositories"
+for dir in "${full_kept[@]}"; do
+  [[ -f "$full_stage/$dir/payload" ]] || fail "remote full staging dropped $dir"
+done
+for dir in "${full_nested[@]}"; do
+  [[ ! -e "$full_stage/$dir" ]] || fail "remote full staging transferred nested repository $(printf '%q' "$dir")"
+done
+[[ -f "$full_stage/sub/.git" && -f "$full_stage/.git/HEAD" ]] || fail "remote full staging dropped the target's or a submodule's .git"
+[[ "$(find "$full_stage" -type f | wc -l)" == $(( ${#full_kept[@]} + 3 )) ]] || fail "remote full staging sent unexpected files"
+
+# Independent repositories under a scan root have no carrier above them.
+rm -rf "$full_stage"
+mkdir -p "$full_stage" "$tmp/nested-full/root/a/.git" "$tmp/nested-full/root/b/.git" "$tmp/nested-full/root/a/copy/.git"
+for dir in a b a/copy; do printf 'x\n' > "$tmp/nested-full/root/$dir/payload"; done
+SAFE_TEST_AUDIT="$SAFE_AUDIT" FULL_FIXTURE="$tmp/nested-full/root" FULL_STAGE="$full_stage" \
+  bash -c 'set -o pipefail; set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; remote_stage_helper_script | bash -s -- "$FULL_FIXTURE" full 0 | tar -xzf - -C "$FULL_STAGE"' ||
+  fail "remote full staging failed on a scan root"
+[[ -f "$full_stage/a/payload" && -f "$full_stage/b/payload" && ! -e "$full_stage/a/copy" ]] || fail "remote full staging of a scan root"
+pass "remote full staging leaves nested repositories behind and keeps submodules"
+
+# The repositories Git made above: a full stage sends the submodules of a linked
+# worktree and no copy, and local discovery of what arrived skips nothing more.
+for target in "$modules_root/"{main,review,bare-review} "$modules_copy"; do
+  full_stage="$modules_root/full-${target##*/}"
+  mkdir "$full_stage"
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" TARGET="$target" STAGE="$full_stage" bash -c 'set -o pipefail; set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+    remote_stage_helper_script | bash -s -- "$TARGET" full 1 | tar -xzf - -C "$STAGE"' || fail "remote full staging of ${target##*/}"
+  modules_expected="$(printf './%s/go.sum\n' "${modules_kept[@]}" | sed 's|/\./|/|' | sort)"
+  modules_report="$(cd "$full_stage" && find . -name go.sum | sort)"
+  [[ "$modules_report" == "$modules_expected" ]] || fail "remote full staging of ${target##*/} sent: $modules_report"
+  for dir in "${modules_nested[@]}"; do
+    [[ ! -e "$full_stage/$dir" ]] || fail "remote full staging of ${target##*/} transferred $dir"
+  done
+  modules_report="$(SAFE_TEST_AUDIT="$SAFE_AUDIT" STAGE="$full_stage" bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+    gather_projects_from_source "$STAGE" 1 first-party 2>/dev/null
+    for n in "${CURRENT_NESTED_ROOTS[@]}"; do printf "skipped %s\n" "$n"; done
+    for f in "${CURRENT_SOURCE_FILES[@]}"; do [[ "${f##*/}" != go.sum ]] || printf "./%s\n" "${f#"$STAGE"/}"; done')"
+  [[ "$(sort <<<"$modules_report")" == "$modules_expected" ]] || fail "discovery of the full stage of ${target##*/}: $modules_report"
+done
+pass "remote full staging keeps the submodules of linked worktrees"
+
 # The remote SCAN helper discovers lockfiles with its own walk. Before this it
 # had no prunes at all, so it also read every lockfile under vendor/.
 mkdir -p "$nested_fixture/vendor/dep"

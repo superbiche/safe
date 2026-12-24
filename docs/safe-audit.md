@@ -444,7 +444,9 @@ catalog installed trees, so it catalogs those as it always has.
 
 Skipped roots are excluded from manifest and lockfile discovery, from the
 staged source scan, from the `.safe-audit` config walk, and from the SBOM,
-`--full` included. A scan that skipped any prints one line saying how many;
+`--full` included. A remote `--full` stage leaves them on the remote host; it
+still sends submodules, installed trees and the target's own `.git`. A scan
+that skipped any prints one line saying how many;
 `--verbose` lists them.
 
 The SBOM exclusions mirror that scope. A skipped root is handed to Syft as an
