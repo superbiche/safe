@@ -141,7 +141,7 @@ func scanCount(totals, cve scanRow, key string) (int, bool, bool) {
 
 func scanScope(tool string) string {
 	switch tool {
-	case "npm", "pnpm", "pnpx", "yarn", "bun":
+	case "npm", "pnpm", "pnpx", "yarn", "bun", "vp":
 		return "npm"
 	case "composer", "go":
 		return tool

@@ -33,8 +33,8 @@
 #      version-by-version read); and it is NOT today's resolution.
 #
 #   The negative controls (each must fail on the intended assertion ONLY, after a
-#   set-up that itself succeeded): the same scenario B against a copy of the gate
-#   whose frozen install is `update` (a resolving command); a second resolution
+#   set-up that itself succeeded): the same scenario B where the frozen install
+#   runs as `update` (a resolving command); a second resolution
 #   that gives the same graph; a launcher that exits 99 (the lane executes the
 #   launcher the manager names, so the gate cannot succeed and the launcher ran).
 #
@@ -104,8 +104,8 @@ npm_dir="$(cd -- "$(dirname -- "${real_npm_bin}")/../lib/node_modules/npm" 2>/de
   || npm_dir="$(cd -- "$(dirname -- "$(realpath -- "${real_npm_bin}")")/.." && pwd -P)"
 npm_cli="${npm_dir}/bin/npm-cli.js"
 [[ -f "${npm_cli}" ]] || { printf 'SKIP: npm-cli.js not found for %s\n' "${real_npm_bin}"; exit 0; }
-real_npm() { env PATH="$(dirname -- "${real_node_bin}"):${PATH}" "${real_node_bin}" "${npm_cli}" "$@"; }
-printf '# npm: %s (%s), node: %s\n' "${real_npm_bin}" "$(real_npm --version 2>/dev/null || printf '?')" "${real_node_bin}"
+run_npm() { env PATH="$(dirname -- "${real_node_bin}"):${PATH}" "${real_node_bin}" "${npm_cli}" "$@"; }
+printf '# npm: %s (%s), node: %s\n' "${real_npm_bin}" "$(run_npm --version 2>/dev/null || printf '?')" "${real_node_bin}"
 if ! curl -fsS --max-time 15 -o /dev/null https://registry.npmjs.org/express; then
   printf 'SKIP: the npm registry is not reachable\n'
   exit 0
@@ -121,11 +121,17 @@ fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-lane.XXXXXX")" || exit 1
 safe_test_compose_exit_trap "rm -rf -- \"\${WORK}\""
 mkdir -p "${WORK}/safe/bin" "${WORK}/control" "${WORK}/independent" "${WORK}/installs/node/delegate"
-cp "${ROOT}/bin/safe" "${WORK}/safe/bin/safe"
-cp "${ROOT}/bin/safe-run" "${WORK}/safe/bin/safe-run"
-ln -s "${ROOT}/lib/gate-lib.sh" "${WORK}/safe/bin/safe-gate-lib.sh"   # beside the programs: an installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots
 # shellcheck source=tests/lib/safe-core.sh
 . "${ROOT}/tests/lib/safe-core.sh"
+# An installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots. SAFE_TEST_PORT=safe starts the compiled dispatcher.
+programs() { # <dir> <program...>: the programs of the checkout, with the library beside them
+  local dir="$1" prog
+  shift
+  for prog in "$@"; do safe_test_program "${ROOT}" "${dir}" "${prog}" || return 1; done
+  [[ ! -f "${ROOT}/lib/gate-lib.sh" ]] || ln -sf "${ROOT}/lib/gate-lib.sh" "${dir}/safe-gate-lib.sh"
+  cp "${ROOT}/share/tools.list" "${dir}/safe-tools.list" && cp "${ROOT}/share/env.list" "${dir}/safe-env.list" && cp "${ROOT}/docs/contract/agent-contract.json" "${dir}/safe-agent-contract.json"
+}
+programs "${WORK}/safe/bin" safe safe-run || { fail "the programs of the layout"; exit 1; }
 safe_test_write_roots "${WORK}/safe/bin" "${WORK}/safe/roots" "home=${HOME}" "config=${HOME}/.config/safe" "data=${HOME}/.local/share/safe" "cache=${HOME}/.cache/safe" \
   "completions=${HOME}/.local/share/zsh/site-functions" || exit 1
 if ! ( cd "${ROOT}" && "${GO_BIN}" build -trimpath -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" \
@@ -156,7 +162,7 @@ new_project() { # <dir>
   mkdir -p "$1"
   ( cd "$1" || exit 1
     printf '{"name":"live-lane","version":"1.0.0"}\n' > package.json
-    real_npm install --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 || exit 1
+    run_npm install --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 || exit 1
     git init -q -b main && git add package.json package-lock.json \
       && git -c user.name=lane -c user.email=lane@example.invalid commit -q -m base )
 }
@@ -166,7 +172,7 @@ new_project() { # <dir>
 resolve() { # <dir> [--min-release-age=<days>]
   local dir="$1"
   shift
-  ( cd "${dir}" && real_npm install express@5.1.0 --package-lock-only --ignore-scripts --no-audit --no-fund "$@" >"${dir}/resolve.log" 2>&1 ) || return 1
+  ( cd "${dir}" && run_npm install express@5.1.0 --package-lock-only --ignore-scripts --no-audit --no-fund "$@" >"${dir}/resolve.log" 2>&1 ) || return 1
   jq -e '.packages["node_modules/express"].version == "5.1.0"' "${dir}/package-lock.json" >/dev/null
 }
 new_project "${WORK}/control" && new_project "${WORK}/independent" || { fail "the starting projects are written"; exit 1; }
@@ -345,7 +351,7 @@ fi
 # F. dedupe: the real npm writes a changed plan on a fixture that needs deduplication
 fixture_project "${WORK}/f" '{"debug":"4.1.1","ms":"2.1.3"}' "${DEBUG_411},${MS_211},${MS_213}"
 mkdir -p "${WORK}/f-plan" && cp "${WORK}/f/package.json" "${WORK}/f/package-lock.json" "${WORK}/f-plan/"
-( cd "${WORK}/f-plan" && real_npm dedupe --package-lock-only --ignore-scripts --no-audit --no-fund >"${WORK}/f-plan.log" 2>&1 )
+( cd "${WORK}/f-plan" && run_npm dedupe --package-lock-only --ignore-scripts --no-audit --no-fund >"${WORK}/f-plan.log" 2>&1 )
 if jq -e '(.packages | has("node_modules/debug/node_modules/ms")) | not' "${WORK}/f-plan/package-lock.json" >/dev/null 2>&1 \
     && jq -e 'has("node_modules/debug/node_modules/ms")' <<<"$(jq '.packages' "${WORK}/f/package-lock.json")" >/dev/null 2>&1 \
     && ! cmp -s "${WORK}/f/package-lock.json" "${WORK}/f-plan/package-lock.json"; then
@@ -366,7 +372,7 @@ fi
 # G. prune: (1) a lockfile that holds an entry nothing needs; (2) a tree that holds a package the lockfile lacks
 fixture_project "${WORK}/g1" '{"ms":"2.1.3"}' "${ISNUMBER_700},${MS_213}"
 mkdir -p "${WORK}/g1-plan" && cp "${WORK}/g1/package.json" "${WORK}/g1/package-lock.json" "${WORK}/g1-plan/"
-( cd "${WORK}/g1-plan" && real_npm prune --package-lock-only --ignore-scripts --no-audit --no-fund >"${WORK}/g1-plan.log" 2>&1 )
+( cd "${WORK}/g1-plan" && run_npm prune --package-lock-only --ignore-scripts --no-audit --no-fund >"${WORK}/g1-plan.log" 2>&1 )
 if jq -e '(.packages | has("node_modules/is-number")) | not' "${WORK}/g1-plan/package-lock.json" >/dev/null 2>&1; then
   pass "G1: the real npm's prune drops from the lockfile an entry nothing needs"
 else
@@ -402,7 +408,7 @@ npm_alone() { # <dir> <verb>: the real npm's lockfile-only run of the verb on a 
   local src="$1" verb="$2" tmp="${WORK}/alone-$(basename "$1")-$2"
   rm -rf "${tmp}"; mkdir -p "${tmp}"
   cp "${src}/package.json" "${tmp}/"; [[ ! -f "${src}/package-lock.json" ]] || cp "${src}/package-lock.json" "${tmp}/"
-  ( cd "${tmp}" && real_npm "${verb}" --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 )
+  ( cd "${tmp}" && run_npm "${verb}" --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 )
   if [[ ! -f "${tmp}/package-lock.json" ]]; then printf 'ABSENT'
   elif [[ -f "${src}/package-lock.json" ]] && cmp -s "${src}/package-lock.json" "${tmp}/package-lock.json"; then printf 'UNCHANGED'
   else printf 'entries=%s' "$(jq '[.packages | keys[] | select(test("node_modules/"))] | length' "${tmp}/package-lock.json")"; fi
@@ -411,7 +417,7 @@ native_plan() { # <dir>: what npm's own dedupe would install, sorted name@versio
   local src="$1" tmp="${WORK}/native-$(basename "$1")"
   rm -rf "${tmp}"; mkdir -p "${tmp}"
   cp "${src}/package.json" "${src}/package-lock.json" "${tmp}/"
-  ( cd "${tmp}" && real_npm dedupe --dry-run --json --long --ignore-scripts --no-audit --no-fund 2>/dev/null ) | jq -r '[.add[] | "\(.name)@\(.version)"] | sort | .[]' 2>/dev/null
+  ( cd "${tmp}" && run_npm dedupe --dry-run --json --long --ignore-scripts --no-audit --no-fund 2>/dev/null ) | jq -r '[.add[] | "\(.name)@\(.version)"] | sort | .[]' 2>/dev/null
 }
 published_plan() { # <dir>: the lockfile's entries, sorted name@version lines
   jq -r '[.packages | to_entries[] | select(.key | test("node_modules/")) | "\(.key | sub("^.*node_modules/"; ""))@\(.value.version)"] | sort | .[]' "$1/package-lock.json"
@@ -446,7 +452,7 @@ done
 # manifest reaches, and the binder's verification refuses BEFORE anything is published, naming the cause and a way out
 surplus_before="$(sha256sum < "${WORK}/h-surplus/package-lock.json")"
 mkdir -p "${WORK}/h-surplus-ci" && cp "${WORK}/h-surplus/package.json" "${WORK}/h-surplus/package-lock.json" "${WORK}/h-surplus-ci/"
-( cd "${WORK}/h-surplus-ci" && real_npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 )
+( cd "${WORK}/h-surplus-ci" && run_npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 )
 gate_in "${WORK}/h-surplus" "${WORK}/h-surplus" dedupe --ignore-scripts
 status=$?
 sed "s/^/# H surplus gate: /" "${WORK}/h-surplus.err" | tail -n 2
@@ -473,7 +479,7 @@ done
 mkdir -p "${WORK}/h-resident/node_modules/ms" && printf '{"name":"live-lane","version":"1.0.0","dependencies":{"ms":"^2.0.0"}}\n' > "${WORK}/h-resident/package.json" \
   && printf '{"name":"ms","version":"2.0.0"}\n' > "${WORK}/h-resident/node_modules/ms/package.json"
 ( cd "${WORK}/h-resident" && git init -q -b main && git add package.json && git -c user.name=lane -c user.email=lane@example.invalid commit -q -m base )
-native_resident="$( cd "${WORK}/h-resident" && real_npm prune --dry-run --json --ignore-scripts --no-audit --no-fund 2>/dev/null | jq -c '[.add, .change, .remove] | map(length)' )"
+native_resident="$( cd "${WORK}/h-resident" && run_npm prune --dry-run --json --ignore-scripts --no-audit --no-fund 2>/dev/null | jq -c '[.add, .change, .remove] | map(length)' )"
 alone_resident="$(npm_alone "${WORK}/h-resident" prune)"
 gate_in "${WORK}/h-resident" "${WORK}/h-resident" prune --ignore-scripts
 status=$?
@@ -591,6 +597,8 @@ write_cooldown_config 3
 # The launcher form the lane executes as it is (a): forwards to its sibling node on its
 # own npm-cli.js. A fake version manager (marked shim + a real-manager stand-in on PATH)
 # names it, as `mise which npm` does.
+# What the delegate does besides is in the file `delegate.does`: "update" runs a resolving command where the lane asked for its frozen install, "twice"
+# makes the projection a second time. A lane that did either would leave the same calls and the same tree.
 make_delegate() { # <dir> <launcher kind: forward|exit99>
   local d="$1" kind="$2"
   mkdir -p "${d}/bin" "${d}/lib/node_modules"
@@ -602,8 +610,11 @@ make_delegate() { # <dir> <launcher kind: forward|exit99>
   cat > "${d}/bin/node" <<DELEGATE
 #!/usr/bin/env bash
 if [[ "\${1:-}" == */node_modules/npm/bin/npm-cli.js ]]; then
+  does="\$(cat "${WORK}/delegate.does" 2>/dev/null)"
+  if [[ "\${does}" == update && "\${2:-}" == ci && "\$*" != *--dry-run* ]]; then set -- "\$1" update "\${@:3}"; fi
   printf '%s\\n' "\${*:2}" >> "${WORK}/delegate.log"
   if [[ "\${2:-}" == "--package-lock-only" ]]; then
+    if [[ "\${does}" == twice ]]; then "${real_node_bin}" "\$@" "--min-release-age=${WINDOW}" >/dev/null 2>&1; printf '%s\\n' "\${*:2}" >> "${WORK}/delegate.log"; fi
     "${real_node_bin}" "\$@" "--min-release-age=${WINDOW}"
     status=\$?
     n=\$(ls "${WORK}"/captured-*.json 2>/dev/null | wc -l)
@@ -631,12 +642,12 @@ REALMISE
 chmod +x "${WORK}/realmise/mise"
 make_delegate "${WORK}/installs/node/delegate" forward
 
-run_b() { # <name> <lib dir>
-  local name="$1" lib="$2"
+run_b() { # <name> [<what the delegate does besides>]
+  local name="$1"
   new_project "${WORK}/${name}" || return 99
   : > "${WORK}/delegate.log"
+  printf '%s' "${2:-}" > "${WORK}/delegate.does"
   rm -f "${WORK}"/captured-*.json
-  ln -sfn "${lib}/gate-lib.sh" "${WORK}/safe/bin/safe-gate-lib.sh"   # the library the programs of the layout source (a directory of the control's own for a negative control)
   ( cd "${WORK}/${name}" && PATH="${WORK}/shims:${WORK}/realmise:${PATH}" \
       "${WORK}/safe/bin/safe" gate npm install express@5.1.0 --ignore-scripts >"${WORK}/${name}.out" 2>"${WORK}/${name}.err" )
   return $?
@@ -666,7 +677,7 @@ assert_b() { # <name>
   return "${ok}"
 }
 
-run_b b "${ROOT}/lib"
+run_b b
 status=$?
 sed 's/^/# B gate: /' "${WORK}/b.err" | tail -n 5
 if (( status == 0 )) && problems="$(assert_b b)"; then
@@ -678,43 +689,25 @@ if compgen -G "${WORK}/b/.safe-bind-*" >/dev/null; then fail "a staging director
 flock -n -x "${WORK}/b" true && pass "the project lock was released" || fail "the project lock was not released"
 
 # --- the negative controls ------------------------------------------------------
-# 1. a lane that resolves again at materialisation (its frozen install is `update`)
-# 2. a lane that makes a SECOND resolution that gives the very same graph: every byte
+# 1. the materialisation resolves again (the frozen install runs as `update`)
+# 2. a SECOND resolution that gives the very same graph: every byte
 #    published agrees, and only the ordered calls tell it
-mkdir -p "${WORK}/broken-lib" "${WORK}/twice-lib"
-cp -r "${ROOT}/lib/." "${WORK}/broken-lib/"
-cp -r "${ROOT}/lib/." "${WORK}/twice-lib/"
 ORDERED_MSG='not exactly one resolution then exactly one frozen install'
-if grep -q 'frozen_args=(ci ' "${WORK}/broken-lib/gate-lib.sh"; then
-  sed -i 's/frozen_args=(ci /frozen_args=(update /' "${WORK}/broken-lib/gate-lib.sh"
-  run_b broken "${WORK}/broken-lib"
-  status=$?
-  problems="$(assert_b broken 2>&1)"
-  # the set-up must have worked (npm ran to its end: the gate's own verifier then
-  # refused the tree, publishing nothing) and the ordered-calls assertion must be
-  # among those that failed
-  if (( status == 100 )) && grep -q 'the installed tree differs from the judged lockfile' "${WORK}/broken.err" \
-      && [[ "${problems}" == *"${ORDERED_MSG}: resolve OTHER: update"* ]]; then
-    pass "the assertions of B fail, on the ordered calls, for a lane that resolves again at materialisation (and the gate's verifier refused its tree)"
-  else
-    fail "the resolving-materialisation control: gate exit ${status}, assertions said: ${problems:-nothing}"
-  fi
+run_b broken update
+status=$?
+problems="$(assert_b broken 2>&1)"
+# the set-up must have worked (npm ran to its end: the gate's own verifier then refused the tree, publishing nothing) and the ordered-calls assertion must
+# be among those that failed
+if (( status == 100 )) && grep -q 'the installed tree differs from the judged lockfile' "${WORK}/broken.err" \
+    && [[ "${problems}" == *"${ORDERED_MSG}: resolve OTHER: update"* ]]; then
+  pass "the assertions of B fail, on the ordered calls, when the materialisation resolves again (and the gate's verifier refused its tree)"
 else
-  fail "the negative control cannot be built: frozen_args is not where it was"
+  fail "the resolving-materialisation control: gate exit ${status}, assertions said: ${problems:-nothing}"
 fi
-python3 -I - "${WORK}/twice-lib/gate-lib.sh" <<'PY' || fail "the second-resolution control cannot be built"
-import sys
-p = sys.argv[1]
-s = open(p).read()
-start = s.index('  safe_gate_lane_npm_in "${proj}" --package-lock-only')
-end = s.index('|| rc=$?', start) + len('|| rc=$?')
-block = s[start:end]
-open(p, 'w').write(s[:start] + block + '\n' + block + s[end:])
-PY
-run_b twice "${WORK}/twice-lib"
+run_b twice twice
 status=$?
 problems="$(assert_b twice 2>&1)"
-if (( status == 0 )) && [[ "${problems}" == *"not exactly one resolution then exactly one frozen install: resolve resolve ci"* ]] \
+if (( status == 0 )) && [[ "${problems}" == *"${ORDERED_MSG}: resolve resolve ci"* ]] \
     && ! grep -q 'published lockfile\|tree is not\|IS today' <<<"${problems}"; then
   pass "a second resolution that gives the same graph fails on the ordered-calls assertion alone"
 else
@@ -726,7 +719,7 @@ fi
 make_delegate "${WORK}/installs/node/delegate99" exit99
 rm -f "${WORK}/launcher99.ran"
 sed -i "s|${WORK}/installs/node/delegate|${WORK}/installs/node/delegate99|" "${WORK}/realmise/mise"
-run_b launcher99 "${ROOT}/lib"
+run_b launcher99
 status=$?
 problems="$(assert_b launcher99 2>&1)"
 if (( status != 0 )) && [[ -f "${WORK}/launcher99.ran" ]] && [[ "${problems}" == *"no projection was captured"* ]]; then
@@ -894,7 +887,7 @@ fi
 mkdir -p "${WORK}/rbin"
 # the programs of a case: a directory of its own (r_case), with a record naming the case's home
 r_install() { # <dir>: the real programs, installed beside their library and their core
-  mkdir -p "$1" && cp "${ROOT}/bin/safe" "${ROOT}/bin/safe-audit" "${ROOT}/bin/safe-run" "${WORK}/safe/bin/safe-core" "$1/" && ln -sf "${ROOT}/lib/gate-lib.sh" "$1/safe-gate-lib.sh"
+  programs "$1" safe safe-audit safe-run && cp "${WORK}/safe/bin/safe-core" "$1/"
 }
 # the PATH of the scenario, built from the tools the commands need and nothing else: the Node and the npm the suite found (npm's own CLI file, linked
 # beside a link to the Node, the form the lane follows), then a directory of its own that links the tools of /usr/bin and /bin with no program
@@ -961,12 +954,15 @@ fi
 
 r_case r3 "${R_LANE}" && {
 fixture_project "${WORK}/r3" "${R_DEPS}" "${R_ENTRIES}"
+# the compiled lane does not count a package Socket was not asked about as scored (ticket 2323)
+r3_said='semver@7\.5\.4: clear'
+! safe_test_ported safe || r3_said='socket: 0 named root\(s\) scored; 1 not scored, older than the fresh window \(semver@7\.5\.4\)'
 gate_real "${WORK}/r3" install semver@7.5.4 --ignore-scripts
 status=$?
 r_after r3; premise=$?
-sed 's/^/# R3 gate: /' "${WORK}/r3.err" | tail -n 4
-if (( status == 0 )) && [[ -d "${WORK}/r3/node_modules/semver" ]] && grep -q 'semver@7.5.4: clear' "${WORK}/r3.err"; then
-  (( premise == 0 )) && pass "R3 (real auditor, a named root, Socket's mode auto): a version older than Socket's window is installed, its Socket reading is clear without a Socket call"
+sed "s/^/# R3 gate: /" "${WORK}/r3.err" | tail -n 9
+if (( status == 0 )) && [[ -d "${WORK}/r3/node_modules/semver" ]] && grep -qE "${r3_said}" "${WORK}/r3.err"; then
+  (( premise == 0 )) && pass "R3 (real auditor, a named root, Socket's mode auto): a version older than Socket's window is installed without a Socket call, and the lane says so"
 else
   fail "R3 (real auditor, a named root, Socket's mode auto): exit ${status}; $(tail -n 3 "${WORK}/r3.err")"
 fi
