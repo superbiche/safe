@@ -39,16 +39,11 @@ fail() { printf 'FAIL - %s\n' "$1"; FAIL=$((FAIL + 1)); }
 # needs the genuine npm, so locate it the same way.
 # shellcheck source=tests/lib/real-tool.sh
 source "$ROOT/tests/lib/real-tool.sh"
-real_npm="$(real_tool npm)" || real_npm=""
-if [[ -z "${real_npm}" ]]; then
-  printf 'SKIP: no real (non-wrapper) npm available; live npm oracle checks skipped\n'
-  exit 0
-fi
+real_npm="$(real_npm)" || live_tool_missing 'no real (non-wrapper) npm available; live npm oracle checks skipped'
 
 # Which npm answered matters when a result is version-dependent: this suite
 # takes whatever the gate's own resolution takes, which is not necessarily the
 # npm a probe was originally measured on.
-[[ "$real_npm" == /* ]] || real_npm="$PWD/$real_npm"
 safe_test_bind_npm_node "$real_npm" || { printf 'FAIL: could not bind the npm interpreter\n' >&2; exit 1; }
 npm_version="$("$real_npm" --version)" || { printf 'FAIL: npm could not start\n' >&2; exit 1; }
 printf '# npm oracle target: %s (%s)\n' "$real_npm" "$npm_version"

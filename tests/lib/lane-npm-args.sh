@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The arguments of the lane's npm calls, for the live suites that run what the lane runs (ticket 2330). The suites keep no copy of
-# the remote-source argument the gate gives a call: they ask the gate's own function (safe_gate_lane_remote_args, lib/gate-lib.sh),
+# the remote-source argument the gate gives a call: they ask the lane under test (tests/lib/lane-calls.sh),
 # for the npm under test, so that a suite cannot pass where the gate fails. Needs ROOT (the checkout) and HOME (the suite's scratch home).
+. "$(dirname "${BASH_SOURCE[0]}")/lane-calls.sh"
 # lane_npm_defines_allow_remote <node dir>: the npm's own definitions say whether it has the option, as the gate's capability probe reads.
 lane_npm_defines_allow_remote() {
   local defs="$1/lib/node_modules/npm/node_modules/@npmcli/config/lib/definitions/definitions.js"
@@ -14,7 +15,7 @@ lane_remote_args() {
   lane_npm_defines_allow_remote "${node}" && has=1
   key="${call}|${has}"
   if [[ -z "${LANE_REMOTE_ARGS_CACHE[${key}]+x}" ]]; then
-    LANE_REMOTE_ARGS_CACHE[${key}]="$( . "${ROOT}/tests/lib/gate-lib-under-test.sh" >/dev/null 2>&1 || exit 97; safe_gate_lane_remote_args "${call}" "${has}"; printf x )" || return 1
+    LANE_REMOTE_ARGS_CACHE[${key}]="$(lane_step remote_args "${call}" "${has}" || exit 1; printf x)" || return 1
   fi
   local out="${LANE_REMOTE_ARGS_CACHE[${key}]}"
   printf '%s' "${out%x}"

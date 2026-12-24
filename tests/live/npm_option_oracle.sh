@@ -37,25 +37,17 @@ fail() { printf 'FAIL - %s\n' "$1"; FAIL=$((FAIL + 1)); }
 source "$ROOT/lib/gate-lib.sh" >/dev/null 2>&1 || { printf 'FAIL - cannot source lib/gate-lib.sh\n'; exit 1; }
 
 # The npm to read: SAFE_LIVE_NPM_DIR (the directory holding npm's package.json, e.g.
-# ~/.local/share/mise/installs/node/<v>/lib/node_modules/npm), else the npm the gate delegates to.
-if ! command -v node >/dev/null 2>&1; then
-  printf 'SKIP: node is unavailable; the npm option oracle is skipped\n'
-  exit 0
+# ~/.local/share/mise/installs/node/<v>/lib/node_modules/npm), else the npm the live oracles share.
+# shellcheck source=tests/lib/real-tool.sh
+source "$ROOT/tests/lib/real-tool.sh"
+npm_dir="${SAFE_LIVE_NPM_DIR:-}"; npm_dir="${npm_dir%/}"
+if [[ -z "$npm_dir" ]]; then
+  real_npm="$(real_npm)" || live_tool_missing 'no real (non-wrapper) npm available; the npm option oracle is skipped'
+  npm_dir="$(npm_package_dir "$real_npm")" || live_tool_missing "no npm package behind ${real_npm}; the npm option oracle is skipped"
 fi
-if [[ -n "${SAFE_LIVE_NPM_DIR:-}" ]]; then
-  npm_dir="${SAFE_LIVE_NPM_DIR%/}"
-else
-  real_npm="$(safe_gate_resolve_real npm 2>/dev/null || true)"
-  if [[ -z "$real_npm" ]]; then
-    printf 'SKIP: no real (non-wrapper) npm available; the npm option oracle is skipped\n'
-    exit 0
-  fi
-  if ! prefix="$(safe_test_npm_global_prefix "$real_npm")"; then
-    printf '%s\n' "$prefix"
-    exit 0
-  fi
-  npm_dir="${prefix%/}/lib/node_modules/npm"
-fi
+node_bin="${npm_dir%/lib/node_modules/npm}/bin/node"
+[[ -x "$node_bin" ]] || node_bin="$(real_node)" || live_tool_missing 'node is unavailable; the npm option oracle is skipped'
+node() { "$node_bin" "$@"; }
 # (npm 8 has no nopt-lib.js and keeps its definitions under lib/utils/config)
 if [[ ! -r "$npm_dir/node_modules/nopt/package.json" ]] || { [[ ! -r "$npm_dir/node_modules/@npmcli/config/lib/definitions/index.js" ]] && [[ ! -r "$npm_dir/lib/utils/config/definitions.js" ]]; }; then
   fail "npm's parser and definitions are unavailable at $npm_dir"
@@ -207,8 +199,6 @@ fi
 # all of them. The corpus's global-mode field is derived from the same rule, so this is the control that it is true.
 ctrl_home="$WORK/ctrl-home"; ctrl_proj="$WORK/ctrl-proj"; mkdir -p "$ctrl_home" "$ctrl_proj"
 printf '{"name":"ctrl","version":"1.0.0"}\n' > "$ctrl_proj/package.json"
-node_bin="$(dirname "$(dirname "$(dirname "$npm_dir")")")/bin/node"
-[[ -x "$node_bin" ]] || node_bin="$(command -v node)"
 prefix_of() { ( cd "$ctrl_proj" && env -i HOME="$ctrl_home" PATH="$(dirname "$node_bin"):/usr/bin:/bin" "$node_bin" "$npm_dir/bin/npm-cli.js" "$@" prefix 2>/dev/null | head -n 1 ); }
 ctrl_loc="$(prefix_of --location global)"; ctrl_g="$(prefix_of -g)"; ctrl_plain="$(prefix_of)"
 npm_major="$(node -p "require('$npm_dir/package.json').version.split('.')[0]")"
