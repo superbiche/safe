@@ -87,6 +87,10 @@ func (m *machine) file(name, content string) string {
 }
 
 func (m *machine) program(name, content string) string {
+	// A test that forks while the file is open for writing would keep it
+	// busy, and it could not start.
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 	path := m.file(name, content)
 	if err := os.Chmod(path, 0o755); err != nil {
 		m.Fatal(err)

@@ -22,11 +22,17 @@ type jsTool struct {
 	dir []string
 	// runs are the commands that fetch a package and run it.
 	runs map[string]ExecGate
+	// creates is the package that "create <word>" runs.
+	creates func(g *Gate, word string) string
 	// project are the files that make a directory a project.
 	project []string
 }
 
 var pnpmRun = ExecGate{From: words("--package"), Value: words("--allow-build --reporter"), Switch: words("-c --shell-mode --silent -s")}
+
+var yarnRun = ExecGate{From: words("--package -p"), Switch: words("-q --quiet")}
+
+var bunCreate = ExecGate{Switch: words("--force --no-install --no-git --verbose --no-package-json --open")}
 
 var jsTools = map[string]*jsTool{
 	"pnpm": {
@@ -37,8 +43,14 @@ var jsTools = map[string]*jsTool{
 			--modules-dir --userconfig --npmrc-auth-file --env-file --proxy --https-proxy --http-proxy --workspace-packages --node-linker
 			--network-concurrency --child-concurrency --workspace-concurrency --fetch-timeout --user-agent --package-import-method
 			--resolution-mode --test-pattern --changed-files-ignore-pattern --depth`),
-		dir:     words("--dir -C --prefix"),
-		runs:    map[string]ExecGate{"dlx": pnpmRun},
+		dir:  words("--dir -C --prefix"),
+		runs: map[string]ExecGate{"dlx": pnpmRun, "create": pnpmRun},
+		creates: func(_ *Gate, word string) string {
+			if name := word[strings.IndexByte(word, '/')+1:]; strings.HasPrefix(name, "create-") {
+				return word
+			}
+			return Initializer(word)
+		},
 		project: words("pnpm-lock.yaml package.json"),
 	},
 	"yarn": {
@@ -47,7 +59,8 @@ var jsTools = map[string]*jsTool{
 		value: words(`--cwd --registry --modules-folder --cache-folder --preferred-cache-folder --global-folder --link-folder --mutex
 			--proxy --https-proxy --network-concurrency --network-timeout --otp --use-yarnrc --mode --scope -S --pattern`),
 		dir:     words("--cwd"),
-		runs:    map[string]ExecGate{"dlx": {From: words("--package -p"), Switch: words("-q --quiet")}},
+		runs:    map[string]ExecGate{"dlx": yarnRun, "create": yarnRun},
+		creates: func(_ *Gate, word string) string { return Initializer(word) },
 		project: words("yarn.lock package.json"),
 	},
 	"bun": {
@@ -55,8 +68,12 @@ var jsTools = map[string]*jsTool{
 		installs: words("install i add a ci update up u upgrade udpate it install-test"),
 		value: words(`--registry --cwd --filter -F --omit --backend --linker --cache-dir --ca --cafile --cpu --os --concurrent-scripts
 			--network-concurrency --minimum-release-age`),
-		dir:     words("--cwd"),
-		runs:    map[string]ExecGate{"x": {LocalBin: true, From: words("--package -p"), Switch: words("--bun --silent --no-install --verbose")}},
+		dir: words("--cwd"),
+		runs: map[string]ExecGate{
+			"x":      {LocalBin: true, From: words("--package -p"), Switch: words("--bun --silent --no-install --verbose")},
+			"create": bunCreate, "c": bunCreate,
+		},
+		creates: bunTemplate,
 		project: words("bun.lock bun.lockb package.json"),
 	},
 	// vp (Vite+) starts the package manager of the project from a copy of its
@@ -118,6 +135,9 @@ func (t *jsTool) check(g *Gate, args []string) int {
 	}
 	if run, ok := t.runs[g.Subcommand]; ok {
 		run.Label, run.Ecosystem = t.name+" "+g.Subcommand, "npm"
+		if g.Subcommand[0] == 'c' {
+			run.Package = func(word string) string { return t.creates(g, word) }
+		}
 		return g.ExecGate(run, after)
 	}
 	if slices.Contains(t.installs, g.Subcommand) {
@@ -130,6 +150,21 @@ func (t *jsTool) check(g *Gate, args []string) int {
 		return t.projectGate(g, g.Subcommand, args)
 	}
 	return 0
+}
+
+// bunTemplate is the package of "bun create <word>". A component or a template
+// of this machine is none.
+func bunTemplate(g *Gate, word string) string {
+	if strings.HasSuffix(word, ".jsx") || strings.HasSuffix(word, ".tsx") {
+		return ""
+	}
+	env := g.Host.Caller
+	for _, dir := range []string{env.Get("BUN_CREATE_DIR"), g.Path(".bun-create"), env.Get("HOME") + "/.bun-create"} {
+		if dir != "" && word != "" && isDir(dir+"/"+word) {
+			return ""
+		}
+	}
+	return Initializer(word)
 }
 
 // workspaces gates "yarn workspaces focus" and "yarn workspaces foreach

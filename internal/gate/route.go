@@ -126,6 +126,9 @@ type ExecGate struct {
 	// AfterCommand: the tool reads its long options after the command too, up
 	// to "--" (npm).
 	AfterCommand bool
+	// Package is the package a command word stands for, nil for the word
+	// itself. An empty one is on this machine.
+	Package func(command string) string
 	// From options name the package that holds the command, Extra ones a
 	// further package. Value options take a word, Switch ones do not. A Refuse
 	// option names packages the gate cannot see.
@@ -235,7 +238,12 @@ read:
 		}
 	}
 	if len(from) == 0 && command != "" && !e.OwnCommand && !(e.LocalBin && BareName(command) && g.LocalBin(command)) {
-		specs = append(specs, command)
+		if e.Package != nil {
+			command = e.Package(command)
+		}
+		if command != "" {
+			specs = append(specs, command)
+		}
 	}
 	read := NpmSpec
 	if e.Ecosystem == "python" {
