@@ -58,6 +58,16 @@ Omitting the path after `--create-bundle` selects the default archive.
 An explicit empty path is refused. Creation skips machine selection
 and cannot be combined with a target or `--bundle`.
 
+A bundle holds the scanners themselves. When a scanner is found through a
+mise shim, `safe` asks `mise which` in your home directory and packs the
+program it names; the manifest records that path. The mise it asks is the
+one in the install directories or the system ones, never one from the
+caller's `PATH`. Creation fails, names the scanner and leaves an existing
+archive as it is when a shim leads to no program or when a scanner is a
+script instead of a standalone executable, or a file that was cut short. To
+pack another build, put its
+executable in `~/.local/bin` and run `safe audit setup` first.
+
 Install that bundle on a target machine:
 
 ```bash

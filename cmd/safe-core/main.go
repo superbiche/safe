@@ -200,7 +200,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		case "audit-history":
 			return auditHistory(args[1:], stdout)
 		case "audit-bundle":
-			return auditBundle(args[1:], stdin, stdout)
+			return auditBundle(args[1:], stdin, stdout, stderr)
 		case "audit-machines":
 			return auditMachines(args[1:], stdout)
 		case "audit-missing":

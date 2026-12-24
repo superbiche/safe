@@ -217,7 +217,7 @@ printf '    sbom_tmp="/tmp/safe-run-sbom-${container_id:0:12}.json"\n' > "$SAFE_
 
 # Hold the actual Bash owner open until both directories exist, then end it
 # with and without a chance to run its EXIT trap.
-if python3 - "$SAFE_AUDIT" "$SAFE_TEST_ROOT" <<'PY'
+if python3 - "$SAFE_AUDIT" "$SAFE_TEST_ROOT" "${SAFE_TEST_DEFAULT_SIGNALS[@]}" <<'PY'
 import os, pathlib, select, signal, subprocess, sys, tempfile, time
 
 script = r'''
@@ -241,7 +241,7 @@ for action, expected in [(0, 0), (7, 7), (signal.SIGTERM, 130), (signal.SIGKILL,
         sibling = scratch/'tmp.OTHER'
         sibling.mkdir()
         env = dict(os.environ, HOME=str(home), TMPDIR=str(scratch), TEST_AUDIT=sys.argv[1])
-        with subprocess.Popen(['bash', '-c', script], env=env, stdin=subprocess.PIPE,
+        with subprocess.Popen([*sys.argv[3:], 'bash', '-c', script], env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True) as p:
             try:
                 assert select.select([p.stdout], [], [], 15)[0] and p.stdout.readline() == 'ready\n'

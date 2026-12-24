@@ -909,6 +909,38 @@ VOCAB
   fi
 }
 
+# A supported host need not have the hex dumper that comes with vim, and where it is missing a suite does not say so: its fixtures come out empty and the
+# cases fail on something else (tickets 2414, 3777). No suite starts it; tests/lib/hex.sh and od do that work. lint_hex_dumper <tests directory>: the lines
+# that name it, comments aside; 2 when the directory cannot be read. Its name is put together here, so that this file is read like the others.
+lint_hex_dumper() {
+  local found status=0 name=xx
+  name+=d
+  found="$(grep -rnwI -e "${name}" -- "$1")" || status=$?
+  (( status < 2 )) || return 2
+  grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' <<<"${found}" | grep . || true
+}
+case_suites_need_no_hex_dumper_of_vim() {
+  local out status=0 dir="${TEST_ROOT}/hex-dumper" name=xx line n=0 bad=""
+  name+=d
+  out="$(lint_hex_dumper "${ROOT}/tests")" || status=$?
+  if (( status != 0 )) || [[ -n "${out}" ]]; then
+    printf '%s\n' "${out}" >&2
+    fail "$FUNCNAME: a suite names ${name}, which a supported host need not have: use hex_bytes or sha512_integrity (tests/lib/hex.sh), or od"
+    return 0
+  fi
+  # the lint sees each way back in, wherever it is, and not a comment
+  for line in "digest | ${name} -r -p | base64 -w0" "x=\"\$(${name} -p file)\"" "/usr/bin/${name} -p file" "command -v ${name} || exit 0" "subprocess.run(['${name}', '-p'])"; do
+    n=$(( n + 1 ))
+    mkdir -p "${dir}/${n}/lib"
+    printf '#!/bin/sh\n%s\n' "${line}" > "${dir}/${n}/lib/file"
+    [[ -n "$(lint_hex_dumper "${dir}/${n}")" ]] || bad+="${bad:+; }${line}"
+  done
+  mkdir -p "${dir}/comment"; printf '  # not %s\n' "${name}" > "${dir}/comment/file"
+  [[ -z "$(lint_hex_dumper "${dir}/comment")" ]] || bad+="${bad:+; }a comment is taken for a call"
+  lint_hex_dumper "${dir}/absent" >/dev/null 2>&1 && bad+="${bad:+; }a directory that cannot be read passes"
+  if [[ -z "${bad}" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME: the lint misses: ${bad}"; fi
+}
+
 # The lane's acceptance on the installed gate (tests/live/lane_acceptance.sh, run by the operator, never by a suite) knows what happened at the operator's terminal from
 # lines of the gate's stderr, held in its GATE_SAYS_* constants. A reworded line would make a story report `premise gone` or FAILED on a gate that is right, and nothing
 # hermetic runs that script: hold here that the gate library still prints each constant verbatim.
@@ -949,6 +981,7 @@ case_lane_acceptance_asks_no_word_for_a_named_story() {
 
 case_lane_config_cause_vocabulary
 case_lane_acceptance_reads_lines_the_gate_prints
+case_suites_need_no_hex_dumper_of_vim
 case_lane_acceptance_asks_no_word_for_a_named_story
 case_lane_structure_lint_is_clean
 case_lane_structure_lint_rejects_the_known_mutations

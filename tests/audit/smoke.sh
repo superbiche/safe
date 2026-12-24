@@ -1521,8 +1521,10 @@ SH
   chmod +x "$mockbin/$tool"
 done
 
+# A bundle takes no script (tests/audit/scanner_bundle.sh): this one is made of programs.
 mock_bundle="$tmp/mock-scanners.tar.gz"
-SAFE_TEST_PROBE_DIR="$mockbin" \
+safe_test_native_scanner "$tmp/bundlebin/osv-scanner" "$tmp/bundlebin/syft" "$tmp/bundlebin/grype" || fail "stand-in scanners could not be built"
+SAFE_TEST_PROBE_DIR="$tmp/bundlebin" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-mock-bundle" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-mock-bundle" \
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \

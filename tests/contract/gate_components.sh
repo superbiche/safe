@@ -54,7 +54,9 @@ lint_selectors() {
 # safe_gate_npm_route_pinned holds, which it does only for an array of this process (SAFE_GATE_NPM_ROUTE_RUN), never for a value a process inherited.
 # The same routes put one directory first on the PATH of a launcher that is a program of its own: it holds the launcher's Node alone, is made by the gate in its own scratch, and
 # is kept in an array (SAFE_GATE_NPM_ROUTE_NODE_HOLD), which no environment can name: no read of a SAFE_*_DIR variable, so nothing of it is on this list.
-DIR_OK='SAFE_REPO_DIR|SAFE_AUDIT_SELF_DIR|SAFE_RUN_SELF_DIR|SAFE_GATE_COMPOSER_WORKING_DIR|SAFE_GATE_LANE_NPM_DIR|SAFE_GATE_NPM_ROUTE_NPM_DIR|SAFE_GATE_PROJECT_DIR|SAFE_INSTALL_PROJECT_DIR|SAFE_REUSE_REPORT_DIR'
+# SAFE_GATE_PY_PROJECT_DIR (Fibery 1496), like SAFE_GATE_PY_DIRECTORY beside it, is a state the gate assigns: the --project of a uv command line. safe_gate_python_parse empties
+# both before it reads the arguments, so a value a process inherited is never read, and they name the project a scan judges, not a directory of programs.
+DIR_OK='SAFE_REPO_DIR|SAFE_AUDIT_SELF_DIR|SAFE_RUN_SELF_DIR|SAFE_GATE_COMPOSER_WORKING_DIR|SAFE_GATE_LANE_NPM_DIR|SAFE_GATE_NPM_ROUTE_NPM_DIR|SAFE_GATE_PROJECT_DIR|SAFE_GATE_PY_PROJECT_DIR|SAFE_INSTALL_PROJECT_DIR|SAFE_REUSE_REPORT_DIR'
 lint_dirs() {
   grep -noE '(\$\{?!?|printenv[[:space:]]+|-v[[:space:]]+|process\.env\.|process\.env\[["'"'"'])SAFE_[A-Z0-9_]*_DIR\b' "$1" \
     | sed -E 's/^([0-9]+):.*(SAFE_[A-Z0-9_]*)$/\1:\2/' | grep -vE ":(${DIR_OK})\$" || true
