@@ -681,9 +681,11 @@ case_reuse() {
   fails "is not taken for it" grep -q 'was kept' <<<"${OUT}"
 }
 
-# Each question of the lane, at an operator's terminal: refused first, then answered.
+# Each question of the lane, at an operator's terminal: refused first, then answered. Each has a package of its own, for an answer about an
+# artifact stands for the next command.
 case_terminal() {
   setup terminal && repair_project
+  packages "$(jq -c '. + ([range(1; 9)] | map({"q\(.)": {"1.0.0": {}}}) | add) + {"fresh":{"1.0.0":{"published":"'"${NOW}"'"}}}' "${CASE}/packages.json")"
   local before; before="$(state)"
   # asks <what> <status> <answer> <words of the question> <yarn words ...>
   asks() {
@@ -696,26 +698,27 @@ case_terminal() {
     expect "${what}: accepted" "${OK:-0}" "${words}"
     git -C "${PROJ}" checkout -q -- . && rm -rf "${PROJ}/node_modules"
   }
-  audit '.advisories["right@3.0.0"] = '"${HIGH}"
-  asks "a high advisory" 100 $'y\n' "the command introduces high-severity advisories" add right@3.0.0
-  audit '.advisories["right@3.0.0"] = '"${CRITICAL}"
-  asks "a critical one" 104 $'right@3.0.0\n' "type right@3.0.0" add right@3.0.0
-  audit '.advisories["right@3.0.0"] = '"${MALWARE}"
-  asks "malware" 104 $'right@3.0.0\n' "MAL-1" add right@3.0.0
-  audit 'del(.advisories["right@3.0.0"]) | .gaps = ["right@3.0.0"]'
-  asks "missing evidence" 102 $'y\n' "proceed with missing evidence?" add right@3.0.0
-  audit '.gaps = []'
-  packages "$(jq -c '. + {"fresh":{"1.0.0":{"published":"'"${NOW}"'"}}}' "${CASE}/packages.json")"
+  audit '.advisories["q1@1.0.0"] = '"${HIGH}"
+  asks "a high advisory" 100 $'y\n' "the command introduces high-severity advisories" add q1@1.0.0
+  lane add q1@1.0.0
+  expect "the same artifact is not asked about again, and an agent gets it" 0 "1 introduced at high or above"
+  git -C "${PROJ}" checkout -q -- . && rm -rf "${PROJ}/node_modules"
+  audit '.advisories["q1@1.0.0"] = '"${MALWARE}"
+  lane add q1@1.0.0
+  expect "until it is malware" 104 "MAL-1"
+  same "until it is malware: the project is as it was" "$(state)" "${before}"
+  audit '.advisories["q2@1.0.0"] = '"${CRITICAL}"
+  asks "a critical one" 104 $'q2@1.0.0\n' "type q2@1.0.0" add q2@1.0.0
+  audit '.advisories["q3@1.0.0"] = '"${MALWARE}"
+  asks "malware" 104 $'q3@1.0.0\n' "MAL-1" add q3@1.0.0
+  audit '.gaps = ["q4@1.0.0"]'
+  asks "missing evidence" 102 $'y\n' "proceed with missing evidence?" add q4@1.0.0
   asks "a version inside the cooldown" 100 $'y\n' "a version inside the cooldown" add fresh@1.0.0
-  audit '.scores = {"right":["pending",14,"pending"]}'
-  asks "a pending score" 102 $'y\n' "score is still pending" add right@3.0.0
-  audit '.scores = {"right":["rate_limited",12,"rate limited",["socket_rate_limited"]]}'
-  asks "a rate limit" 102 $'y\n' "Socket is rate-limited" add right@3.0.0
-  audit '.scores = {"right":["unavailable",11,"unreachable"]}'
-  asks "no Socket" 102 $'y\n' "proceed without the behavioral signal?" add right@3.0.0
-  audit '.scores = {"right":["adverse",10,"WARN (score=20)",["socket_low_score"]]}'
-  asks "a low score" 100 $'y\n' "WARN (score=20)" add right@3.0.0
-  audit '.scores = {}'
+  audit '.scores = {"q5":["pending",14,"pending"],"q6":["rate_limited",12,"rate limited",["socket_rate_limited"]],"q7":["unavailable",11,"unreachable"],"q8":["adverse",10,"WARN (score=20)",["socket_low_score"]]}'
+  asks "a pending score" 102 $'y\n' "score is still pending" add q5@1.0.0
+  asks "a rate limit" 102 $'y\n' "Socket is rate-limited" add q6@1.0.0
+  asks "no Socket" 102 $'y\n' "proceed without the behavioral signal?" add q7@1.0.0
+  asks "a low score" 100 $'y\n' "WARN (score=20)" add q8@1.0.0
   jq -c '.dependencies.sub = "portal:./sub"' "${PROJ}/package.json" > "${CASE}/x" && mv "${CASE}/x" "${PROJ}/package.json"
   mkdir -p "${PROJ}/sub" && printf '{"name":"sub","version":"1.0.0"}\n' > "${PROJ}/sub/package.json"
   before="$(state)"
