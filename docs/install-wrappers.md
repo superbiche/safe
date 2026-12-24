@@ -131,7 +131,7 @@ package manager behind `mise exec --` starts through its own gate: mise builds
 its environment, then starts `safe gate <tool> -- …` in place of the tool. The
 command is judged once, as if it were typed in that environment: the version
 mise selects is the one that runs, mise's variables apply, and the project lane
-takes the commands it covers. When another program of that name comes before
+takes the commands it covers. Behind `corepack` it still refuses them. When another program of that name comes before
 mise's shims on `PATH`, safe has mise put its own tools first for that command.
 A sandbox that hides safe's files (`--deny-read`, `--deny-all`, `--allow-read`)
 keeps the gate from starting: exit 102, and an operator can confirm at their
@@ -466,9 +466,9 @@ that boundary is the same for both spellings).
 `pack` (`npm pack`, `pnpm pack`) builds a tarball and installs nothing, so it
 passes through; `--pack-destination` takes a value, never a package.
 `npm pack <registry-spec>` downloads a tarball without extracting it or
-running any script, the same class as `pip download` and `npm view`, which
-pass through today; it is not audited. If fetch-only commands should be
-gated, that is a policy change for all of them together.
+running any script, as `npm view` reads a manifest; it is not audited.
+`pip download`, `pip wheel` and `pip lock` are gated like `pip install`: pip
+builds a source distribution to read or pack it, and the build runs its code.
 
 A `pkg@catalog:` or `pkg@catalog:<name>` specifier on `pnpm` and `bun` is
 resolved against the workspace catalog before the audit (pnpm:
@@ -500,6 +500,37 @@ reads it. Any installing request (`install`,
 `prompt`, a bare flag) makes the verb an install: it takes the project gate
 that `pnpm install` takes (scan, and the usual 102 at a non-terminal), and
 the verb's own arguments are never audited as packages.
+
+pnpm 12 has other packages to give than those of the npm registry. A crate
+(`pnpm add crate:serde`, `serde@crate:1`, `pkg:cargo/serde@1`) and a Python
+package (`pypi:httpx`, `pkg:pypi/httpx@0.28.1`) are audited as such, from the
+index that `registries` declares in `pnpm-workspace.yaml` when it declares one,
+and `pnpm add -g a,b` is two packages. `yarn` names two: the package `yarn`, and
+`@yarnpkg/cli-dist`, which holds Yarn since its release 2 and which pnpm 12
+installs. `--save-types` is refused, with the way to name the types: pnpm would
+add `@types/<name>` packages that no word of the command names. The gate turns
+the setting `saveTypes` off the same way it turns `verify-deps-before-run` to
+`warn`.
+
+`pnpm self-update`, `pnpm with <version>`, `yarn set version` and `yarn policies
+set-version` audit the release of the manager they fetch. pnpm also switches to
+the release a project pins (`packageManager`, `devEngines`) before any command:
+that switch is not gated, and pnpm 11 and later check npm's signature on it.
+
+## Managers That Start Other Managers
+
+`safe gate` also reads the commands of these programs:
+
+- **`pn`, `pnx`, `yarnpkg`** are second names of `pnpm`, `pnpx` and `yarn`.
+- **`corepack`** fetches a release of pnpm or yarn and runs it. The gate audits
+  that release when corepack does not hold it yet (the one of the command, else
+  of the project's `packageManager` or `devEngines`, else corepack's last known
+  one), then gates the command it is given: `corepack pnpm add <package>` audits
+  both. So does a `pnpm` or a `yarn` on `PATH` that is one of corepack's shims. A
+  release named by an address is refused.
+- **`vp`** (Vite+) and **`vpx`** run the project's own manager. The gate reads
+  their install commands, `vp create`, `vp dlx`, `vp exec`, `vp upgrade` and the
+  `vp env` commands that fetch a manager.
 
 Any `-r` file on `pip install`, `uv pip install` or `uv add` — whatever its
 basename — every file of `uv pip sync`, and the `--with-requirements` files
@@ -560,9 +591,31 @@ them is audited as `uv tool run --from` audits it, never taken for a local
 artifact. With `--editable`, a path or the name of an existing directory is
 the local project; anything else is audited as a package.
 
-pip's `--requirements-from-script`, and a `--group` of another project's
-`pyproject.toml`, name packages the scan cannot see: they refuse with the
-way out on the line.
+A `--group` of another project's `pyproject.toml` names packages the scan
+cannot see: it refuses with the way out on the line.
+
+A Python script can carry its own dependencies, in a
+[`# /// script`](https://packaging.python.org/en/latest/specifications/inline-script-metadata/)
+block. The gate audits each package the block names wherever the tool reads it:
+`uv run` (with `--script`, `--gui-script`, or the script on standard input),
+`uv sync --script`, pip's `--requirements-from-script`, and a script given as a
+requirements file to uv. The indexes of the block's `[tool.uv]` table are the
+sources of the audit, and the versions of the script's lockfile
+(`<script>.lock`) are the ones audited while the block still asks for them. A
+script at an address is refused: download it and run the file.
+
+pip and uv also read options from the environment. The files and packages that
+`PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `PIP_BUILD_CONSTRAINT`, `PIP_EDITABLE`,
+`PIP_GROUP`, `PIP_REQUIREMENTS_FROM_SCRIPT`, `UV_CONSTRAINT`, `UV_OVERRIDE` and
+`UV_BUILD_CONSTRAINT` name are gated as if they were on the command line, and
+`UV_WORKING_DIR` and `UV_PROJECT` move the project as their options do. pip's
+configuration file (`pip.conf`) can name requirements too: the gate does not
+read it.
+
+`uv tool upgrade` audits what the upgrade can change: the package of each named
+tool (`--all` for every one) and those it was installed with, as uv recorded
+them in the tool's `uv-receipt.toml`. An exact version and a local package do
+not move, and are not audited again.
 
 A pip/uv argument naming a local archive (`.whl`, `.tar.gz`, `.tgz`, `.zip`)
 is a local artifact, not a package identity — including the bare-relative

@@ -721,3 +721,11 @@ func TestTheReportNamesWhatWasRepairedAndWhatStays(t *testing.T) {
 		t.Errorf("said %q", got)
 	}
 }
+
+func TestACommandThatAnotherProgramStarts(t *testing.T) {
+	r, _ := newRun(t, tool{})
+	r.Verb, r.Gate.Via = "install", "corepack"
+	if stop := r.StartedElsewhere(); !strings.HasPrefix(stop.Stake, "corepack tool install is not covered by the project lane: corepack would") || stop.Code != host.Policy {
+		t.Errorf("%+v", stop)
+	}
+}

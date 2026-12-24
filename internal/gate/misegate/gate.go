@@ -104,7 +104,7 @@ func (r *run) audit(targets []target) int {
 	return 0
 }
 
-var innerGated = words("npm pnpm pnpx bun yarn pip pip3 uv cargo go composer")
+var innerGated = words("npm pnpm pn pnpx pnx bun yarn yarnpkg corepack vp vpx pip pip3 uv cargo go composer")
 
 // gateExec gates the tools exec installs on demand (its targets, and the
 // missing configured tools unless a setting turns that off). mise starts the
@@ -147,7 +147,7 @@ func (r *run) gateExec(args []string) int {
 	r.gated = true
 	// The npm gate drops a script policy that mise's [env] sets. pnpm and bun
 	// would follow it.
-	if inner[0] != "pnpm" && inner[0] != "bun" {
+	if inner[0] != "pnpm" && inner[0] != "pn" && inner[0] != "bun" {
 		return 0
 	}
 	if code := r.loadOverlay(); code != 0 {

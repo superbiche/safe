@@ -191,6 +191,14 @@ func TestTool(t *testing.T) {
 			args: "exec -- npm exec bad@1.0.0", code: 100, out: "mise exec -- " + first + "ROOT/bin/safe gate npm -- exec bad@1.0.0\n", audited: "bad@1.0.0\n"},
 		{name: "an inner command of another manager is gated",
 			args: "exec -- cargo install bad@1.0.0", code: 100, out: "mise exec -- " + first + "ROOT/bin/safe gate cargo -- install bad@1.0.0\n", audited: "bad@1.0.0\n"},
+		{name: "a manager's second name is gated",
+			args: "exec -- pnx bad@1.0.0", code: 100, out: "mise exec -- " + first + "ROOT/bin/safe gate pnx -- bad@1.0.0\n", audited: "bad@1.0.0\n"},
+		{name: "so is a manager behind corepack",
+			args: "exec -- corepack pnpm@9.0.0 dlx bad@1.0.0", code: 100, audited: "pnpm@9.0.0\nbad@1.0.0\n",
+			out: "mise exec -- " + first + "ROOT/bin/safe gate corepack -- pnpm@9.0.0 dlx bad@1.0.0\n"},
+		{name: "what the gate holds back reaches pnpm",
+			args: "exec -- pnpm add -g cowsay@1.5.0", audited: "cowsay@1.5.0\n",
+			out: "mise exec -- " + first + "ROOT/bin/safe gate pnpm -- add -g cowsay@1.5.0\npnpm save-types=false verify=warn\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -198,7 +206,8 @@ func TestTool(t *testing.T) {
 				test.miseEnv = "{}"
 			}
 			write(t, root, map[string]string{
-				"bin/safe-audit": auditor, "tools/mise": mise, "tools/npm": npm, "tools/cargo": npm, "selected/npm": npm, "home/.npmrc": test.npmrc, "mise-env": test.miseEnv,
+				"bin/safe-audit": auditor, "tools/mise": mise, "tools/npm": npm, "tools/cargo": npm, "tools/pnx": npm, "tools/corepack": npm,
+				"tools/pnpm": "#!/bin/sh\necho \"pnpm save-types=$pnpm_config_save_types verify=$pnpm_config_verify_deps_before_run\"\n", "selected/npm": npm, "home/.npmrc": test.npmrc, "mise-env": test.miseEnv,
 				"config/run/config.json": `{"install":{"project_lane":false}}`, "project/package.json": "{}",
 			})
 			for i := range test.env {

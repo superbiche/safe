@@ -267,6 +267,8 @@ func (c *command) named(r *lane.Run) *lane.Stop {
 	case command != r.Verb:
 		return lane.Broken("safe reads this command as npm "+r.Verb+" and the selected npm resolves it to npm "+command+": safe's command table does not match this npm",
 			"type the command's full name, or update safe, then retry")
+	case r.Gate.AuditOnly:
+		return r.StartedElsewhere()
 	case slices.Contains(c.args, "--"):
 		return r.Unsupported("the option terminator --").As(lane.CommandForm)
 	case !slices.Contains(covered, r.Verb):

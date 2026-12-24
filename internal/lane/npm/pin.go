@@ -25,8 +25,11 @@ const pinLimit = 10 * time.Second
 // The store is asked first: outside a pinned directory no npm runs. Then npm
 // says which directory the command works on, by `npm prefix` and `npm root`
 // with the command's own words: the pin counts only for that directory.
+//
+// Behind corepack the npm that runs is not the one that would answer, so the
+// decision is not used there.
 func (c *command) pinned(r *lane.Run) bool {
-	if c.at == 0 {
+	if r.Gate.AuditOnly || c.at == 0 {
 		return false
 	}
 	roots := r.Gate.Host.Roots

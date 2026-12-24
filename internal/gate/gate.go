@@ -48,6 +48,8 @@ type Gate struct {
 	Host *host.Host
 	// Tools are the gates by tool name.
 	Tools map[string]Tool
+	// typed is the name the command was typed with, when the tool has several.
+	typed string
 	// Tool and Subcommand are the command as it was read, for messages, for
 	// the scope of the project scan and for the kind of resolution audited.
 	Tool, Subcommand string
@@ -67,8 +69,8 @@ type Gate struct {
 	// operator reads it. It is proposed when a service of the audit did not
 	// answer. Empty: the sandbox cannot do what this command does.
 	Sandbox string
-	// Via names the program that installs on behalf of the tool (mise), in
-	// the questions and refusals about a release that is not all green.
+	// Via names the program that installs on behalf of the tool (mise,
+	// corepack), in questions and refusals.
 	Via string
 	// Session is shared by every Gate of one command.
 	Session *Session
@@ -119,11 +121,36 @@ type LaneResult struct {
 func New(h *host.Host) *Gate {
 	g := &Gate{Host: h, Session: &Session{}, Tools: map[string]Tool{
 		"pnpx": pnpx, "pip": pip, "pip3": pip, "uv": uv, "cargo": cargo, "go": golang, "composer": composer,
+		"corepack": corepack, "vpx": vpx,
 	}}
 	for name, tool := range jsTools {
 		g.Tools[name] = tool.gate
 	}
 	return g
+}
+
+// aliases are second names that the package of a manager installs for the same
+// program.
+var aliases = map[string]string{"pn": "pnpm", "pnx": "pnpx", "yarnpkg": "yarn"}
+
+// Names are the names a command can be typed with.
+func (g *Gate) Names() []string {
+	var names []string
+	for name := range g.Tools {
+		names = append(names, name)
+	}
+	for name := range aliases {
+		names = append(names, name)
+	}
+	return names
+}
+
+// asTyped is the name to look for on PATH in place of the tool's.
+func (g *Gate) asTyped(tool string) string {
+	if aliases[g.typed] == tool {
+		return g.typed
+	}
+	return tool
 }
 
 // In is a gate for a command that something else starts in dir (empty: here)
@@ -161,14 +188,18 @@ func (g *Gate) ProjectDir() string {
 	return g.Path(".")
 }
 
-// Dispatch gates one command of a tool.
-func (g *Gate) Dispatch(tool string, args []string) int {
+// Dispatch gates one command. name is the tool as it was typed.
+func (g *Gate) Dispatch(name string, args []string) int {
+	tool := or(aliases[name], name)
 	run := g.Tools[tool]
 	if run == nil {
 		// Nothing can vouch for a tool without a gate.
 		return g.Host.Refuse(host.Policy, "safe: BLOCKED %s — safe gate has no routing table for '%s'; to allow: ask the operator to remove the stale wrapper or update safe; details: safe explain", tool, tool)
 	}
-	g.Tool = tool
+	g.Tool, g.typed = tool, name
+	if code := g.behindCorepack(tool, args); code != 0 {
+		return code
+	}
 	return run(g, args)
 }
 

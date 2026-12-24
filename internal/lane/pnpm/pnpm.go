@@ -121,7 +121,7 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 		return stop
 	}
 	store := projectlane.OneShotStore{Home: r.Gate.Host.Roots.Home, Config: r.Gate.Host.Roots.Config}
-	if store.VerifyAnswer([]byte(r.Project+"\n"), []byte(r.Project+"/node_modules\n")) == projectlane.OneShotPinned {
+	if !r.Gate.AuditOnly && store.VerifyAnswer([]byte(r.Project+"\n"), []byte(r.Project+"/node_modules\n")) == projectlane.OneShotPinned {
 		return r.OneShot("the operator put this project on the one-shot route (safe run one-shot-project list)")
 	}
 	if stop := r.Prepare(); stop != nil {
@@ -133,6 +133,8 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	switch {
 	case c.line.verb == "install-test":
 		return r.OneShot("its test phase runs project code")
+	case r.Gate.AuditOnly:
+		return r.StartedElsewhere()
 	case c.line.refused != "":
 		return r.Unsupported(c.line.refused).As(lane.CommandForm)
 	}

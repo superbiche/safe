@@ -136,3 +136,11 @@ func (r *Run) conclude(stop *Stop) *Stop {
 	h.Errorf("safe: BLOCKED %s %s [lane: project] — %s; %s; details: safe explain", r.Manager.Tool(), r.Verb, stop.Stake, todo)
 	return stop
 }
+
+// StartedElsewhere refuses a command that another program (corepack) starts
+// after the gate: what the lane judged would bind nothing there.
+func (r *Run) StartedElsewhere() *Stop {
+	tool, via := r.Manager.Tool(), r.Gate.Via
+	return Refuse(host.Policy, via+" "+tool+" "+r.Verb+" is not covered by the project lane: "+via+" would run the original command after an audit that binds nothing",
+		"run "+tool+" in the project directory instead (the lane follows the release the project pins), then retry").As(CommandForm)
+}
