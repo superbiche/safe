@@ -16,7 +16,8 @@ import (
 //
 //	npm-reading dispatch                 the command and alias snapshot
 //	npm-reading class|target             per stdin line, the class of a command word or of a canonical command
-//	npm-reading parse [--options FILE]   per stdin line (an encoded vector), the positional arguments and the global modes
+//	npm-reading parse [--options FILE]   per stdin line (an encoded vector), the positional arguments, the global modes and
+//	                                     1 when the front door refuses an option value npm would trim, drop or replace
 //	npm-reading front-door               per stdin line (an encoded vector), ok or the refusal
 //
 // A vector is encoded as tests/lib/npm-option-corpus.cjs does: members
@@ -62,7 +63,7 @@ func npmReading(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				return "", false
 			}
 			r := table.Parse(vector, false)
-			return fmt.Sprintf("%s\t%d\t%d", encodeVector(r.Remain), b2i(r.Global), b2i(r.LocationGlobal)), true
+			return fmt.Sprintf("%s\t%d\t%d\t%d", encodeVector(r.Remain), b2i(r.Global), b2i(r.LocationGlobal), b2i(len(r.Unstable) > 0)), true
 		},
 		"front-door": func(line string) (string, bool) {
 			vector, ok := decodeVector(line)

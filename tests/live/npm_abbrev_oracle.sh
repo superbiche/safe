@@ -33,11 +33,21 @@ if ! command -v node >/dev/null 2>&1; then
   exit 0
 fi
 
-if ! prefix="$(safe_test_npm_global_prefix "$real_npm")"; then
-  printf '%s\n' "$prefix"
-  exit 0
+# The npm to read: SAFE_LIVE_NPM_DIR (the directory holding npm's package.json), else the one the delegate is a link
+# into (the scratch HOME hides the global prefix npm would report), else that prefix.
+npm_dir="${SAFE_LIVE_NPM_DIR:-}"
+if [[ -z "$npm_dir" ]]; then
+  resolved="$(readlink -f -- "$real_npm")"
+  [[ "$resolved" == */npm/bin/npm-cli.js ]] && npm_dir="${resolved%/bin/npm-cli.js}"
 fi
-cmd_list="${prefix%/}/lib/node_modules/npm/lib/utils/cmd-list.js"
+if [[ -z "$npm_dir" ]]; then
+  if ! prefix="$(safe_test_npm_global_prefix "$real_npm")"; then
+    printf '%s\n' "$prefix"
+    exit 0
+  fi
+  npm_dir="${prefix%/}/lib/node_modules/npm"
+fi
+cmd_list="${npm_dir%/}/lib/utils/cmd-list.js"
 if [[ ! -r "$cmd_list" ]]; then
   fail "npm command map is unavailable at the delegate's global prefix"
   printf '%s passed, %s failed\n' "$PASS" "$FAIL"
@@ -129,7 +139,7 @@ fi
 # audit-fix/dedupe/prune must be classified in safe_gate_npm_target_class
 # (either a gated install route or the script-hold class), so a new npm
 # command that can run dependency install scripts cannot slip past unrouted.
-cmd_dir="${prefix%/}/lib/node_modules/npm/lib/commands"
+cmd_dir="${npm_dir%/}/lib/commands"
 if [[ ! -d "$cmd_dir" ]]; then
   fail "npm commands directory is unavailable at $cmd_dir"
 elif ! node - "$cmd_dir" > "$WORK/reify_cmds" <<'NODE'

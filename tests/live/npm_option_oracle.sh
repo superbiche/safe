@@ -188,7 +188,9 @@ else
     npm_major="$(node -p "require('$npm_dir/package.json').version.split('.')[0]")"
     out="$(paste "$WORK/corpus" "$WORK/go-reading" | awk -F'\t' -v major="$npm_major" '
       { mode = $9; if (major >= 9 && $10 == 1) mode = 1; loc = ($7 == "" ? 0 : $7)
-        n++; if ($8 != $2 || mode != $3 || $10 != loc) { bad++; if (shown++ < 10) print "DIFF " $1 } }
+        # (npm trims, drops or replaces an odd value of --location: the front door refuses those, so only the positional
+        # arguments are compared there)
+        n++; if ($8 != $2 || ($11 == 0 && (mode != $3 || $10 != loc))) { bad++; if (shown++ < 10) print "DIFF " $1 } }
       END { printf "go reading: %d cases, %d differ\n", n, bad }')"
     printf '%s\n' "$out" | sed 's/^/# /'
     if [[ "$(wc -l < "$WORK/go-reading")" == "$corpus_size" ]] && grep -q ' 0 differ$' <<<"$out"; then
