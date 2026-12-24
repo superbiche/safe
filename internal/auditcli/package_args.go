@@ -51,3 +51,70 @@ func ParsePackageArgs(command string, args []string) ([]string, error) {
 	}
 	return roles, nil
 }
+
+// PackageArgs are the words of one package command, with their values.
+type PackageArgs struct {
+	Spec, Ecosystem, Installer             string
+	Registry                               []string
+	UserConfig, GlobalConfig, ProjectDir   string
+	Op, Gate, DistTag, Progress            string
+	JSON, EvidenceOnly                     bool
+	FindLinks, PythonIsolated, UVConfigSet bool
+}
+
+// BindPackageArgs reads the words of a package command. The last of two equal
+// options wins.
+func BindPackageArgs(command string, args []string) (PackageArgs, error) {
+	p := PackageArgs{Op: "install"}
+	roles, err := ParsePackageArgs(command, args)
+	if err != nil {
+		return p, err
+	}
+	for _, role := range roles {
+		value := args[0]
+		args = args[1:]
+		if takesValue, _ := packageOption(role, false); takesValue {
+			value, args = args[0], args[1:]
+		}
+		// A path that starts with a dash would be an option of what reads it.
+		path := value
+		if strings.HasPrefix(path, "-") {
+			path = "./" + path
+		}
+		switch role {
+		case "spec":
+			p.Spec = value
+		case "--ecosystem":
+			p.Ecosystem = value
+		case "--installer":
+			p.Installer = value
+		case "--registry":
+			p.Registry = strings.Fields(value)
+		case "--npm-userconfig":
+			p.UserConfig = path
+		case "--npm-globalconfig":
+			p.GlobalConfig = path
+		case "--project-dir":
+			p.ProjectDir = path
+		case "--op":
+			p.Op = value
+		case "--gate":
+			p.Gate = value
+		case "--dist-tag":
+			p.DistTag = value
+		case "--evidence-progress":
+			p.Progress = value
+		case "--json":
+			p.JSON = true
+		case "--evidence-only":
+			p.EvidenceOnly = true
+		case "--find-links-selected":
+			p.FindLinks = true
+		case "--python-isolated":
+			p.PythonIsolated = true
+		case "--uv-config-file-selected":
+			p.UVConfigSet = true
+		}
+	}
+	return p, nil
+}
