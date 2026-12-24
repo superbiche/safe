@@ -882,11 +882,26 @@ pass and warnings under `environment.release_follow`.
   left out), `prompts` (one entry per class the operator was asked about, the typed malice override and the missing-evidence
   confirmation included, and how it ended: accepted, declined or unread), `binder`, `scripts` (one reading, the whole list: the packages
   with install-time scripts by identity and closed event; no path), `scan` (the summary, whether the lockfile it read is the one this
-  command published, and not its full result: `safe audit repo-audit .` shows the detail). Every string is a member of a closed list or
+  command published, when the scan began (`read_at`) and whether it is an earlier one (`earlier`), and not its full result: `safe audit
+  repo-audit .` shows the detail). `decision.refused` holds the versions that can take the place of a refused one (below). Every string is a member of a closed list or
   has passed a grammar (an identity the lane admitted is an identity the document keeps); what does not is counted in an `*_other`
   member and never kept. No text of npm, of the scanner, of a registry or of the environment is in it, and a source is shown as its host
   alone, never as a location.
-  **The project scan is a report** (ticket 1639): the lane asks nothing of a scan at install time. After a verified publication
+  **The versions that pass** (ticket 1502): when a command is refused because of a version (inside the cooldown, a critical or high
+  advisory it introduces, malice on that version), the lane judges the other versions of that package by the same rules and prints, before
+  the last line, those that pass: at most five, the newest first, each with its publish date, why it passes, whether it crosses a major
+  version and the exact command that asks for it. The last line names the command to run. An agent runs it without the operator. When no
+  version passes, the first that will and its date take the place of the table. Four lines say what to do about a major version, only when
+  one is proposed. Nothing older than the version the project has is proposed, no prerelease unless one was refused, no version its author
+  deprecated or withdrew. A package that the project does not name is said to come with the ones that bring it, and with the version of
+  those that was without it, when the project had one: npm, pnpm and Yarn have no command that sets the version of such a package. The
+  table costs one request to the registry for each refused package and one advisory reading, after the refusal only; it asks nothing of
+  Socket but its cache. It has 45 seconds, and a registry that does not answer costs the table alone. A version of the table is
+  judged alone: the command that asks for it is judged again, with what it brings.
+  **The project scan is a report** (ticket 1639): the lane asks nothing of a scan at install time, and a project is scanned **at most once
+  a day**. When a complete scan of the project (no scanner failed) began less than 24 hours ago, an earlier command's or a
+  `safe audit repo-audit` the operator ran on that directory, one line gives its date and its counts, and says when the lockfile changed
+  since. A new one is `safe audit repo-audit .`. Otherwise, after a verified publication
   (a lockfile-only one included; not after a refusal, a dry run, a signal or a hand-over to today's gate, which runs its own) and after
   the project's lock is released, the lane runs the scan of the project (`safe audit repo-audit . --deps-only`, the auditor beside the
   gate, never one an environment variable names) under one deadline that reaches the scanner's children (the reading of its result and
@@ -1603,9 +1618,9 @@ which serves plain project commands, not a workspace selection, a global command
 | a private-origin finding (a scope not mapped to its registered origin, a name that differs by case, a registry the stores cannot read) | 100, 102, 104 | per [private registries](private-registries.md) | fix the mapping or the store | `tests/install/project_lane_private_origins.sh` |
 | **missing evidence** about what the command introduces (the advisory reading, the baseline, a publish time), or the tarball of a package that bundles others | 102 | confirm for this command: nothing is recorded, the lockfile is not recorded as judged | fix the audit infrastructure and run again (breakage, not a package finding) | `case_project_lane_tty_missing_evidence_is_confirmed_for_this_command_only_and_unjudged_advisories_stay_unjudged` |
 | a **malice signal** in the graph (blocklist, malware advisory, a blocking Socket result) | 104 | typed override per artifact, per install, never recorded | none for an agent; choose another package | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
-| an introduced **blocking advisory** (critical, or `install.block_severities`) | 104 | typed `name@version`, may be recorded as an advisory override | choose a version without it; a local exact approval or a followed advisory override clears it | same |
-| an introduced **adverse advisory** (high or unreadable severity) | 100 | one prompt lists every artifact and advisory: `[y]`, `[a]` (npm and python), `[N]` | choose a version without it | `case_project_lane_tty_a_declined_adverse_prompt_ends_with_the_adverse_exit_and_records_nothing` |
-| a **wait**: an introduced version inside the cooldown | 100 | today's adverse override | retry on or after the date the refusal names, or name an older exact version | `case_project_lane_tty_a_wait_is_answered_with_todays_adverse_override` |
+| an introduced **blocking advisory** (critical, or `install.block_severities`) | 104 | typed `name@version`, may be recorded as an advisory override | run the command of a version that passes; a local exact approval or a followed advisory override clears it | same |
+| an introduced **adverse advisory** (high or unreadable severity) | 100 | one prompt lists every artifact and advisory: `[y]`, `[a]` (npm and python), `[N]` | run the command of a version that passes | `case_project_lane_tty_a_declined_adverse_prompt_ends_with_the_adverse_exit_and_records_nothing` |
+| a **wait**: an introduced version inside the cooldown | 100 | today's adverse override | run the command of a version that passes, or retry on or after the date the refusal names | `case_project_lane_tty_a_wait_is_answered_with_todays_adverse_override` |
 | a **graph the lane cannot bind** (an entry without integrity, another host, an in-project link outside the project, a bundled entry its tarball does not hold as stated) | 102 | none for one command | pin (the standing decision for the project) | `case_project_lane_tty_an_unbound_graph_ends_at_the_terminal_as_it_does_unattended` |
 | a **Socket outcome on a named root** (rate limit, consent, pending, unavailable) | 102 | today's prompts | retry later; take the one-shot route | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
 | a **signal** (INT, TERM, HUP) before publication | 130 | not asked | rerun the command: the project is as it was | `case_project_lane_report_an_interruption_is_its_own_end_and_a_command_before_the_decision_leaves_none` |

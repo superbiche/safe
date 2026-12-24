@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Project lanes: a refusal about a version (inside the cooldown, a critical or high advisory it introduces, malice on that version) comes with the versions that pass, each with its date, why it passes, whether it crosses a major version, and the exact command. The last line names the command to run, and an agent runs it without the operator. When no version passes, the first that will is named with its date.
+
+- Project lanes: a project is scanned at most once a day. A command that finds a complete scan less than 24 hours old gives its date and its counts in one line, and says when the lockfile changed since. A scan kept by `safe audit repo-audit` now names the directory it read (`project`).
+
 - Security: commands that fetched packages with no audit are now gated: `pip download`, `pip wheel` and `pip lock`, `uv tool upgrade`, the dependencies that a Python script declares in its own text (`uv run`, `uv sync --script`, pip's `--requirements-from-script`, which was refused), and the files and packages that the environment names for pip and uv (`PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `UV_CONSTRAINT`...). `uv run -` works again: the gate refused it.
 
 - Security: the release of a package manager is audited when a command fetches it: `pnpm self-update`, `pnpm with <version>`, `yarn set version`, `yarn policies set-version`, and everything corepack downloads.

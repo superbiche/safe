@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/superbiche/safe/internal/strictjson"
 )
@@ -258,6 +261,9 @@ func AssembleReportScan(rawResult []byte, reason string, lockfilePublished bool)
 
 // ValidateReportScan holds every token of a ReportScan document to its closed list, grammar and bounds.
 func ValidateReportScan(doc ReportScan) error {
+	if doc.ReadAt != "" && !goodStamp(doc.ReadAt) || doc.Earlier && (doc.ReadAt == "" || doc.Status != "completed") {
+		return errors.New("a token outside its grammar")
+	}
 	switch doc.Status {
 	case "completed":
 		if doc.Reason != "" || doc.Summary == nil {
@@ -524,32 +530,34 @@ func RenderReportScan(doc ReportScan) ([]string, error) {
 	if err := ValidateReportScan(doc); err != nil {
 		return nil, err
 	}
+	s := doc.Summary
+	detail := "safe audit repo-audit ."
+	if s != nil && s.PrivateNpmFiltered {
+		detail += " --filter-private-npm"
+	}
+	if doc.Earlier {
+		read, _ := time.Parse(time.RFC3339, doc.ReadAt)
+		said := []string{"the one of " + read.UTC().Format("2006-01-02 15:04") + " UTC stands for a day", "no critical finding"}
+		if s.CriticalTotal > 0 {
+			said[1] = "critical findings: " + s.criticals()
+		}
+		if warning := s.coverageWarning(); warning != "" {
+			said = append(said, warning)
+		}
+		if !doc.LockfilePublished {
+			said = append(said, "the lockfile changed since")
+		}
+		return []string{scanLinePrefix + strings.Join(append(said, "a new one: "+detail), "; ")}, nil
+	}
 	var lines []string
 	if doc.Status == "not_completed" {
 		lines = append(lines, fmt.Sprintf("%sdid not complete (%s); the project's other ecosystems were not reported", scanLinePrefix, ScanReasonMessages[doc.Reason]))
 	} else {
-		s := doc.Summary
 		if s.PrivateNpmFiltered {
 			lines = append(lines, fmt.Sprintf("%s%d private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners", scanLinePrefix, s.PrivateNpmOmitted))
 		}
 		if s.CriticalTotal > 0 {
-			keys := make([]string, 0, len(s.Critical))
-			for k := range s.Critical {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			parts := make([]string, 0, len(keys)+1)
-			for _, k := range keys {
-				parts = append(parts, fmt.Sprintf("%s %d", k, s.Critical[k]))
-			}
-			if s.Unattributed > 0 {
-				parts = append(parts, fmt.Sprintf("%d not attributed to an ecosystem", s.Unattributed))
-			}
-			detail := "safe audit repo-audit ."
-			if s.PrivateNpmFiltered {
-				detail += " --filter-private-npm"
-			}
-			lines = append(lines, fmt.Sprintf("%scritical findings: %s; detail: %s", scanLinePrefix, strings.Join(parts, ", "), detail))
+			lines = append(lines, fmt.Sprintf("%scritical findings: %s; detail: %s", scanLinePrefix, s.criticals(), detail))
 		}
 		if warning := s.coverageWarning(); warning != "" {
 			lines = append(lines, scanLinePrefix+warning)
@@ -559,6 +567,24 @@ func RenderReportScan(doc ReportScan) ([]string, error) {
 		lines = append(lines, scanLinePrefix+"the lockfile it read is not the one this command published")
 	}
 	return lines, nil
+}
+
+func (s ScanSummary) criticals() string {
+	var parts []string
+	for _, name := range slices.Sorted(maps.Keys(s.Critical)) {
+		parts = append(parts, fmt.Sprintf("%s %d", name, s.Critical[name]))
+	}
+	if s.Unattributed > 0 {
+		parts = append(parts, fmt.Sprintf("%d not attributed to an ecosystem", s.Unattributed))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// complete reports whether a new scan would only say the same again: every
+// scanner that could run did. One that is not installed is not there next time
+// either.
+func (s ScanSummary) complete() bool {
+	return !s.CoverageUnreadable && !slices.ContainsFunc(s.CoverageGaps, func(g ScanGap) bool { return g.Status == "error" })
 }
 
 // PreflightCoverage reads only the two coverage sections. The legacy gate

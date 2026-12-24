@@ -116,7 +116,8 @@ finding.
    ([differential gate](https://superbiche.fibery.io/Superbiche/Tasks/1500),
    [lane selection](https://superbiche.fibery.io/Superbiche/Tasks/1501)).
 2. Version targeting: the candidates table, the 3-day cooldown in every lane,
-   the major-version tiers delivered when they apply
+   the major-version tiers delivered when they apply — **in the common engine**:
+   each manager says which versions exist and how a command names one
    ([version targeting](https://superbiche.fibery.io/Superbiche/Tasks/1502)).
 3. Socket design A in its simple form: batch scoring into a signed cache, no
    Socket state that asks or blocks, malice narrowed to Socket's Known malware

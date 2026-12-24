@@ -78,20 +78,41 @@ const scanLimit = 60 // seconds
 
 // startScan starts the whole-project scan as soon as the project is what the
 // command makes of it, beside the audits that record what was installed: both
-// take seconds.
+// take seconds. The last complete one stands for a day.
 func (r *Run) startScan() {
 	r.facts.expected = append(r.facts.expected, "scan")
 	r.scanning = make(chan scanned, 1)
 	go func(done chan<- scanned) {
 		defer close(done)
+		began := time.Now()
+		if doc := r.earlierScan(began); doc != nil {
+			done <- scanned{*doc, nil}
+			return
+		}
 		before := r.diskLock()
 		reason := r.runScan(r.scanResult())
-		done <- scanned{reason, before, r.diskLock()}
+		raw, _ := ReadFile(r.scanResult())
+		doc, err := projectlane.AssembleReportScan(raw, reason, projectlane.LockfilePublished(r.judgedDigests(), before, r.diskLock()))
+		doc.ReadAt = began.UTC().Format(time.RFC3339)
+		done <- scanned{doc, err}
 	}(r.scanning)
 }
 
-// scanned is how the scan ended, and the lockfile before and after it.
-type scanned struct{ reason, before, after string }
+type scanned struct {
+	doc projectlane.ReportScan
+	err error
+}
+
+func (r *Run) earlierScan(now time.Time) *projectlane.ReportScan {
+	doc, lockfile := projectlane.ReportStore{Data: r.Gate.Host.Roots.Data}.EarlierScan(r.Project, now)
+	if doc == nil {
+		return nil
+	}
+	read, _ := time.Parse(time.RFC3339, doc.ReadAt)
+	info, err := os.Stat(filepath.Join(r.Project, r.Manager.Lockfile()))
+	doc.Earlier, doc.LockfilePublished = true, r.diskLock() == lockfile || err == nil && info.ModTime().Before(read)
+	return doc
+}
 
 func (r *Run) scanResult() string { return filepath.Join(r.Scratch, "scan-result.json") }
 
@@ -99,17 +120,15 @@ func (r *Run) scanResult() string { return filepath.Join(r.Scratch, "scan-result
 // nothing, asks nothing and leaves the command's status alone.
 func (r *Run) scan() {
 	end := <-r.scanning
-	raw, _ := ReadFile(r.scanResult())
-	doc, err := projectlane.AssembleReportScan(raw, end.reason, projectlane.LockfilePublished(r.judgedDigests(), end.before, end.after))
-	var lines []string
+	lines, err := []string(nil), end.err
 	if err == nil {
-		lines, err = projectlane.RenderReportScan(doc)
+		lines, err = projectlane.RenderReportScan(end.doc)
 	}
 	if err != nil {
 		r.Say("project scan: its summary could not be read; the project's other ecosystems were not reported")
 		return
 	}
-	r.facts.scan, _ = json.Marshal(doc)
+	r.facts.scan, _ = json.Marshal(end.doc)
 	for _, line := range lines {
 		r.Gate.Host.Errorf("%s", line)
 	}

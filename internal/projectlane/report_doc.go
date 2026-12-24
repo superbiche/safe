@@ -374,6 +374,10 @@ type ReportScan struct {
 	Reason            string       `json:"reason"`
 	Summary           *ScanSummary `json:"summary"`
 	LockfilePublished bool         `json:"lockfile_published"`
+	// ReadAt is when the scan began. Earlier: this command did not scan, the
+	// scan of that time still stands.
+	ReadAt  string `json:"read_at,omitempty"`
+	Earlier bool   `json:"earlier,omitempty"`
 }
 
 // ReportInputs are the pieces of a run, as bytes (nil: absent).
@@ -935,18 +939,12 @@ func (e Ecosystem) scriptsOf(raw []byte) *ReportScripts {
 }
 
 func scanOf(raw []byte) *ReportScan {
-	var s struct {
-		Status            string       `json:"status"`
-		Reason            string       `json:"reason"`
-		Summary           *ScanSummary `json:"summary"`
-		LockfilePublished bool         `json:"lockfile_published"`
-	}
-	if err := json.Unmarshal(raw, &s); err != nil {
+	out := &ReportScan{}
+	if json.Unmarshal(raw, out) != nil {
 		return nil
 	}
-	out := &ReportScan{Status: s.Status, Reason: s.Reason, LockfilePublished: s.LockfilePublished}
-	if s.Summary != nil {
-		in := *s.Summary
+	if out.Summary != nil {
+		in := *out.Summary
 		clean := ScanSummary{SchemaVersion: 1, CriticalTotal: capped(in.CriticalTotal), Critical: map[string]int{}, Unattributed: capped(in.Unattributed),
 			CoverageGaps: []ScanGap{}, CoverageOther: capped(in.CoverageOther), CoverageUnreadable: in.CoverageUnreadable,
 			PrivateNpmFiltered: in.PrivateNpmFiltered, PrivateNpmOmitted: capped(in.PrivateNpmOmitted)}

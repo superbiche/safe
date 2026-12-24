@@ -12990,7 +12990,8 @@ scan_prepare() { # <name>
   lane_prepare "$1" kept@1.0.0
   SCAN_LOCK="$(lane_lock kept@1.0.0 clean@2.0.0)"
 }
-scan_run() { # runs the named install with the lane; the environment decides what the scan does
+scan_run() { # runs the named install with the lane, with no scan of the day; the environment decides what the scan does
+  rm -rf "${HOME_DIR}/.local/share/safe/project-lane/reports"
   NPM_LOCK_MUTATION_JSON="${SCAN_LOCK}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
 }
 scan_lines() { grep -c "^${SCAN_LINE}" "${ERR_FILE}" || true; }
@@ -13032,6 +13033,53 @@ case_project_lane_scan_report_prints_critical_findings_by_ecosystem_and_coverage
   SAFE_AUDIT_SCAN_TOOL_STATUS='{"syft":{"status":"ok","note":"it failed with an error"}}' scan_run
   [[ "$(scan_lines)" == 0 ]] || { fail "$FUNCNAME: a note was read as a coverage failure"; return; }
   [[ "$(scan_lines)" -le 3 ]] || { fail "$FUNCNAME: more than three lines"; return; }
+  pass "$FUNCNAME"
+}
+
+# A complete scan stands for a day: the next command gives its date and its counts in one line and starts none.
+case_project_lane_scan_the_last_complete_one_stands_for_a_day() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  bash_only && { pass "$FUNCNAME"; return; } # the compiled lane's
+  local reports kept stands day
+  stands="${SCAN_LINE} the one of [-0-9]{10} [0-9]{2}:[0-9]{2} UTC stands for a day; critical findings: npm 1;"
+  scan_prepare "lane-scan-day"
+  reports="${HOME_DIR}/.local/share/safe/project-lane/reports"
+  scans() { grep -c $'^AUDIT\trepo-audit\t' "${LOG_FILE}" || true; }
+  again() { # the same command from the same start; its scan would find another count
+    : > "${LOG_FILE}"
+    NPM_LOCK_MUTATION_JSON="${1:-${SCAN_LOCK}}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" SAFE_AUDIT_SCAN_CRITICAL=7 lane_run 'npm install clean@2.0.0'
+  }
+  # a scan with a scanner that failed is no complete one: the next command scans
+  SAFE_AUDIT_SCAN_TOOL_STATUS='{"osv-scanner":{"status":"error"}}' scan_run
+  lane_reset_project; : > "${LOG_FILE}"
+  SAFE_AUDIT_SCAN_CRITICAL=1 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":1}}' NPM_LOCK_MUTATION_JSON="${SCAN_LOCK}" \
+    NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
+  assert_status 0 "$FUNCNAME: the scan of the day" || return
+  [[ "$(scans)" == 1 ]] || { fail "$FUNCNAME: a scan that was not complete stood"; return; }
+  lane_reset_project; again
+  assert_status 0 "$FUNCNAME: the next command" || return
+  [[ "$(scans)" == 0 && "$(scan_lines)" == 1 ]] || { fail "$FUNCNAME: $(scans) scan(s), $(scan_lines) line(s)"; cat "${ERR_FILE}"; return; }
+  grep -qE "^${stands} a new one: safe audit repo-audit \.\$" "${ERR_FILE}" || { fail "$FUNCNAME: the line"; grep "^${SCAN_LINE}" "${ERR_FILE}"; return; }
+  jq -e '.scan | .earlier and .lockfile_published and .summary.critical.npm == 1' "$(ls -d "${reports}"/*/*.json | tail -n 1)" >/dev/null || { fail "$FUNCNAME: the document"; return; }
+  # another lockfile: the line says so, and still no scan
+  lane_reset_project; again "$(lane_lock kept@1.0.0 clean@2.0.1)"
+  assert_status 0 "$FUNCNAME: another lockfile" || return
+  [[ "$(scans)" == 0 ]] && grep -qE "^${stands} the lockfile changed since; " "${ERR_FILE}" || { fail "$FUNCNAME: another lockfile"; grep "^${SCAN_LINE}" "${ERR_FILE}"; return; }
+  # a day later the command scans
+  day="$(date -u -d '25 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+  for kept in "${reports}"/*/*.json; do jq -c --arg at "${day}" '.scan.read_at = $at' "${kept}" > "${CASE_DIR}/old" && cat "${CASE_DIR}/old" > "${kept}"; done
+  lane_reset_project; again
+  [[ "$(scans)" == 1 ]] || { fail "$FUNCNAME: a scan of 25 hours ago stood"; return; }
+  # the operator's own scan of this directory stands too, one of another directory does not
+  kept="${HOME_DIR}/.local/share/safe/audit/results/local"; mkdir -p "${kept}"
+  for day in "${WORK_DIR}/elsewhere" "$(cd "${WORK_DIR}" && pwd -P)"; do
+    rm -rf "${reports}"
+    jq -n --arg at "$(date -Is -d '1 hour ago')" --arg project "${day}" '{timestamp: $at, target: ".", project: $project,
+      audit_totals: {critical: 1, by_ecosystem: {npm: {critical: 1}}}, tool_status: {}, ecosystem_audits: []}' > "${kept}/$(date +%F)-scan.json"
+    lane_reset_project; again
+    case "${day}" in */elsewhere) [[ "$(scans)" == 1 ]] ;; *) [[ "$(scans)" == 0 ]] && grep -qE "^${stands}" "${ERR_FILE}" ;; esac ||
+      { fail "$FUNCNAME: the operator's scan of ${day}: $(scans) scan(s)"; grep "^${SCAN_LINE}" "${ERR_FILE}"; return; }
+  done
   pass "$FUNCNAME"
 }
 
@@ -25992,6 +26040,7 @@ main() {
     case_project_lane_sends_the_socket_reader_only_what_it_asks \
     case_project_lane_scan_report_prints_critical_findings_by_ecosystem_and_coverage_failures_and_keeps_the_status \
     case_project_lane_scan_faults_leave_the_exit_status_exactly_as_it_is \
+    case_project_lane_scan_the_last_complete_one_stands_for_a_day \
     case_project_lane_report_a_ci_count_that_cannot_be_read_refuses_nothing \
     case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_document_holds \
     case_project_lane_scan_a_signal_stops_the_scan_and_ends_the_command_at_once \
