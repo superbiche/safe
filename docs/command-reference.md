@@ -56,6 +56,7 @@ the reports (`status`, `doctor`, `doctor --json`, `audit tools-report`, `--versi
 (`passwd_home` is `""` and `differing` is `[]`: nothing is said of the defaults, and the text says so). The passwd home is read as the installer reads it, `/etc/passwd` and then the name service.
 `safe doctor --json` also gains, inside its `environment` member (additions only), `list` (the names of `share/env.list`), `set` (which of them the session sets) and `unheld` (`loader`: the `LD_*` and `GLIBC_TUNABLES` names the session sets, `exported_functions`: the exported shell functions it holds; neither can be closed from inside safe), and the text report prints the same under `environment:`.
 Under `features`, `safe doctor --json` reports `npm_project_lane` (`"on"` or `"off"`) and `npm_project_lane_readiness` (`state`, `ready`, `npm_version`, `causes`, never carrying any configuration or environment value); see [npm project lane machine readiness](configuration.md#the-npm-project-lane-machine-readiness-safe-doctor).
+`.environment.socket.mode` is the Socket policy in force (`always`, `auto` or `never`, from `install.socket.mode`); the text report prints it under `socket wiring`.
 `safe audit tools-report [--json]` is the same report. See [configuration](configuration.md#what-the-gate-looks-up-and-where).
 
 `safe status` includes one release-follow line: `release follow: <verdict>
@@ -358,9 +359,10 @@ the package, as `composer install` would have made it.
 Integrity is trust on first use. The first reuse from a source checkout records
 a baseline per ecosystem: the SHA-256 of every file and the target of every
 link it copies. Caches that test and build tools write inside the tree —
-pest's `vendor/pestphp/pest/.temp`, the Node caches above — are neither copied
-nor part of the baseline, so a coverage run in the source does not read as a
-change (a baseline recorded with them still matches). Later reuses from that checkout must match it; a changed file is a
+what is in pest's `vendor/pestphp/pest/.temp`, the Node caches above — are
+neither copied nor part of the baseline, so a coverage run in the source does
+not read as a change (a baseline recorded with them still matches). Pest's
+directory itself is part of the package and is there, empty. Later reuses from that checkout must match it; a changed file is a
 gap, and an operator who accepts it re-records the baseline. A source
 reinstalled with a new lockfile starts a new baseline. The first use is not
 verified, and the receipt says which case applied. `--dry-run` hashes the
