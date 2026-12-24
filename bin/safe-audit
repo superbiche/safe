@@ -11751,13 +11751,63 @@ ioc_command() {
   ioc_run_scan "$ident" "$ioc_json"
 }
 
-# Only the version probes need the shell's operator-home execution context.
+# The mise a scan's shim reaches on this machine: the install directories first, then the system ones, passing over safe's own wrapper. Never the caller's PATH: what it
+# names is copied to other machines. A candidate that cannot be read ends the search (ticket 2938): it is not passed over.
+bundle_mise() {
+  local dir marker rc IFS=:
+  for dir in "${TOOL_PROBE_DIRS[@]}" $SAFE_SYSTEM_PATH; do
+    [[ "$dir" == /* && -f "$dir/mise" && -x "$dir/mise" ]] || continue
+    rc=0
+    private_classify_wrapper "$dir/mise" marker || rc=$?
+    (( rc != 0 )) || continue
+    (( rc == 1 )) || return 1
+    printf '%s' "$dir/mise"
+    return 0
+  done
+  return 1
+}
+
+# bundle_is_shim <path> <mise>: the path stands for a program mise picks when it runs: it is in a mise shims directory, or it leads to one, to mise or to safe's wrapper for mise.
+bundle_is_shim() {
+  local real
+  [[ "$1" != */mise/shims/* ]] || return 0
+  real=$(readlink -f -- "$1") || return 0
+  [[ "$real" == */mise || "$real" == */mise/shims/* ]] || [[ -n "$2" && "$1" -ef "$2" ]]
+}
+
+# The program a bundle carries for a scanner found at <path>: that path, or, for a mise shim, the program `mise which` names (ticket 3420). A shim works on this machine
+# only: it is a few lines of shell, or mise itself under the scanner's name. mise answers for the operator's home, whatever project the command is run from; what it says
+# on stderr is the operator's to read.
+bundle_source() {
+  local tool="$1" path="$2" mise="" real="" why
+  mise=$(bundle_mise) || mise=""
+  if ! bundle_is_shim "$path" "$mise"; then
+    printf '%s' "$path"
+    return 0
+  fi
+  if [[ -z "$mise" ]]; then
+    why="no mise was found in the install directories or $SAFE_SYSTEM_PATH to say what it starts"
+  else
+    real=$(cd -- "$SAFE_ROOT_HOME" && safe_probed_run timeout 30 "$mise" which "$tool" </dev/null) || real=""
+    if [[ "$real" == /* && -f "$real" && -x "$real" ]] && ! bundle_is_shim "$real" "$mise"; then
+      printf '%s' "$real"
+      return 0
+    fi
+    why="\`mise which $tool\` names no program for it in $SAFE_ROOT_HOME"
+  fi
+  err "cannot create scanner bundle: $path is a mise shim, and $why. Install $tool with mise for your user, or put its executable in $SAFE_ROOT_HOME/.local/bin and run: safe audit setup"
+  return 1
+}
+
+# Only what is run needs the shell's operator-home execution context: the version probes, and mise for a scanner behind its shim. The core refuses a scanner that is
+# not a standalone executable.
 bundle_records() {
   local tool local_path version_output
   printf '%s\0%s\0' "$(now_iso)" "$(hostname 2>/dev/null || printf unknown)" || return 1
   for tool in osv-scanner syft grype; do
     local_path=$(local_scanner_path "$tool") || return 1
     [[ -n "$local_path" ]] || { err "cannot create scanner bundle: $tool is not available locally"; return 1; }
+    local_path=$(bundle_source "$tool" "$local_path") || return 1
     version_output=$(safe_probed_run "$local_path" --version 2>&1 | head -n 1 || true)
     printf '%s\0%s\0%s\0' "$tool" "$local_path" "$version_output" || return 1
   done

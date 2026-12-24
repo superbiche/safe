@@ -8,13 +8,16 @@ import (
 	"testing"
 )
 
+// The bytes of a program: a bundle takes no script.
+func fixtureBytes(name string) string { return "\x7fELF fixture " + name }
+
 func fixtureTool(t *testing.T, dir, name string) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(dir, name)
-	if err := os.WriteFile(p, []byte("fixture "+name), 0700); err != nil {
+	if err := os.WriteFile(p, []byte(fixtureBytes(name)), 0700); err != nil {
 		t.Fatal(err)
 	}
 	return p

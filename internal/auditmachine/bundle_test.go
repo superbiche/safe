@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -68,7 +69,7 @@ func TestBundleRoundTrip(t *testing.T) {
 		for _, tool := range tools {
 			path := bin + "/" + tool.Name
 			data, e := os.ReadFile(path)
-			if e != nil || string(data) != "fixture "+tool.Name {
+			if e != nil || string(data) != fixtureBytes(tool.Name) {
 				t.Fatal(path, e)
 			}
 			if info, e := os.Lstat(path); e != nil || info.Mode() != 0755 {
@@ -89,6 +90,64 @@ func TestBundleRoundTrip(t *testing.T) {
 	}
 	if info, e := os.Stat(bundle); e != nil || !os.SameFile(info, before) {
 		t.Fatal(info, e)
+	}
+}
+
+func TestBundleTakesOnlyStandalonePrograms(t *testing.T) {
+	write := func(content string) func(t *testing.T, path string) {
+		return func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte(content), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	link := func(target string) func(t *testing.T, path string) {
+		return func(t *testing.T, path string) {
+			dir := filepath.Dir(path)
+			real := fixtureTool(t, dir+"/real", target)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(real, path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name, want string // want: what the refusal says, empty when the bundle is written
+		put        func(t *testing.T, path string)
+	}{
+		{"elf", "", write("\x7fELF program")},
+		{"mach-o", "", write("\xcf\xfa\xed\xfe program")},
+		{"universal mach-o", "", write("\xca\xfe\xba\xbe program")},
+		{"link to a versioned program", "", link("syft-1.2.3")},
+		{"script", "is a script, not a standalone executable", write("#!/bin/sh\nexec mise x -- syft\n")},
+		{"script with no interpreter line", "is not a standalone executable", write("exec syft\n")},
+		{"short file", "is not a standalone executable", write("#")},
+		{"link to mise", "is a mise shim, not the scanner", link("mise")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := t.TempDir()
+			var tools []BundleTool
+			for _, name := range bundleNames {
+				tools = append(tools, BundleTool{name, fixtureTool(t, d, name), "v1"})
+			}
+			c.put(t, tools[1].Source)
+			bundle := d + "/out/bundle"
+			err := CreateBundle(bundle, "then", "here", tools)
+			if c.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "syft: "+tools[1].Source) {
+				t.Fatalf("refusal = %v, want %q and the path", err, c.want)
+			}
+			if _, e := os.Lstat(d + "/out"); !os.IsNotExist(e) {
+				t.Fatal("a refused bundle left something behind", e)
+			}
+		})
 	}
 }
 
@@ -156,7 +215,7 @@ func TestInvalidBundlePreservesInstall(t *testing.T) {
 			if InstallBundle(bundle, d+"/bin", false) == nil {
 				t.Fatal("installed invalid bundle")
 			}
-			if b, e := os.ReadFile(sentinel); e != nil || string(b) != "fixture "+bundleNames[0] {
+			if b, e := os.ReadFile(sentinel); e != nil || string(b) != fixtureBytes(bundleNames[0]) {
 				t.Fatal(string(b), e)
 			}
 			if fault != "directory" && InstallBundle(bundle, d+"/upload", true) == nil {

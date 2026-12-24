@@ -37,12 +37,47 @@ func CreateBundle(dest, created, host string, tools []BundleTool) error {
 		if t.Name != bundleNames[i] || !filepath.IsAbs(t.Source) || !executable(t.Source) {
 			return os.ErrInvalid
 		}
+		if err := standalone(t.Source); err != nil {
+			return fmt.Errorf("%s: %w", t.Name, err)
+		}
 	}
 	meta, err := json.MarshalIndent(Manifest{created, host, "safe-audit-scanner-bundle-v1", tools}, "", "  ")
 	if err != nil {
 		return err
 	}
 	return writeBundle(dest, append(meta, '\n'), tools)
+}
+
+// A bundle runs on another machine, so each member must be the scanner itself.
+// A script (a version manager's shim, a wrapper) starts a program that stays
+// here, and a link to mise is mise under the scanner's name. The version probe
+// cannot tell them apart: on this machine all of them answer for the scanner.
+func standalone(path string) error {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	if filepath.Base(real) == "mise" {
+		return fmt.Errorf("%s is a mise shim, not the scanner", path)
+	}
+	f, _, err := openRegular(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var magic [4]byte
+	if _, err := io.ReadFull(f, magic[:]); err != nil && err != io.ErrUnexpectedEOF {
+		return err
+	}
+	switch string(magic[:]) {
+	case "\x7fELF", // Linux
+		"\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe": // macOS: 64-bit, universal
+		return nil
+	}
+	if string(magic[:2]) == "#!" {
+		return fmt.Errorf("%s is a script, not a standalone executable", path)
+	}
+	return fmt.Errorf("%s is not a standalone executable", path)
 }
 
 // Publish only after the tar terminator and gzip trailer reached disk.

@@ -65,6 +65,7 @@ SUITES=(
   tests/audit/scan_cache.sh
   tests/audit/scan_report.sh
   tests/audit/tool_resolution.sh
+  tests/audit/scanner_bundle.sh
   tests/audit/lockfile_coverage.sh
   tests/audit/cvss4_known_answers.sh
   tests/audit/scanner_batch.sh
