@@ -153,6 +153,7 @@ type ReportDecision struct {
 	Cooldown         ReportCooldown          `json:"cooldown"`
 	Socket           []ReportSocket          `json:"socket"`
 	SocketOther      int                     `json:"socket_other"`
+	SocketMissing    int                     `json:"socket_missing,omitempty"` // introduced, not named, without a result
 	Adverse          []ReportAdverse         `json:"adverse"`
 	AdverseOther     int                     `json:"adverse_other"`
 	Unjudged         bool                    `json:"unjudged"`
@@ -307,7 +308,7 @@ type ReportWaiver struct {
 	Remediates []string `json:"remediates"`
 }
 
-// ReportSocket is the Socket judgement of a named root.
+// ReportSocket is the Socket judgement of a named root, or a finding on an artifact the command introduces and did not name.
 type ReportSocket struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
@@ -315,6 +316,8 @@ type ReportSocket struct {
 	Cleared bool   `json:"cleared"`
 	// Unscored: nobody asked Socket about the root, and why (SocketRootReport.Unscored).
 	Unscored string `json:"unscored,omitempty"`
+	// Dependency: the command did not name the artifact.
+	Dependency bool `json:"dependency,omitempty"`
 }
 
 // ReportAdverse is an exact artifact the decision's evidence is on; the host is where its bytes came from, never a location.
@@ -672,6 +675,17 @@ func (e Ecosystem) decisionOf(r Report, countsOnly bool) ReportDecision {
 				d.SocketOther++
 			}
 		}
+		for _, s := range r.Socket.Introduced {
+			switch {
+			case s.Unscored != "" || s.Outcome != SocketClear && s.Outcome != SocketAdverse && s.Outcome != SocketBlocked:
+				d.SocketMissing++
+			case s.Outcome == SocketClear:
+			case e.ValidName(s.Name) && e.ValidVersion(s.Version):
+				d.Socket = append(d.Socket, ReportSocket{Name: s.Name, Version: s.Version, Outcome: s.Outcome, Cleared: s.Cleared, Dependency: true})
+			default:
+				d.SocketOther++
+			}
+		}
 	}
 	for _, a := range r.Adverse {
 		if e.ValidName(a.Name) && e.ValidVersion(a.Version) && goodHost(a.Host) {
@@ -989,7 +1003,7 @@ func ValidateReportDocument(d ReportDocument) error {
 		return bad("the entries")
 	}
 	for _, n := range []int{df.DroppedCount, dec.Cooldown.Skipped, df.AddedCount, df.RemovedCount, df.ChangedCount, df.IntroducedCount, df.Other, dec.AdvisoriesOther, dec.MaliceOther, dec.Coverage.Gaps,
-		dec.Coverage.Other, dec.Cooldown.Days, dec.Cooldown.Checked, dec.Cooldown.Other, dec.Cooldown.Missing, dec.SocketOther, dec.AdverseOther, dec.PrivateOther} {
+		dec.Coverage.Other, dec.Cooldown.Days, dec.Cooldown.Checked, dec.Cooldown.Other, dec.Cooldown.Missing, dec.SocketOther, dec.SocketMissing, dec.AdverseOther, dec.PrivateOther} {
 		if n < 0 {
 			return bad("a count")
 		}
