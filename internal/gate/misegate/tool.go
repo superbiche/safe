@@ -3,6 +3,8 @@ package misegate
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 
 	"github.com/superbiche/safe/internal/callerenv"
 	"github.com/superbiche/safe/internal/gate"
@@ -30,17 +32,17 @@ func Tool(g *gate.Gate, args []string) int {
 	if out.Args != nil {
 		args = out.Args
 	}
-	// These are for the command, not for the package managers before it.
-	for name, value := range c.carried {
-		g.Host.Caller.Set(name, value)
+	if c.toolsFirst {
+		g.Host.Caller.Set(toolsFirst, "1")
 	}
 	return g.Exec("mise", args...)
 }
 
 // command is Gate over the shared gate.
 type command struct {
-	gate    *gate.Gate
-	carried map[string]string
+	gate *gate.Gate
+	// toolsFirst: mise must put its tools before every other program.
+	toolsFirst bool
 }
 
 func (c *command) Caller() *callerenv.Env { return c.gate.Host.Caller }
@@ -70,29 +72,40 @@ func (c *command) Check(check Check) int {
 	return g.Check(check.Package, check.Ecosystem)
 }
 
-// carry are the variables a gate sets for a tool it lets through. mise
-// starts that tool, so mise must hand them over.
-var carry = []string{
-	"npm_config_ignore_scripts",
-	"pnpm_config_verify_deps_before_run", "PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN",
-}
+// toolsFirst is mise's setting activate_aggressive.
+const toolsFirst = "MISE_ACTIVATE_AGGRESSIVE"
 
-func (c *command) Inner(inner Inner) int {
-	before := inner.Env.Clone()
-	g := c.gate.In(inner.Dir, inner.Env)
-	if code := g.Dispatch(inner.Args[0], inner.Args[1:]); code != 0 {
-		return code
-	}
-	for _, name := range carry {
-		value, set := g.Host.Caller.Lookup(name)
-		if was, had := before.Lookup(name); set && (!had || was != value) {
-			if c.carried == nil {
-				c.carried = map[string]string{}
-			}
-			c.carried[name] = value
+// Gated starts what a wrapper starts. mise can take the marks of an agent
+// session out of the environment (exec --deny-env, a variable set to false in
+// [env]): they are given again, or the gate would take the agent for the
+// operator.
+//
+// mise looks up the command among its own tools first. The gate looks on PATH,
+// where mise leaves what the caller has before its shims in front of its tools.
+// When such a program would be found, mise is told to put its tools first, for
+// itself alone, and safe's wrappers go back to the front: a script of the
+// package manager still meets them.
+func (c *command) Gated(command []string) []string {
+	var line, start []string
+	if path, managed, err := c.gate.Lookup(command[0]); err == nil && !managed && c.gate.Host.Caller.Get(toolsFirst) == "" {
+		c.toolsFirst = true
+		start = []string{"/bin/sh", "-c", "unset " + toolsFirst + `; exec "$@"`, "safe"}
+		bin := c.gate.Host.Roots.Bin
+		dirs := strings.Split(c.gate.Host.Caller.Get("PATH"), ":")
+		if at := slices.Index(dirs, bin); at >= 0 && at < slices.Index(dirs, strings.TrimSuffix(path, "/"+command[0])) {
+			start = []string{"/bin/sh", "-c", "unset " + toolsFirst + `; PATH=$1:$PATH; shift; exec "$@"`, "safe", bin}
 		}
 	}
-	return 0
+	for _, name := range callerenv.AgentMarkers {
+		if value := c.gate.Host.Caller.Get(name); value != "" {
+			line = append(line, name+"="+value)
+		}
+	}
+	if line != nil {
+		line = append([]string{"/usr/bin/env"}, line...)
+	}
+	line = append(line, c.gate.Host.Dir+"/safe", "gate", command[0], "--")
+	return slices.Concat(start, line, command[1:])
 }
 
 func (c *command) Approve(a Approval) int {

@@ -133,7 +133,7 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 		return stop
 	}
 	store := projectlane.OneShotStore{Home: r.Gate.Host.Roots.Home, Config: r.Gate.Host.Roots.Config}
-	if !r.Gate.AuditOnly && store.VerifyAnswer([]byte(r.Project+"\n"), []byte(r.Project+"/node_modules\n")) == projectlane.OneShotPinned {
+	if store.VerifyAnswer([]byte(r.Project+"\n"), []byte(r.Project+"/node_modules\n")) == projectlane.OneShotPinned {
 		return r.OneShot("the operator put this project on the one-shot route (safe run one-shot-project list)")
 	}
 	if stop := r.Prepare(); stop != nil {
@@ -336,10 +336,6 @@ func (c *command) start(r *lane.Run) *lane.Stop {
 	r.Conceal(c.rt.carried...)
 	if c.wrong != nil {
 		return c.wrong
-	}
-	if r.Gate.AuditOnly {
-		return lane.Refuse(host.Policy, "mise exec -- yarn "+r.Verb+" is not covered by the project lane: mise would run the original command after an audit that binds nothing",
-			"run yarn in the project directory instead (the mise shims select the same tools), then retry").As(lane.CommandForm)
 	}
 	major, minor := numbers(c.rt.version)
 	if major < oldest || major == oldest && minor < oldestMinor || major > newest {

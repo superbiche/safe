@@ -46,7 +46,7 @@ func Run(g *gate.Gate, args []string) int {
 	}
 	switch class {
 	case ClassInstallTest, ClassInstallCITest:
-		if LaneOn(g) && !g.AuditOnly {
+		if LaneOn(g) {
 			OneShotLine(g, Canonical(word), "its test phase runs project code")
 		}
 		if class == ClassInstallTest {

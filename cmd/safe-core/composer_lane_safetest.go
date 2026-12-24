@@ -8,6 +8,12 @@ import (
 	"github.com/superbiche/safe/internal/lane/composer"
 )
 
+// The statuses by which the suite reads where the lane left a command.
+const (
+	laneUnresolved = 252
+	laneHandOver   = 253
+)
+
 // safe-composer-lane is Composer's project lane alone, for its suite: what
 // leaves the lane ends in a status of its own.
 func init() {

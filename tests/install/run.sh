@@ -1186,6 +1186,20 @@ case "$sub" in
     exit 0
     ;;
 esac
+# The compiled gate has mise start the gate of an inner package manager (safe gate <tool> -- ...) in mise's own environment. MISEGATE is that command in the
+# words of the caller; what the gate lets through is then a REAL line of the tool.
+for (( i = 0; i < ${#args[@]}; i++ )); do
+  [[ ( "$sub" == exec || "$sub" == x ) && "${args[$i]}" == -- ]] || continue
+  inner=("${args[@]:$((i + 1))}")
+  for (( j = 0; j < ${#inner[@]}; j++ )); do
+    [[ "${inner[$j]}" == */safe && "${inner[$((j + 1))]:-}" == gate ]] || continue
+    log_line MISEGATE mise "${args[@]:0:$((i + 1))}" "${inner[$((j + 2))]}" "${inner[@]:$((j + 4))}"
+    while IFS= read -r pair; do export "$pair"; done \
+      < <(/usr/bin/jq -r 'to_entries[] | select(.key != "PATH") | "\(.key)=\(.value)"' <<<"${MISE_ENV_JSON:-{\}}")
+    exec "${inner[@]}"
+  done
+  break
+done
 log_line REAL mise "$@"
 [[ -z "${pnpm_config_verify_deps_before_run:-}" ]] || log_line VERIFYDEPS "${pnpm_config_verify_deps_before_run}"
 # MISE_EXEC_INNER_DIR (a test parameter): a mise that manages no tool of its own for the inner command runs the first one of its PATH. Given the wrappers'
@@ -1390,8 +1404,7 @@ prepare_case() {
 # What harness_lower_floor and harness_tools_dir write into the copies of the Bash programs, for the compiled ones (SAFE_TEST_PORT). run_zsh names the
 # registry of the case's publish times there too: a compiled reader has no wrapper to answer in its place.
 harness_port_seams() {
-  printf 'env_passthrough=all\ndeadline_floor=1\nkev_url=http://127.0.0.1:1/closed.json\n' > "${BIN_DIR}/safe-test-seams" || return 1
-  safe_test_npm_lane "${ROOT_DIR}" "${BIN_DIR}"
+  printf 'env_passthrough=all\ndeadline_floor=1\nkev_url=http://127.0.0.1:1/closed.json\n' > "${BIN_DIR}/safe-test-seams"
 }
 harness_port_case() {
   local seams="${BIN_DIR}/safe-test-seams"
@@ -8587,9 +8600,9 @@ case_mise_exec_gates_inner_command() {
   SAFE_INSTALL_TEST_SCRIPT='mise exec -- npm install okpkg' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDIT\tpackage-audit\tokpkg\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME" || return
-  assert_log_contains $'REAL\tmise\texec\t--\tnpm\tinstall\tokpkg' "$FUNCNAME" || return
+  assert_mise_ran 'exec -- npm install okpkg' "$FUNCNAME" || return
   # (it may ask npm for the operator's script policy: only the install is mise's to run)
-  assert_log_not_contains_fragment $'REAL\tnpm\tinstall' "$FUNCNAME" || return
+  ! bash_only || assert_log_not_contains_fragment $'REAL\tnpm\tinstall' "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
@@ -10830,6 +10843,15 @@ assert_log_has() {
   return 0
 }
 
+# assert_mise_ran <words after mise> <label>: the gate let `mise exec ... -- <command>` through. After the Bash gate, mise starts the command as it was typed;
+# after the compiled one, mise starts the tool's gate, which starts the tool.
+assert_mise_ran() {
+  local words
+  words="$(tr ' ' '\t' <<<"$1")"
+  if bash_only; then assert_log_contains $'REAL\tmise\t'"${words}" "$2"; return; fi
+  assert_log_contains $'MISEGATE\tmise\t'"${words}" "$2" && assert_log_contains $'REAL\t'"${words#*$'\t--\t'}" "$2"
+}
+
 # --- gate verb parsing sweep (inbox 2026-10-14..2026-11-02) ------------------
 
 # `mise exec -- <tool> <verb>` must classify the inner command exactly as the
@@ -10848,7 +10870,7 @@ case_mise_exec_inner_non_install_verbs_pass_through() {
     SAFE_INSTALL_TEST_SCRIPT="mise exec node@26.10.0 -- ${script}" run_zsh
     assert_status 0 "$FUNCNAME ${script}" || return
     assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME ${script}" || return
-    assert_log_has "REAL"$'\t'"mise"$'\t'"exec"$'\t'"node@26.10.0"$'\t'"--"$'\t'"$(tr ' ' '\t' <<<"${script}")" "$FUNCNAME ${script}" || return
+    assert_mise_ran "exec node@26.10.0 -- ${script}" "$FUNCNAME ${script}" || return
     # The direct gate agrees on every one of them.
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
@@ -11442,7 +11464,7 @@ case_pnpm_run_verbs_cannot_auto_install() {
   touch "${WORK_DIR}/package.json"
   SAFE_INSTALL_TEST_SCRIPT='mise exec node@26.10.0 -- pnpm exec vitest' run_zsh
   assert_status 0 "$FUNCNAME mise" || return
-  assert_log_has $'REAL\tmise\texec' "$FUNCNAME mise" || return
+  assert_mise_ran 'exec node@26.10.0 -- pnpm exec vitest' "$FUNCNAME mise" || return
   assert_log_has $'VERIFYDEPS\twarn' "$FUNCNAME mise" || return
   # A non-installing value the user set stands (command line outranks env).
   prepare_case "pnpm-verify-deps-user-cli-$((++CASE_SEQ))"
@@ -11868,7 +11890,8 @@ case_project_lane_off_says_so_once_on_stderr_and_never_as_the_final_line() {
   assert_status 0 "$FUNCNAME: mise exec" || return
   [[ "$(grep -Fc '[lane: one-shot, the operator turned the project lane off in the configuration' "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: mise exec -- npm install: not said exactly once: $(cat "${ERR_FILE}")"; return; }
   [[ ! -s "${OUT_FILE}" ]] || { fail "$FUNCNAME: mise exec: something on stdout"; return; }
-  assert_log_contains $'REAL\tmise\texec\t--\tnpm\tinstall\tokpkg' "$FUNCNAME: mise exec" || return
+  assert_mise_ran 'exec -- npm install okpkg' "$FUNCNAME: mise exec" || return
+  bash_only || { pass "$FUNCNAME"; return; }   # that pass was the only one
   assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME: mise exec" || return
   # a mise that manages no npm of its own runs the first npm of its PATH, the gate's wrapper: the gate then passes a SECOND time, as for any command, and that
   # pass says its line too. One line per pass of the gate, two here, each before anything else of its pass. Kept on purpose: telling the second pass about the
@@ -15503,6 +15526,7 @@ exit 1
 # never return success. (The audit-only mode is set by the mise route itself, in its own process: an inherited SAFE_GATE_NO_EXEC is dropped when
 # the dispatcher starts, so the case drives the real route.)
 case_project_lane_audit_only_mode_refuses() {
+  bash_only_case "$FUNCNAME" || return
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-audit-only" kept@1.0.0
   local before
@@ -15623,7 +15647,7 @@ lane_delegation_of_log() {
     /^(REAL|AUDIT|MISEQ|MISE_REACHED|PROJECTION|EVIDENCE_INPUT|EVIDENCE_NAMES|CORE_BIND_ARGS)\t/ { skip = 0; flush(); print; next }
     { flush(); print }
     END { flush() }
-  ' | sed -E 's#(safe-gate-scan\.)[A-Za-z0-9]+#\1X#; s#(safe-npm-opcfg\.)[A-Za-z0-9]+#\1X#g; s#(/_cache\.)[A-Za-z0-9]+#\1X#g' | { if [[ -n "${2:-}" ]]; then sed "s#${2}#${3}#g"; else cat; fi; }
+  ' | sed -E 's#(safe-gate-scan\.)[A-Za-z0-9]+#\1X#; s#(gate-scan-)[0-9]+#\1X#; s#(safe-npm-opcfg\.)[A-Za-z0-9]+#\1X#g; s#(/_cache\.)[A-Za-z0-9]+#\1X#g' | { if [[ -n "${2:-}" ]]; then sed "s#${2}#${3}#g"; else cat; fi; }
 }
 
 # The one-shot route: today's gate, after ONE line naming the reason, and EXACTLY what it does with the
@@ -18368,7 +18392,7 @@ case_project_lane_routing_mise_exec_with_an_inner_command_that_is_not_the_lanes_
   # a global install under mise: the lane hands it on, and the outer mise runs the original command, as today
   : > "${LOG_FILE}"
   lane_run 'mise exec -- npm install -g okpkg'
-  assert_log_contains $'REAL\tmise\texec\t--\tnpm\tinstall\t-g\tokpkg' "$FUNCNAME" || return
+  assert_mise_ran 'exec -- npm install -g okpkg' "$FUNCNAME" || return
   assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
@@ -18644,7 +18668,8 @@ case_project_lane_routing_a_lockfile_with_a_link_and_a_path_outside_the_tree_ref
   pass "$FUNCNAME"
 }
 
-# mise exec -- npm <lane command>: refused, with the way out; every other inner command as without the lane.
+# mise exec -- npm <lane command>: the Bash gate refuses it, with the way out. Behind the compiled one the lane takes it as it takes the command typed in the
+# project, under the npm and the variables of mise.
 case_project_lane_routing_mise_exec_with_a_lane_command_refuses() {
   skip_lockdiff_case "$FUNCNAME" || return
   local script
@@ -18652,6 +18677,13 @@ case_project_lane_routing_mise_exec_with_a_lane_command_refuses() {
     lane_prepare "lane-mise-refuses-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     : > "${LOG_FILE}"
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run "${script}"
+    if ! bash_only; then
+      assert_status 0 "$FUNCNAME: ${script}" || return
+      assert_log_has 'PROJECTION' "$FUNCNAME: ${script}" || return
+      [[ "${script}" == *update ]] || jq -e '.packages["node_modules/clean"].version == "2.0.0"' "${WORK_DIR}/package-lock.json" >/dev/null \
+        || { fail "$FUNCNAME: ${script}: the judged lockfile was not published"; return; }
+      continue
+    fi
     assert_status 100 "$FUNCNAME: ${script}" || return
     assert_err_contains_fragment 'is not covered by the project lane: mise would run the original command after an audit that binds nothing' "$FUNCNAME: ${script}" || return
     assert_err_contains_fragment 'run npm in the project directory instead (the mise shims select the same tools)' "$FUNCNAME: ${script}" || return
@@ -23406,14 +23438,17 @@ case_project_lane_oneshot_mise_exec_carries_the_confirmation() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-oneshot-mise" kept@1.0.0
   lane_safe_run_stub
+  # The Bash lane asks about every command under mise exec. The compiled one takes the command, and asks about an option it does not carry.
+  local command='exec -- npm install clean@2.0.0'
+  bash_only || command+=' --save-peer-x'
   : > "${LOG_FILE}"
-  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'mise exec -- npm install clean@2.0.0'
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run "mise ${command}"
   lane_tty_out | grep -q 'one-shot route? \[y/N\]' || { fail "$FUNCNAME: the terminal did not reach the inner gate: $(lane_tty_out)"; return; }
   assert_status 0 "$FUNCNAME: confirmed" || return
-  assert_log_contains $'REAL\tmise\texec\t--\tnpm\tinstall\tclean@2.0.0' "$FUNCNAME" || return
+  assert_mise_ran "${command}" "$FUNCNAME" || return
   assert_no_lane_operation "$FUNCNAME: mise" || return
   : > "${LOG_FILE}"
-  LANE_PTY=1 LANE_PTY_ANSWERS=$'n\n' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'mise exec -- npm install clean@2.0.0'
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'n\n' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run "mise ${command}"
   assert_status 100 "$FUNCNAME: declined" || return
   assert_log_not_contains_fragment $'REAL\tmise\texec' "$FUNCNAME: declined" || return
   pass "$FUNCNAME"
@@ -23961,6 +23996,12 @@ case_project_lane_standing_dedupe_prune_and_mise_exec_follow_the_pin() {
   done
   : > "${LOG_FILE}"
   SAFE_INSTALL_REAL_STATUS=0 lane_run 'mise exec -- npm install clean@2.0.0'
+  if ! bash_only; then
+    assert_err_contains_fragment 'the operator put this project on the one-shot route' "$FUNCNAME: mise exec under a pin" || return
+    assert_mise_ran 'exec -- npm install clean@2.0.0' "$FUNCNAME: mise exec under a pin" || return
+    pass "$FUNCNAME"
+    return
+  fi
   # the pin is not used under mise exec (the question would go to an npm the outer mise may not run): no question, today's refusal
   [[ "$(standing_root_asked)" == 0 ]] || { fail "$FUNCNAME: mise exec asked npm: $(grep REAL "${LOG_FILE}")"; return; }
   grep -q 'mise exec -- npm install is not covered by the project lane' "${ERR_FILE}" || { fail "$FUNCNAME: mise exec under a pin: $(cat "${ERR_FILE}")"; return; }
@@ -24393,7 +24434,7 @@ case_npm_script_hold_and_approval_commands_with_lane_off_and_on() {
   SAFE_INSTALL_TEST_SCRIPT='mise exec -- npm rebuild ./node_modules/kept' run_zsh
   assert_status 0 "$FUNCNAME: mise exec plain rebuild" || return
   assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME: mise exec plain rebuild" || return
-  assert_log_contains $'REAL\tmise\texec\t--\tnpm\trebuild\t./node_modules/kept' "$FUNCNAME: mise exec plain rebuild" || return
+  assert_mise_ran 'exec -- npm rebuild ./node_modules/kept' "$FUNCNAME: mise exec plain rebuild" || return
   pass "$FUNCNAME"
 }
 
