@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/superbiche/safe/internal/auditmachine"
 	"github.com/superbiche/safe/internal/callerenv"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/roots"
@@ -32,6 +33,22 @@ func write(t *testing.T, path, text string, mode os.FileMode) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestNoPATHIsNotTheCurrentDirectory(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir+"/safe-test-manager", "#!/bin/sh\n", 0o755)
+	t.Chdir(dir)
+	for _, c := range []struct {
+		env  []string
+		want string
+	}{{[]string{"PATH="}, "./safe-test-manager"}, {nil, ""}} {
+		f := New(newHost(t, c.env...))
+		f.Tools = append(f.Tools, auditmachine.Tool{Name: "safe-test-manager", Class: "delegate"})
+		if got := f.Resolve("safe-test-manager"); got != c.want {
+			t.Errorf("with %q: %q, want %q", c.env, got, c.want)
+		}
+	}
 }
 
 func TestAScannerIsNeverTakenFromTheCallersPATH(t *testing.T) {
@@ -86,7 +103,7 @@ func TestTheEnvironmentFollowsTheClassOfTheTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := strings.Split(string(out), "\n")
-	path := "PATH=" + strings.Join(f.Dirs, ":") + ":" + f.System + ":/caller"
+	path := "PATH=" + strings.Join(f.Dirs, ":") + ":" + f.System + ":/usr/local/bin:/usr/local/go/bin"
 	if !slices.Contains(env, "HOME="+h.Roots.Home) || !slices.Contains(env, path) ||
 		strings.Contains(string(out), "evil") || strings.Contains(string(out), "npm_config") {
 		t.Errorf("environment of a scanner:\n%s", out)

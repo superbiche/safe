@@ -65,10 +65,7 @@ type Host struct {
 // process and loads the roots record. On failure it has printed the refusal
 // and code is the exit status.
 func Start(name, version string) (h *Host, code int) {
-	h = &Host{
-		Name: name, Version: version, Caller: callerenv.Capture(os.Environ()),
-		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
-	}
+	h = begin(name, version)
 	exe, err := os.Executable()
 	if err == nil {
 		exe, err = filepath.EvalSymlinks(exe)
@@ -87,14 +84,44 @@ func Start(name, version string) (h *Host, code int) {
 		return nil, h.Refuse(Policy, "safe: BLOCKED — %v; details: safe explain", err)
 	}
 	h.readNetwork()
-	// Nothing inherits the caller's environment by omission: a command started
-	// without one of the functions of this package gets the tools' environment.
+	h.enterToolEnv()
+	return h, 0
+}
+
+func begin(name, version string) *Host {
+	return &Host{
+		Name: name, Version: version, Caller: callerenv.Capture(os.Environ()),
+		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+	}
+}
+
+// Nothing inherits the caller's environment by omission: a command started
+// without one of the functions of this package gets the tools' environment.
+func (h *Host) enterToolEnv() {
 	os.Clearenv()
 	for _, entry := range h.ToolEnv() {
 		key, value, _ := strings.Cut(entry, "=")
 		os.Setenv(key, value)
 	}
-	return h, 0
+}
+
+// Visit is Start for a copy of the program on a machine that has no
+// installation of safe, or whose installation is not asked: the scan of
+// another machine of the operator. There is no roots record and no store.
+// The home, the proxy and the certificates are those of the account's login
+// session, which is the operator's own. dir is private to this run and holds
+// all it writes.
+func Visit(name, version, dir string) *Host {
+	h := begin(name, version)
+	h.Dir, h.Exe = dir, dir+"/"+name
+	h.Roots = roots.Roots{Home: h.Caller.Get("HOME"), Config: dir + "/config", Data: dir + "/data", Cache: dir + "/cache"}
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "CURL_CA_BUNDLE"} {
+		if value := h.Caller.Get(name); value != "" {
+			h.network = append(h.network, name+"="+value)
+		}
+	}
+	h.enterToolEnv()
+	return h
 }
 
 // Refuse prints one line on stderr and returns the exit code.
