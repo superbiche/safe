@@ -138,7 +138,7 @@ coordinator's order, from what each slice needs from the ones before it.
 **Shipped state at 1.80.0:** only slice 1's npm projection has shipped (the
 project lane, on by default since 1.78.0). Composer is next. The existing Composer audit and dependency reuse do not implement a differential project lane. Steps 2 to 7 describe the roadmap.
 
-### pnpm acceptance tests for slice 1 (planned)
+### pnpm acceptance tests for slice 1
 
 In pnpm 12.18.0 an existing critical advisory stopped an unattended,
 exactly pinned repair before the resolver could produce a candidate. The
@@ -146,6 +146,11 @@ same preflight stopped a frozen install. Both cases belong to the
 [projection milestone](https://superbiche.fibery.io/Superbiche/Tasks/1499)
 under the [differential rule](https://superbiche.fibery.io/Superbiche/Tasks/1500).
 The npm configuration work does not change pnpm routing.
+
+The pnpm lane (`internal/lane/pnpm`) passes them in
+`tests/install/project_lane_pnpm.sh` (cases `repair`, `frozen`, `introduced`,
+`malware`, `gaps` and `private`). It serves no installed command until the
+compiled pnpm gate starts it.
 
 Use a synthetic registry fixture with complete evidence and no prior grants.
 Exercise the real wrapper without an operator terminal.
