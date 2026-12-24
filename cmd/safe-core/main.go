@@ -92,6 +92,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "gate-targets" {
 		return gateTargets(args[1:], stdin, stdout)
 	}
+	if len(args) > 0 && args[0] == "npm-reading" {
+		return npmReading(args[1:], stdin, stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "roots" {
 		return rootsCommand(args[1:], stdout, stderr)
 	}

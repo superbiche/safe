@@ -33,11 +33,21 @@ if ! command -v node >/dev/null 2>&1; then
   exit 0
 fi
 
-if ! prefix="$(safe_test_npm_global_prefix "$real_npm")"; then
-  printf '%s\n' "$prefix"
-  exit 0
+# The npm to read: SAFE_LIVE_NPM_DIR (the directory holding npm's package.json), else the one the delegate is a link
+# into (the scratch HOME hides the global prefix npm would report), else that prefix.
+npm_dir="${SAFE_LIVE_NPM_DIR:-}"
+if [[ -z "$npm_dir" ]]; then
+  resolved="$(readlink -f -- "$real_npm")"
+  [[ "$resolved" == */npm/bin/npm-cli.js ]] && npm_dir="${resolved%/bin/npm-cli.js}"
 fi
-cmd_list="${prefix%/}/lib/node_modules/npm/lib/utils/cmd-list.js"
+if [[ -z "$npm_dir" ]]; then
+  if ! prefix="$(safe_test_npm_global_prefix "$real_npm")"; then
+    printf '%s\n' "$prefix"
+    exit 0
+  fi
+  npm_dir="${prefix%/}/lib/node_modules/npm"
+fi
+cmd_list="${npm_dir%/}/lib/utils/cmd-list.js"
 if [[ ! -r "$cmd_list" ]]; then
   fail "npm command map is unavailable at the delegate's global prefix"
   printf '%s passed, %s failed\n' "$PASS" "$FAIL"
@@ -62,6 +72,24 @@ elif diff -u "$WORK/shipped" <(LC_ALL=C sort "$WORK/installed"); then
 else
   fail "npm command or alias map drifted; update the snapshot and classifier deliberately"
 fi
+
+# The Go classifier (internal/gate/npmgate), through safe-core's hidden `npm-reading`: the same snapshot and the
+# same dereferences below.
+# shellcheck source=tests/lib/safe-core.sh
+source "$ROOT/tests/lib/safe-core.sh"
+core=""
+if safe_core_test_prepare "$ROOT" "$WORK/safe-core"; then
+  core="$WORK/safe-core"
+  if diff -u <("$core" npm-reading dispatch | LC_ALL=C sort) <(LC_ALL=C sort "$WORK/installed"); then
+    pass "the Go command and alias snapshot matches the real npm delegate"
+  else
+    fail "the Go npm command or alias map drifted; update internal/gate/npmgate/commands.go deliberately"
+  fi
+else
+  fail "safe-core could not be built for the Go classifier"
+fi
+# go_classes <class|target> < words: one class per line, "passthrough" for none
+go_classes() { "$core" npm-reading "$1" | sed 's/^$/passthrough/'; }
 
 # npm first turns camelCase into kebab-case, then runs the same alias and
 # abbreviation dereference. Generate every hyphenated command/alias spelling
@@ -96,13 +124,22 @@ else
   else
     fail "npm camel-case classifier drift:${camel_bad}"
   fi
+  if [[ -n "$core" ]]; then
+    go_bad="$(paste <(cut -f1 "$WORK/camel" | go_classes class) <(cut -f2 "$WORK/camel" | go_classes target) <(cut -f1 "$WORK/camel") \
+      | awk -F'\t' '$1 != $2 { printf " %s=%s/%s", $3, $1, $2 }')"
+    if [[ -z "$go_bad" ]]; then
+      pass "the Go camel-case gated dispatch matches the real npm dereference"
+    else
+      fail "Go npm camel-case classifier drift:${go_bad}"
+    fi
+  fi
 fi
 
 # Ticket 1693: every npm command whose source reifies, rebuilds, or runs
 # audit-fix/dedupe/prune must be classified in safe_gate_npm_target_class
 # (either a gated install route or the script-hold class), so a new npm
 # command that can run dependency install scripts cannot slip past unrouted.
-cmd_dir="${prefix%/}/lib/node_modules/npm/lib/commands"
+cmd_dir="${npm_dir%/}/lib/commands"
 if [[ ! -d "$cmd_dir" ]]; then
   fail "npm commands directory is unavailable at $cmd_dir"
 elif ! node - "$cmd_dir" > "$WORK/reify_cmds" <<'NODE'
@@ -135,6 +172,14 @@ else
     pass "every npm command that reifies or rebuilds (${reify_count}) is routed by safe_gate_npm_target_class"
   else
     fail "unrouted npm command(s) that reify or rebuild:${reify_missing}"
+  fi
+  if [[ -n "$core" ]]; then
+    go_missing="$(grep -v '^$' "$WORK/reify_cmds" | paste - <(grep -v '^$' "$WORK/reify_cmds" | go_classes target) | awk -F'\t' '$2 == "passthrough" { printf " %s", $1 }')"
+    if [[ -z "$go_missing" ]]; then
+      pass "every npm command that reifies or rebuilds is routed by the Go classifier"
+    else
+      fail "npm command(s) that reify or rebuild and the Go classifier does not route:${go_missing}"
+    fi
   fi
 fi
 
