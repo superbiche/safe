@@ -172,3 +172,37 @@ func TestNobodyIsTheOperatorWithoutATerminal(t *testing.T) {
 		t.Fatalf("a pipe answered a question: %q", stderr())
 	}
 }
+
+func TestAnOptionLengthensADeadlineAndNeverShortensIt(t *testing.T) {
+	h, stderr := newHost(t, "SAFE_AUDIT_SOCKET_TIMEOUT=60")
+	h.readDeadlines()
+	h.Lengthen("--fresh-budget", "SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT", 200)
+	if got := h.Deadline("SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT"); got != 200 {
+		t.Errorf("deadline = %d", got)
+	}
+	h.Lengthen("--socket-budget", "SAFE_AUDIT_SOCKET_TIMEOUT", 3)
+	if h.DeadlineSet("SAFE_AUDIT_SOCKET_TIMEOUT") {
+		t.Error("a dropped option keeps the environment's value")
+	}
+	if want := "safe: --socket-budget 3 is below the 15 seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it: the default applies\n"; stderr() != want {
+		t.Errorf("stderr = %q", stderr())
+	}
+}
+
+func TestAGivenScratchReplacesTheOwnOne(t *testing.T) {
+	h, _ := newHost(t)
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", "")
+	h.UseScratch(dir)
+	made, err := h.MkdirTemp("x.")
+	if err != nil || filepath.Dir(made) != dir {
+		t.Fatalf("%q %v", made, err)
+	}
+	if !slices.Contains(h.ToolEnv(), "TMPDIR="+dir) {
+		t.Errorf("tools get %q", h.ToolEnv())
+	}
+	h.UseScratch(dir + "/gone")
+	if h.EnsureScratch() == nil {
+		t.Error("a missing directory of the caller was accepted")
+	}
+}
