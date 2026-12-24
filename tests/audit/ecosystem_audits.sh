@@ -441,7 +441,6 @@ case_project_mode_refuses_a_broken_scanner_under_yes() {
       SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
       SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
       SAFE_DATA_DIR="$CASE_DIR/safe-data" \
-      SAFE_AUDIT_SCAN_NO_CACHE=1 \
       NPM_RC=1 NPM_OUT='' \
       "${SAFE_AUDIT%/*}/safe" install --project --yes
   ) > "$CASE_DIR/install.out" 2> "$CASE_DIR/install.err"
@@ -468,7 +467,6 @@ case_project_mode_accepts_a_clean_python_project() {
       SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
       SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
       SAFE_DATA_DIR="$CASE_DIR/safe-data" \
-      SAFE_AUDIT_SCAN_NO_CACHE=1 \
       PIP_AUDIT_OUT='[{"name":"requests","version":"2.32.0","vulns":[]}]' \
       "${SAFE_AUDIT%/*}/safe" install --project
   ) > "$CASE_DIR/install.out" 2> "$CASE_DIR/install.err"
@@ -1737,7 +1735,14 @@ JSON
   local gate_config="$CASE_DIR/gate-config"
   mkdir -p "$gate_config" "$CASE_DIR/manager"
   printf '{"install":{"project_lane":false}}\n' > "$gate_config/config.json"
-  printf '#!/usr/bin/env bash\n[[ "$1" != ci ]] || printf started > "$PWD/started"\n' > "$CASE_DIR/manager/npm"
+  cat > "$CASE_DIR/manager/npm" <<STUB
+#!/usr/bin/env bash
+case "\$1" in
+  ci) printf started > "\$PWD/started" ;;
+  config) printf '{"ignore-scripts":true}\n' ;;
+  *) exec "$MOCKBIN/npm" "\$@" ;;
+esac
+STUB
   chmod +x "$CASE_DIR/manager/npm"
   run_gs_reader() {
     local proj="$1" out="$2" err="$3"
@@ -1745,7 +1750,7 @@ JSON
       cd "$proj"
       env HOME="$CASE_DIR/home" PATH="$CASE_DIR/manager:$MOCKBIN:/usr/bin:/bin" SAFE_RUN_CONFIG_DIR="$gate_config" \
         SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
-        SAFE_DATA_DIR="$CASE_DIR/safe-data" SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm" \
+        SAFE_DATA_DIR="$CASE_DIR/safe-data" NPM_RC=0 NPM_OUT="$clean_npm" \
         "$layout_dir/safe" gate npm -- ci </dev/null
     ) >"$out" 2>"$err"
   }
@@ -1761,7 +1766,7 @@ JSON
       cd "$proj"
       env HOME="$CASE_DIR/home" PATH="$MOCKBIN:/usr/bin:/bin" \
         SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
-        SAFE_DATA_DIR="$CASE_DIR/safe-data" SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm" \
+        SAFE_DATA_DIR="$CASE_DIR/safe-data" NPM_RC=0 NPM_OUT="$clean_npm" \
         "$layout_dir/safe" install --project --yes
     ) >"$out" 2>"$err"
   }
