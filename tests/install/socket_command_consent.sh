@@ -63,7 +63,7 @@ done
 pass 'four clean targets are audited; other terminal-only outcomes still refuse 102'
 # Real terminal eligibility must reject explicit agent markers even in a PTY.
 # This is a fixture shell with no installs or prompts, not a live override.
-export ROOT
+export ROOT tmp
 python3 <<'PY' || exit 1
 import os, pty, subprocess
 root=os.environ['ROOT']
