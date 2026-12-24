@@ -45,3 +45,8 @@ func GateTarget(tool, path, self string) (string, string) {
 	}
 	return "", "GATE_TARGET_NOT_BOUND"
 }
+
+// WrapperHeader is the first two lines of an executable, empty when it cannot
+// be a script. An error means that it could not be read, which is never "not
+// a wrapper".
+func WrapperHeader(path string) ([][]byte, error) { return wrapperHeader(path) }
