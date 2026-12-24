@@ -556,7 +556,8 @@ report_missing_case() { # <tool> <works|behind> <package text>
       grep -q "safe: note — 1 plain tool(s) missing from $sys: $tool ($pkg);" "$TEST_ROOT/err" || ok=0
       ! grep -q 'BLOCKED' "$TEST_ROOT/err" || ok=0
       case "$cmd" in
-        "doctor --json") jq -e --arg t "$tool" '[.tools.tools[] | select(.name == $t)][0] | .present == false' "$TEST_ROOT/out" >/dev/null 2>&1 || ok=0 ;;
+        # doctor asks the auditor for this table: one that cannot start is said in its place
+        "doctor --json") jq -e --arg t "$tool" --arg expect "$expect" '([.tools.tools[] | select(.name == $t)][0] | .present == false) or ($expect == "behind" and .tools.error == "safe audit tools-report failed")' "$TEST_ROOT/out" >/dev/null 2>&1 || ok=0 ;;
         "audit tools-report --json") jq -e --arg t "$tool" '[.tools[] | select(.name == $t)][0] | .present == false' "$TEST_ROOT/out" >/dev/null 2>&1 || ok=0 ;;
       esac
       (( ok )) && pass "safe $cmd without $tool: the whole report, exit 0, and the note names $tool" || fail "safe $cmd without $tool: exit $out_rc, stdout $(wc -l < "$TEST_ROOT/out") lines, stderr: $(head -c 300 "$TEST_ROOT/err")"
