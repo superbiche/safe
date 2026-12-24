@@ -198,3 +198,28 @@ func TestTheToolsListIsRead(t *testing.T) {
 		}
 	}
 }
+
+// The mise that says what is installed is the operator's, though the gate
+// takes the caller's.
+func TestTheMiseOfAScanIsTheOperators(t *testing.T) {
+	d := t.TempDir()
+	for _, dir := range []string{"caller", "own", "system"} {
+		if err := os.Mkdir(filepath.Join(d, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, dir, "mise"), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := Resolver{Tools: []Tool{{Name: "mise", Class: "delegate"}}, Caller: d + "/caller", Dirs: []string{d + "/own"}, System: d + "/system"}
+	if got := r.Resolve("mise"); got != d+"/caller/mise" {
+		t.Error(got)
+	}
+	if got := r.ManagementMise(); got != d+"/own/mise" {
+		t.Error(got)
+	}
+	r.Dirs = nil
+	if got := r.ManagementMise(); got != d+"/system/mise" {
+		t.Error(got)
+	}
+}

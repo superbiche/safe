@@ -41,6 +41,8 @@ func TestInvalidOutput(t *testing.T) {
 		{"composer-audit", `{"advisories":{"p":[{},false]}}`, 0},
 		{"composer-audit", "", 1},
 		{"cargo-audit", `{"vulnerabilities":{"list":false}}`, 1},
+		{"pip-audit", `{"dependencies":[{"name":"a","vulns":{}}]}`, 1},
+		{"pip-audit", `{"dependencies":[{"name":"a","vulns":["CVE-1"]}]}`, 1},
 		{"govulncheck", `{"config":{}}`, 1},
 		{"govulncheck", `{"progress":{}} {`, 0},
 		{"govulncheck", `{"other":{}}`, 0},

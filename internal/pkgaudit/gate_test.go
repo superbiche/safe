@@ -141,3 +141,19 @@ func TestOnlyAnAdvisoryNamesTheVersionItWarnsAbout(t *testing.T) {
 		}
 	}
 }
+
+// A tolerated warning is an answer about the default registry. For another
+// source the gate is told that the setting let it through, and nothing more.
+func TestAToleratedWarningIsAnApprovalOfTheDefaultSourceOnly(t *testing.T) {
+	for registry, want := range map[string]int{"": exitLocalApproval, "https://npm.example": exitTolerated} {
+		d := newDesk(t)
+		d.configure(`{"install":{"cooldown_days":0,"socket":{"mode":"never"},"auto_allow_tolerate":["socket_disabled","custom_source"]}}`)
+		args := []string{"left@1.0.0", "--ecosystem", "npm", "--gate", "install"}
+		if registry != "" {
+			args = append(args, "--registry", registry)
+		}
+		if code, _, errOut := d.run(d.Package, args...); code != want {
+			t.Errorf("%q: exit %d, want %d\n%s", registry, code, want, errOut)
+		}
+	}
+}

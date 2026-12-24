@@ -116,4 +116,12 @@ func TestStrategy(t *testing.T) {
 			t.Error(bad)
 		}
 	}
+	for _, bad := range []struct {
+		kind, mode, step string
+		status           int
+	}{{"local", "full", "remote-ready", 0}, {"ssh", "deps", "remote-ready", 0}, {"ftp", "deps", "start", 0}, {"ssh", "all", "start", 0}, {"ssh", "full", "start", 256}, {"ssh", "full", "other", 0}} {
+		if step, err := Next(bad.kind, bad.mode, bad.step, bad.status); step != "" || err == nil {
+			t.Error(bad, step, err)
+		}
+	}
 }
