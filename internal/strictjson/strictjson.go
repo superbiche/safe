@@ -20,14 +20,35 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // RejectRepeatedMembers walks the document's tokens and refuses any object that
 // names the same member twice, at any depth. The returned error names the
 // offending path (e.g. `"checks.tuf" is given more than once`); callers wrap it
-// with their own context prefix.
+// with their own context prefix. Two names are the same member when FoldName
+// says so, which is when encoding/json binds them to the same struct field.
 func RejectRepeatedMembers(raw []byte) error {
-	return RejectRepeatedMembersBy(raw, strings.ToLower)
+	return RejectRepeatedMembersBy(raw, FoldName)
+}
+
+// FoldName returns the canonical form of a member name under the rule
+// encoding/json uses to match a member to a struct field: FoldName(a) ==
+// FoldName(b) exactly when strings.EqualFold(a, b). Each rune becomes the
+// smallest rune of its Unicode simple-folding orbit, as encoding/json's own
+// unexported foldName does. Lowercasing is not that rule: the long s (U+017F)
+// is in the orbit of s and is its own lowercase, so "\u017feverity" lowercased
+// to a second name while the decoder wrote it over "severity" (ticket 1646).
+func FoldName(name string) string {
+	return strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, name)
 }
 
 // RejectRepeatedMembersBy compares object keys using the consumer's matching

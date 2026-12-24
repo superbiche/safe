@@ -6,22 +6,32 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // Scanner extension maps may contain distinct names like Foo and foo.
-// Fold the fields we bind to structs, leaving other names case-sensitive.
+// Fold the fields we bind to structs under the decoder's own rule, leaving
+// other names case-sensitive.
 func scannerField(key string) string {
-	lower := strings.ToLower(key)
-	switch lower {
-	case "components", "type", "name", "version", "purl", "metadata", "tools", "note",
-		"error", "skipped", "partial", "skip_reason", "results", "packages", "package",
-		"ecosystem", "vulnerabilities", "id", "summary", "details", "aliases",
-		"database_specific", "severity", "matches", "artifact", "vulnerability",
-		"description", "relatedvulnerabilities":
-		return lower
+	folded := strictjson.FoldName(key)
+	if scannerFields[folded] {
+		return folded
 	}
 	return key
 }
+
+var scannerFields = func() map[string]bool {
+	fields := map[string]bool{}
+	for _, name := range []string{"components", "type", "name", "version", "purl", "metadata", "tools", "note",
+		"error", "skipped", "partial", "skip_reason", "results", "packages", "package",
+		"ecosystem", "vulnerabilities", "id", "summary", "details", "aliases",
+		"database_specific", "severity", "matches", "artifact", "vulnerability",
+		"description", "relatedVulnerabilities"} {
+		fields[strictjson.FoldName(name)] = true
+	}
+	return fields
+}()
 
 type inventory struct {
 	Components []struct{ Type, Name, Version, Purl string }

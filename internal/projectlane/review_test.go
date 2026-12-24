@@ -255,27 +255,27 @@ func TestWorkspaceMemberVersionChangeShowsInTheDifference(t *testing.T) {
 }
 
 func TestReadEvidenceRefusesASecondSpellingOfASchemaField(t *testing.T) {
-	// U+017F (long s) folds to "s" in encoding/json's field matching but not
-	// under strings.ToLower, so it slips the repeated-member guard; the exact
-	// allowlist is what refuses it.
+	// U+017F (long s) folds to "s" in encoding/json's field matching. Two
+	// protections refuse it, each held on its own below: the repeated-member
+	// guard, which folds as the decoder does (ticket 1646), and the exact
+	// allowlist, which needs no folding rule at all.
 	cases := map[string]string{
 		"top level":    `{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[],"blocklist":[],"identitieſ":[]}`,
 		"policy":       `{"schema_version":1,"policy":{"block_severities":["critical"],"block_ſeverities":[]},"identities":[],"blocklist":[]}`,
 		"upper case":   `{"schema_version":1,"policy":{"block_severities":["critical"],"Block_Severities":[]},"identities":[],"blocklist":[]}`,
 		"in a list":    `{"schema_version":1,"policy":{"block_severities":[]},"identities":[{"name":"p","version":"1","coverage":"complete","gap":"","advisories":[],"Name":"q"}],"blocklist":[]}`,
-		"kelvin sign":  `{"schema_version":1,"policy":{"block_severities":[]},"identities":[],"blocklist":[{"name":"p","reaſon":"x","reason":"y"}]}`,
+		"in a hit":     `{"schema_version":1,"policy":{"block_severities":[]},"identities":[],"blocklist":[{"name":"p","reaſon":"x","reason":"y"}]}`,
+		"kelvin sign":  "{\"schema_version\":1,\"policy\":{\"block_severities\":[]},\"identities\":[],\"blocklist\":[],\"bloc\u212alist\":[]}",
 		"advisory hit": `{"schema_version":1,"policy":{"block_severities":[]},"identities":[{"name":"p","version":"1","coverage":"complete","gap":"","advisories":[{"id":"A-1","severity":"low","malware":false,"ſeverity":"critical"}]}],"blocklist":[]}`,
 	}
 	for name, document := range cases {
 		t.Run(name, func(t *testing.T) {
 			_, err := ReadEvidence([]byte(document))
-			if err == nil {
-				t.Fatal("ReadEvidence() error = nil, want a refusal")
+			if err == nil || !strings.Contains(err.Error(), "given more than once") {
+				t.Fatalf("ReadEvidence() error = %v, want a repeated-member refusal", err)
 			}
-			// The ASCII-case spellings are caught by the repeated-member guard
-			// already; the Unicode folds only by the exact allowlist.
-			if strings.ContainsRune(document, 'ſ') && !strings.Contains(err.Error(), "not part of the schema") {
-				t.Fatalf("ReadEvidence() error = %v, want a stray-key refusal", err)
+			if err := requireShape([]byte(document)); err == nil || !strings.Contains(err.Error(), "not part of the schema") {
+				t.Fatalf("requireShape() error = %v, want a stray-key refusal", err)
 			}
 		})
 	}

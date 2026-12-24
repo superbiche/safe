@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 )
 
 func TestRejectRepeatedMembers(t *testing.T) {
@@ -39,6 +41,32 @@ func TestRejectRepeatedMembers(t *testing.T) {
 			name:    "case-folded duplicate, alias first",
 			raw:     `{"Blocklist":1,"blocklist":2}`,
 			wantSub: `"blocklist" is given more than once`,
+		},
+		{
+			// The long s is its own lowercase, so a lowercase compare read two names
+			// where the decoder reads one (ticket 1646).
+			name:    "long s (U+017F) folds to s",
+			raw:     `{"block_severities":["critical"],"block_\u017feverities":[]}`,
+			wantSub: "\"block_\u017feverities\" is given more than once",
+		},
+		{
+			name:    "long s first, written as raw UTF-8",
+			raw:     "{\"block_\u017feverities\":[],\"block_severities\":[\"critical\"]}",
+			wantSub: `"block_severities" is given more than once`,
+		},
+		{
+			name:    "Kelvin sign (U+212A) folds to k",
+			raw:     `{"blocklist":1,"bloc\u212alist":2}`,
+			wantSub: "\"bloc\u212alist\" is given more than once",
+		},
+		{
+			name:    "Kelvin sign nested in an array element",
+			raw:     "{\"list\":[{\"\u212aey\":1,\"key\":2}]}",
+			wantSub: `"list.key" is given more than once`,
+		},
+		{
+			name: "a dotless i is not an i for the decoder",
+			raw:  `{"id":1,"\u0131d":2}`,
 		},
 		{
 			name: "same key in sibling array elements is not a repeat",
@@ -78,6 +106,48 @@ func TestRejectRepeatedMembers(t *testing.T) {
 				t.Fatalf("RejectRepeatedMembers(%s) = %q; want substring %q", tc.raw, err.Error(), tc.wantSub)
 			}
 		})
+	}
+}
+
+// FoldName must be the decoder's equivalence, no narrower (a hidden repeat) and
+// no wider (a refused document): every rune shares the canonical form of its
+// whole folding orbit, and the canonical form is in that orbit.
+func TestFoldNameIsEqualFold(t *testing.T) {
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if !utf8.ValidRune(r) {
+			continue
+		}
+		name, next := string(r), string(unicode.SimpleFold(r))
+		folded := FoldName(name)
+		if folded != FoldName(next) {
+			t.Fatalf("%U and %q are one member to the decoder and two here", r, next)
+		}
+		if !strings.EqualFold(name, folded) {
+			t.Fatalf("%U folds to %q, which the decoder does not match to it", r, folded)
+		}
+	}
+}
+
+// The rule is held against the decoder itself, not only against its
+// description: for each spelling, encoding/json binds the member to the field
+// exactly when the guard calls it a repeat of the field's name.
+func TestRepeatRuleMatchesTheDecoder(t *testing.T) {
+	for _, spelling := range []string{"risks", "RISKS", "ri\u017fks", "ris\u212as", "RI\u017f\u212a\u017f", "r\u0131sks", "r\u0130sks", "risk", "ri\u00dfks"} {
+		raw, err := json.Marshal(map[string]int{spelling: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var into struct {
+			Risks int `json:"risks"`
+		}
+		if err := json.Unmarshal(raw, &into); err != nil {
+			t.Fatal(err)
+		}
+		binds := into.Risks == 1
+		repeat := RejectRepeatedMembers([]byte(`{"risks":0,`+string(raw[1:]))) != nil
+		if binds != repeat {
+			t.Errorf("%q: the decoder binds it: %v, the guard calls it a repeat: %v", spelling, binds, repeat)
+		}
 	}
 }
 

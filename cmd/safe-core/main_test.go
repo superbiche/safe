@@ -239,6 +239,45 @@ func TestPackageVerdictRefusesCaseFoldedRepeatedMember(t *testing.T) {
 	}
 }
 
+// The decoder matches names by Unicode simple folding, not by lowercase: the long
+// s (U+017F) is an s to it and the Kelvin sign (U+212A) a k (ticket 1646). The
+// evidence carries a critical advisory under a policy that blocks critical, so
+// the clean document BLOCKs, and each alias would empty one fact behind that
+// verdict: the policy, the advisory's severity, the blocklist reading.
+func TestPackageVerdictRefusesUnicodeFoldedRepeatedMember(t *testing.T) {
+	base := setEvidenceKey(t, "osv.affecting", []any{
+		map[string]any{"id": "GHSA-crit", "severity": "critical", "malware": false},
+	})
+	base = strings.Replace(base, `"total_count":0`, `"total_count":1`, 1)
+	code, stdout, stderr := runVerdict(t, base)
+	if code != 0 || !strings.Contains(stdout, `"verdict":"BLOCK"`) {
+		t.Fatalf("the base document must BLOCK: run() = %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	withLast := func(member string) string { return base[:len(base)-1] + "," + member + "}" }
+	withFirst := func(member string) string { return "{" + member + "," + base[1:] }
+	severity := `"severity":"critical"`
+	if strings.Count(base, severity) != 1 {
+		t.Fatalf("the base document does not hold one %s: %s", severity, base)
+	}
+	for name, doc := range map[string]string{
+		"long s in block_severities, last":    withLast("\"block_\u017feverities\":[]"),
+		"long s in block_severities, first":   withFirst("\"block_\u017feverities\":[]"),
+		"long s in block_severities, escaped": withLast(`"block_\u017feverities":[]`),
+		"long s in a nested severity":         strings.Replace(base, severity, severity+",\"\u017feverity\":\"low\"", 1),
+		"Kelvin sign in blocklist":            withLast("\"bloc\u212alist\":{\"readable\":true,\"reason\":\"\",\"path\":\"/x\"}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, stdout, stderr := runVerdict(t, doc)
+			if code != 3 || stdout != "" {
+				t.Fatalf("run() = %d stdout=%q, want 3 with no verdict", code, stdout)
+			}
+			if !strings.Contains(stderr, "given more than once") {
+				t.Fatalf("stderr %q, want it to name the repeated member", stderr)
+			}
+		})
+	}
+}
+
 // A malware record inside the affecting list must BLOCK on the strength of the
 // list alone, with no count field anywhere in the document.
 func TestPackageVerdictBlocksMalwareFromListAlone(t *testing.T) {

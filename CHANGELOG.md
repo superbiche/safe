@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A JSON document that names one field twice is now refused when the second spelling differs only by Unicode case folding (the long s `ſ` for `s`, the Kelvin sign for `k`), as it already was for upper and lower case. Go reads both spellings as the same field and keeps the last one, so `"block_ſeverities":[]` after `"block_severities":["critical"]` emptied the policy without a word. This covers the package verdict, the private-registry policy and statements, and the scan artifacts.
+
 - Removed the development-only `run-config limits` and `run-config-check limits` requests. Installed sandbox launches already validate resource limits in Go. Standalone checkouts keep their Bash checks. Update older development copies together with `install.sh`.
 
 - Removed the development-only `run-dispatch --install` and `run-dispatch --sandbox` requests. Public `safe install --sandbox`, `safe run install` and standalone package runs keep their existing behavior. Update older development copies of `safe-run` and `safe-core` together with `install.sh`.
