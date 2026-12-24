@@ -260,11 +260,13 @@ rm -f "$RH/.local/bin/socket"
 
 # --- 14. the strict layout starts its programs as an installation does ----------------------------------------------------------------------------------------------------------------
 want="$(safe_test_installed_interpreter_line "$ROOT")"
-starts=ok
-for prog in safe safe-run safe-audit; do [[ ! -f "$ROOT/bin/$prog" || "$(head -n 1 "$(safe_test_shell "$L" "$prog")")" == "$want" ]] || starts="$prog"; done
-if [[ "$starts" == ok ]] && grep -qF "printf '#!%s -p\\n' \"\$SAFE_BASH\"" "$ROOT/install.sh"; then
+entry_ok() { # a compiled program (SAFE_TEST_PORT) has no interpreter that could read a startup file
+  local program="$L/$1"; [[ ! -f "$program.bash" ]] || program="$program.bash"
+  [[ "$(LC_ALL=C head -n 1 "$program" | tr -d '\0')" == "$want" ]]
+}
+if entry_ok safe && entry_ok safe-run && entry_ok safe-audit && grep -qF "printf '#!%s -p\\n' \"\$SAFE_BASH\"" "$ROOT/install.sh"; then
   pass "strict layout: the three programs start with the interpreter line the installer writes ($want), read out of install.sh"
-else fail "strict layout interpreter line: $starts"; fi
+else fail "strict layout interpreter line: $(head -c 60 "$L/safe" | tr -cd '[:print:]')"; fi
 printf 'printf "BASH_ENV-RAN\\n" > %q\nexit 0\n' "$W/bashenv-ran" > "$W/bashenv"
 rm -f "$W/bashenv-ran"
 ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" BASH_ENV="$W/bashenv" "$L/safe" gate npm install malice-pkg@1.0.0 ) >"$W/out" 2>"$W/err"; RC=$?
