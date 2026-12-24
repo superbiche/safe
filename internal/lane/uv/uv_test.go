@@ -488,3 +488,76 @@ func TestFetchWheel(t *testing.T) {
 		}
 	}
 }
+
+// What the committed files had in the very same way is not something a change
+// brought; the commit a git source stands at is not a part of it.
+func TestWhatTheCommittedFilesHad(t *testing.T) {
+	read := func(text string) manifest {
+		doc, err := tomlread.Parse([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return manifest{doc}
+	}
+	before := read("[tool.uv.sources]\na = { git = \"https://e/a\", rev = \"1\" }\nb = [{ url = \"https://e/b\", marker = \"x\" }, { path = \"b\" }]\n")
+	for text, want := range map[string]bool{
+		`a = { git = "https://e/a", rev = "1" }`:            true,
+		`a = { rev = "1", git = "https://e/a" }`:            true,
+		`a = { git = "https://e/a", rev = "2" }`:            false,
+		`a = { git = "https://e/other", rev = "1" }`:        false,
+		`c = { git = "https://e/a", rev = "1" }`:            false,
+		`b = { path = "b" }`:                                true,
+		`b = { url = "https://e/b" }`:                       false,
+		`b = { url = "https://e/b", marker = "x" }`:         true,
+		`a = { git = "https://e/a", rev = "1", tag = "x" }`: false,
+	} {
+		names, entries := read("[tool.uv.sources]\n" + text).sources()
+		if got := before.hadSource(names[0], entries[0]); got != want {
+			t.Errorf("%s: %v", text, got)
+		}
+	}
+	if (manifest{}).hadSource("a", nil) {
+		t.Error("a project without a committed file had a source")
+	}
+
+	locked := func(entries ...string) *lockfile {
+		lock, err := readLock([]byte(lockText(entries...)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lock
+	}
+	head := locked(entry("a", "1", `git = "https://e/a?rev=x#1111"`, ""), entry("b", "1", pypiSource, ""))
+	for _, one := range []struct {
+		entry string
+		want  bool
+	}{
+		{entry("a", "2", `git = "https://e/a?rev=x#2222"`, ""), true},
+		{entry("a", "1", `git = "https://e/a?rev=y#1111"`, ""), false},
+		{entry("a", "1", pypiSource, ""), false},
+		{entry("b", "2", pypiSource, ""), true},
+		{entry("b", "1", `registry = "https://e/simple"`, ""), false},
+		{entry("c", "1", pypiSource, ""), false},
+	} {
+		c := &command{headRead: true, headLock: head}
+		if got := c.hadLocked(nil, locked(one.entry).packages[0]); got != one.want {
+			t.Errorf("%s: %v", one.entry, got)
+		}
+		if (&command{headRead: true}).hadLocked(nil, locked(one.entry).packages[0]) {
+			t.Errorf("%s was in a lockfile that is not there", one.entry)
+		}
+	}
+	if c := (&command{headRead: true, headLock: head}); !c.hadLocked(nil, pkg{name: "a"}) || c.hadLocked(nil, pkg{name: "c"}) {
+		t.Error("a package by its name alone")
+	}
+}
+
+func TestSwitchesAreGivenOnce(t *testing.T) {
+	got := syncWords([]string{"--no-install-local", "--no-dev"}, "--no-install-local", "--dry-run")
+	if want := []string{"sync", "--frozen", "--no-install-local", "--no-dev", "--dry-run"}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	if got := syncWords(nil, "--no-install-local"); !slices.Equal(got, []string{"sync", "--frozen", "--no-install-local"}) {
+		t.Errorf("%q", got)
+	}
+}
