@@ -2,11 +2,16 @@ package misegate
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+	"unsafe"
 
 	"github.com/superbiche/safe/internal/callerenv"
 	"github.com/superbiche/safe/internal/gate"
@@ -238,5 +243,81 @@ func TestToolRefusesPluginCodeWithoutAnOperator(t *testing.T) {
 	log, _ := os.ReadFile(root + "/data/run/audit.log")
 	if !strings.Contains(string(log), "REFUSED_MISE_PLUGIN_NONTTY") || strings.Contains(string(log), "hunter2") {
 		t.Errorf("the log says %q", log)
+	}
+}
+
+// typed gates one mise command at a terminal where the operator types.
+func typed(t *testing.T, root, args, answer string) (code int, screen string) {
+	t.Helper()
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Skipf("no pseudo-terminal: %v", err)
+	}
+	defer master.Close()
+	var unlock, number int32
+	for request, value := range map[uintptr]*int32{syscall.TIOCSPTLCK: &unlock, syscall.TIOCGPTN: &number} {
+		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), request, uintptr(unsafe.Pointer(value))); errno != 0 {
+			t.Fatal(errno)
+		}
+	}
+	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", number), os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, strings.Fields(args)...)
+	cmd.Dir = root + "/project"
+	cmd.Env = []string{"PATH=" + root + "/tools:/usr/bin:/bin", "HOME=" + root + "/home", childVariable + "=" + root}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	slave.Close()
+	io.WriteString(master, answer)
+	seen := make(chan string, 1)
+	go func() {
+		var text bytes.Buffer
+		io.Copy(&text, master)
+		seen <- strings.ReplaceAll(text.String(), "\r\n", "\n")
+	}()
+	hung := time.AfterFunc(20*time.Second, func() { cmd.Process.Kill() })
+	cmd.Wait()
+	hung.Stop()
+	select {
+	case screen = <-seen:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the terminal stayed open")
+	}
+	return cmd.ProcessState.ExitCode(), screen
+}
+
+func TestTheOperatorDecidesAtTheTerminal(t *testing.T) {
+	for _, test := range []struct {
+		name, args, answer, config string
+		code                       int
+		says, runs, logs           string
+	}{
+		{"a plugin, yes", "install", "y\n", "[plugins]\np2 = \"https://x.example/p2\"\n", 0, "fetch and run it, this once?", "mise install\n", "MISE_PLUGIN_TTY_OVERRIDE"},
+		{"a plugin, no", "install", "n\n", "[plugins]\np2 = \"https://x.example/p2\"\n", 100, "you declined", "", "REFUSED_MISE_PLUGIN_DECLINED"},
+		{"providers, yes", "exec -- node x", "y\n", "[deps]\nnpm = { auto = true }\n", 0, "anyway, this once?", "mise exec -- /usr/bin/true\nmise exec --no-deps -- node x\n", "MISE_DEPS_TTY_OVERRIDE"},
+		{"providers, no", "deps", "\n", "[deps]\nnpm = {}\n", 100, "you declined", "", "REFUSED_MISE_DEPS_DECLINED"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, map[string]string{
+				"bin/safe-audit": auditor, "tools/mise": mise, "tools/npm": npm, "home/.npmrc": "", "mise-env": "{}",
+				"bin/npm":     "#!/bin/sh\n# safe-gate-wrapper v1 tool=npm\n",
+				"system.toml": "", "project/mise.toml": test.config,
+			})
+			code, screen := typed(t, root, test.args, test.answer)
+			log, _ := os.ReadFile(root + "/data/run/audit.log")
+			if code != test.code || !strings.Contains(screen, test.says) || !strings.Contains(screen, test.runs) || test.runs == "" && strings.Contains(screen, "\nmise ") || !strings.Contains(string(log), test.logs) {
+				t.Errorf("code %d, want %d\nscreen %q\nlog %s", code, test.code, screen, log)
+			}
+		})
 	}
 }
