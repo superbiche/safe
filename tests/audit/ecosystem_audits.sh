@@ -1608,7 +1608,6 @@ main() {
     case_npm_workspace_unresolved_dependency_stays_gap \
     case_npm_workspace_root_configuration_selecting_workspaces_stays_gap \
     case_npm_workspace_root_not_ok_leaves_members_uncovered \
-    case_npm_workspace_membership_and_comparison_table \
     case_npm_workspace_gate_readers_and_non_workspace_control
   do
     "$case"

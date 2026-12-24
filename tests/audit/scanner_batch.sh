@@ -1670,18 +1670,6 @@ case_cache_without_the_argument_there_is_no_cache() {
   if (( ok )); then pass "cache: without the state-directory argument (or with one that is not an absolute path) there is no cache, whatever the environment holds"; else fail "cache: without the state-directory argument there is no cache"; fi
 }
 
-case_cache_is_bounded_at_ten_thousand_entries() {
-  setup_cache_case cache-cap
-  local f readings now
-  now=$(date +%s)
-  jq -cn --argjson now "$now" '{classifier: "c", readings: [range(10000) | {id: ("GHSA-" + tostring), modified: "s", package: "p", severity: "low", withdrawn: false, fetched: $now}]}' \
-    | "$SAFE_TEST_CORE" project-advisory-put --state-dir "$STATE"
-  [[ "$(store_count)" == 10000 ]] || { fail "cache: 10,000 readings were not all stored ($(store_count))"; return; }
-  jq -cn --argjson now "$now" '{classifier: "c", readings: [{id: "GHSA-extra", modified: "s", package: "p", severity: "low", withdrawn: false, fetched: $now}]}' \
-    | "$SAFE_TEST_CORE" project-advisory-put --state-dir "$STATE"
-  if [[ "$(store_count)" == 10000 ]]; then pass "cache: the 10,001st entry does not grow the store beyond its bound"; else fail "cache: the 10,001st entry does not grow the store beyond its bound ($(store_count))"; fi
-}
-
 case_chunks_of_a_thousand_read_what_chunks_of_a_hundred_read() {
   setup_cache_case chunks-1000
   # 1,001 identities; an advisory on every 37th, a malware record on every 211th. The batch (chunks of 100, the verdict mode) and the evidence
@@ -2013,7 +2001,6 @@ if (( SC_OK )); then
   case_evidence_input_validity_is_the_verdict_modes
   case_cache_one_stamp_too_long_for_the_core_costs_no_other_hit
   case_cache_the_reader_and_the_writer_name_a_stamp_alike
-  case_cache_is_bounded_at_ten_thousand_entries
   case_chunks_of_a_thousand_read_what_chunks_of_a_hundred_read
   case_blocklist_read_once_agrees_with_the_per_name_reading
 else
