@@ -286,10 +286,10 @@ func (h *Host) Command(ctx context.Context, name string, args ...string) *exec.C
 func (h *Host) Sibling(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, h.Dir+"/"+name, args...)
 	cmd.Env = h.Caller.ForProgram(h.accepted)
-	if mode, _ := seam.Value("env_passthrough"); mode == "all" {
+	if mode, _ := seam.Value("env_passthrough"); mode != "" {
 		// A suite puts a stub in the program's place: it reads its parameters.
 		for _, name := range h.Caller.Names() {
-			if strings.HasPrefix(name, "SAFE_") {
+			if strings.HasPrefix(name, "SAFE_TEST_") || mode == "all" && strings.HasPrefix(name, "SAFE_") {
 				cmd.Env = append(cmd.Env, name+"="+h.Caller.Get(name))
 			}
 		}

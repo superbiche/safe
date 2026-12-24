@@ -329,6 +329,7 @@ PROJECT_ARGS=(--yes)
 project_case unknown-verdict 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=PROBABLY_FINE
 grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "unknown verdict was not refused as unreadable"
 
+if [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]]; then   # the compiled program reads the document itself
 # Reader failure after a plausible response must not authorize --yes.
 mv "$shim/safe-core" "$shim/real-scan-core"
 cat > "$shim/safe-core" <<'STUB'
@@ -341,6 +342,7 @@ chmod +x "$shim/safe-core"
 project_case reader-failed 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=GO
 grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "failed reader supplied a verdict"
 mv -f "$shim/real-scan-core" "$shim/safe-core"
+fi
 
 project_case unreadable-status 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_TOOL_STATUS='{"syft":{"status":null}}'
 grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "invalid status accepted under --yes"
