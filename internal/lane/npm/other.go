@@ -3,6 +3,8 @@
 package npm
 
 import (
+	"context"
+
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/gate/npmgate"
 	"github.com/superbiche/safe/internal/host"
@@ -20,6 +22,6 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 	return gate.LaneResult{Code: g.Host.Refuse(host.Policy, "safe: BLOCKED npm [lane: project] — %s; the operator can turn it off (install.project_lane in the run configuration), then retry; details: safe explain", elsewhere)}
 }
 
-func Ready(*gate.Gate) Readiness {
+func Ready(context.Context, *gate.Gate) Readiness {
 	return Readiness{State: "not_ready", Causes: []Cause{{Code: "unsupported_platform", Key: "platform", Detail: elsewhere, Remedy: "run npm project commands on Linux"}}}
 }

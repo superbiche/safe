@@ -123,7 +123,7 @@ func TestAPackageAndItsAliasAreTwoAnswers(t *testing.T) {
 	var list []projectlane.Artifact
 	for version, alias := range map[string]string{"1.0.0": "second", "1.1.0": ""} {
 		list = append(list, projectlane.Artifact{Name: "left", Alias: alias, Version: version, Path: "left@npm:" + version, NamedBy: []string{""},
-			Source: publicServer + "/left/-/left-" + version + ".tgz", Hash: "10c0/" + strings.Repeat("a", 128)})
+			Source: publicServer + "/left/-/left-" + version + ".tgz", Hash: strings.Repeat("a", 128)})
 	}
 	graph, err := projectlane.NewGraph("npm", list, projectlane.Hosts{})
 	if err != nil {
