@@ -48,6 +48,8 @@ INSTALL_GO_CACHE="${SAFE_TEST_ROOT}/install-go-cache"
 source "${ROOT_DIR}/tests/lib/real-tool.sh"
 # shellcheck source=tests/lib/npm-bundles.sh
 source "${ROOT_DIR}/tests/lib/npm-bundles.sh"
+# shellcheck source=tests/lib/lane-calls.sh
+source "${ROOT_DIR}/tests/lib/lane-calls.sh"
 # shellcheck source=tests/lib/hex.sh
 source "${ROOT_DIR}/tests/lib/hex.sh"
 if GO_BIN="$(real_tool go)"; then
@@ -16858,8 +16860,8 @@ case_project_lane_a_url_dependency_found_by_resolution_ends_as_the_lanes_refusal
   pass "$FUNCNAME"
 }
 
-# The live suites that run what the lane runs (no_scripts, workspaces) keep no copy of the remote-source argument: they ask the gate's own function
-# (safe_gate_lane_remote_args) through tests/lib/lane-npm-args.sh, per call and for the npm under test. Held here: no non-comment line of a live suite
+# The live suites that run what the lane runs (no_scripts, workspaces) keep no copy of the remote-source argument: they ask the lane under test
+# (its remote_args step) through tests/lib/lane-npm-args.sh, per call and for the npm under test. Held here: no non-comment line of a live suite
 # names the option; the function answers what the gate's projection really carried (read back from the stand-in npm's record) and nothing for the other
 # calls; the suites' helper reads an npm's definitions the way the capability probe does and agrees with the function. Lane state: on.
 case_project_lane_live_suites_take_their_remote_argument_from_the_gate() {
@@ -16873,15 +16875,15 @@ case_project_lane_live_suites_take_their_remote_argument_from_the_gate() {
   NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
   assert_status 0 "$FUNCNAME" || return
   got="$(grep -P '^PROJECTION\tnpm\t' "${LOG_FILE}" | head -n 1 | awk -F'\t' '{print $NF}')"
-  [[ "${got}" == "$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}" >/dev/null 2>&1; safe_gate_lane_remote_args projection 1')" ]] \
+  [[ "${got}" == "$(lane_step remote_args projection 1)" ]] \
     || { fail "$FUNCNAME: the function does not give what the projection carried (${got})"; return; }
   for call in frozen_check frozen_install probe; do
-    [[ -z "$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}" >/dev/null 2>&1; safe_gate_lane_remote_args "$1" 1' _ "${call}")" ]] \
+    [[ -z "$(lane_step remote_args "${call}" 1)" ]] \
       || { fail "$FUNCNAME: ${call} is given an argument"; return; }
   done
-  [[ -z "$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}" >/dev/null 2>&1; safe_gate_lane_remote_args projection 0')" ]] \
+  [[ -z "$(lane_step remote_args projection 0)" ]] \
     || { fail "$FUNCNAME: the projection of an npm without the option is given it"; return; }
-  ! env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}" >/dev/null 2>&1; safe_gate_lane_remote_args nonsense 1' >/dev/null 2>&1 \
+  ! lane_step remote_args nonsense 1 >/dev/null 2>&1 \
     || { fail "$FUNCNAME: an unknown call is answered"; return; }
   # the suites' helper: an npm whose definitions hold the option gets the gate's answer; one whose definitions do not gets none
   for defs_dir in with without; do
@@ -16889,11 +16891,11 @@ case_project_lane_live_suites_take_their_remote_argument_from_the_gate() {
   done
   printf "  'allow-remote': new Definition('allow-remote', {\n" > "${CASE_DIR}/fakenode-with/lib/node_modules/npm/node_modules/@npmcli/config/lib/definitions/definitions.js"
   printf "  'allow-git': new Definition('allow-git', {\n" > "${CASE_DIR}/fakenode-without/lib/node_modules/npm/node_modules/@npmcli/config/lib/definitions/definitions.js"
-  [[ "$(env ROOT="${ROOT_DIR}" HOME="${HOME_DIR}" bash -c 'source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "$1" install --package-lock-only x' _ "${CASE_DIR}/fakenode-with")" == "${got}" ]] \
+  [[ "$(ROOT="${ROOT_DIR}"; source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "${CASE_DIR}/fakenode-with" install --package-lock-only x)" == "${got}" ]] \
     || { fail "$FUNCNAME: the suites' helper does not give the gate's answer for an npm that defines the option"; return; }
-  [[ -z "$(env ROOT="${ROOT_DIR}" HOME="${HOME_DIR}" bash -c 'source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "$1" install --package-lock-only x' _ "${CASE_DIR}/fakenode-without")" ]] \
+  [[ -z "$(ROOT="${ROOT_DIR}"; source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "${CASE_DIR}/fakenode-without" install --package-lock-only x)" ]] \
     || { fail "$FUNCNAME: the suites' helper gives an npm without the option the argument"; return; }
-  [[ -z "$(env ROOT="${ROOT_DIR}" HOME="${HOME_DIR}" bash -c 'source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "$1" ci --ignore-scripts' _ "${CASE_DIR}/fakenode-with")" ]] \
+  [[ -z "$(ROOT="${ROOT_DIR}"; source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "${CASE_DIR}/fakenode-with" ci --ignore-scripts)" ]] \
     || { fail "$FUNCNAME: the suites' helper gives a frozen call the argument"; return; }
   pass "$FUNCNAME"
 }
@@ -18510,7 +18512,7 @@ case_project_lane_routing_a_probe_that_fails_to_load_is_a_refusal_never_missing_
   printf '{"name":"npm","version":"11.20.0"}\n' > "${npm_dir}/package.json"
   printf 'exports.valid = (v) => v; exports.gte = () => true\n' > "${npm_dir}/node_modules/semver/index.js"
   printf 'throw new Error("cannot load")\n' > "${npm_dir}/node_modules/@npmcli/config/lib/definitions.js"
-  ( source "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${script}" ) || { fail "$FUNCNAME: cannot write the probe"; return; }
+  lane_step write_probe_script "${script}" || { fail "$FUNCNAME: cannot write the probe"; return; }
   out="$(printf '{"floor":"11.12.1","options":["allow-git"]}' | "${real_node}" "${script}" "${npm_dir}" capability 2>/dev/null)"
   local rc=$?
   [[ "${rc}" == 3 && -z "${out}" ]] || { fail "$FUNCNAME: a definitions module that throws answered (rc ${rc}: ${out})"; return; }
@@ -18593,7 +18595,7 @@ case_project_lane_routing_capability_metadata_that_is_malformed_is_a_failed_prob
   local npm_dir="${CASE_DIR}/fake-npm" script="${CASE_DIR}/lane-probe.cjs" out rc
   mkdir -p "${npm_dir}/node_modules/@npmcli/config/lib" "${npm_dir}/node_modules/semver"
   printf 'exports.valid = (v) => /^[0-9]+\.[0-9]+\.[0-9]+$/.test(v) ? v : null; exports.gte = () => true\n' > "${npm_dir}/node_modules/semver/index.js"
-  ( source "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${script}" ) || { fail "$FUNCNAME: probe"; return; }
+  lane_step write_probe_script "${script}" || { fail "$FUNCNAME: probe"; return; }
   printf 'exports.definitions = { git: {} }\n' > "${npm_dir}/node_modules/@npmcli/config/lib/definitions.js"
   printf '{"name":"npm","version":"banana"}\n' > "${npm_dir}/package.json"
   out="$(printf '{"floor":"11.12.1","options":["allow-git"]}' | "${REAL_NODE_BIN}" "${script}" "${npm_dir}" capability 2>/dev/null)"; rc=$?
@@ -19531,7 +19533,7 @@ case_project_lane_routing_a_token_npm_does_not_resolve_is_left_to_npm() {
     local npm_dir script="${CASE_DIR}/lane-probe.cjs" out
     npm_dir="$(cd -- "$(dirname -- "${REAL_NODE_BIN}")/../lib/node_modules/npm" 2>/dev/null && pwd -P)" || npm_dir=""
     if [[ -f "${npm_dir}/lib/utils/cmd-list.js" ]]; then
-      ( source "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${script}" ) || { fail "$FUNCNAME: probe script"; return; }
+      lane_step write_probe_script "${script}" || { fail "$FUNCNAME: probe script"; return; }
       for token in clean install-c ic ddp dedupe; do
         out="$(printf '{"token":"%s"}' "${token}" | "${REAL_NODE_BIN}" "${script}" "${npm_dir}" deref 2>/dev/null)"
         case "${token}" in

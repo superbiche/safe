@@ -157,7 +157,8 @@ EXCLUDED=(
   tests/lib/real-tool.sh            # shared helper (real-toolchain resolver), not a suite
   tests/lib/node-by-npm-version.sh  # shared helper (resolve mise Node dir by npm version), not a suite
   tests/lib/live-request-log.sh     # the live suites' request log: a "no request" row names what arrived, sourced by them, not a suite
-  tests/lib/lane-npm-args.sh        # the live suites' source of the lane's remote-source argument (asks lib/gate-lib.sh), sourced by them and held by tests/install/run.sh, not a suite
+  tests/lib/lane-npm-args.sh        # the live suites' source of the lane's remote-source argument (asks the lane under test), sourced by them and held by tests/install/run.sh, not a suite
+  tests/lib/lane-calls.sh           # one step of the npm project lane by itself, of the Bash lane or of the compiled one, sourced by suites, not a suite
   tests/lib/lane-config-stub.sh     # configuration replies shared by the install suites' npm and Node stand-ins, not a suite
   tests/lib/hex.sh                  # bytes from hexadecimal digits and a lockfile's integrity, in bash alone, sourced by the suites, not a suite
   tests/lib/npm-bundles.sh          # tarballs of the packages that bundle others, and the npm stand-ins' `pack`, sourced by the install suites, not a suite

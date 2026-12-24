@@ -42,6 +42,8 @@ fi
 
 # shellcheck source=tests/lib/safe-core.sh
 source "${ROOT}/tests/lib/safe-core.sh"
+# shellcheck source=tests/lib/lane-calls.sh
+source "${ROOT}/tests/lib/lane-calls.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-lane-priv.XXXXXX")" || exit 1
 REG_PID=""
 safe_test_compose_exit_trap "[[ -z \"\${REG_PID:-}\" ]] || kill \"\${REG_PID}\" 2>/dev/null; [[ -z \"\${REG3_PID:-}\" ]] || kill \"\${REG3_PID}\" 2>/dev/null; rm -rf -- \"\${WORK}\""
@@ -547,7 +549,7 @@ NPMRC
   # Verify the registries probe output directly on real Node + @npmcli/config first (a mode of the Bash lane's probe; the compiled
   # lane reads the registries with the rest of the configuration, and the search below covers what it wrote)
   l2_probe_js="${CASE}/probe.cjs"
-  ( source "${ROOT}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${l2_probe_js}" )
+  lane_step write_probe_script "${l2_probe_js}"
   l2_npm_dir="$(realpath -- "${node_dir}/lib/node_modules/npm")"
   l2_probe_out="$(cd "${PROJ}" && env -i HOME="${STUB_HOME}" PATH="${node_dir}/bin:/usr/bin:/bin" \
     "${node_dir}/bin/node" "${l2_probe_js}" "${l2_npm_dir}" registries <<<'{"argv":["install","--package-lock-only"]}' 2>/dev/null)" || l2_probe_out=""
@@ -669,7 +671,7 @@ JSON
   fi
 
   # The policy belt exercises the production audit with the real loader.
-  never_keys="$(source "${ROOT}/tests/lib/gate-lib-under-test.sh"; safe_gate_project_lane_never_keys)"
+  never_keys="$(lane_step never_keys)"
   if python3 -I "${ROOT}/tests/live/lane_config_oracle.py" "${node_dir}/bin/node" "${l2_npm_dir}" "${l2_probe_js}" "${WORK}" "${never_keys}"; then
     pass "${ver}: L5 production config audit rejects each policy mutation"
   else
@@ -1041,10 +1043,11 @@ JSON
   printf 'throw new Error("boom")\n' > "${broken_dir}/node_modules/@npmcli/config/index.js"
   printf 'throw new Error("boom")\n' > "${broken_dir}/node_modules/@npmcli/config/lib/definitions.js"
   probe_js="${WORK}/${tag}_probe.cjs"
-  ( source "${ROOT}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${probe_js}" )
+  broken_mode=registries; ! lane_compiled || broken_mode=config-discover   # the compiled lane reads the scopes with the rest
+  lane_step write_probe_script "${probe_js}"
   probe_out=""
   probe_rc=0
-  probe_out="$(printf '{"argv":["ci"]}' | "${node_dir}/bin/node" "${probe_js}" "${broken_dir}" registries 2>/dev/null)" || probe_rc=$?
+  probe_out="$(printf '{"argv":["ci"]}' | "${node_dir}/bin/node" "${probe_js}" "${broken_dir}" "${broken_mode}" 2>/dev/null)" || probe_rc=$?
   if (( probe_rc == 3 )) && [[ -z "${probe_out}" ]]; then
     pass "${ver}: L6 broken @npmcli/config exits 3 with empty stdout (never 'no scope mapped')"
   else

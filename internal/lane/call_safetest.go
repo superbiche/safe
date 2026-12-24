@@ -288,6 +288,17 @@ var calls = map[string]struct {
 		r.conclude(Refuse(host.Policy, a[0], a[1]))
 		return 0, nil
 	}},
+	// <report on stdin>
+	"scripts_lines": {0, -1, func(r *Run, a []string) (int, error) {
+		var report projectlane.ScriptsReport
+		if err := json.NewDecoder(os.Stdin).Decode(&report); err != nil {
+			return 1, err
+		}
+		for _, line := range r.scriptLines(report) {
+			r.Say("%s", line)
+		}
+		return 0, nil
+	}},
 	"oneshot_line": {1, -1, func(r *Run, a []string) (int, error) { r.OneShot(a[0]); return 0, nil }},
 	"scan_report": {2, 0, func(r *Run, a []string) (int, error) {
 		r.Project = a[1]

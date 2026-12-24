@@ -44,21 +44,17 @@ TMP_ROOT="$(mktemp -d "${SAFE_TEST_ROOT}/lane-clean.XXXXXX")"
 safe_test_compose_exit_trap "rm -rf -- \"\$TMP_ROOT\""
 
 # The compiled lane has no functions to source: under its port the same words go through its test build, one call at a time
-# (internal/lane/call_safetest.go), and the cases of the Bash's own steps are left to its Go tests.
-compiled=0; [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]] || compiled=1
+# (tests/lib/lane-calls.sh), and the cases of the Bash's own steps are left to its Go tests.
+# shellcheck source=tests/lib/lane-calls.sh
+. "${ROOT}/tests/lib/lane-calls.sh"
+compiled=0; ! lane_compiled || compiled=1
 held_by() { (( compiled )) || return 1; printf '# %s: held by %s\n' "$1" "$2"; }
 if (( compiled )); then
-  LANE_CALL="${TMP_ROOT}/lane-call"
-  mkdir -p "${LANE_CALL}"
-  safe_core_test_prepare "${ROOT}" "${LANE_CALL}/safe-lane-call" || { printf 'FAIL: safe-core cannot be built\n' >&2; exit 1; }
-  install -m 0644 "${ROOT}/share/env.list" "${LANE_CALL}/safe-env.list"
-  : > "${LANE_CALL}/safe-lane-call.bash"   # what says the program is a port
-  safe_test_write_roots "${LANE_CALL}" "${TMP_ROOT}/lane-call-home" || exit 1
-  safe_gate_lane_clean() { "${LANE_CALL}/safe-lane-call" clean "$1"; }
-  safe_gate_lane_clean_controls() { "${LANE_CALL}/safe-lane-call" clean_controls "$1"; }
+  safe_gate_lane_clean() { lane_step clean "$1"; }
+  safe_gate_lane_clean_controls() { lane_step clean_controls "$1"; }
   safe_gate_project_lane_refuse() { REFUSED=("$3" "$4"); }
-  safe_gate_project_lane_print_refusal() { "${LANE_CALL}/safe-lane-call" refuse "${REFUSED[@]}"; }
-  safe_gate_project_lane_oneshot_line() { "${LANE_CALL}/safe-lane-call" oneshot_line "$2"; }
+  safe_gate_project_lane_print_refusal() { lane_step refuse "${REFUSED[@]}"; }
+  safe_gate_project_lane_oneshot_line() { lane_step oneshot_line "$2"; }
 fi
 
 # Frozen reference copy of safe_gate_lane_clean from origin/main (commit 4c2be87).

@@ -24,6 +24,8 @@ safe_test_setup_isolation || exit 1
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=tests/lib/safe-core.sh
 source "${ROOT}/tests/lib/safe-core.sh"
+# shellcheck source=tests/lib/lane-calls.sh
+source "${ROOT}/tests/lib/lane-calls.sh"
 
 pass() { printf 'ok - %s\n' "$1"; }
 fail() { printf 'FAIL - %s\n' "$1"; FAILED=1; }
@@ -145,7 +147,7 @@ printf '# safe refuses %s of %s spellings that npm takes for the registry (loose
 # --- the probe script the gate runs with the selected node (capability, selection,
 # agreement), against this npm's own modules ---------------------------------------
 probe="${WORK}/lane-probe.cjs"
-GATE_LIB="${ROOT}/lib/gate-lib.sh" bash -c 'source "$GATE_LIB"; safe_gate_lane_write_probe_script "$1"' _ "${probe}" || { fail "the probe script is written"; exit 1; }
+lane_step write_probe_script "${probe}" || { fail "the probe script is written"; exit 1; }
 run_probe() { # <npm dir> <mode> <json>
   printf '%s' "$3" | "${node_bin}" "${probe}" "$1" "$2"
 }

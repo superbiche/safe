@@ -146,15 +146,14 @@ lane_env() {
     SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_CACHE" MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_MODE="${MOCK_SOCKET_MODE:-clean}" \
     SAFE_AUDIT_SOCKET_TIMEOUT=5 TMPDIR="$CASE_TMP" "$@"
 }
-compiled=0; [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]] || compiled=1
-# The compiled lane has no functions to source: its test build runs one exchange with the auditor at a time (internal/lane/call_safetest.go), by the name the Bash function has. It is a
-# program of its own directory, whose record names the case's stores. The auditor it starts is the one the call names, the front, which takes the case's names from the environment.
-LANE_CALL="$TEST_ROOT/lane-call"
+# shellcheck source=tests/lib/lane-calls.sh
+. "$ROOT/tests/lib/lane-calls.sh"
+compiled=0; ! lane_compiled || compiled=1
+# The compiled lane runs one exchange with the auditor at a time (tests/lib/lane-calls.sh), with the case's stores in its record. The auditor it starts is the one the call names, the front,
+# which takes the case's names from the environment.
 if (( compiled )); then
-  mkdir -p "$LANE_CALL"
-  install -m 0755 "$SAFE_TEST_CORE" "$LANE_CALL/safe-lane-call"
-  install -m 0644 "$ROOT/share/env.list" "$LANE_CALL/safe-env.list"
-  : > "$LANE_CALL/safe-lane-call.bash"   # what says the program is a port
+  lane_call_layout "$TEST_ROOT/lane-call" || exit 1
+  LANE_CALL="$TEST_ROOT/lane-call"
   printf 'env_passthrough=all\ndeadline_floor=1\nsystem_path=%s:%s:/usr/bin:/bin\n' "$OSVBIN" "$SOCKET_MOCKBIN" > "$LANE_CALL/safe-test-seams"
 fi
 lane_call() { # <name> <args...>

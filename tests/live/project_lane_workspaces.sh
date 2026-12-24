@@ -48,9 +48,8 @@ fail() { printf 'FAIL - %s\n' "$1"; FAIL=$((FAIL + 1)); }
 source "${ROOT}/tests/lib/safe-core.sh"
 # shellcheck source=tests/lib/node-by-npm-version.sh
 source "${ROOT}/tests/lib/node-by-npm-version.sh"
-# Source gate-lib in a scratch layout for probe-script & scripts-lines helpers.
-# shellcheck source=tests/lib/gate-lib-under-test.sh
-source "${ROOT}/tests/lib/gate-lib-under-test.sh"
+# shellcheck source=tests/lib/lane-calls.sh
+source "${ROOT}/tests/lib/lane-calls.sh"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-workspaces.XXXXXX")" || exit 1
 safe_test_compose_exit_trap "[[ -z \"\${REG_PID:-}\" ]] || kill \"\${REG_PID}\" 2>/dev/null; rm -rf -- \"\${WORK}\""
@@ -83,7 +82,7 @@ PORT="$(head -n 1 "${WORK}/port")"
 TLS_PROXY="http://127.0.0.1:$(cat "${WORK}/reg/tls-proxy-port")/"
 
 PROBE_SCRIPT="${WORK}/lane-probe.cjs"
-safe_gate_lane_write_probe_script "${PROBE_SCRIPT}"
+lane_step write_probe_script "${PROBE_SCRIPT}" || { printf 'FAIL: the probe script is not written\n' >&2; exit 1; }
 
 npm_dir_of() {
   local node="$1"
@@ -332,8 +331,8 @@ workspace_verb_cases() {
       fail "${version}: project-scripts failed: $(cat "${WORK}/scripts.err")"
       return
     }
-  slines="$(safe_gate_project_lane_scripts_lines <<<"${sdoc}" 2>"${WORK}/slines.err")" || {
-    fail "${version}: scripts_lines failed: $(cat "${WORK}/slines.err") doc=${sdoc}"
+  slines="$(lane_step scripts_lines <<<"${sdoc}" 2>&1)" || {
+    fail "${version}: scripts_lines failed: ${slines} doc=${sdoc}"
     return
   }
   if jq -e '(.member_roots | length) == 1 and .member_roots[0].rel == "packages/alpha" and (.packages | any(.path | contains("/node_modules/")))' <<<"${sdoc}" >/dev/null 2>&1 \
