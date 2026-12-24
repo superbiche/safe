@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/strictjson"
 )
@@ -72,7 +74,6 @@ type lockfile struct {
 	// pluginAPI is the version of Composer's plugin interface it was written
 	// with.
 	pluginAPI string
-	aliases   int
 }
 
 // pkg is one entry of a composer.lock.
@@ -82,8 +83,12 @@ type pkg struct {
 	dev           bool
 
 	archive, url, reference, sha1 string
-	requires, provides            []string
-	bins                          []string
+	// clone is the repository to clone, for an entry without an archive or when
+	// the archive cannot be had, and cloneRef its commit.
+	clone, cloneRef    string
+	packagist, patches bool // Packagist listed it; it brings patches for others
+	requires, provides []string
+	bins               []string
 	// odd says what about the entry has no place in the lane's reading of it.
 	odd string
 }
@@ -95,7 +100,7 @@ func readLock(raw []byte) (*lockfile, error) {
 	if err != nil {
 		return nil, err
 	}
-	lock := &lockfile{pluginAPI: doc.text("plugin-api-version"), aliases: len(doc.list("aliases"))}
+	lock := &lockfile{pluginAPI: doc.text("plugin-api-version")}
 	seen := map[string]bool{}
 	for _, section := range []string{"packages", "packages-dev"} {
 		list, ok := doc[section].([]any)
@@ -126,6 +131,13 @@ func readPackage(entry object) (pkg, error) {
 	}
 	dist := entry.object("dist")
 	p.archive, p.url, p.reference, p.sha1 = dist.text("type"), dist.text("url"), dist.text("reference"), dist.text("shasum")
+	if source := entry.object("source"); source.text("type") == "git" {
+		p.clone, p.cloneRef = source.text("url"), source.text("reference")
+		if p.url == "" {
+			p.reference = p.cloneRef
+		}
+	}
+	p.packagist, p.patches = entry.text("notification-url") == packagistNotify, len(entry.object("extra").object("patches")) > 0
 	for name := range entry.object("require") {
 		p.requires = append(p.requires, strings.ToLower(name))
 	}
@@ -142,12 +154,10 @@ func readPackage(entry object) (pkg, error) {
 	switch {
 	case entry["target-dir"] != nil:
 		p.odd = "is installed below a directory of its own (target-dir)"
-	case len(entry.object("transport-options"))+len(entry.list("transport-options")) > 0:
+	case p.archive != "path" && len(entry.object("transport-options"))+len(entry.list("transport-options")) > 0:
 		p.odd = "is fetched with options of its own (transport-options)"
 	case len(dist.list("mirrors")) > 0:
 		p.odd = "is fetched from a mirror"
-	case entry.text("notification-url") != packagistNotify:
-		p.odd = "does not come from Packagist"
 	}
 	return p, nil
 }
@@ -156,13 +166,42 @@ func readPackage(entry object) (pkg, error) {
 // otherwise.
 func (p pkg) path() string { return "vendor/" + p.name }
 
-// hash stands for the digest of the archive: Packagist gives the commit it is
-// made from, and rarely a digest.
+// hash stands for the digest of the archive: a repository gives the commit it
+// is made from, and rarely a digest. Without either, it is what the lockfile
+// says of the archive.
 func (p pkg) hash() string {
-	if p.sha1 != "" {
+	switch {
+	case p.sha1 != "":
 		return "sha1:" + p.sha1
+	case commit.MatchString(p.reference):
+		return "git:" + p.reference
 	}
-	return "git:" + p.reference
+	return "ref:" + textDigest(p.url+"\n"+p.reference)
+}
+
+// address is where the bytes come from: the archive, or the clone without one.
+func (p pkg) address() string {
+	if p.url != "" {
+		return p.url
+	}
+	return p.clone
+}
+
+func (p pkg) branch() bool { return projectlane.ComposerBranch(p.version) }
+func (p pkg) local() bool  { return p.archive == "path" }
+
+// unattested says why no public record speaks for an entry. Packagist's
+// releases have one.
+func (p pkg) unattested() string {
+	switch {
+	case p.local():
+		return projectlane.UnattestedLocal
+	case !p.packagist:
+		return projectlane.UnattestedSource
+	case p.branch():
+		return projectlane.UnattestedBranch
+	}
+	return ""
 }
 
 func (p pkg) spec() string { return p.name + "@" + p.version }
@@ -185,25 +224,34 @@ var addresses = func() (all []*regexp.Regexp) {
 	return all
 }()
 
-// problem says why the lane cannot hold an entry to its registry, in words
-// that follow the package's name. Empty: it can.
+// problem says why the lane cannot hold an entry to what the lockfile says of
+// it, in words that follow the package's name. Empty: it can.
 func (p pkg) problem() string {
 	eco, _ := projectlane.EcosystemOf(ecosystem)
 	switch {
 	case !eco.ValidName(p.name):
 		return "has a name that is none of a package"
-	case strings.HasPrefix(p.version, "dev-") || strings.HasSuffix(p.version, "-dev"):
-		return "is a development branch, which is no release: it has no publish time and no advisories"
 	case !eco.ValidVersion(p.version):
-		return "has a version that is not one exact release"
-	case p.archive == "path":
-		return "comes from a path repository"
-	case p.url == "":
-		return "has no archive, only a repository to clone"
+		return "has a version that is neither one exact release nor a branch"
 	case p.odd != "":
 		return p.odd
+	case p.local():
+		if _, ok := inProject(p.url); !ok {
+			return "comes from a directory outside the project"
+		}
+		return ""
+	case p.address() == "":
+		return "has neither an archive nor a git repository"
+	case privtrust.ComposerHome(p.address()) == "":
+		return "comes from an address without TLS or SSH"
+	case p.url == "" && !commit.MatchString(p.reference):
+		return "is cloned at no exact commit"
+	case p.url == "":
+		return ""
 	case p.archive != "zip" && p.archive != "tar":
 		return "has an archive of a kind the lane cannot open"
+	case !p.packagist:
+		return ""
 	case !commit.MatchString(p.reference):
 		return "has an archive that no commit names"
 	case !slices.ContainsFunc(addresses, func(form *regexp.Regexp) bool {
@@ -223,25 +271,31 @@ func (l *lockfile) find(name string) (pkg, bool) {
 	return l.packages[at], true
 }
 
-// outside are the entries the lane cannot hold to its registry, a few of them
-// named.
-func (l *lockfile) outside() (text string, names []string) {
-	var found []string
+// outside says of each entry that the lane cannot hold to what the lockfile
+// says of it why that is.
+func (l *lockfile) outside() map[string]string {
+	odd := map[string]string{}
 	for _, p := range l.packages {
 		if why := p.problem(); why != "" {
-			names = append(names, p.name)
-			found = append(found, p.spec()+" "+why)
+			odd[p.name] = p.spec() + " " + why
 		}
 	}
+	return odd
+}
+
+// listed names a few of the entries that are outside.
+func listed(odd map[string]string) string {
+	found := slices.Sorted(maps.Values(odd))
 	if len(found) > 3 {
 		found = append(found[:3], "and "+strconv.Itoa(len(found)-3)+" more")
 	}
-	return strings.Join(found, "; "), names
+	return strings.Join(found, "; ")
 }
 
 // same reports whether two entries are the same artifact.
 func (p pkg) same(other pkg) bool {
-	return p.name == other.name && p.version == other.version && p.url == other.url && p.hash() == other.hash()
+	return p.name == other.name && p.version == other.version && p.address() == other.address() && p.hash() == other.hash() &&
+		p.clone == other.clone && p.cloneRef == other.cloneRef && p.packagist == other.packagist
 }
 
 // --- composer.json ------------------------------------------------------------

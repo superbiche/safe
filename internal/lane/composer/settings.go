@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/superbiche/safe/internal/lane"
 )
 
 // settings is what the project and the operator told Composer, as far as it
@@ -30,7 +32,7 @@ func init() {
 		autoloader-suffix sort-packages optimize-autoloader strict-psr-autoloader classmap-authoritative apcu-autoloader prepend-autoloader
 		update-with-minimal-changes bitbucket-expose-hostname github-expose-hostname store-auths platform archive-format archive-dir
 		htaccess-protect use-github-api platform-check bump-after-update allow-missing-requirements home
-		bitbucket-oauth github-oauth gitlab-oauth gitlab-token http-basic bearer forgejo-token custom-headers`) {
+		gitlab-domains github-domains forgejo-domains preferred-install source-fallback bitbucket-oauth github-oauth gitlab-oauth gitlab-token http-basic bearer forgejo-token custom-headers`) {
 		free[name] = true
 	}
 }
@@ -39,11 +41,9 @@ func init() {
 var usual = map[string]func(any) bool{
 	"vendor-dir":          func(v any) bool { return v == "vendor" || v == "./vendor" || v == "vendor/" },
 	"bin-dir":             func(v any) bool { return v == "vendor/bin" || v == "./vendor/bin" || v == "vendor/bin/" },
-	"preferred-install":   func(v any) bool { return v == "dist" || v == "auto" },
 	"lock":                isTrue,
 	"secure-http":         isTrue,
 	"disable-tls":         func(v any) bool { return v == false || v == "false" },
-	"source-fallback":     func(v any) bool { return v == false || v == "false" },
 	"cache-ttl":           positive,
 	"cache-files-ttl":     positive,
 	"cache-files-maxsize": func(v any) bool { return largeSize.MatchString(fmt.Sprint(v)) },
@@ -72,74 +72,53 @@ func unknownSettings(config object) (names []string) {
 	return names
 }
 
-// foreignRepositories says which repositories besides Packagist a document
-// names.
-func foreignRepositories(doc object) (kinds []string) {
-	add := func(kind string) {
-		if !slices.Contains(kinds, kind) {
-			kinds = append(kinds, kind)
-		}
-	}
-	one := func(key string, value any) {
-		switch entry := value.(type) {
-		case bool:
-			if !entry && (key == "packagist" || key == "packagist.org") {
-				add("none but its own (Packagist is off)")
-			}
-		case map[string]any:
-			kind, address := object(entry).text("type"), object(entry).text("url")
-			switch {
-			case kind == "" && len(entry) == 1 && (entry["packagist.org"] == false || entry["packagist"] == false):
-				add("none but its own (Packagist is off)")
-			case kind == "composer" && packagistHome.MatchString(address) && len(entry) == 2:
-			case kind == "":
-				add("one without a type")
-			default:
-				add(kind)
-			}
-		}
-	}
-	switch list := doc["repositories"].(type) {
-	case []any:
-		for _, value := range list {
-			one("", value)
-		}
-	case map[string]any:
-		for key, value := range list {
-			one(key, value)
-		}
-	}
-	sort.Strings(kinds)
-	return kinds
-}
-
-var packagistHome = regexp.MustCompile(`\Ahttps://(?:repo\.)?packagist\.org/?\z`)
-
 // --- plugins ------------------------------------------------------------------
 
 // quiet is the closed list of plugins whose source was read: none of them
 // changes which packages are resolved, where they are installed or what is in
-// them before the scripts run. Each has the events it works at, which the
-// report names afterwards.
-var quiet = map[string][]string{
-	// Writes vendor/pest-plugins.json.
-	"pestphp/pest-plugin": {"post-autoload-dump"},
-	// Writes its own GeneratedConfig.php.
-	"phpstan/extension-installer": {"post-install-cmd", "post-update-cmd"},
-	// Writes the paths of the coding standards in PHP_CodeSniffer's settings.
-	"dealerdirect/phpcodesniffer-composer-installer": {"post-install-cmd", "post-update-cmd"},
-	// Writes the versions of composer.lock in a class of its own.
-	"composer/package-versions-deprecated": {"post-autoload-dump"},
-	// Writes the services that packages declare, for the autoloader.
-	"tbachert/spi": {"pre-autoload-dump"},
-	// Writes vendor/autoload_runtime.php.
-	"symfony/runtime": {"post-autoload-dump"},
-	// Has a command and no event.
-	"ergebnis/composer-normalize": {},
-	// Adds a missing HTTP client to the requirements after an update: it is
-	// quiet only where discoveryAdds says that nothing is missing.
-	discovery: {"pre-autoload-dump", "post-update-cmd"},
+// them before the scripts run, unless its condition says so. Each has the
+// events it works at, which the report names afterwards.
+var quiet map[string]plugin
+
+type plugin struct {
+	events []string
+	// unless says what the plugin does to this plan that the lane does not
+	// follow, in words that follow its name, and the files that has it from.
+	unless func(c *command, r *lane.Run, own manifest, lock *lockfile, p pkg) (why string, files []string)
 }
+
+func init() {
+	quiet = map[string]plugin{
+		// Writes vendor/pest-plugins.json.
+		"pestphp/pest-plugin": {events: words(`post-autoload-dump`)},
+		// Writes its own GeneratedConfig.php.
+		"phpstan/extension-installer": {events: words(`post-install-cmd post-update-cmd`)},
+		// Writes the paths of the coding standards in PHP_CodeSniffer's settings.
+		"dealerdirect/phpcodesniffer-composer-installer": {events: words(`post-install-cmd post-update-cmd`)},
+		// Writes the versions of composer.lock in a class of its own.
+		"composer/package-versions-deprecated": {events: words(`post-autoload-dump`)},
+		// Writes the services that packages declare, for the autoloader.
+		"tbachert/spi": {events: words(`pre-autoload-dump`)},
+		// Writes vendor/autoload_runtime.php.
+		"symfony/runtime": {events: words(`post-autoload-dump`)},
+		// Has a command and no event.
+		"ergebnis/composer-normalize": {},
+		// Adds a missing HTTP client to the requirements after an update: it is
+		// quiet only where discoveryAdds says that nothing is missing.
+		discovery: {events: words(`pre-autoload-dump post-update-cmd`)},
+		// Knows other directories for the packages of some frameworks.
+		"composer/installers": {unless: movesPackages},
+		// Changes packages after they were unpacked (patches.go).
+		patchesPlugin: {unless: patches},
+		// Has scripts of its own section run with the others: see scripts.
+		scriptsdev: {},
+		// Reads other files as parts of composer.json, for the autoloader too.
+		"wikimedia/composer-merge-plugin": {events: words(`pre-autoload-dump`), unless: mergesFiles},
+		"bamarni/composer-bin-plugin":     {unless: forwards},
+	}
+}
+
+const scriptsdev = "neronmoon/scriptsdev"
 
 const discovery = "php-http/discovery"
 
@@ -198,20 +177,93 @@ func olderAPI(version string) bool {
 	return !ok || major < 2 || major == 2 && minor < 2
 }
 
-// sortPlugins separates the active plugins into the ones of the list and the
-// others.
-func (s settings) sortPlugins(lock *lockfile) (listed, others []string) {
-	if s.noPlugins {
+// sortPlugins separates the active plugins of a lockfile into the ones that
+// change nothing here and the others, each with what it does.
+func (c *command) sortPlugins(r *lane.Run, own manifest, lock *lockfile) (listed []string, others []oddPlugin) {
+	if c.settings.noPlugins {
 		return nil, nil
 	}
-	for _, name := range s.active(lock) {
-		if _, ok := quiet[name]; ok {
-			listed = append(listed, name)
-		} else {
-			others = append(others, name)
+	for _, name := range c.settings.active(lock) {
+		p, _ := lock.find(name)
+		if p.dev && c.line.noDev {
+			continue // it is not installed, so it does not run
 		}
+		known, ok := quiet[name]
+		if !ok {
+			others = append(others, oddPlugin{name: name, why: "can change what is resolved or installed", files: []string{"composer.lock", "composer.json"}})
+			continue
+		}
+		if known.unless != nil {
+			if why, files := known.unless(c, r, own, lock, p); why != "" {
+				others = append(others, oddPlugin{name, why, files})
+				continue
+			}
+		}
+		listed = append(listed, name)
 	}
 	return listed, others
+}
+
+type oddPlugin struct {
+	name, why string
+	files     []string // where what it does is written
+}
+
+func (o oddPlugin) String() string {
+	return "the active Composer plugin " + o.name + ", which " + o.why
+}
+
+// --- plugins with a condition --------------------------------------------------
+
+// frameworks are the prefixes of the package types that composer/installers
+// has a directory for, in 1.x and 2.x.
+var frameworks = strings.Fields(`agl aimeos akaunting annotatecms asgard attogram bitrix bonefish botble cakephp ccframework chef civicrm cockpit codeigniter
+	concrete5 concretecms craft croogo decibel dframe dokuwiki dolibarr drupal ee2 ee3 elgg eliasis ezplatform fork fuel fuelphp grav hurad imagecms itop
+	joomla kanboard kirby kodicms kohana laravel lavalite lithium lms magento majima mako mantisbt matomo mautic maya mediawiki miaoxing microweber
+	modulework modx modxevo moodle october ontowiki osclass oxid phifty phpbb pimcore piwik porto ppi prestashop processwire puppet pxcms quicksilver
+	radphp redaxo redaxo5 reindex roundcube shopware silverstripe sitedirect smf starbug sydes sylius symfony1 tao tastyigniter thelia tusk typo3-cms
+	typo3-flow userfrosting vanilla whmcs winter wolfcms wordpress yawik zend zikula`)
+
+// elsewhere are the prefixes of common types that are no framework's.
+var elsewhere = strings.Fields(`composer- symfony- phpstan- phpcodesniffer- psalm- rector-`)
+
+// movesPackages: the plugin gives the packages of some types a directory
+// outside vendor. A version the lane has not read can know more of them.
+func movesPackages(_ *command, _ *lane.Run, _ manifest, lock *lockfile, plugin pkg) (string, []string) {
+	for _, p := range lock.packages {
+		framework := slices.ContainsFunc(frameworks, func(name string) bool { return strings.HasPrefix(p.kind, name+"-") })
+		later := plugin.atLeast(2, 4) && strings.Contains(p.kind, "-") &&
+			!slices.ContainsFunc(elsewhere, func(prefix string) bool { return strings.HasPrefix(p.kind, prefix) })
+		if framework || later {
+			return "installs " + p.name + " outside vendor (its type is " + p.kind + ")", []string{"composer.lock", "composer.json"}
+		}
+	}
+	return "", nil
+}
+
+// mergesFiles: the plugin adds the requirements of other files to the ones of
+// composer.json. A composer.lock already has what came of them.
+func mergesFiles(c *command, _ *lane.Run, own manifest, _ *lockfile, _ pkg) (string, []string) {
+	if len(own.object.object("extra").object("merge-plugin")) == 0 || c.line.frozen(c.hasLock) {
+		return "", nil
+	}
+	return "adds the requirements of other files to composer.json", []string{"composer.json"}
+}
+
+// forwards: the plugin runs the command again for the projects below
+// vendor-bin, always before 2.0 only when asked and from then on unless told
+// not to.
+func forwards(_ *command, _ *lane.Run, own manifest, _ *lockfile, plugin pkg) (string, []string) {
+	value, given := own.object.object("extra").object("bamarni-bin")["forward-command"]
+	if given && value != true || !given && !plugin.atLeast(2, 0) && !plugin.branch() {
+		return "", nil
+	}
+	return "installs other projects with this one", []string{"composer.json"}
+}
+
+func patches(c *command, r *lane.Run, own manifest, lock *lockfile, plugin pkg) (why string, files []string) {
+	c.patches, why, files = c.patchesOf(r, own, lock, plugin)
+	return why, files
 }
 
 // --- php-http/discovery -------------------------------------------------------
@@ -309,11 +361,18 @@ func (m manifest) scanned(optimized bool) (paths []string) {
 	return paths
 }
 
-// scripts are the events the project has scripts for.
-func (m manifest) scripts() (events []string) {
-	for name, value := range m.object.object("scripts") {
-		if list, ok := value.([]any); !ok || len(list) > 0 {
-			events = append(events, name)
+// scripts are the events the project has scripts for. dev: the ones for
+// development count too, as neronmoon/scriptsdev has them.
+func (m manifest) scripts(dev bool) (events []string) {
+	sections := []object{m.object.object("scripts")}
+	if dev {
+		sections = append(sections, m.object.object("scripts-dev"), m.object.object("extra").object("scripts-dev"))
+	}
+	for _, section := range sections {
+		for name, value := range section {
+			if list, ok := value.([]any); !ok || len(list) > 0 {
+				events = append(events, name)
+			}
 		}
 	}
 	sort.Strings(events)

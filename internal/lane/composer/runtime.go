@@ -159,7 +159,7 @@ func interpreterOf(path string) (string, error) {
 // what is resolved or how, as an option would.
 var carriedNames = []string{"HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TZ", "TMPDIR",
 	"SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE",
-	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy", "ALL_PROXY",
+	"SSH_AUTH_SOCK", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy", "ALL_PROXY",
 	"COMPOSER_AUTH", "COMPOSER_ALLOW_SUPERUSER", "COMPOSER_ALLOW_XDEBUG", "COMPOSER_DISABLE_XDEBUG_WARN", "COMPOSER_MEMORY_LIMIT",
 	"COMPOSER_MAX_PARALLEL_HTTP", "COMPOSER_MAX_PARALLEL_PROCESSES", "COMPOSER_IPRESOLVE", "COMPOSER_PROCESS_TIMEOUT", "COMPOSER_HTTP_STALL_TIMEOUT",
 	"COMPOSER_DISABLE_NETWORK", "COMPOSER_ROOT_VERSION", "COMPOSER_BIN_COMPAT",
@@ -234,8 +234,8 @@ func (rt *runtime) environment(noCache bool) error {
 	rt.env = append(rt.env, "COMPOSER_HOME="+rt.home, "COMPOSER_DATA_DIR="+rt.home, "COMPOSER_CACHE_DIR="+rt.cache,
 		"COMPOSER_CACHE_FILES_DIR="+rt.cache+"/files", "COMPOSER_CACHE_REPO_DIR="+rt.cache+"/repo", "COMPOSER_CACHE_VCS_DIR="+rt.cache+"/vcs",
 		"COMPOSER_CACHE_READ_ONLY=0", "COMPOSER_NO_INTERACTION=1", "COMPOSER_NO_AUDIT=1", "COMPOSER_FUND=0", "COMPOSER_HTACCESS_PROTECT=0",
-		// A clone is no way to a package of the lane, and git never asks.
-		"GIT_ALLOW_PROTOCOL=https", "GIT_TERMINAL_PROMPT=0")
+		// A clone goes over TLS or SSH, and neither asks anything.
+		"GIT_ALLOW_PROTOCOL=https:ssh", "GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -oBatchMode=yes")
 	return nil
 }
 
@@ -294,9 +294,19 @@ func (rt *runtime) askVersion(r *lane.Run) *lane.Stop {
 	rt.major, _ = strconv.Atoi(string(found[1]))
 	rt.minor, _ = strconv.Atoi(string(found[2]))
 	if rt.major != 2 || rt.minor < 2 {
-		return r.Unsupported("Composer " + string(found[1]) + "." + string(found[2]) + " (the lane follows 2.2 and later releases of Composer 2)").As(lane.ManagerCapability)
+		return r.OutOfReach("Composer " + string(found[1]) + "." + string(found[2]) + " (the lane follows 2.2 and later releases of Composer 2)")
 	}
 	return nil
+}
+
+// gitProgram is the git that Composer finds in the lane's environment.
+func (rt *runtime) gitProgram() string {
+	for _, dir := range filepath.SplitList(strings.TrimPrefix(rt.env[0], "PATH=")) {
+		if plainProgram(dir + "/git") {
+			return dir + "/git"
+		}
+	}
+	return "/usr/bin/git"
 }
 
 func (rt *runtime) atLeast(minor int) bool { return rt.minor >= minor }

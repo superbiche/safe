@@ -124,10 +124,19 @@ func TestWhatTheLaneCanHoldToPackagist(t *testing.T) {
 	good := entry("a/b", "1.0.0", "")
 	for _, tc := range []struct{ name, entry, problem string }{
 		{"a release", good, ""},
-		{"a branch", entry("a/b", "dev-main", ""), "development branch"},
-		{"a branch by number", entry("a/b", "1.x-dev", ""), "development branch"},
-		{"a path", strings.Replace(good, `"zip"`, `"path"`, 1), "path repository"},
-		{"no archive", `{"name":"a/b","version":"1.0.0","source":{"type":"git","url":"https://example.invalid/x.git","reference":"` + ref + `"}}`, "only a repository to clone"},
+		{"a branch", entry("a/b", "dev-main", ""), ""},
+		{"a branch by number", entry("a/b", "1.x-dev", ""), ""},
+		{"a branch without a name", entry("a/b", "dev-", ""), "neither one exact release nor a branch"},
+		{"a path", `{"name":"a/b","version":"dev-main","dist":{"type":"path","url":"./packages/b","reference":"` + ref + `"},"transport-options":{"symlink":true}}`, ""},
+		{"a path out of the project", `{"name":"a/b","version":"dev-main","dist":{"type":"path","url":"../b","reference":"` + ref + `"}}`, "outside the project"},
+		{"an absolute path", `{"name":"a/b","version":"dev-main","dist":{"type":"path","url":"/srv/b","reference":"` + ref + `"}}`, "outside the project"},
+		{"a clone", `{"name":"a/b","version":"1.0.0","source":{"type":"git","url":"git@example.invalid:a/b.git","reference":"` + ref + `"}}`, ""},
+		{"a clone at no commit", `{"name":"a/b","version":"1.0.0","source":{"type":"git","url":"https://example.invalid/x.git","reference":"main"}}`, "no exact commit"},
+		{"a clone without TLS", `{"name":"a/b","version":"1.0.0","source":{"type":"git","url":"http://example.invalid/x.git","reference":"` + ref + `"}}`, "without TLS or SSH"},
+		{"a clone of a file", `{"name":"a/b","version":"1.0.0","source":{"type":"git","url":"file:///srv/x.git","reference":"` + ref + `"}}`, "without TLS or SSH"},
+		{"a clone with another program", `{"name":"a/b","version":"1.0.0","source":{"type":"hg","url":"https://example.invalid/x","reference":"` + ref + `"}}`, "neither an archive nor a git repository"},
+		{"an archive of another repository", `{"name":"a/b","version":"1.0.0","dist":{"type":"zip","url":"https://dist.example.invalid/b-1.zip"}}`, ""},
+		{"options for the download", `{"name":"a/b","version":"1.0.0","dist":{"type":"zip","url":"https://dist.example.invalid/b-1.zip"},"transport-options":{"ssl":{}}}`, "options of its own"},
 		{"another host", strings.Replace(good, "api.github.com/repos", "example.invalid/repos", 1), "does not name its commit"},
 		{"another commit in the address", strings.Replace(good, "zipball/0", "zipball/1", 1), "does not name its commit"},
 		{"a branch in place of the commit", strings.ReplaceAll(good, ref, "main"), "no commit names"},
@@ -163,58 +172,14 @@ func TestSettings(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"sort-packages":true,"preferred-install":"dist","optimize-autoloader":true,"platform":{"php":"8.3"}}`: "",
 		`{"vendor-dir":"vendor/","cache-files-ttl":100,"cache-files-maxsize":"300MiB"}`:                         "",
+		`{"preferred-install":{"a/*":"source"},"gitlab-domains":["git.example.invalid"]}`:                       "",
 		`{"vendor-dir":"lib"}`:                      "vendor-dir",
-		`{"preferred-install":{"a/*":"source"}}`:    "preferred-install",
 		`{"cache-files-ttl":0,"secure-http":false}`: "cache-files-ttl secure-http",
 		`{"of-tomorrow":1}`:                         "of-tomorrow",
 	} {
 		if got := strings.Join(unknownSettings(read(raw)), " "); got != want {
 			t.Errorf("%s: %q", raw, got)
 		}
-	}
-	for raw, want := range map[string]string{
-		`{}`: "",
-		`{"repositories":[{"type":"composer","url":"https://repo.packagist.org"}]}`:                              "",
-		`{"repositories":[{"type":"path","url":"x"},{"type":"vcs","url":"y"}]}`:                                  "path vcs",
-		`{"repositories":{"a":{"type":"composer","url":"https://satis.example.invalid"}}}`:                       "composer",
-		`{"repositories":[{"type":"composer","url":"https://repo.packagist.org","options":{"ssl":{}}}]}`:         "composer",
-		`{"repositories":[{"packagist.org":false}]}`:                                                             "none but its own (Packagist is off)",
-		`{"repositories":{"packagist.org":false}}`:                                                               "none but its own (Packagist is off)",
-		`{"repositories":[{"type":"package","package":{"name":"a/b","version":"1","dist":{"url":"file:///"}}}]}`: "package",
-	} {
-		if got := strings.Join(foreignRepositories(read(raw)), " "); got != want {
-			t.Errorf("%s: %q", raw, got)
-		}
-	}
-}
-
-func TestPlugins(t *testing.T) {
-	plugin := func(name string) string {
-		return strings.Replace(entry(name, "1.0.0", ""), `"library"`, `"composer-plugin"`, 1)
-	}
-	lock := lockOf(t, plugin("pestphp/pest-plugin")+","+plugin("evil/plugin"), "")
-	for rules, want := range map[string]string{
-		`true`:                                   "pestphp/pest-plugin|evil/plugin",
-		`false`:                                  "|",
-		`{"pestphp/*":true,"evil/plugin":false}`: "pestphp/pest-plugin|",
-		`{"evil/*":true,"evil/plugin":false}`:    "|evil/plugin",
-		`{"EVIL/PLUGIN":true}`:                   "|evil/plugin",
-	} {
-		doc, err := decodeObject([]byte(`{"allow-plugins":` + rules + `}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		listed, others := settings{allow: readAllowances(doc["allow-plugins"])}.sortPlugins(lock)
-		if got := strings.Join(listed, ",") + "|" + strings.Join(others, ","); got != want {
-			t.Errorf("%s: %s", rules, got)
-		}
-	}
-	if _, others := (settings{}).sortPlugins(lock); len(others) != 0 {
-		t.Error("without a rule Composer runs no plugin of a lockfile of 2.2 and later")
-	}
-	lock.pluginAPI = "2.1.0"
-	if _, others := (settings{}).sortPlugins(lock); len(others) != 1 {
-		t.Error("a lockfile of before 2.2 without a rule has its plugins active")
 	}
 }
 
@@ -418,7 +383,7 @@ func TestComposersOwnRecordIsThePlan(t *testing.T) {
 		vendor := t.TempDir()
 		put(t, vendor+"/composer/installed.json", tc.doc)
 		wanted, _ := c.selected()
-		problems := c.inventory(vendor, wanted)
+		problems := c.inventory(vendor, wanted, map[string]bool{})
 		if tc.problem == "" && len(problems) > 0 || tc.problem != "" && (len(problems) != 1 || problems[0].Problem != tc.problem) {
 			t.Errorf("%s: %+v", tc.what, problems)
 		}

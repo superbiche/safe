@@ -186,7 +186,10 @@ type TreeLayout struct {
 	// Check compares the installed trees with the plan the manager judged. trees
 	// has the path of each tree by its member, "" for the project's own; one
 	// that was not installed is not in it. The transaction publishes the very
-	// directories it gave, and only when there is no problem in the report.
+	// directories it gave, and only when there is no problem in the report. A
+	// manager can end its own work in them there, after it compared a package:
+	// a link that has to be right for the project and not for the staging
+	// directory, a patch.
 	Check func(ctx context.Context, trees map[string]string) (TreeReport, error)
 	// Assumptions say what the check takes as given.
 	Assumptions []string

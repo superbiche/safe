@@ -42,6 +42,7 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 	if err != nil {
 		return lane.Refuse(host.Policy, "composer.json cannot be parsed ("+err.Error()+")", "repair composer.json and retry")
 	}
+	c.own = own
 	if stop := c.configure(r, own); stop != nil {
 		return stop
 	}
@@ -135,8 +136,9 @@ func (c *command) configure(r *lane.Run, own manifest) *lane.Stop {
 		if names := unknownSettings(config); len(names) > 0 {
 			found = append(found, from.where+" with the setting "+strings.Join(names, ", "))
 		}
-		if kinds := foreignRepositories(from.doc.object); len(kinds) > 0 {
-			found = append(found, from.where+" with repositories other than Packagist ("+strings.Join(kinds, ", ")+")")
+		followed, others := repositories(from.doc.object)
+		if len(others) > 0 {
+			found = append(found, from.where+" with "+strings.Join(others, ", "))
 		}
 		for _, text := range found {
 			if from.files == nil && r.Gate.Host.Caller.Get("COMPOSER_HOME") != "" {
@@ -144,6 +146,11 @@ func (c *command) configure(r *lane.Run, own manifest) *lane.Stop {
 				return r.Unsupported(text).As(lane.ManagerSetting)
 			}
 			r.Collect(text, from.files...)
+		}
+		for _, repository := range followed {
+			if repository.kind == "path" {
+				c.show(r, repository.url, "composer.json")
+			}
 		}
 		if rules, given := config["allow-plugins"]; given {
 			c.settings.allow = append(c.settings.allow, readAllowances(rules)...)
@@ -172,21 +179,26 @@ func (c *command) disk(r *lane.Run) *lane.Stop {
 	return nil
 }
 
-// shape collects what of a lockfile the lane cannot judge.
-func (c *command) shape(r *lane.Run, lock *lockfile) (names []string) {
+// shape collects what of a lockfile the lane cannot judge, and says it of each
+// package.
+func (c *command) shape(r *lane.Run, lock *lockfile) (odd map[string]string) {
 	const file = "composer.lock"
-	text, names := lock.outside()
-	if text != "" {
-		r.Collect(text, file)
+	odd = lock.outside()
+	if len(odd) > 0 {
+		r.Collect(listed(odd), file)
 	}
-	if lock.aliases > 0 {
-		r.Collect("a composer.lock with version aliases", file)
+	for _, p := range lock.packages {
+		if p.local() {
+			c.show(r, p.url, file)
+		}
 	}
-	if _, others := c.settings.sortPlugins(lock); len(others) > 0 {
-		names = append(names, others...)
-		r.Collect("the active Composer plugins "+strings.Join(others, ", ")+", which can change what is resolved or installed", file, "composer.json")
+	var others []oddPlugin
+	c.settings.plugins, others = c.sortPlugins(r, c.own, lock)
+	for _, other := range others {
+		r.Collect(other.String(), other.files...)
+		odd[other.name] = other.String()
 	}
-	return names
+	return odd
 }
 
 // autoload names the entries of the project that Composer reads for the
