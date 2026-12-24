@@ -22,6 +22,10 @@ import (
 // itself as safe-core, so that signals, descriptors and exit statuses are the
 // ones a caller sees.
 func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "safe" && len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-test.") {
+		// A copy of the test binary under the program's name is the program.
+		main()
+	}
 	if os.Getenv("SAFE_CORE_TEST_AS_MAIN") == "1" {
 		os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}

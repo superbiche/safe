@@ -85,7 +85,7 @@ esac
 echo "mise $*"
 [ -z "$MISE_SYSTEM_CONFIG_FILE" ] || echo "with the wrappers first"
 [ ! -f "$root/fail" ] || case "$*" in *true) exit 7 ;; esac
-env | grep -i '^npm_config' | sort
+env | grep -iE '^p?npm_config' | sort
 exit 0
 `
 
@@ -159,6 +159,14 @@ func TestTool(t *testing.T) {
 			args: "exec -- npm exec bad@1.0.0", code: 100, audited: "bad@1.0.0\n"},
 		{name: "an inner command of another manager is gated",
 			args: "exec -- cargo install bad@1.0.0", code: 100, audited: "bad@1.0.0\n"},
+		{name: "a manager's second name is gated",
+			args: "exec -- pnx bad@1.0.0", code: 100, audited: "bad@1.0.0\n"},
+		{name: "so is a manager behind corepack",
+			args: "exec -- corepack pnpm@9.0.0 dlx bad@1.0.0", code: 100, audited: "pnpm@9.0.0\nbad@1.0.0\n"},
+		{name: "what the gate holds back reaches the pnpm that mise starts",
+			args: "exec -- pnpm add -g cowsay@1.5.0", audited: "cowsay@1.5.0\n",
+			out: "mise exec -- pnpm add -g cowsay@1.5.0\nPNPM_CONFIG_SAVE_TYPES=false\nPNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=warn\n" +
+				"pnpm_config_save_types=false\npnpm_config_verify_deps_before_run=warn\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
