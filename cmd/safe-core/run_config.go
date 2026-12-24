@@ -6,14 +6,12 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"slices"
 
 	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/runconfig"
 )
 
-// Never emit a partial reading
-// or copy an unrelated part of the config into a diagnostic.
+// Never copy unrelated configuration into a diagnostic.
 func runConfig(args []string, in io.Reader, out io.Writer) int {
 	if len(args) == 1 && args[0] == "signers" {
 		fields, ok := toolFields(in)
@@ -76,42 +74,7 @@ func runConfig(args []string, in io.Reader, out io.Writer) int {
 			return 3
 		}
 		return writeToolFields(out, []string{args[0], "ready", args[1], args[2]})
-	case "setting":
-		fields, err := settingFields(args[1], args[2])
-		if err != nil {
-			return 3
-		}
-		return writeToolFields(out, fields)
 	default:
 		return 2
 	}
-}
-
-func settingFields(path, key string) ([]string, error) {
-	config, err := runconfig.Read(path)
-	if err != nil {
-		return nil, err
-	}
-	value, err := config.Setting(key)
-	if err != nil {
-		return nil, err
-	}
-	return []string{"setting", key, value}, nil
-}
-
-// Wait for the producer to exit before reading the setting again.
-// Keep selected paths and signing selectors off argv.
-func checkRunConfig(args []string, in io.Reader, out io.Writer) int {
-	if len(args) != 3 || args[0] != "setting" || !filepath.IsAbs(args[1]) {
-		return 2
-	}
-	got, ok := toolFields(in)
-	if !ok {
-		return 3
-	}
-	want, err := settingFields(args[1], args[2])
-	if err != nil || !slices.Equal(got, want) {
-		return 3
-	}
-	return writeToolFields(out, []string{"run-config-check/1", "setting", args[2]})
 }

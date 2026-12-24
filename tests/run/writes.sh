@@ -327,8 +327,7 @@ JSON
   cmd_link 2>"$work/err" || { cat "$work/err"; fail "$mode link"; }
   for k in npx bunx uvx; do
     [[ -L "$tools/$k" && $(<"$tools/$k.original") == "$k" ]]
-    read_run_setting value "$k"
-    [[ $value == "$tools/$k.original" ]] || fail "$mode $k saved path"
+    jq -e --arg key "${k}_real" --arg path "$tools/$k.original" '.runners[$key] == $path' "$CONFIG_FILE" >/dev/null || fail "$mode $k saved path"
   done
   [[ ! -L "$tools/pipx" && ! -e "$tools/pipx.original" ]]
   jq -e '.install.project_lane == false and .other=="<&>" and .runners.extra=="keep"
@@ -338,8 +337,7 @@ JSON
     _prepare_runner_edit() { return 1; }
     if shell_unlink 2>/dev/null; then fail "unlink accepted a failed preparation"; fi
     [[ -L "$tools/npx" && -f "$tools/npx.original" ]]
-    read_run_setting value npx
-    [[ $value == "$tools/npx.original" ]]
+    jq -e --arg path "$tools/npx.original" '.runners.npx_real == $path' "$CONFIG_FILE" >/dev/null
   )
   cmd_unlink 2>"$work/err" || { cat "$work/err"; fail "$mode unlink"; }
   for k in npx bunx uvx; do

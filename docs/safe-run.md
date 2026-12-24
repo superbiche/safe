@@ -141,12 +141,12 @@ resource limits from one configuration snapshot. It validates the values
 and warns about fallbacks before looking up the image. Standalone
 checkouts validate the limits in Bash.
 
-When the shell requests a runner path, signing selector, automatic export
-switch or warning setting, a second Go process checks the answer against
-a fresh read of the configuration. A change to the requested setting
-stops that operation. Unrelated edits do not invalidate the answer.
-Update the shell and core together with `install.sh`. A missing confirmation
-never triggers a retry or a switch to the standalone reader.
+Installed commands read runner paths, signing and automatic export
+settings, and the warning setting directly in Go. Before a host launch,
+Go rechecks the configured npx path and the package decision after
+runner lookup. If either changed, the command stops before execution.
+Standalone checkouts read these settings with jq. Update development
+copies of the shell and core together with `install.sh`.
 
 The installed `safe run` reports syntax errors for `block`, `audit`, `link`,
 `host-allow`, `scripts-allow` and `private-registry` through Go. This also
