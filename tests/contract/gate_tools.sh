@@ -343,7 +343,7 @@ while IFS=$'\t' read -r n c p pd w nb rep extra; do
 done < "$ROOT/share/tools.list"
 [[ -z "$bad" ]] && pass "tools list: every row has a name, a known class, both packages for a plain tool, a start/use column, a needed-by text and a report flag" || fail "tools list rows:$bad"
 caller_class="$(awk -F'\t' '$1 !~ /^#/ && ($2=="delegate" || $2=="project") {print $1}' "$ROOT/share/tools.list" | sort | paste -sd' ')"
-[[ "$caller_class" == "bun cargo composer go mise node npm pip pip3 pnpm pnpx uv yarn" ]] && pass "tools list: what is found on the caller's PATH is the twelve delegates and node, nothing else ($caller_class)" || fail "tools list: the caller's PATH class is: $caller_class"
+[[ "$caller_class" == "bun cargo composer corepack go mise node npm pip pip3 pn pnpm pnpx pnx uv vp vpx yarn yarnpkg" ]] && pass "tools list: what is found on the caller's PATH is the eighteen delegates and node, nothing else ($caller_class)" || fail "tools list: the caller's PATH class is: $caller_class"
 for forbidden in podman python3 socket; do
   cls="$(awk -F'\t' -v t="$forbidden" '$1==t {print $2}' "$ROOT/share/tools.list")"
   [[ "$cls" != delegate && "$cls" != project ]] && pass "tools list: $forbidden (class ${cls:-none}) is not looked up on the caller's PATH" || fail "tools list: $forbidden is on the caller's PATH class"
@@ -534,9 +534,9 @@ jq -e '[.tools[] | select(.name == "curl")][0] | .present == false and .package 
 # the wrapper lines of `status` and `doctor` resolve each wrapper on the CALLER's PATH (where the operator's own bin directory is, not in /usr/bin:/bin): a healthy installation is
 # reported healthy. (A plain `command -v` inside the program looks in the gate's own PATH and reports every wrapper missing.)
 out="$(cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BIN:/usr/bin:/bin" LANG=C "$BIN/safe" status 2>/dev/null)" || true
-if grep -qE '^wrappers: +ok \(12/12 installed in ' <<<"$out"; then pass "status: every wrapper of a healthy installation is reported installed (12/12)"; else fail "status wrappers line: $(grep '^wrappers' <<<"$out")"; fi
+if grep -qE '^wrappers: +ok \(18/18 installed in ' <<<"$out"; then pass "status: every wrapper of a healthy installation is reported installed (18/18)"; else fail "status wrappers line: $(grep '^wrappers' <<<"$out")"; fi
 out="$(cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BIN:/usr/bin:/bin" LANG=C "$BIN/safe" doctor --json 2>/dev/null)" || true
-if jq -e '.environment.install_wrappers.gate_wrappers_healthy == true and ([.environment.install_wrappers.gate_wrappers[]] | length == 12 and all(. == "installed"))' <<<"$out" >/dev/null 2>&1; then pass "doctor --json: the twelve wrappers of a healthy installation are all 'installed'"; else fail "doctor --json wrappers: $(jq -c '.environment.install_wrappers.gate_wrappers // .' <<<"$out" 2>/dev/null | head -c 300)"; fi
+if jq -e '.environment.install_wrappers.gate_wrappers_healthy == true and ([.environment.install_wrappers.gate_wrappers[]] | length == 18 and all(. == "installed"))' <<<"$out" >/dev/null 2>&1; then pass "doctor --json: the eighteen wrappers of a healthy installation are all 'installed'"; else fail "doctor --json wrappers: $(jq -c '.environment.install_wrappers.gate_wrappers // .' <<<"$out" 2>/dev/null | head -c 300)"; fi
 
 # the commands that REPORT work with one plain tool missing, and say which. The dispatcher needs none of them; a Bash program behind it may not start without jq, and its missing-tool
 # line is then the last one. Each of the six reporting commands, for tools of different kinds.

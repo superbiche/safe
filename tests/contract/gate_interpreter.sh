@@ -74,12 +74,12 @@ printf '{"packages":{"blockme":{"reason":"harness blocklist"}}}\n' > "$RUN_CONFI
 
 want='#!/usr/bin/bash -p'; [[ -x /usr/bin/bash ]] || want='#!/bin/bash -p'
 bad=""; n=0
-for f in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do
+for f in npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer mise; do
   [[ -f "$BIN/$f" ]] || { bad+=" $f(missing)"; continue; }
   n=$((n + 1))
   [[ "$(head -n 1 "$BIN/$f")" == "$want" ]] || bad+=" $f"
 done
-if [[ -z "$bad" && $n -ge 12 ]]; then pass "installed: the first line of every wrapper ($n files) is '$want'"; else fail "installed first line is not '$want' in:$bad"; fi
+if [[ -z "$bad" && $n -ge 18 ]]; then pass "installed: the first line of every wrapper ($n files) is '$want'"; else fail "installed first line is not '$want' in:$bad"; fi
 [[ "$(sed -n 2p "$BIN/npm")" == '# safe-gate-wrapper v1 tool=npm' ]] && pass "installed: the wrapper marker (line 2) is unchanged by the first-line rewrite" || fail "installed: the wrapper marker moved"
 
 # ---- 3. one case per vector, on the real installation -------------------------------------------------------------------------------------------

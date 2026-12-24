@@ -543,7 +543,7 @@ for b in /usr/bin/*; do ln -s "$b" "$WC/farm/${b##*/}" 2>/dev/null || true; done
 rm -f "$WC/farm/mise" "$WC/farm/npm" "$WC/farm/go"
 LC="$(safe_test_layout "$ROOT" "$W/layout-wc" --strict-env --system-path "$WC/farm" --roots-under "$W/roots-wc" --operator-home "$RH")" || { fail "layout-wc"; LC=""; }
 if [[ -n "$LC" ]]; then
-  for wt in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer; do
+  for wt in npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer; do
     cat > "$LC/$wt" <<'WRAP'
 #!/usr/bin/bash -p
 # safe-gate-wrapper v1 tool=__TOOL__
@@ -557,7 +557,7 @@ WRAP
 #!/usr/bin/bash -p
 # safe-gate-wrapper v1 tool=mise
 __safe_dispatcher="__DISP__"
-__safe_gated_argv0s=(npm pnpm pnpx yarn bun pip pip3 uv cargo go composer)
+__safe_gated_argv0s=(npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer)
 __safe_runner_argv0s=(npx bunx uvx)
 printf 'WRAPPER-RAN mise %s\n' "$*" >> "${BASH_SOURCE[0]%/*}/wrapper-ran.log"
 exit 99
@@ -628,9 +628,9 @@ BADMISE
       src=0
       st="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" status </dev/null 2>"$WC/err")" || src=$?
       if [[ "$src" == 0 && ! -e "$LC/wrapper-ran.log" ]] \
-        && grep -qE '^wrappers: +ok \(12/12 installed in ' <<<"$st" \
+        && grep -qE '^wrappers: +ok \(18/18 installed in ' <<<"$st" \
         && grep -qE '^runners: +ok \(3/3 resolve to the gate' <<<"$st"; then
-        pass "ticket 2938: safe status with ${tool} missing (CLAUDECODE=${cc_tag}): 12/12 wrappers ok, 3/3 runners ok, safe-run status never started mise wrapper"
+        pass "ticket 2938: safe status with ${tool} missing (CLAUDECODE=${cc_tag}): 18/18 wrappers ok, 3/3 runners ok, safe-run status never started mise wrapper"
       else
         fail "ticket 2938: safe status with ${tool} missing (CLAUDECODE=${cc_tag}): rc=${src} wrap_ran=[$(cat "$LC/wrapper-ran.log" 2>/dev/null)] lines=[$(grep -E '^(wrappers:|runners:)' <<<"$st" | tr '\n' ';')]"
       fi

@@ -336,7 +336,7 @@ gated SAFE_REUSE_STAGING="$TEST_ROOT/must-survive" SAFE_REUSE_REPORT_DIR="$TEST_
 
 # the installed layout: the wrappers name the dispatcher by path
 bad=0
-for t in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do
+for t in npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer mise; do
   w="$BIN/$t"
   [[ -f "$w" ]] || { bad=1; continue; }
   if grep -qE '^exec safe |exec safe gate' "$w"; then bad=1; printf 'wrapper %s reaches the dispatcher by name\n' "$t" >&2; fi

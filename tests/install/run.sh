@@ -1226,7 +1226,7 @@ write_gate_wrappers() {
   local wrapper_dir="$1" tool home="${INSTALLER}.wrappers"
   [[ -x "${home}/.local/bin/mise" ]] || safe_test_install "${ROOT_DIR}" "${INSTALLER}" "${home}" --wrappers >/dev/null 2>&1 ||
     { printf 'not ok - the installer wrote no wrappers\n' >&2; exit 1; }
-  for tool in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do
+  for tool in npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer mise; do
     sed "s#'${home}/.local/bin/safe'#'${BIN_DIR}/safe'#" "${home}/.local/bin/${tool}" > "${wrapper_dir}/${tool}" && grep -Fq "'${BIN_DIR}/safe'" "${wrapper_dir}/${tool}" ||
       { printf 'not ok - the wrapper of %s does not name the dispatcher\n' "${tool}" >&2; exit 1; }
     chmod +x "${wrapper_dir}/${tool}"
@@ -7587,7 +7587,7 @@ case_status_probes_every_wrapper() {
   # Healthy: every wrapper resolves to its owned file.
   local status_out
   status_out="$(cd "${WORK_DIR}" && HOME="${HOME_DIR}" PATH="${HOME_DIR}/.local/bin:/usr/bin:/bin" "${HOME_DIR}/.local/bin/safe" status 2>/dev/null)"
-  grep -Fq 'wrappers:       ok (12/12' <<<"${status_out}" || { printf '%s\n' "${status_out}" >&2; fail "$FUNCNAME"; return; }
+  grep -Fq 'wrappers:       ok (18/18' <<<"${status_out}" || { printf '%s\n' "${status_out}" >&2; fail "$FUNCNAME"; return; }
 
   # A missing non-npm wrapper must flip the aggregate (review finding: an
   # npm-only probe concealed ungated siblings).
@@ -7626,7 +7626,7 @@ case_wrappers_not_on_path_are_unhealthy() {
   local probe_path="/usr/bin:/bin"
   local -a expect_unresolved=() expect_shadowed=()
   local tool
-  for tool in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do
+  for tool in npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer mise; do
     if [[ -n "$(PATH="${probe_path}" command -v "${tool}" 2>/dev/null || true)" ]]; then
       expect_shadowed+=("${tool}")
     else
@@ -7634,7 +7634,7 @@ case_wrappers_not_on_path_are_unhealthy() {
     fi
   done
   if [[ "${#expect_unresolved[@]}" -eq 0 ]]; then
-    printf 'host resolves all 11 managers under %s; cannot exercise not-on-path\n' "${probe_path}" >&2
+    printf 'host resolves every manager under %s; cannot exercise not-on-path\n' "${probe_path}" >&2
     fail "$FUNCNAME"
     return
   fi

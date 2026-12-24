@@ -10,7 +10,7 @@
       "refusal": "`safe run: BLOCKED ...` + exit 100-104"
     },
     {
-      "surface": "npm, pnpm, pnpx, yarn, bun, pip, pip3, uv, cargo, go, composer, mise",
+      "surface": "npm, pnpm, pn, pnpx, pnx, yarn, yarnpkg, corepack, bun, vp, vpx, pip, pip3, uv, cargo, go, composer, mise",
       "mechanism": "PATH wrappers in ~/.local/bin exec `safe gate <tool>`, which audits install, update, and exec-style subcommands with `safe audit` before delegating to the real tool. This applies in every shell, not just interactive zsh. For npm it also holds the operator's script policy on the commands that rebuild or reinstall a dependency (rebuild, edit, link, patch, uninstall, audit) and on the commands that record a script approval.",
       "refusal": "`safe: BLOCKED ...` + exit 100/102/104"
     },

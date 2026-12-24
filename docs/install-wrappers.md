@@ -5,7 +5,7 @@ an interactive one, `bash -c`, Makefile recipes, CI steps, and agent harnesses
 alike. They are executables on PATH, installed by `install.sh` at:
 
 ```text
-~/.local/bin/{npm,pnpm,pnpx,yarn,bun,pip,pip3,uv,cargo,go,composer,mise}
+~/.local/bin/{npm,pnpm,pn,pnpx,pnx,yarn,yarnpkg,corepack,bun,vp,vpx,pip,pip3,uv,cargo,go,composer,mise}
 ```
 
 Each one is a three-line shim:
@@ -516,7 +516,9 @@ that switch is not gated, and pnpm 11 and later check npm's signature on it.
 
 ## Managers That Start Other Managers
 
-`safe gate` also reads the commands of these programs:
+These names have a wrapper as well. As for every wrapper, the name exists in
+`~/.local/bin` whether the program is installed or not, and answers `command not
+found` (127) when it is not.
 
 - **`pn`, `pnx`, `yarnpkg`** are second names of `pnpm`, `pnpx` and `yarn`.
 - **`corepack`** fetches a release of pnpm or yarn and runs it. The gate audits

@@ -213,7 +213,7 @@ case_gated_tool_lists_stay_in_sync() {
   # (cmd/safe-core) holds the Go list to the installer's wrappers and to the contract.
   local runner native
   runner="$(sed -n 's/^SAFE_RUN_GATED_TOOLS=(\(.*\))$/\1/p' "$ROOT/bin/safe-run")"
-  native="$(sed -n 's/^const GateTools = "\(.*\)"$/\1/p' "$ROOT/internal/runcli/dispatch.go")"
+  native="$(sed -n '/^var Tools = /{s/^[^{]*{//;s/}$//;s/[",]//g;p}' "$ROOT/internal/wrapper/wrapper.go")"
   if [[ -n "$runner" && "$runner" == "$native" ]]; then
     pass "$FUNCNAME"
   else

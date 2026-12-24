@@ -74,9 +74,15 @@ gpg	plain	gnupg2	gnupg	use	verifying a signed release	-
 systemctl	plain	systemd	systemd	use	the update timer	-
 npm	delegate	npm	npm	use	its own command	-
 pnpm	delegate	pnpm	pnpm	use	its own command	-
+pn	delegate	pnpm	pnpm	use	its own command	-
 pnpx	delegate	pnpx	pnpx	use	its own command	-
+pnx	delegate	pnpm	pnpm	use	its own command	-
 yarn	delegate	yarn	yarn	use	its own command	-
+yarnpkg	delegate	yarn	yarn	use	its own command	-
+corepack	delegate	corepack	corepack	use	its own command	-
 bun	delegate	bun	bun	use	its own command	-
+vp	delegate	vite-plus	vite-plus	use	its own command	-
+vpx	delegate	vite-plus	vite-plus	use	its own command	-
 pip	delegate	pip	pip	use	its own command	-
 pip3	delegate	pip3	pip3	use	its own command	-
 uv	delegate	uv	uv	use	its own command	-

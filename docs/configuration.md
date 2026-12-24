@@ -80,7 +80,7 @@ safe runs, each with a class:
 | class | looked up | tools |
 |---|---|---|
 | `plain` | `/usr/bin` and `/bin` only | `jq`, `timeout`, `sed`, `grep`, `awk`, `curl`, `git`, `flock`, `ssh`, `tar`, `podman`, `python3`, … (the file lists all of them) |
-| `delegate` | the caller's PATH, first non-wrapper | `npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise`: the tool the gate fronts is the operator's own installation of it, and it runs with the PATH the caller had |
+| `delegate` | the caller's PATH, first non-wrapper | `npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer mise`: the tool the gate fronts is the operator's own installation of it, and it runs with the PATH the caller had |
 | `project` | the caller's PATH, beside `npm` | `node`: the project's own version |
 | `probed` | the tool cache, then the install directories; never the caller's PATH | `socket`, `osv-scanner`, `syft`, `grype`, `govulncheck`, `cargo-audit`, `pip-audit`, `bw-env-run` |
 

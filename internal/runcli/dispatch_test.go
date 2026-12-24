@@ -4,10 +4,12 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 func TestRunnerTarget(t *testing.T) {
-	for _, name := range strings.Fields(GateTools) {
+	for _, name := range wrapper.Tools {
 		for _, c := range []struct {
 			args []string
 			want string

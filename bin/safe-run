@@ -453,7 +453,7 @@ SANDBOX_FLAGS_EXPLICIT=0
 # Keep in sync with GATE_TOOLS in install.sh and SAFE_GATE_TOOL_LIST in
 # bin/safe. tests/contract/drift.sh enforces all three copies: safe run must
 # only delegate a tool whose normal PATH invocation is a gate wrapper.
-SAFE_RUN_GATED_TOOLS=(npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise)
+SAFE_RUN_GATED_TOOLS=(npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer mise)
 
 # ---------------------------------------------------------------------------
 # Utilities

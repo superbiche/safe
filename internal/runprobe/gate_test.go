@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/superbiche/safe/internal/runcli"
+	gates "github.com/superbiche/safe/internal/wrapper"
 )
 
 func TestGateTarget(t *testing.T) {
@@ -30,7 +30,7 @@ func TestGateTarget(t *testing.T) {
 			t.Errorf("%q on %q: got %q %q, want %q %q", tool, path, got, status, want, reason)
 		}
 	}
-	for _, name := range strings.Fields(runcli.GateTools) {
+	for _, name := range gates.Tools {
 		write(t, d+"/tools/"+name, "#!/bin/sh\n# safe-gate-wrapper v1 tool="+name+"\n")
 		check(name, "tools/", "tools/"+name, "GATE_DELEGATION")
 	}

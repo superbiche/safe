@@ -5,6 +5,8 @@ import (
 	_ "embed"
 	"slices"
 	"strings"
+
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 //go:embed help.txt
@@ -99,12 +101,8 @@ func (p Plan) route(name string, args []string) Plan {
 	return p
 }
 
-// GateTools is kept in sync with the installer and both shells by drift.sh.
-const GateTools = "npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise"
-
-func GatedTool(name string) bool {
-	return slices.Contains(strings.Fields(GateTools), name)
-}
+// GatedTool reports a name whose own gate runs it, in place of the sandbox.
+func GatedTool(name string) bool { return slices.Contains(wrapper.Tools, name) }
 
 // Classify the original word before splitting or normalizing a package spec.
 // The package parser owns scoped names, including malformed ones.
