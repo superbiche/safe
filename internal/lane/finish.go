@@ -105,7 +105,7 @@ func (r *Run) runScan(result string) (reason string) {
 	}
 	cmd := r.Gate.Auditor(context.Background(), "repo-audit", ".", "--deps-only", "--allow-missing-tools", "--filter-private-npm", "--grype-local-db", "--result-out", result)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = r.Project, io.Discard, io.Discard
-	code := runLimited(cmd, r.Gate.AtLeast(scanLimit), r.ctx.Done())
+	code := runLimited(cmd, r.Gate.AtLeast(scanLimit), r.ctx.Done(), true)
 	switch {
 	case r.signalled() != 0:
 		return "interrupted"

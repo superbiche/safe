@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -565,28 +566,35 @@ func TestTheCommittedFileComesFromTheProjectsOwnRepository(t *testing.T) {
 // --- children and signals -------------------------------------------------------------------
 
 func TestWhatACommandStartedEndsWithIt(t *testing.T) {
-	dir := t.TempDir()
-	// The grandchild leaves the group and keeps the output open.
-	cmd := exec.Command("/bin/sh", "-c", "setsid /bin/sh -c 'echo $$ > "+dir+"/pid; exec sleep 60' & sleep 60")
-	began := time.Now()
-	if code := runLimited(cmd, 700*time.Millisecond, nil); code != gate.TimedOut {
-		t.Errorf("status %d", code)
-	}
-	if time.Since(began) > 10*time.Second {
-		t.Errorf("it took %s", time.Since(began))
-	}
-	raw, err := os.ReadFile(dir + "/pid")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// It is killed when runLimited returns; the kernel may still be ending it.
-	for until := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		stat, err := os.ReadFile("/proc/" + strings.TrimSpace(string(raw)) + "/stat")
-		if err != nil || strings.Contains(string(stat), ") Z ") {
-			break
+	for _, own := range []bool{true, false} {
+		dir := t.TempDir()
+		// The grandchild leaves the group and keeps the output open.
+		cmd := exec.Command("/bin/sh", "-c", "ps -o pgid= $$ > "+dir+"/group; setsid /bin/sh -c 'echo $$ > "+dir+"/pid; exec sleep 60' & sleep 60")
+		began := time.Now()
+		if code := runLimited(cmd, 700*time.Millisecond, nil, own); code != gate.TimedOut {
+			t.Errorf("status %d", code)
 		}
-		if time.Now().After(until) {
-			t.Fatalf("a process outlived the command: %s", stat)
+		if time.Since(began) > 10*time.Second {
+			t.Errorf("it took %s", time.Since(began))
+		}
+		group, _ := os.ReadFile(dir + "/group")
+		// Doctor ends a reading with the reading's group: nothing may be out of it.
+		if shared := strings.TrimSpace(string(group)) == strconv.Itoa(syscall.Getpgrp()); shared == own {
+			t.Errorf("own group %v: the command ran in group %s, this process is in %d", own, group, syscall.Getpgrp())
+		}
+		raw, err := os.ReadFile(dir + "/pid")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// It is killed when runLimited returns; the kernel may still be ending it.
+		for until := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			stat, err := os.ReadFile("/proc/" + strings.TrimSpace(string(raw)) + "/stat")
+			if err != nil || strings.Contains(string(stat), ") Z ") {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatalf("a process outlived the command: %s", stat)
+			}
 		}
 	}
 }

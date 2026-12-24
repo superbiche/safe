@@ -24,17 +24,19 @@ const (
 	repairConfig = "fix npm configuration or rerun install.sh"
 )
 
-// Ready reads whether the lane can serve this machine and this session.
-func Ready(g *gate.Gate) Readiness {
+// Ready reads whether the lane can serve this machine and this session. It
+// writes in scratch, which the caller made and removes: a reading that is
+// killed cleans nothing.
+func Ready(g *gate.Gate, scratch string) Readiness {
 	d := Readiness{State: "ready", Ready: true, Causes: []Cause{}}
-	read(g, &d)
+	read(g, scratch, &d)
 	if len(d.Causes) > 0 {
 		d.State, d.Ready = "not_ready", false
 	}
 	return d
 }
 
-func read(g *gate.Gate, d *Readiness) {
+func read(g *gate.Gate, scratch string, d *Readiness) {
 	dir, err := filepath.EvalSymlinks(g.Path("."))
 	if err == nil {
 		dir, err = filepath.Abs(dir)
@@ -71,12 +73,10 @@ func read(g *gate.Gate, d *Readiness) {
 	if !found {
 		return
 	}
-	scratch, err := g.Host.MkdirTemp("safe-gate-project-lane.")
-	if err != nil {
+	if info, err := os.Stat(scratch); err != nil || !info.IsDir() {
 		d.add("scratch_unavailable", "TMPDIR", "runtime", "cannot allocate temporary probe directory", "fix temporary storage and retry")
 		return
 	}
-	defer os.RemoveAll(scratch)
 	rt.scratch = scratch
 	rt.environment()
 	d.npm(rt, policy, otherFiles)

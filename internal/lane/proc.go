@@ -51,17 +51,19 @@ func children(parent int) (found []int) {
 	return found
 }
 
-// Limited is Child for a reading outside a command: safe doctor's.
-func Limited(cmd *exec.Cmd, limit time.Duration) int { return runLimited(cmd, limit, nil) }
+// Limited is Child for a reading outside a command: safe doctor's. The reading
+// is a process that doctor ends with its whole group, so what it starts stays
+// in that group.
+func Limited(cmd *exec.Cmd, limit time.Duration) int { return runLimited(cmd, limit, nil, false) }
 
-// runLimited runs a command in a process group of its own until it ends, the
-// limit passes or halt closes. What the command started ends with it, in
-// whatever group it is.
-func runLimited(cmd *exec.Cmd, limit time.Duration, halt <-chan struct{}) int {
+// runLimited runs a command, in a process group of its own or not, until it
+// ends, the limit passes or halt closes. What the command started ends with
+// it, in whatever group it is.
+func runLimited(cmd *exec.Cmd, limit time.Duration, halt <-chan struct{}, own bool) int {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	cmd.SysProcAttr.Setpgid = true
+	cmd.SysProcAttr.Setpgid = own
 	// A process that left the group can hold the output open.
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
@@ -83,20 +85,29 @@ func runLimited(cmd *exec.Cmd, limit time.Duration, halt <-chan struct{}) int {
 	// Named before the first signal: a process whose parent has ended cannot
 	// be found any more.
 	started := descendants(cmd.Process.Pid)
-	end := func(sig syscall.Signal) {
-		syscall.Kill(-cmd.Process.Pid, sig)
-		for _, pid := range started {
+	itself := cmd.Process.Pid
+	if own {
+		itself = -itself
+	}
+	end := func(sig syscall.Signal, pids ...int) {
+		for _, pid := range append(pids, started...) {
 			syscall.Kill(pid, sig)
 		}
 	}
-	end(syscall.SIGTERM)
+	end(syscall.SIGTERM, itself)
 	select {
 	case <-ended:
-		end(syscall.SIGKILL)
+		// Its number may be another process's now, its group's may not: what
+		// it started can still be there.
+		if own {
+			end(syscall.SIGKILL, itself)
+		} else {
+			end(syscall.SIGKILL)
+		}
 		return gate.TimedOut
 	case <-time.After(2 * time.Second):
 	}
-	end(syscall.SIGKILL)
+	end(syscall.SIGKILL, itself)
 	<-ended
 	return gate.TimedOut
 }

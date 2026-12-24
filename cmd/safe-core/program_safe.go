@@ -1,8 +1,6 @@
 package main
 
 import (
-	"strings"
-
 	"github.com/superbiche/safe/internal/dispatch"
 	"github.com/superbiche/safe/internal/host"
 )
@@ -52,9 +50,8 @@ func safeHandler(args []string) func(h *host.Host) int {
 	to := route(args)
 	rest := args[min(to.Skip, len(args)):]
 	run := safeCommands[to.Handler]
-	if to.Handler == "doctor" && len(rest) > 0 && strings.HasSuffix(rest[0], "-probe") {
-		// The two readings of the gate that doctor starts are not ported.
-		return nil
+	if to.Handler == "doctor" && len(rest) > 0 && doctorReadings[rest[0]] != nil {
+		run, rest = doctorReadings[rest[0]], rest[1:]
 	}
 	if to.Handler == "install" && !dispatch.InstallPorted(rest) {
 		return nil
