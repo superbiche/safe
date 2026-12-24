@@ -1,0 +1,88 @@
+package treescan
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/superbiche/safe/internal/projectlane"
+)
+
+// npmRegistry decides whose registry an audit of the project in dir asks.
+//
+// npm never reads the project's own .npmrc here. That file can leave
+// dependencies out of the audit, and it can name a registry with a variable
+// of the caller in its address, which npm would expand and send there. Only
+// the operator's configuration applies, with one word of the project: that
+// its registry is npm's public one.
+//
+// ok is false when the project names another registry, or when its .npmrc
+// cannot be read with certainty. Then nobody is asked: the operator's
+// registry must not learn names that belong to the project's.
+func npmRegistry(dir string) (flags []string, ok bool) {
+	raw, err := os.ReadFile(filepath.Join(dir, ".npmrc"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, true
+	}
+	if err != nil {
+		return nil, false
+	}
+	for _, refusal := range projectlane.AdmitNpmrc(raw) {
+		if !otherSetting.MatchString(refusal.Text) || strings.EqualFold(strings.TrimSuffix(refusal.Text, "[]"), "registry") {
+			return nil, false
+		}
+	}
+	for line := range strings.Lines(string(raw)) {
+		if key, _, _ := strings.Cut(line, "="); strings.TrimSpace(key) == "registry" {
+			return []string{"--registry=https://registry.npmjs.org/"}, true
+		}
+	}
+	return nil, true
+}
+
+// otherSetting is the plain name of a setting. What the reader refuses under
+// any other text may be a registry npm would find there.
+var otherSetting = regexp.MustCompile(`^(@[A-Za-z0-9~][A-Za-z0-9._~-]*:registry|//\S+|_?[A-Za-z][A-Za-z0-9-]*(\[\])?)$`)
+
+// stageNpm writes the directory an npm audit runs in: the lockfile npm would
+// read, without the private packages, and the manifest. Nothing else of the
+// project is there.
+func (p *private) stageNpm(dir string) (string, bool) {
+	name := "npm-shrinkwrap.json" // npm prefers it
+	if !regular(filepath.Join(dir, name)) {
+		name = "package-lock.json"
+	}
+	lock, ok := p.lockfile(filepath.Join(dir, name))
+	if !ok {
+		return "", false
+	}
+	stage, err := os.MkdirTemp(p.dir, "audit.")
+	if err != nil {
+		return "", false
+	}
+	manifest := filepath.Join(dir, "package.json")
+	if lock.dir != "" {
+		manifest = filepath.Join(lock.dir, "package.json")
+	}
+	text, err := os.ReadFile(manifest)
+	if errors.Is(err, fs.ErrNotExist) {
+		// npm looks for a manifest in the directories above when there is none.
+		text, err = []byte("{}\n"), nil
+	}
+	if err != nil || os.WriteFile(filepath.Join(stage, "package.json"), text, 0o600) != nil {
+		return "", false
+	}
+	text, err = os.ReadFile(lock.path)
+	if err != nil || os.WriteFile(filepath.Join(stage, name), text, 0o600) != nil {
+		return "", false
+	}
+	return stage, true
+}
+
+func regular(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}

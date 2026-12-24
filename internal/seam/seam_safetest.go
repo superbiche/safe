@@ -41,3 +41,12 @@ func Value(name string) (string, bool) {
 	value, ok := load()[name]
 	return value, ok
 }
+
+// Kept returns a variable of the caller that the layout of the program under
+// test keeps (safe_test_layout --seam).
+func Kept(name string) (string, bool) {
+	if _, ok := Value("keep." + name); !ok {
+		return "", false
+	}
+	return os.LookupEnv(name)
+}

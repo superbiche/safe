@@ -150,7 +150,7 @@ setup_case() {
   printf '{"install":{"project_lane":false,"cooldown_days":0}}\n' > "${RUN_CFG}/config.json"
 
   LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${EMPTY_OP_HOME}" --roots-under "${ROOTS}")" || return 1
-  mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
+  safe_test_set_aside "${LAYOUT}" safe-audit
 
   # Deterministic stand-in safe-audit:
   # - package-audit exits 0 (GO) for any artifact, or 20 (BLOCK) once the case
