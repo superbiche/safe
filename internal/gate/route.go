@@ -1,0 +1,298 @@
+package gate
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/laneredact"
+)
+
+// Flags are the options a tool takes before its command. A mistake in either
+// list hides the command: an option wrongly listed under Value eats it, and
+// one wrongly listed under Switch shows its value in its place. An option in
+// neither list refuses the command, with a spelling that passes.
+type Flags struct {
+	// Value take the next word, Switch do not.
+	Value, Switch []string
+}
+
+var globalFlags = map[string]Flags{
+	"pnpm": {
+		Value:  words("--filter -F --dir -C --reporter --workspace-concurrency"),
+		Switch: words("--version -v --help -h -w --workspace-root -r --recursive --stream --silent --no-color --global -g --aggregate-output --config"),
+	},
+	// bun takes the value of --cwd and --config after "=" only, and the code
+	// of -e and -p in either form.
+	"bun": {
+		Value:  words("-e --eval -p --print"),
+		Switch: words("--version -v --help -h --silent --global -g --no-cache --no-progress"),
+	},
+	"yarn": {
+		Value:  words("--cwd --registry --modules-folder --cache-folder --mutex --network-timeout --network-concurrency --proxy --https-proxy"),
+		Switch: words("--version -v --help -h --verbose --silent -s --offline --prefer-offline --no-progress --json --flat --force --ignore-scripts --non-interactive --no-lockfile --frozen-lockfile"),
+	},
+	"pip": pipFlags, "pip3": pipFlags,
+	"uv": {
+		Value:  words("--cache-dir --config-file --directory --project --color"),
+		Switch: words("--version -V --help -h --offline -q --quiet -v --verbose --native-tls --no-cache -n --no-progress --no-config"),
+	},
+	"cargo": {
+		Value:  words("--color --config -Z -C"),
+		Switch: words("--version -V --help -h -v --verbose -q --quiet --offline --frozen --locked"),
+	},
+	"composer": {
+		Value:  words("-d --working-dir"),
+		Switch: words("-v -vv -vvv --verbose -q --quiet -n --no-interaction --profile --no-plugins --no-scripts --ansi --no-ansi -h --help -V --version"),
+	},
+	// go takes no option before its command.
+	"go": {},
+}
+
+var pipFlags = Flags{
+	Value:  words("--log --proxy --retries --timeout --cache-dir --python --index-url -i --cert --client-cert --use-feature"),
+	Switch: words("--version -V --help -h -q --quiet -v -vv -vvv --verbose --isolated --no-input --no-color --require-virtualenv --no-cache-dir --disable-pip-version-check"),
+}
+
+func words(list string) []string { return strings.Fields(list) }
+
+// Locate finds the command among args: its index, -1 without one. unknown is
+// the option that made it impossible to tell.
+func (f Flags) Locate(args []string) (at int, unknown string) {
+	for i := 0; i < len(args); i++ {
+		word := args[i]
+		switch {
+		case word == "--":
+			if i+1 < len(args) {
+				return i + 1, ""
+			}
+			return -1, ""
+		case len(word) < 2 || word[0] != '-':
+			return i, ""
+		case strings.Contains(word, "="):
+		case slices.Contains(f.Value, word):
+			i++
+		case slices.Contains(f.Switch, word):
+			// "--global false" is a switch with its value. No command has
+			// one of these two names.
+			if i+1 < len(args) && isBoolean(args[i+1]) {
+				i++
+			}
+		default:
+			return -1, word
+		}
+	}
+	return -1, ""
+}
+
+func isBoolean(word string) bool {
+	word = strings.ToLower(word)
+	return word == "true" || word == "false"
+}
+
+// Route finds the command of a tool, keeps it in Subcommand and returns the
+// words before it and after it. code is not 0 when the command was refused.
+func (g *Gate) Route(tool string, args []string) (before, after []string, code int) {
+	at, unknown := globalFlags[tool].Locate(args)
+	g.Subcommand = ""
+	if unknown != "" {
+		shown := laneredact.Text(unknown)
+		return nil, nil, g.refuse(host.Policy, "safe: BLOCKED %s — cannot find the subcommand past unrecognized flag '%s'; to allow: rewrite it as '%s=<value>', then retry; details: safe explain", tool, shown, shown)
+	}
+	if at < 0 {
+		return args, nil, 0
+	}
+	g.Subcommand = args[at]
+	return args[:at], args[at+1:], 0
+}
+
+// ExecGate reads a command that fetches a package and runs it: npm exec, pnpm
+// dlx, uv tool run.
+type ExecGate struct {
+	// Label is the command for a refusal: "npm exec".
+	Label, Ecosystem string
+	// LocalBin: a bare name runs the project's own program when it has one,
+	// and nothing is fetched.
+	LocalBin bool
+	// AfterCommand: the tool reads its long options after the command too, up
+	// to "--" (npm).
+	AfterCommand bool
+	// From options name the package that holds the command, Extra ones a
+	// further package. Value options take a word, Switch ones do not. A Refuse
+	// option names packages the gate cannot see.
+	From, Extra, Value, Switch, Refuse []string
+	// Unknown words the way out for an option in no list, when "write it with
+	// =" is not one. nil: it is.
+	Unknown func(option string) string
+}
+
+// Exec-style gate: every package the command would fetch is checked. An option
+// in no list stops the command, since its value could be the package.
+func (g *Gate) ExecGate(e ExecGate, args []string) int {
+	blocked := func(format string, a ...any) int {
+		return g.refuse(host.Policy, "safe: BLOCKED "+e.Label+" — "+format+"; details: safe explain", a...)
+	}
+	var from, extra []string
+	command, found := "", false
+	take := func(i int, into *[]string) (int, int) {
+		if i+1 >= len(args) {
+			return i, 0
+		}
+		word := args[i+1]
+		if len(word) >= 2 && strings.Trim(word, "-") == "" {
+			// npm reads the option as given without a value here, and then
+			// fetches another package than the one the gate would check.
+			return i, blocked("an option that selects the package is followed by '%s', which is the option terminator, not a package; to allow: name the package (--package=<spec>), then retry", word)
+		}
+		*into = append(*into, word)
+		return i + 1, 0
+	}
+read:
+	for i := 0; i < len(args); i++ {
+		word := args[i]
+		if word == "--" {
+			if !found && i+1 < len(args) {
+				command, found = args[i+1], true
+			}
+			break
+		}
+		if len(word) == 0 || word[0] != '-' {
+			if !found {
+				command, found = word, true
+				if !e.AfterCommand {
+					break read
+				}
+			}
+			continue
+		}
+		option, value, attached := strings.Cut(word, "=")
+		long := strings.HasPrefix(word, "--")
+		if attached && !long {
+			// "-p=x" is no spelling every tool reads the same way.
+			option, attached = word, false
+		}
+		// After the command only the long options are the tool's.
+		if found && !long {
+			continue
+		}
+		code := 0
+		switch {
+		case slices.Contains(e.Refuse, option):
+			return blocked("cannot vet the packages named by a requirements file inline; to allow: ask the operator to review them (safe audit package-audit <pkg> --ecosystem %s), then retry", e.Ecosystem)
+		case slices.Contains(e.From, option) && attached:
+			from = append(from, value)
+		case slices.Contains(e.Extra, option) && attached:
+			extra = append(extra, value)
+		case attached:
+		case slices.Contains(e.From, option):
+			i, code = take(i, &from)
+		case slices.Contains(e.Extra, option):
+			i, code = take(i, &extra)
+		case found:
+			// The command's own option.
+		case slices.Contains(e.Value, option):
+			i++
+		case slices.Contains(e.Switch, option):
+			if e.AfterCommand && word != "--silent" && word != "--quiet" && i+1 < len(args) && (args[i+1] == "true" || args[i+1] == "false") {
+				i++
+			}
+		default:
+			name := OptionName(word)
+			way := "rewrite it as '" + name + "=<value>' (or pass the package via an explicit spec)"
+			if strings.Contains(word, "=") {
+				way = "write the option and its value as two arguments ('" + name + " <value>'), or its long form (--<name>=<value>)"
+			}
+			if e.Unknown != nil {
+				way = or(e.Unknown(word), way)
+			}
+			return blocked("cannot identify the package to audit past unrecognized option '%s'; to allow: %s, then retry", name, way)
+		}
+		if code != 0 {
+			return code
+		}
+	}
+	specs := append(extra, from...)
+	if len(from) == 0 && command != "" && !(e.LocalBin && BareName(command) && g.LocalBin(command)) {
+		specs = append(specs, command)
+	}
+	read := NpmSpec
+	if e.Ecosystem == "python" {
+		read = PythonSpec
+	}
+	for i := range specs {
+		specs[i] = read(specs[i])
+	}
+	return g.CheckMany(e.Ecosystem, specs...)
+}
+
+// OptionName is the name of an option for a message. What follows "=" is a
+// value, which can be a credential, and is never shown.
+func OptionName(word string) string {
+	name, _, _ := strings.Cut(word, "=")
+	name = laneredact.Text(name)
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_.@:/?-", r)) {
+			return "<option>"
+		}
+	}
+	return or(name, "<option>")
+}
+
+// ReadSelectors reads the sources and the project a command line names. family
+// is how the tool spells them: npm, python, cargo or composer.
+func ReadSelectors(family string, args []string) Selectors {
+	var s Selectors
+	set := func(option, value string) {
+		switch family {
+		case "npm":
+			switch option {
+			case "--tag":
+				s.DistTag = value
+			case "--registry":
+				s.AddRegistry(value)
+			case "--userconfig":
+				s.UserConfig = value
+			case "--globalconfig":
+				s.GlobalConfig = value
+			case "--prefix", "--cwd", "--dir", "-C":
+				s.ProjectDir = value
+			default:
+				if strings.HasPrefix(option, "--@") && strings.HasSuffix(option, ":registry") {
+					s.AddRegistry(option[2:] + "=" + value)
+				}
+			}
+		case "python":
+			switch option {
+			case "--index-url", "-i", "--extra-index-url", "--default-index", "--index":
+				s.AddRegistry(value)
+			case "--find-links", "-f":
+				s.AddRegistry(value)
+				s.FindLinks = true
+			}
+		case "cargo":
+			if option == "--registry" || option == "--index" {
+				s.AddRegistry(value)
+			}
+		case "composer":
+			switch option {
+			case "--repository", "--repository-url":
+				s.AddRegistry(value)
+			case "--working-dir", "-d":
+				s.ProjectDir = value
+			}
+		}
+	}
+	for i, word := range args {
+		if option, value, ok := strings.Cut(word, "="); ok && strings.HasPrefix(word, "--") {
+			set(option, value)
+		} else if family == "python" && word == "--no-index" {
+			s.AddRegistry("local:no-index")
+		} else if family == "python" && len(word) > 2 && (word[:2] == "-f" || word[:2] == "-i") {
+			set(word[:2], word[2:])
+		}
+		if i > 0 && strings.HasPrefix(args[i-1], "-") && !strings.Contains(args[i-1], "=") {
+			set(args[i-1], word)
+		}
+	}
+	return s
+}

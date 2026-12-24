@@ -1,4 +1,3 @@
-// Package gate interprets package manager arguments without executing a tool.
 package gate
 
 import "strings"
