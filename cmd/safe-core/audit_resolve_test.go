@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,13 +74,22 @@ func TestAuditBundleCLI(t *testing.T) {
 	d := t.TempDir()
 	file := d + "/bundle"
 	var b strings.Builder
-	if rc := auditBundle([]string{"create", file}, strings.NewReader("incomplete"), &b); rc != 3 || b.Len() != 0 {
+	if rc := auditBundle([]string{"create", file}, strings.NewReader("incomplete"), &b, io.Discard); rc != 3 || b.Len() != 0 {
 		t.Fatal(rc, b.String())
+	}
+	// A member must be a whole program: this test's own binary is one.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
 	}
 	data := []string{"then", "here"}
 	for _, name := range []string{"osv-scanner", "syft", "grype"} {
 		path := d + "/" + name
-		if err := os.WriteFile(path, []byte(name), 0700); err != nil {
+		if err := os.WriteFile(path, append(program[:len(program):len(program)], name...), 0700); err != nil {
 			t.Fatal(err)
 		}
 		data = append(data, name, path, "version")
@@ -87,8 +97,18 @@ func TestAuditBundleCLI(t *testing.T) {
 	in := strings.NewReader(strings.Join(append(data, "end", ""), "\x00"))
 	for _, args := range [][]string{{"create", file}, {"prepare", file, d + "/upload"}, {"install", d + "/upload", d + "/bin"}} {
 		b.Reset()
-		if rc := auditBundle(args, in, &b); rc != 0 || b.String() != "ok\n" {
+		if rc := auditBundle(args, in, &b, io.Discard); rc != 0 || b.String() != "ok\n" {
 			t.Fatal(args, rc, b.String())
 		}
+	}
+	// A refusal says which program and why, and never "ok".
+	if err := os.WriteFile(d+"/syft", []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var diag strings.Builder
+	b.Reset()
+	in = strings.NewReader(strings.Join(append(data, "end", ""), "\x00"))
+	if rc := auditBundle([]string{"create", d + "/refused"}, in, &b, &diag); rc != 3 || b.Len() != 0 || diag.String() != "safe-core: scanner bundle: syft: "+d+"/syft is a script, not a standalone executable\n" {
+		t.Fatal(rc, b.String(), diag.String())
 	}
 }
