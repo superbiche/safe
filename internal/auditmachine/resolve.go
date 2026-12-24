@@ -34,27 +34,34 @@ func NewResolver(list, system, caller string, dirs []string) (Resolver, error) {
 	if err != nil {
 		return r, err
 	}
+	r.Tools, err = ParseTools(string(data))
+	return r, err
+}
+
+// ParseTools reads the text of tools.list.
+func ParseTools(list string) ([]Tool, error) {
+	var tools []Tool
 	seen := map[string]bool{}
-	for _, line := range strings.Split(string(data), "\n") {
+	for _, line := range strings.Split(list, "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		f := strings.Split(line, "\t")
 		if len(f) != 7 || f[0] == "" || strings.ContainsAny(f[0], "/\x00") || seen[f[0]] {
-			return r, os.ErrInvalid
+			return nil, os.ErrInvalid
 		}
 		seen[f[0]] = true
 		switch f[1] {
 		case "plain", "project", "delegate", "probed":
 		default:
-			return r, os.ErrInvalid
+			return nil, os.ErrInvalid
 		}
-		r.Tools = append(r.Tools, Tool{Name: f[0], Class: f[1], Package: f[2], Debian: f[3], When: f[4], Feature: f[5]})
+		tools = append(tools, Tool{Name: f[0], Class: f[1], Package: f[2], Debian: f[3], When: f[4], Feature: f[5]})
 	}
-	if len(r.Tools) == 0 {
-		return r, os.ErrInvalid
+	if len(tools) == 0 {
+		return nil, os.ErrInvalid
 	}
-	return r, nil
+	return tools, nil
 }
 
 // Preserve the spelling of each directory. Cleaning ".." before following
