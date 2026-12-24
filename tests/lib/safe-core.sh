@@ -371,6 +371,10 @@ safe_test_write_roots() {
 # safe_test_root <layout-dir> <key> : the root a layout's record names (a suite reads its paths from here, never from a variable)
 safe_test_root() { sed -n "s/^$2=//p" "$1/safe-roots"; }
 
+# safe_test_ported <program>: whether the layouts start the Go of a program (SAFE_TEST_PORT). A case about a process the Go does not have (a jq that
+# fails, a core that is missing, lies or is of another release) runs only when this is false, and goes with the Bash.
+safe_test_ported() { [[ " ${SAFE_TEST_PORT:-} " == *" $1 "* ]]; }
+
 # safe_test_shell <layout-dir> <program>: the Bash file of a program in a layout, for a suite that sources it. Under SAFE_TEST_PORT the port has the program's name and the layout keeps
 # the Bash beside it.
 safe_test_shell() { if [[ -f "$1/$2.bash" ]]; then printf '%s\n' "$1/$2.bash"; else printf '%s\n' "$1/$2"; fi; }

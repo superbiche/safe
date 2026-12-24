@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path/filepath"
@@ -31,12 +32,12 @@ func goRoute(env any, namespace, origin string) (string, *privateAnswer) {
 	if r.OK {
 		return r.Route, nil
 	}
-	return "", crossRegistry(cmpOr(r.Reason, "go would not fetch this module from its private registry")+" ("+origin+")",
+	return "", crossRegistry(cmp.Or(r.Reason, "go would not fetch this module from its private registry")+" ("+origin+")",
 		"set GOPROXY="+origin+",https://proxy.golang.org,direct (local file:// sources may come first) and GONOSUMDB to the module prefix, not GOPRIVATE")
 }
 
 func (a *Auditor) privateModule(q *question, m privtrust.Match) (route string, refused *privateAnswer) {
-	_, env, err := a.goRouting(cmpOr(q.selection.projectDir, "."))
+	_, env, err := a.goRouting(cmp.Or(q.selection.projectDir, "."))
 	if err != nil {
 		return "", unasked(err, goUnread)
 	}
@@ -103,7 +104,7 @@ func (a *Auditor) GoProject(options map[string]string, argv []string) int {
 		return exitGO
 	}
 	finish := func(p *privateAnswer) int { return a.finish("go", options["--gate"] == "install", false, *p) }
-	command := readGoCommand(cmpOr(options["--project-dir"], "."), argv)
+	command := readGoCommand(cmp.Or(options["--project-dir"], "."), argv)
 	tool, env, err := a.goRouting(command.dir)
 	if err != nil {
 		return finish(unasked(err, goUnread).about("go", "project"))
@@ -130,7 +131,7 @@ func (a *Auditor) GoProject(options map[string]string, argv []string) int {
 		if at < 0 {
 			continue
 		}
-		version := cmpOr(m.version, "unknown")
+		version := cmp.Or(m.version, "unknown")
 		if p := a.blocked(m.path, version); p != nil {
 			return finish(p)
 		}
@@ -139,7 +140,7 @@ func (a *Auditor) GoProject(options map[string]string, argv []string) int {
 	}
 	// A first "go mod tidy", or a new import: the project does not name the
 	// module yet. The record then names the namespace and the command.
-	verb := "go-" + cmpOr(command.verb, "command")
+	verb := "go-" + cmp.Or(command.verb, "command")
 	for _, r := range routes {
 		if !r.named {
 			lines = append(lines, privateLine{r.namespace + "@" + verb, auditLine(r.match, r.namespace, "unknown", r.route, verb)})

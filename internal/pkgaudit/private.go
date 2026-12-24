@@ -357,7 +357,7 @@ func (a *Auditor) namesake(name string, sources []string, origin string) *privat
 		indexes = append(indexes, public)
 	}
 	for _, index := range indexes {
-		status, err := a.host.Command(a.ctx, "curl", "-sS", "--max-time", "10", "-o", "/dev/null", "-w", "%{http_code}", index+"/"+name+"/").Output()
+		status, err := a.download("-sS", "--max-time", "10", "-o", "/dev/null", "-w", "%{http_code}", index+"/"+name+"/")
 		if err != nil {
 			status = nil
 		}

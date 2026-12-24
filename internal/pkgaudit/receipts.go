@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,7 +114,7 @@ func child(parent map[string]any, name string) (map[string]any, error) {
 }
 
 func receiptSource(receipt any) string {
-	return cmpOr(text(member(receipt, "source")), implicitDefault)
+	return cmp.Or(text(member(receipt, "source")), implicitDefault)
 }
 
 // ownDecision reports whether the receipt of a package is a decision about

@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 )
@@ -98,7 +99,7 @@ func (t *audit) hints(pin string, fixes []string) {
 		}
 	}
 	if has("socket_unavailable", "socket_auth_failed", "socket_rate_limited", "socket_error") {
-		say("safe audit: socket score unavailable (%s) — infrastructure failure, NOT a package finding", cmpOr(t.SocketDetail, "unknown cause"))
+		say("safe audit: socket score unavailable (%s) — infrastructure failure, NOT a package finding", cmp.Or(t.SocketDetail, "unknown cause"))
 		say("safe audit: fix now: socket login (auth) / wait and retry (rate limit) / safe doctor (wiring); escalate to the operator if it persists")
 	}
 	if has("version_unresolved") {

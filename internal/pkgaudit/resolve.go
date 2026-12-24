@@ -1,7 +1,7 @@
 package pkgaudit
 
 import (
-	"encoding/json"
+	"cmp"
 	"net/url"
 	"os"
 	"slices"
@@ -63,7 +63,7 @@ func (a *Auditor) resolve(q *question) resolution {
 		})
 	case "rust":
 		r = a.resolveLatest(q, len(q.sources) > 0, "crates.io", "https://crates.io/api/v1/crates/"+name, func(d any) string {
-			return cmpOr(text(member(d, "crate", "max_stable_version")), text(member(d, "crate", "newest_version")))
+			return cmp.Or(text(member(d, "crate", "max_stable_version")), text(member(d, "crate", "newest_version")))
 		})
 	case "php":
 		r = a.resolveLatest(q, len(q.sources) > 0, "packagist.org", "https://repo.packagist.org/p2/"+q.name+".json", func(d any) string {
@@ -139,7 +139,7 @@ func (a *Auditor) resolveNpm(q *question) resolution {
 	p := packument{Tags: tags, Versions: versions}
 	r := resolution{source: canonicalSource(registry), method: "dist-tag"}
 	var ranges []string
-	tag := cmpOr(q.distTag, "latest")
+	tag := cmp.Or(q.distTag, "latest")
 	switch {
 	case !unversioned && p.tag(q.version) != "":
 		tag = q.version
@@ -253,11 +253,4 @@ func projectRanges(manifest any, s selection, name string) []string {
 	}
 	slices.Sort(ranges)
 	return slices.Compact(ranges)
-}
-
-func jsonString(value any) string {
-	if number, ok := value.(json.Number); ok {
-		return number.String()
-	}
-	return text(value)
 }

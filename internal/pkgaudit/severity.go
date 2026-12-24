@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"cmp"
 	"errors"
 	"strings"
 
@@ -19,7 +20,7 @@ func worst(bands []string) string {
 			top = band
 		}
 	}
-	return cmpOr(top, "unknown")
+	return cmp.Or(top, "unknown")
 }
 
 // label reads a severity a database wrote in words.

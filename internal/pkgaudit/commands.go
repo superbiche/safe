@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"cmp"
 	"io"
 
 	"github.com/superbiche/safe/internal/auditcli"
@@ -20,7 +21,7 @@ func (a *Auditor) Package(args []string) int {
 		return fail("--evidence-only takes no --gate")
 	case p.EvidenceOnly && p.Spec == "":
 		a.readOnly = true
-		return a.facts(ecosystemName(cmpOr(p.Ecosystem, "npm")), p.Progress)
+		return a.facts(ecosystemName(cmp.Or(p.Ecosystem, "npm")), p.Progress)
 	case p.Spec == "":
 		return fail("usage: safe audit package-audit <pkg>[@<version>] [--ecosystem <name>] [--installer <name>] [--op install|update] [--gate install] [--dist-tag <t>] [--registry <url>] [--project-dir <dir>] [--json] [--evidence-only]")
 	case p.Op != "install" && p.Op != "update":

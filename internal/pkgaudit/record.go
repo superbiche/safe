@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"slices"
@@ -52,7 +53,7 @@ func (a *Auditor) Record(args []string) int {
 	block := member(result, "block")
 	switch {
 	case !known:
-		return fail("verdict not recordable here: %s", cmpOr(decision, "<empty>"))
+		return fail("verdict not recordable here: %s", cmp.Or(decision, "<empty>"))
 	case decision == "BLOCK_TTY_OVERRIDE" && text(member(block, "class")) != "advisory":
 		return fail("malware or non-advisory BLOCK is not reusable")
 	case source != implicitDefault && !strings.HasPrefix(source, "explicit:"):

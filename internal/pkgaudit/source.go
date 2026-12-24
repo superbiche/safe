@@ -3,7 +3,7 @@ package pkgaudit
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
+	"cmp"
 	"os"
 	"regexp"
 	"slices"
@@ -104,22 +104,13 @@ func (s selection) npmFiles() []string {
 		return []string{s.project(".npmrc"), user + "/.npmrc"}
 	}
 	files := []string{s.project(".npmrc"), s.home() + "/.npmrc"}
-	if user := cmpOr(s.userConfig, s.first("npm_config_userconfig", "NPM_CONFIG_USERCONFIG")); user != "" {
+	if user := cmp.Or(s.userConfig, s.first("npm_config_userconfig", "NPM_CONFIG_USERCONFIG")); user != "" {
 		files[1] = user
 	}
-	if global := cmpOr(s.globalConfig, s.first("npm_config_globalconfig", "NPM_CONFIG_GLOBALCONFIG")); global != "" {
+	if global := cmp.Or(s.globalConfig, s.first("npm_config_globalconfig", "NPM_CONFIG_GLOBALCONFIG")); global != "" {
 		files = append(files, global)
 	}
 	return files
-}
-
-func cmpOr(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 // npmSetting is the last value of a key in the first file that has it.
@@ -319,7 +310,7 @@ func (s selection) cargoSource(name string) string {
 		return ""
 	}
 	variable := "CARGO_REGISTRIES_" + strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(name)) + "_INDEX"
-	return cmpOr(s.caller.Get(variable), "cargo-registry:"+name)
+	return cmp.Or(s.caller.Get(variable), "cargo-registry:"+name)
 }
 
 // cargoSources rewrites the registry names of the command line as sources.
@@ -350,7 +341,7 @@ func (s selection) composerHome() string {
 	var candidates []string
 	xdg := slices.ContainsFunc(s.caller.Names(), func(name string) bool { return strings.HasPrefix(name, "XDG_") })
 	if xdg || isDir("/etc/xdg") {
-		candidates = append(candidates, cmpOr(s.caller.Get("XDG_CONFIG_HOME"), s.home()+"/.config")+"/composer")
+		candidates = append(candidates, cmp.Or(s.caller.Get("XDG_CONFIG_HOME"), s.home()+"/.config")+"/composer")
 	}
 	candidates = append(candidates, s.home()+"/.composer")
 	for _, dir := range candidates {
@@ -374,29 +365,19 @@ const noPackagist = "local:packagist-disabled"
 // project's reviewed choice. A file composer cannot read stops composer, so it
 // adds nothing here.
 func (s selection) composerSources() []string {
-	raw, err := os.ReadFile(s.composerHome() + "/config.json")
-	if err != nil {
-		return nil
-	}
-	var config struct{ Repositories json.RawMessage }
-	if json.Unmarshal(raw, &config) != nil {
-		return nil
-	}
 	type repository struct {
 		name  string
 		value any
 	}
 	var repositories []repository
-	var list []any
-	var named map[string]any
-	if json.Unmarshal(config.Repositories, &list) == nil {
-		for _, value := range list {
-			name, _ := member(value, "name").(string)
-			repositories = append(repositories, repository{name, value})
+	switch written := member(readJSON(s.composerHome()+"/config.json"), "repositories").(type) {
+	case []any:
+		for _, value := range written {
+			repositories = append(repositories, repository{text(member(value, "name")), value})
 		}
-	} else if json.Unmarshal(config.Repositories, &named) == nil {
-		for _, name := range sortedKeys(named) {
-			repositories = append(repositories, repository{name, named[name]})
+	case map[string]any:
+		for _, name := range sortedKeys(written) {
+			repositories = append(repositories, repository{name, written[name]})
 		}
 	}
 	disabled := func(name string) bool { return name == "packagist.org" || name == "packagist" }

@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
@@ -46,7 +47,7 @@ func (a *Auditor) hostGrant(ecosystem, name string, versions ...string) (grant, 
 	if err != nil || version == "" || len(versions) == 0 || ecosystem != "npm" && ecosystem != "python" {
 		return grant{}, false
 	}
-	if granted := cmpOr(text(member(entry, "ecosystem")), "npm"); grantEcosystem(granted) != ecosystem {
+	if granted := cmp.Or(text(member(entry, "ecosystem")), "npm"); grantEcosystem(granted) != ecosystem {
 		return grant{}, false
 	}
 	if slices.ContainsFunc(versions, func(v string) bool { return v != version }) {

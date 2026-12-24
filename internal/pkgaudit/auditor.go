@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -67,6 +68,9 @@ type Auditor struct {
 	// its size.
 	bodyInFile bool
 
+	// request is curl, unless a test answers in its place.
+	request func(stderr io.Writer, args ...string) ([]byte, error)
+
 	ctx     context.Context
 	stop    context.CancelFunc
 	scratch string
@@ -84,6 +88,7 @@ type Auditor struct {
 // New starts a run. Close it.
 func New(h *host.Host, entry auditcli.Entry, peers Peers) *Auditor {
 	a := &Auditor{host: h, tools: audittool.New(h), lead: entry.Lead, peers: peers, noInit: entry.Stores == "skip", now: time.Now}
+	a.request = a.curl
 	a.ctx, a.stop = signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	return a
 }
@@ -146,26 +151,20 @@ func (a *Auditor) post(url string, seconds int, body any) ([]byte, error) {
 
 // get fetches a public address. more are arguments of curl after the address.
 func (a *Auditor) get(url string, seconds int, more ...string) ([]byte, error) {
-	args := append([]string{"-fsS", "--max-time", strconv.Itoa(seconds), url}, more...)
-	cmd := a.host.Command(a.ctx, "curl", args...)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, a.host.Stderr
-	err := cmd.Run()
-	return out.Bytes(), err
+	return a.request(a.host.Stderr, append([]string{"-fsS", "--max-time", strconv.Itoa(seconds), url}, more...)...)
 }
 
 // download fetches a registry document in silence: the caller says what a
 // missing one means.
-func (a *Auditor) download(args ...string) ([]byte, error) {
-	file, err := a.file("download")
-	if err != nil {
-		return nil, err
-	}
-	os.Remove(file)
-	if err := a.host.Command(a.ctx, "curl", append(args, "-o", file)...).Run(); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(file)
+func (a *Auditor) download(args ...string) ([]byte, error) { return a.request(nil, args...) }
+
+// curl runs one request and gives what the server answered.
+func (a *Auditor) curl(stderr io.Writer, args ...string) ([]byte, error) {
+	cmd := a.host.Command(a.ctx, "curl", args...)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, stderr
+	err := cmd.Run()
+	return out.Bytes(), err
 }
 
 // runLimited runs a command of a tool safe does not own. When its context
@@ -188,7 +187,7 @@ func (a *Auditor) kev() (*kev.Catalog, string) {
 		store := kev.Store{Dir: a.dataDir() + "/ioc/catalogs"}
 		if !a.readOnly && !a.noInit {
 			store.Refresh(a.now(), func() ([]byte, error) {
-				return a.host.Command(a.ctx, "curl", "-fsS", "--connect-timeout", "4", "--max-time", "8", kev.URL()).Output()
+				return a.download("-fsS", "--connect-timeout", "4", "--max-time", "8", kev.URL())
 			})
 		}
 		a.catalog, a.kevNote = store.Read(a.now())

@@ -253,8 +253,8 @@ func comparator(token string) ([]bound, bool) {
 
 // packument is what the registry's document says of a package's versions.
 type packument struct {
-	Tags     map[string]any `json:"dist-tags"`
-	Versions map[string]any `json:"versions"`
+	Tags     map[string]any
+	Versions map[string]any
 }
 
 func (p packument) tag(name string) string {

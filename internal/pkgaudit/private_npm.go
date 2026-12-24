@@ -2,6 +2,7 @@ package pkgaudit
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -25,7 +26,7 @@ var npmRegistries string
 // scopeRegistry is the registry npm itself gives a scope, in the directory
 // and with the options of the command. It is empty when npm has none for it.
 func (a *Auditor) scopeRegistry(s selection, scope string) (string, error) {
-	dir := cmpOr(s.projectDir, ".")
+	dir := cmp.Or(s.projectDir, ".")
 	npm, err := a.tools.Manager(a.ctx, "npm", dir)
 	if err != nil {
 		return "", err
@@ -198,7 +199,7 @@ func (a *Auditor) lockedPrivates(view *privtrust.View, file string, manifest any
 	if !ok {
 		return nil, ask("private_project_unmodelled",
 			"the npm lockfile "+filepath.Base(file)+" could not be read, so safe cannot show where its private entries come from",
-			"regenerate the lockfile with a current npm"+confirmHint).about(cmpOr(only, "project"), "lockfile")
+			"regenerate the lockfile with a current npm"+confirmHint).about(cmp.Or(only, "project"), "lockfile")
 	}
 	var found []lockedPrivate
 	for _, entry := range entries {
@@ -210,7 +211,7 @@ func (a *Auditor) lockedPrivates(view *privtrust.View, file string, manifest any
 			if !isPrivate(m) {
 				continue
 			}
-			version := cmpOr(entry.version, "unknown")
+			version := cmp.Or(entry.version, "unknown")
 			var p *privateAnswer
 			switch {
 			case m.Lane == "conflict":
@@ -256,7 +257,7 @@ func redirectsLockfile(arg string) bool {
 // project runs, every registered scope must map to its origin, and every
 // private entry of the lockfile must come from there.
 func (a *Auditor) NpmProject(options map[string]string, argv []string) int {
-	dir := strings.TrimSuffix(cmpOr(options["--project-dir"], "."), "/")
+	dir := strings.TrimSuffix(cmp.Or(options["--project-dir"], "."), "/")
 	view, err := a.privateView()
 	if err != nil {
 		return a.host.Refuse(exitInfrastructure, "safe audit: %v", err)
@@ -326,7 +327,7 @@ func (a *Auditor) NpmProject(options map[string]string, argv []string) int {
 		}
 	}
 	// A name with no entry yet resolves through the mapping that was checked.
-	command := "npm-" + cmpOr(options["--class"], "install")
+	command := "npm-" + cmp.Or(options["--class"], "install")
 	for _, m := range visible {
 		if m.Lane != "private" || seen[m.Name] {
 			continue

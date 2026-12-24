@@ -175,7 +175,7 @@ func batchResults(raw []byte, count int) (results []any, twice map[int]bool, gap
 	repeated, err := strictjson.RepeatedMemberPaths(raw)
 	document, decodeErr := decode(raw)
 	if err != nil || decodeErr != nil {
-		return nil, nil, "malformed OSV batch response (not a single JSON document)"
+		return nil, nil, "malformed OSV batch response (not valid JSON, or not a single JSON document)"
 	}
 	results, isList := member(document, "results").([]any)
 	if !isList || len(results) != count {
