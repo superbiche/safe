@@ -13,7 +13,10 @@ pass() { PASS_COUNT=$((PASS_COUNT + 1)); printf 'ok - %s\n' "$1"; }
 fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); printf 'not ok - %s\n' "$1"; }
 
 W="$SAFE_TEST_ROOT/runner"; TREE="$W/tree"; STARTED="$W/started"
-mkdir -p "$TREE/tests/lib" "$W/tmp"
+mkdir -p "$TREE/tests/lib" "$TREE/share" "$TREE/bin" "$W/tmp"
+# the isolation reads the names the gate holds from these two
+cp "$ROOT/share/env.list" "$TREE/share/env.list"
+cp "$ROOT/bin/safe" "$TREE/bin/safe"
 cp "$ROOT/tests/run-all.sh" "$TREE/tests/run-all.sh"
 cp "$ROOT/tests/lib/test-isolation.sh" "$TREE/tests/lib/test-isolation.sh"
 suites="$(sed -n '/^SUITES=(/,/^)/p' "$ROOT/tests/run-all.sh" | sed -n 's#^  \(tests/[a-zA-Z0-9_/.-]*\.sh\).*#\1#p')"
