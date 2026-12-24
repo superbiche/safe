@@ -75,6 +75,7 @@ func (c *command) Check(check Check) int {
 var carry = []string{
 	"npm_config_ignore_scripts",
 	"pnpm_config_verify_deps_before_run", "PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN",
+	"pnpm_config_save_types", "PNPM_CONFIG_SAVE_TYPES",
 }
 
 func (c *command) Inner(inner Inner) int {
