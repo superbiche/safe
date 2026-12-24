@@ -381,6 +381,7 @@ pass "install: the installed programs hold exactly the production PATH /usr/bin:
 . "$ROOT/tests/lib/safe-core.sh"
 # The installed binary reads no test parameter, so the layouts below that run something use the test build.
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/test-core" || { fail "the test build of safe-core could not be made"; finish; exit 1; }
+cp "$BIN/safe-core" "$TEST_ROOT/released-core"   # the next line puts the test build over it
 safe_test_deny_network "$BIN" "$TEST_ROOT/netdeny" || { fail "the installed copies could not be given the refusing curl"; finish; exit 1; }
 
 # a recording shim for EVERY plain name, first on the caller's PATH
@@ -456,7 +457,7 @@ if ( cd "$GITREPO" && env -i HOME="$INST_B" PATH="$CALLER_PATH_B" bash install.s
   same=1
   while IFS= read -r rel; do
     [[ -f "$INST_B/.local/bin/$rel" ]] || { same=0; printf 'missing in the shimmed install: %s\n' "$rel" >&2; continue; }
-    if [[ "$rel" == safe-core ]]; then cmp -s "$INST/.local/bin/$rel" "$INST_B/.local/bin/$rel" || { same=0; printf 'differs: %s\n' "$rel" >&2; }
+    if [[ "$rel" == safe-core || "$rel" == safe-audit ]]; then cmp -s "$TEST_ROOT/released-core" "$INST_B/.local/bin/$rel" || { same=0; printf 'differs: %s\n' "$rel" >&2; }
     else cmp -s <(sed "s#$INST#@HOME@#g; s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=@#" "$INST/.local/bin/$rel") <(sed "s#$INST_B#@HOME@#g; s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=@#" "$INST_B/.local/bin/$rel") || { same=0; printf 'differs: %s\n' "$rel" >&2; }; fi
   done < <(cd "$INST/.local/bin" && for w in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise safe safe-run safe-audit safe-core safe-gate-lib.sh safe-tools.list safe-agent-contract.json safe-scanner.mjs; do [[ -f "$w" ]] && printf '%s\n' "$w"; done | sort -u)
   (( same )) && pass "the files the shimmed install wrote are byte for byte those of the install without shims (the home path apart)" || fail "the shimmed install differs from the plain one"
