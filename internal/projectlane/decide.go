@@ -130,6 +130,9 @@ type Report struct {
 	// their registered origin in the target graph (for reporting and audit
 	// logging after verified publication).
 	PrivateArtifacts []PrivateArtifact `json:"private_artifacts,omitempty"`
+	// Unattested lists the artifacts of the target that no public record speaks
+	// for.
+	Unattested []UnattestedArtifact `json:"unattested,omitempty"`
 	// PrivateReview lists private-registry occurrences needing an operator
 	// terminal decision (conflict, bundled, or missing resolved URL).
 	PrivateReview []PrivateReviewItem `json:"private_review,omitempty"`
@@ -268,6 +271,7 @@ const (
 	GapSocketCache        = "socket_cache"
 	GapBaselineUnreadable = "baseline_unreadable"
 	GapBundle             = "bundle"
+	GapUnattested         = "unattested_source"
 )
 
 // ClassOutcome is one class of the decision table.
@@ -381,6 +385,7 @@ func Decide(in Input) Report {
 	} else {
 		differential(&report, baseline, in.Target, evidence, in.Evidence, namedRoots)
 	}
+	judgeUnattested(&report, in.Target, evidence)
 	sort.Slice(report.Coverage, func(i, j int) bool {
 		a, b := report.Coverage[i], report.Coverage[j]
 		if a.Name != b.Name {
@@ -994,7 +999,7 @@ func maliceItems(target Graph, doc Evidence, evidence evidenceIndex) []MaliceIte
 		}
 		items = append(items, item)
 	}
-	for _, identity := range target.Identities() {
+	for _, identity := range append(target.Identities(), target.Branches()...) {
 		for _, hit := range evidence[identity].Advisories {
 			if hit.Malware {
 				items = append(items, MaliceItem{
@@ -1112,7 +1117,7 @@ func judgePrivateOrigins(target Graph, confirmations Confirmations) (
 		}
 		switch occ.PrivateLane {
 		case PrivateLaneTrusted:
-			if occ.Kind == KindRegistry && privateTarball(occ.descriptor, occ.PrivateOrigin) {
+			if occ.Kind == KindRegistry && eco.underOrigin(occ.descriptor, occ.PrivateOrigin) {
 				if !occ.Shrinkwrap && eco.hash(occ.Integrity) && eco.ValidName(occ.Name) && eco.ValidVersion(occ.Version) {
 					k := artifactKey{name, occ.Version, occ.PrivateOrigin}
 					if _, exists := seenArtifacts[k]; !exists {
@@ -1126,7 +1131,7 @@ func judgePrivateOrigins(target Graph, confirmations Confirmations) (
 				addViolation(name, occ.Version, "resolved from "+originLabel+", not registered origin "+occ.PrivateOrigin)
 			}
 		case PrivateLaneConflict:
-			if occ.Kind == KindRegistry && privateTarballAny(occ.descriptor, occ.PrivateOrigins) {
+			if occ.Kind == KindRegistry && eco.underAny(occ.descriptor, occ.PrivateOrigins) {
 				confirmed := confirmations.has(confirmations.PrivateReview, id)
 				if confirmed {
 					confirmedConflict[id] = true

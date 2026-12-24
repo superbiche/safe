@@ -45,6 +45,9 @@ func (r *Run) sayReport(d *decision) {
 	if line := privateLine(report.PrivateArtifacts); line != "" {
 		r.Say("%s", laneredact.Text(line))
 	}
+	if line := unattestedLine(report.Unattested); line != "" {
+		r.Say("%s", laneredact.Text(line))
+	}
 	if r.Plan.Frozen {
 		r.Say("%s", r.frozenLine(d))
 	}
@@ -213,6 +216,30 @@ func privateLine(artifacts []projectlane.PrivateArtifact) string {
 		shown = append(shown, fmt.Sprintf("%s@%s (%s, %s)", a.Name, a.Version, strings.Join(a.Registries, ","), a.Origin))
 	}
 	line := fmt.Sprintf("private origins: %d trusted artifact(s) bound to their registered origin (no public evidence read: advisories, Socket, publish dates): %s", len(artifacts), strings.Join(shown, ", "))
+	if more := len(artifacts) - len(shown); more > 0 {
+		line += fmt.Sprintf(", and %d more", more)
+	}
+	return line
+}
+
+// unattestedLine names the packages about which there is nothing to read.
+func unattestedLine(artifacts []projectlane.UnattestedArtifact) string {
+	if len(artifacts) == 0 {
+		return ""
+	}
+	why := map[string]string{projectlane.UnattestedBranch: "a branch", projectlane.UnattestedLocal: "this project's own code"}
+	var shown []string
+	for _, a := range artifacts[:min(len(artifacts), maxNamed)] {
+		text := why[a.Why]
+		if text == "" {
+			text = "from " + a.Origin
+		}
+		if a.Introduced {
+			text += ", new here"
+		}
+		shown = append(shown, a.Name+"@"+a.Version+" ("+text+")")
+	}
+	line := fmt.Sprintf("not judged: %d package(s) that no public record speaks for, and whose names are sent to no service unless they are branches of the public registry: %s", len(artifacts), strings.Join(shown, ", "))
 	if more := len(artifacts) - len(shown); more > 0 {
 		line += fmt.Sprintf(", and %d more", more)
 	}
@@ -494,9 +521,11 @@ func (r *Run) gapText(report projectlane.Report) (string, string) {
 		registry = "fix connectivity or retry once the registry answers"
 		doctor   = "fix connectivity or run safe doctor, then retry"
 	)
-	var advisories, bundles, cache, untied []projectlane.CoverageGap
+	var advisories, bundles, cache, untied, sources []projectlane.CoverageGap
 	for _, gap := range report.Coverage {
 		switch {
+		case gap.Cause == projectlane.GapUnattested:
+			sources = append(sources, gap)
 		case gap.Cause == "bundle":
 			bundles = append(bundles, gap)
 		case strings.HasPrefix(gap.Gap, "socket cache not read"):
@@ -524,6 +553,10 @@ func (r *Run) gapText(report projectlane.Report) (string, string) {
 		first := times[0]
 		return fmt.Sprintf("%d publish time(s) could not be read, so the cooldown cannot be judged for them (first: %s)%s — %s", len(times),
 			about(first.Name, first.Version, first.Gap), andMore(len(bundles), ", and %d bundle(s) could not be compared with their tarball"), breakage), registry
+	case len(sources) > 0:
+		first := sources[0]
+		return "the command brings a package that no public record speaks for (" + about(first.Name, first.Version, first.Gap) + ")" + andMore(len(sources)-1, " and %d more"),
+			"run the command at an operator terminal to accept it once (commit the lockfile and later commands take it as the project's own), or register its origin there with safe run private-registry add"
 	case len(untied) > 0:
 		return strings.TrimPrefix(untied[0].Gap, "socket root not tied: ") + " - the named operand could not be tied to the package " + r.Manager.Tool() + " resolved, so its Socket score was not read" + andMore(len(untied)-1, " (and %d more)"),
 			"name the exact version the lockfile will hold (without build metadata or a spelling " + r.Manager.Tool() + " normalises), then retry"

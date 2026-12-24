@@ -98,6 +98,22 @@ func (r *Run) unestablished(snapshot, file string) string {
 	return file + " is not committed: it exists only in uncommitted changes"
 }
 
+// OutOfReach ends a command for something of the machine or of the project's
+// directory that the lane cannot follow: a wrapper in place of the manager, a
+// linked tree. An established project keeps the ordinary gate then, as with a
+// shape of its own files; one with uncommitted changes to its manifest or its
+// lockfile is refused.
+func (r *Run) OutOfReach(what string) *Stop {
+	for _, file := range []string{r.Manager.Manifest(), r.Manager.Lockfile()} {
+		if why := r.unestablished(r.Project, file); why != "" {
+			stop := r.Unsupported(what).As(ManagerCapability)
+			stop.Stake += ", and " + laneredact.Text(why)
+			return stop
+		}
+	}
+	return r.OneShot(what)
+}
+
 // OneShot gives the command to the ordinary gate and says why.
 func (r *Run) OneShot(reason string) *Stop {
 	r.Gate.Host.Errorf("safe: project lane: %s %s [lane: one-shot, %s] — the closure is not judged on this route", r.Manager.Tool(), r.Verb, laneredact.Text(reason))
