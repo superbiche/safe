@@ -188,7 +188,7 @@ func (r *Run) readAdvisories(d *decision) {
 	}{nonNil(d.asked), sortedKeys(names)}
 	raw, _ := json.Marshal(request)
 	args := []string{"scanner-batch", "--evidence", "--state-dir", r.Storage.Dir("state")}
-	if eco := r.Manager.Ecosystem(); eco != "npm" {
+	if eco := r.Manager.Ecosystem(); !r.npm() {
 		// The ecosystem goes first: an auditor that does not know the option
 		// then answers nothing readable, never npm's advisories.
 		args = slices.Insert(args, 1, "--ecosystem", eco)
@@ -280,6 +280,16 @@ func longPublished(_ context.Context, queries []releases.Query) (results []relea
 	return results
 }
 
+// RegistryReader reads the records of the manager's registry, with the publish
+// times safe keeps. A manager can use it for what else a record says.
+func (r *Run) RegistryReader() *releases.Reader {
+	reader := &releases.Reader{Parallel: 8, Registry: r.Manager.Releases(), Cache: projectlane.PublishCache{StateDir: r.Storage.Dir("state")}}
+	if base, ok := seam.Value("releases_base"); ok {
+		reader.BaseFor = func(string) string { return base }
+	}
+	return reader
+}
+
 func (r *Run) readReleases(d *decision) projectlane.Releases {
 	doc := r.unreadReleases(d, projectlane.ReadingMissing, "the publish time could not be read")
 	if len(doc.Identities) == 0 {
@@ -288,10 +298,7 @@ func (r *Run) readReleases(d *decision) projectlane.Releases {
 	r.step("releases")
 	ctx, cancel := context.WithTimeout(r.ctx, releasesLimit)
 	defer cancel()
-	reader := &releases.Reader{Parallel: 8, Registry: r.Manager.Releases(), Cache: projectlane.PublishCache{StateDir: r.Storage.Dir("state")}}
-	if base, ok := seam.Value("releases_base"); ok {
-		reader.BaseFor = func(string) string { return base }
-	}
+	reader := r.RegistryReader()
 	queries := make([]releases.Query, len(doc.Identities))
 	for i, item := range doc.Identities {
 		queries[i] = releases.Query{Name: item.Name, Version: item.Version, Host: item.Host}
@@ -375,7 +382,7 @@ func (r *Run) acceptances(wanted []projectlane.WantedAcceptance) ([]projectlane.
 }
 
 func (r *Run) storeCall(entry string, request map[string]any) (out []byte, code int) {
-	if eco := r.Manager.Ecosystem(); eco != "npm" {
+	if eco := r.Manager.Ecosystem(); !r.npm() {
 		request["ecosystem"] = eco
 	}
 	raw, _ := json.Marshal(request)

@@ -28,12 +28,13 @@
 //     that did not run (scripts.go), the last scan and the report document
 //     (finish.go), and the words of all of it (report.go).
 //
-// A [Manager] brings what only it knows. npm's is internal/lane/npm. For
-// another one:
+// A [Manager] brings what only it knows. npm's is internal/lane/npm,
+// Composer's internal/lane/composer. For another one:
 //
 //  1. Write a package next to it whose Run reads the command word and calls
 //     [Do]. Every exported method of the manager is called by [Do], in the
-//     order [Manager] gives them.
+//     order [Manager] gives them. [Before] puts it in front of the tool's
+//     ordinary gate, where the gates are wired (cmd/safe-core).
 //  2. Route refuses what would make the manager read or write a place of the
 //     caller's choice before anything is judged, finds the caller's own
 //     manager once, by absolute path, and builds its environment from nothing.

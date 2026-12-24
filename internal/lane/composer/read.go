@@ -1,0 +1,212 @@
+//go:build linux
+
+package composer
+
+import (
+	"os"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/laneredact"
+)
+
+const authFile = "auth.json"
+
+// Read establishes everything the plan rests on: the one copy of the project's
+// files, the settings, repositories and plugins in effect, and the baseline.
+// What only the project's shape keeps the lane from judging is collected, and
+// decides the route once every check was made.
+func (c *command) Read(r *lane.Run) *lane.Stop {
+	if stop := c.copyProject(r); stop != nil {
+		return stop
+	}
+	if !host.Executable(r.Gate.Host.Dir + "/safe-audit") {
+		return lane.Missing("the advisory reader is unavailable", "rerun install.sh")
+	}
+	policy, err := lane.Cooldown(r.Config)
+	if err != nil {
+		return lane.Refuse(host.Policy, "the configuration key install.cooldown_days is "+laneredact.Text(err.Error())+", which the lane cannot honour (a whole number of days from 0 to 36500)",
+			"set install.cooldown_days in the operator's run configuration to a whole number of days from 0 to 36500 (0 disables the cooldown), then retry")
+	}
+	r.Policy = policy
+	if value := r.Gate.Host.Caller.Get("COMPOSER_NO_DEV"); value != "" && value != "0" && value != "false" {
+		c.line.noDev = true
+	}
+	if _, stop := r.ChooseBaseline(r.Plan.Before, func(raw []byte) bool { _, err := readLock(raw); return err == nil }); stop != nil {
+		return stop
+	}
+	own, err := readManifest(c.snapshot + "/composer.json")
+	if err != nil {
+		return lane.Refuse(host.Policy, "composer.json cannot be parsed ("+err.Error()+")", "repair composer.json and retry")
+	}
+	if stop := c.configure(r, own); stop != nil {
+		return stop
+	}
+	if stop := c.disk(r); stop != nil {
+		return stop
+	}
+	c.autoload(r, own)
+	return r.Decide(c.snapshot)
+}
+
+// copyProject takes the one copy every later step reads. composer require
+// makes a composer.json where there is none; nothing else can start from
+// nothing, and Composer says so.
+func (c *command) copyProject(r *lane.Run) *lane.Stop {
+	at := func(name string) string { return r.Project + "/" + name }
+	names := []string{"composer.json", "composer.lock", authFile}
+	for _, name := range names {
+		if lane.Exists(at(name)) && !lane.Regular(at(name)) {
+			return r.Unsupported("a " + name + " that is a link or a special file")
+		}
+	}
+	if !lane.Exists(at("composer.json")) && c.line.verb != "require" {
+		return &lane.Stop{Route: lane.HandOver}
+	}
+	c.live = map[string]string{}
+	for _, name := range names {
+		c.live[name] = "absent"
+		var raw []byte
+		switch {
+		case lane.Exists(at(name)):
+			read, err := lane.ReadFile(at(name))
+			if err != nil {
+				return lane.Broken("cannot snapshot "+name, "verify the project files and retry")
+			}
+			raw, c.live[name] = read, lane.Digest(read)
+		case name == "composer.json":
+			raw = []byte("{\n}\n")
+		default:
+			continue
+		}
+		for _, to := range []string{c.snapshot, c.projection, c.frozen} {
+			if lane.WriteFile(to+"/"+name, raw) != nil {
+				return lane.Broken("cannot snapshot "+name, "fix temporary storage and retry")
+			}
+		}
+	}
+	c.hasLock, c.auth = c.live["composer.lock"] != "absent", c.live[authFile] != "absent"
+	if c.hasLock {
+		r.Plan.Before = c.snapshot + "/composer.lock"
+	}
+	r.Plan.Manifest, r.Plan.Lockfile = c.projection+"/composer.json", c.projection+"/composer.lock"
+	r.Plan.DryRun = c.line.dryRun
+	if c.line.noInstall {
+		r.Plan.LockOnly, r.Plan.LockOnlyOption = true, "--no-install"
+	}
+	if info, err := os.Lstat(at("vendor")); err == nil && !info.IsDir() && !r.Plan.LockOnly {
+		return r.Unsupported("a vendor that is a symbolic link or not a directory")
+	}
+	if c.line.verb == "reinstall" && !c.hasLock {
+		return r.Unsupported("composer reinstall without a composer.lock").As(lane.ProjectShape)
+	}
+	if c.line.verb == "reinstall" {
+		// Reinstalling keeps the choice the tree was installed with.
+		if raw, err := lane.ReadFile(at(installedFile)); err == nil {
+			if doc, err := decodeObject(raw); err == nil && doc["dev"] == false {
+				c.line.noDev = true
+			}
+		}
+	}
+	return nil
+}
+
+// configure reads the settings of the operator and of the project. Composer
+// joins the two, and the project's win.
+func (c *command) configure(r *lane.Run, own manifest) *lane.Stop {
+	home := manifest{object{}}
+	if raw, err := os.ReadFile(c.rt.home + "/config.json"); err == nil {
+		doc, err := decodeObject(raw)
+		if err != nil {
+			return lane.Refuse(host.Policy, "Composer's own config.json cannot be parsed ("+err.Error()+")", "repair "+c.rt.home+"/config.json and retry")
+		}
+		home.object = doc
+	}
+	for _, from := range []struct {
+		doc   manifest
+		where string
+		files []string
+	}{{home, "Composer's global configuration", nil}, {own, "composer.json", []string{"composer.json"}}} {
+		config := from.doc.object.object("config")
+		var found []string
+		if names := unknownSettings(config); len(names) > 0 {
+			found = append(found, from.where+" with the setting "+strings.Join(names, ", "))
+		}
+		if kinds := foreignRepositories(from.doc.object); len(kinds) > 0 {
+			found = append(found, from.where+" with repositories other than Packagist ("+strings.Join(kinds, ", ")+")")
+		}
+		for _, text := range found {
+			if from.files == nil && r.Gate.Host.Caller.Get("COMPOSER_HOME") != "" {
+				// The caller chose that file: it is no established state.
+				return r.Unsupported(text).As(lane.ManagerSetting)
+			}
+			r.Collect(text, from.files...)
+		}
+		if rules, given := config["allow-plugins"]; given {
+			c.settings.allow = append(c.settings.allow, readAllowances(rules)...)
+		}
+		c.settings.optimize = c.settings.optimize || config.is("optimize-autoloader") || config.is("classmap-authoritative")
+	}
+	c.settings.optimize = c.settings.optimize || c.line.optimize
+	c.settings.noPlugins = c.line.noPlugins
+	return nil
+}
+
+// disk reads the composer.lock the command starts from.
+func (c *command) disk(r *lane.Run) *lane.Stop {
+	if !c.hasLock {
+		return nil
+	}
+	raw, err := lane.ReadFile(r.Plan.Before)
+	if err != nil {
+		return lane.Broken("cannot read back the snapshot of composer.lock", "fix temporary storage and retry")
+	}
+	lock, err := readLock(raw)
+	if err != nil {
+		return lane.Refuse(host.Policy, "composer.lock cannot be parsed ("+err.Error()+")", "repair composer.lock and retry")
+	}
+	c.shape(r, lock)
+	return nil
+}
+
+// shape collects what of a lockfile the lane cannot judge.
+func (c *command) shape(r *lane.Run, lock *lockfile) (names []string) {
+	const file = "composer.lock"
+	text, names := lock.outside()
+	if text != "" {
+		r.Collect(text, file)
+	}
+	if lock.aliases > 0 {
+		r.Collect("a composer.lock with version aliases", file)
+	}
+	if _, others := c.settings.sortPlugins(lock); len(others) > 0 {
+		names = append(names, others...)
+		r.Collect("the active Composer plugins "+strings.Join(others, ", ")+", which can change what is resolved or installed", file, "composer.json")
+	}
+	return names
+}
+
+// autoload names the entries of the project that Composer reads for the
+// autoloader. The frozen install runs in a directory of its own, with a link
+// to each of them.
+func (c *command) autoload(r *lane.Run, own manifest) {
+	if r.Plan.LockOnly || c.line.noAutoloader {
+		return
+	}
+	for _, scanned := range own.scanned(c.settings.optimize) {
+		clean := path.Clean(scanned)
+		first, _, _ := strings.Cut(clean, "/")
+		info, err := os.Lstat(r.Project + "/" + first)
+		switch {
+		case clean == "." || first == ".." || path.IsAbs(clean) || first == "vendor" || strings.ContainsAny(clean, "*?"):
+			r.Collect("an autoload path that is not a directory of the project's own ("+laneredact.Text(scanned)+")", "composer.json")
+		case err == nil && !info.IsDir() && !info.Mode().IsRegular():
+			r.Collect("an autoload path through a link ("+laneredact.Text(scanned)+")", "composer.json")
+		case !slices.Contains(c.links, first):
+			c.links = append(c.links, first)
+		}
+	}
+}
