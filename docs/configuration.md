@@ -1283,6 +1283,8 @@ pass and warnings under `environment.release_follow`.
   as npm would (the line names that directory); once served, every npm command of
   the lane carries `--no-workspaces`. A workspace root keeps the stricter rule: any
   ancestor whose `package.json` declares `workspaces` or cannot be read refuses.
+  In both cases `null`, `false`, `""` and `0` declare no workspaces, as for npm;
+  any other value that is not a workspace list refuses.
   An ancestor entry that the lane's listing and its reading do not see alike
   (gone, a link whose target is away, no longer regular or readable) refuses in
   both cases, and the way out is to retry. The content is read once: a regular

@@ -2416,6 +2416,73 @@ sys.exit(os.waitstatus_to_exitcode(st))
     fail "T9 failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
   fi
 
+  # T12 (ticket 2135): `workspaces` null, false, "" or 0 declares no workspaces, wherever the manifest stands; a
+  # truthy value of the wrong shape is still refused before npm runs. Three places, one row per value and place:
+  #   own:  the project's own manifest. The lane goes on to npm as for a project without the field. The stand-in npm
+  #         answers; the real one (11 and 12) stops there with EWORKSPACESCONFIG, which the lane relays.
+  #   root: an ancestor of a workspace root, which is served as under a plain ancestor (T2c), without a pin.
+  #   solo: an ancestor of a standalone project, which is served with the pin.
+  local falsy_dir="${WORK}/t2135" ws_value falsy_before
+  for ws_value in null false '""' 0; do
+    rm -rf "${falsy_dir}"; mkdir -p "${falsy_dir}/own" "${falsy_dir}/above/mono" "${falsy_dir}/above/solo"
+    printf '{"name":"own","version":"1.0.0","workspaces":%s}\n' "${ws_value}" > "${falsy_dir}/own/package.json"
+    reset_stub_state; prep_standalone_install "own"
+    run_gate_npm "${falsy_dir}/own" install clean@2.0.0
+    if (( GATE_RC == 0 )) && grep -q -- '^NPM_CALL:.*--package-lock-only' "${STUB_STATE}/npm.log" 2>/dev/null \
+        && [[ -f "${falsy_dir}/own/node_modules/clean/package.json" ]]; then
+      pass "T12 own (workspaces: ${ws_value}): the project declares no workspaces and goes to npm"
+    else
+      fail "T12 own (workspaces: ${ws_value}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+
+    printf '{"name":"above","version":"1.0.0","workspaces":%s}\n' "${ws_value}" > "${falsy_dir}/above/package.json"
+    printf '{"name":"solo","version":"1.0.0"}\n' > "${falsy_dir}/above/solo/package.json"
+    falsy_before="$(sha256sum < "${falsy_dir}/above/package.json")"
+    make_ws_repo "${falsy_dir}/above/mono"
+    reset_stub_state; set_default_ws_map
+    mkdir -p "${STUB_STATE}/ci-tree/node_modules/@ws" "${STUB_STATE}/ci-tree/node_modules/.bin" "${STUB_STATE}/ci-tree/node_modules/kept"
+    ln -s "../../packages/alpha" "${STUB_STATE}/ci-tree/node_modules/@ws/alpha"
+    ln -s "../packages/beta" "${STUB_STATE}/ci-tree/node_modules/beta"
+    ln -s "../@ws/alpha/bin/cli.js" "${STUB_STATE}/ci-tree/node_modules/.bin/alpha-cli"
+    printf '{"name":"kept","version":"1.0.0"}\n' > "${STUB_STATE}/ci-tree/node_modules/kept/package.json"
+    run_gate_npm "${falsy_dir}/above/mono" ci
+    if (( GATE_RC == 0 )) && [[ -s "${STUB_STATE}/frozen.log" ]] && ! grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" \
+        && [[ "$(sha256sum < "${falsy_dir}/above/package.json")" == "${falsy_before}" ]]; then
+      pass "T12 root (workspaces: ${ws_value} above): the workspace root is served as under a plain ancestor (no pin)"
+    else
+      fail "T12 root (workspaces: ${ws_value} above) failed: rc=${GATE_RC} err=$(cat "${WORK}/err") frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null)"
+    fi
+
+    reset_stub_state; prep_standalone_install "solo"
+    run_gate_npm "${falsy_dir}/above/solo" install clean@2.0.0
+    if (( GATE_RC == 0 )) && grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null \
+        && [[ "$(sha256sum < "${falsy_dir}/above/package.json")" == "${falsy_before}" ]]; then
+      pass "T12 solo (workspaces: ${ws_value} above): the standalone project is served, pinned"
+    else
+      fail "T12 solo (workspaces: ${ws_value} above) failed: rc=${GATE_RC} err=$(cat "${WORK}/err") frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null)"
+    fi
+  done
+  for ws_value in true 1 '"packages/*"'; do
+    rm -rf "${falsy_dir}"; mkdir -p "${falsy_dir}/own" "${falsy_dir}/above/mono"
+    printf '{"name":"own","version":"1.0.0","workspaces":%s}\n' "${ws_value}" > "${falsy_dir}/own/package.json"
+    reset_stub_state; prep_standalone_install "own"
+    run_gate_npm "${falsy_dir}/own" install clean@2.0.0
+    if (( GATE_RC == 100 )) && grep -q 'workspace_malformed: ' "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
+      pass "T12 own (workspaces: ${ws_value}): a truthy value of the wrong shape refuses 100 (0 npm calls)"
+    else
+      fail "T12 own (workspaces: ${ws_value}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+    printf '{"name":"above","version":"1.0.0","workspaces":%s}\n' "${ws_value}" > "${falsy_dir}/above/package.json"
+    make_ws_repo "${falsy_dir}/above/mono"
+    reset_stub_state; set_default_ws_map
+    run_gate_npm "${falsy_dir}/above/mono" ci
+    if (( GATE_RC == 100 )) && grep -qF -- "${falsy_dir}/above/package.json" "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
+      pass "T12 root (workspaces: ${ws_value} above): a truthy value of the wrong shape refuses 100 naming the ancestor (0 npm calls)"
+    else
+      fail "T12 root (workspaces: ${ws_value} above) failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+  done
+
   # T10 (Prune-answer Requirement #3 invariant): across all 6 verbs (install <spec>, bare install, ci, update, dedupe, prune)
   # on a standalone project WITH an existing populated node_modules on disk under an ancestor manifest,
   # EVERY pinned reifying npm call sees PINNED_REIFY_NM=0 (no node_modules in its cwd) and carries --no-workspaces.
