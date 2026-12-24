@@ -43,6 +43,24 @@ fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
 TMP_ROOT="$(mktemp -d "${SAFE_TEST_ROOT}/lane-clean.XXXXXX")"
 safe_test_compose_exit_trap "rm -rf -- \"\$TMP_ROOT\""
 
+# The compiled lane has no functions to source: under its port the same words go through its test build, one call at a time
+# (internal/lane/call_safetest.go), and the cases of the Bash's own steps are left to its Go tests.
+compiled=0; [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]] || compiled=1
+held_by() { (( compiled )) || return 1; printf '# %s: held by %s\n' "$1" "$2"; }
+if (( compiled )); then
+  LANE_CALL="${TMP_ROOT}/lane-call"
+  mkdir -p "${LANE_CALL}"
+  safe_core_test_prepare "${ROOT}" "${LANE_CALL}/safe-lane-call" || { printf 'FAIL: safe-core cannot be built\n' >&2; exit 1; }
+  install -m 0644 "${ROOT}/share/env.list" "${LANE_CALL}/safe-env.list"
+  : > "${LANE_CALL}/safe-lane-call.bash"   # what says the program is a port
+  safe_test_write_roots "${LANE_CALL}" "${TMP_ROOT}/lane-call-home" || exit 1
+  safe_gate_lane_clean() { "${LANE_CALL}/safe-lane-call" clean "$1"; }
+  safe_gate_lane_clean_controls() { "${LANE_CALL}/safe-lane-call" clean_controls "$1"; }
+  safe_gate_project_lane_refuse() { REFUSED=("$3" "$4"); }
+  safe_gate_project_lane_print_refusal() { "${LANE_CALL}/safe-lane-call" refuse "${REFUSED[@]}"; }
+  safe_gate_project_lane_oneshot_line() { "${LANE_CALL}/safe-lane-call" oneshot_line "$2"; }
+fi
+
 # Frozen reference copy of safe_gate_lane_clean from origin/main (commit 4c2be87).
 # Kept verbatim for differential verification (no exception list).
 safe_gate_lane_clean_ref_4c2be87() {
@@ -263,6 +281,7 @@ case_point1_refusal_two_parts() {
 
 # 1c. Finding line (driven through safe_gate_project_lane_audit_roots with stub audit).
 case_point1_finding() {
+  ! held_by "$FUNCNAME" "the laneredact tests (package names)" || return 0
   local work="${TMP_ROOT}/finding"
   mkdir -p "${work}"
   local stub_audit="${work}/stub-audit"
@@ -315,6 +334,7 @@ STUB
 
 # 1d. Prompt line (driven through safe_gate_project_lane_say_items + gap/socket/malice prompt helpers).
 case_point1_prompt_line() {
+  ! held_by "$FUNCNAME" "the laneredact tests (package names)" || return 0
   local work="${TMP_ROOT}/prompt"
   mkdir -p "${work}"
   local items_json='[]' cov_json='[]' pkg
@@ -381,6 +401,7 @@ case_point1_prompt_line() {
 
 # 1e. Recorded line (safe_gate_project_lane_record_confirmed, revoke, and clean).
 case_point1_recorded_line() {
+  ! held_by "$FUNCNAME" "the laneredact tests (package names)" || return 0
   local work="${TMP_ROOT}/recorded"
   mkdir -p "${work}"
   local conf_json='[]' present_json='[]' pkg
@@ -449,32 +470,35 @@ case_point1_rendered_child_diagnostic() {
   done
 
   local out
-  out="$(safe_gate_lane_render "${diag}" "npm: " 0 2>&1)"
-  for pkg in "${PKG_NAMES[@]}"; do
-    if [[ "${out}" != *"npm: npm error introduced: ${pkg} 1.0.0-rc.1, other"* ]] \
-      || [[ "${out}" != *"npm: npm error peer dep missing: ${pkg} express@5.1.0"* ]] \
-      || [[ "${out}" != *"npm: npm error could not resolve ${pkg} lodash-es@4.17.21"* ]] \
-      || [[ "${out}" != *"npm: npm error node_modules/${pkg}: missing"* ]]; then
-      fail "$FUNCNAME: safe_gate_lane_render corrupted '${pkg}': ${out}"
+  if ! held_by "$FUNCNAME (the functions)" "the project below"; then
+    out="$(safe_gate_lane_render "${diag}" "npm: " 0 2>&1)"
+    for pkg in "${PKG_NAMES[@]}"; do
+      if [[ "${out}" != *"npm: npm error introduced: ${pkg} 1.0.0-rc.1, other"* ]] \
+        || [[ "${out}" != *"npm: npm error peer dep missing: ${pkg} express@5.1.0"* ]] \
+        || [[ "${out}" != *"npm: npm error could not resolve ${pkg} lodash-es@4.17.21"* ]] \
+        || [[ "${out}" != *"npm: npm error node_modules/${pkg}: missing"* ]]; then
+        fail "$FUNCNAME: safe_gate_lane_render corrupted '${pkg}': ${out}"
+        return 1
+      fi
+    done
+    if [[ "${out}" == *'***'* ]]; then
+      fail "$FUNCNAME: unexpected '***' in rendered child diagnostic: ${out}"
       return 1
     fi
-  done
-  if [[ "${out}" == *'***'* ]]; then
-    fail "$FUNCNAME: unexpected '***' in rendered child diagnostic: ${out}"
-    return 1
-  fi
 
-  # Also through safe_gate_lane_show_npm_error (which strips `npm error ` and caps at 14 lines)
-  local short="${work}/npm-short.err"
-  printf 'npm error introduced: csrf-token 1.0.0-rc.1, other\nnpm error npm install jsonwebtoken express@5.1.0\nnpm error npm install basic lodash-es@4.17.21\nnpm error node_modules/@scope/token: missing\n' > "${short}"
-  out="$(SAFE_GATE_LANE_SCRATCH="${work}" safe_gate_lane_show_npm_error "${short}" 2>&1)"
-  if [[ "${out}" != *"npm: introduced: csrf-token 1.0.0-rc.1, other"* ]] \
-    || [[ "${out}" != *"npm: npm install jsonwebtoken express@5.1.0"* ]] \
-    || [[ "${out}" != *"npm: npm install basic lodash-es@4.17.21"* ]] \
-    || [[ "${out}" != *"npm: node_modules/@scope/token: missing"* ]] \
-    || [[ "${out}" == *'***'* ]]; then
-    fail "$FUNCNAME: safe_gate_lane_show_npm_error corrupted package names: ${out}"
-    return 1
+    # Also through safe_gate_lane_show_npm_error (which strips `npm error ` and caps at 14 lines)
+    local short="${work}/npm-short.err"
+    printf 'npm error introduced: csrf-token 1.0.0-rc.1, other\nnpm error npm install jsonwebtoken express@5.1.0\nnpm error npm install basic lodash-es@4.17.21\nnpm error node_modules/@scope/token: missing\n' > "${short}"
+    out="$(SAFE_GATE_LANE_SCRATCH="${work}" safe_gate_lane_show_npm_error "${short}" 2>&1)"
+    if [[ "${out}" != *"npm: introduced: csrf-token 1.0.0-rc.1, other"* ]] \
+      || [[ "${out}" != *"npm: npm install jsonwebtoken express@5.1.0"* ]] \
+      || [[ "${out}" != *"npm: npm install basic lodash-es@4.17.21"* ]] \
+      || [[ "${out}" != *"npm: node_modules/@scope/token: missing"* ]] \
+      || [[ "${out}" == *'***'* ]]; then
+      fail "$FUNCNAME: safe_gate_lane_show_npm_error corrupted package names: ${out}"
+      return 1
+    fi
+
   fi
 
   # Also driven end-to-end through the real project lane's projection failure
@@ -621,6 +645,7 @@ case_point2_wiring_through_gate_lib() {
 # substring of the input secret; prints a fixed breakage notice pointing to
 # `rerun install.sh`.
 case_point2_fail_closed_when_safe_core_unavailable() {
+  ! held_by "$FUNCNAME" "one process: there is no other program to be missing" || return 0
   prepare_lane_layout || return 1
   local secret="Zq7fakeSECRET0value9"
   local input="npm error Authorization: Bearer ${secret}"
@@ -1122,13 +1147,15 @@ case_point4_controls_and_oneline_everywhere() {
   assert_eq "${out}" "${want}" "$FUNCNAME (clean)" || return 1
   assert_no_controls_and_one_line "${out}" "$FUNCNAME (clean)" || return 1
 
-  local f="${TMP_ROOT}/ctrl.err"
-  printf '%s' "${dirty}" > "${f}"
-  out="$(safe_gate_lane_render "${f}" "npm: " 0 2>&1)"
-  assert_no_controls_and_one_line "$(printf '%s' "${out}" | tr '\n' ' ')" "$FUNCNAME (render)" || return 1
-  if [[ "${out}" != *"npm: head[31mred[0m"* || "${out}" != *"npm: line2 tab32mtail"* ]]; then
-    fail "$FUNCNAME: render unexpected output: ${out}"
-    return 1
+  if (( ! compiled )); then
+    local f="${TMP_ROOT}/ctrl.err"
+    printf '%s' "${dirty}" > "${f}"
+    out="$(safe_gate_lane_render "${f}" "npm: " 0 2>&1)"
+    assert_no_controls_and_one_line "$(printf '%s' "${out}" | tr '\n' ' ')" "$FUNCNAME (render)" || return 1
+    if [[ "${out}" != *"npm: head[31mred[0m"* || "${out}" != *"npm: line2 tab32mtail"* ]]; then
+      fail "$FUNCNAME: render unexpected output: ${out}"
+      return 1
+    fi
   fi
 
   out="$(
@@ -1148,8 +1175,8 @@ case_point4_controls_and_oneline_everywhere() {
     return 1
   fi
 
-  out="$(safe_gate_err_lines_clean "$(printf 'a\033[31m\xe2\x80\xae\xc2\x9bb\t\xef\xbb\xbfc')" 2>&1)"
-  assert_eq "${out}" "a[31mb c" "$FUNCNAME (err_lines_clean)" || return 1
+  (( compiled )) || out="$(safe_gate_err_lines_clean "$(printf 'a\033[31m\xe2\x80\xae\xc2\x9bb\t\xef\xbb\xbfc')" 2>&1)"
+  (( compiled )) || assert_eq "${out}" "a[31mb c" "$FUNCNAME (err_lines_clean)" || return 1
 
   # Real lane end-to-end refusal with ESC, newline and bidi in a git+https manifest dep
   # (also verifies Requirement F2: jq @tsv's escaped \n after a URL is not turned into ?***)

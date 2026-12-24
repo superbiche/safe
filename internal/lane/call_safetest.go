@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 
 	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
@@ -278,6 +280,15 @@ var calls = map[string]struct {
 		return 0, err
 	}},
 	// <auditor> <project>
+	// Text safe did not write, as the lane prints it: <text>, <text>, the two
+	// parts of a refusal, the reason of a one-shot route.
+	"clean":          {1, -1, func(r *Run, a []string) (int, error) { fmt.Print(laneredact.Text(a[0])); return 0, nil }},
+	"clean_controls": {1, -1, func(r *Run, a []string) (int, error) { fmt.Print(laneredact.Controls(a[0])); return 0, nil }},
+	"refuse": {2, -1, func(r *Run, a []string) (int, error) {
+		r.conclude(Refuse(host.Policy, a[0], a[1]))
+		return 0, nil
+	}},
+	"oneshot_line": {1, -1, func(r *Run, a []string) (int, error) { r.OneShot(a[0]); return 0, nil }},
 	"scan_report": {2, 0, func(r *Run, a []string) (int, error) {
 		r.Project = a[1]
 		r.Plan.Lockfile = filepath.Join(r.Project, r.Manager.Lockfile())
