@@ -26,6 +26,8 @@ type Refusal struct {
 	Code int
 	// Reason is the cause alone, for a caller that has its own sentence.
 	Reason string
+	// Unread is the file that could not be told from safe's own wrapper.
+	Unread string
 	line   string
 }
 
@@ -57,7 +59,7 @@ func (u *unreadable) refusal(tool string) *Refusal {
 		reason += ", which was moved aside there when safe was installed"
 		remedy = "make it readable"
 	}
-	return &Refusal{Code: host.Policy, Reason: reason,
+	return &Refusal{Code: host.Policy, Reason: reason, Unread: u.path,
 		line: reason + "; nothing was started; run the command again, and if that file still cannot be read, " + remedy}
 }
 
@@ -112,6 +114,13 @@ func (g *Gate) lookup(tool string, every bool) (path string, managed bool, err e
 		return "", false, errNotFound
 	}
 	return displaced, false, nil
+}
+
+// Lookup finds the first program of that name on the caller's PATH that is not
+// a wrapper of safe, spelled as PATH spells it. managed: it is a shim of the
+// version manager, which leads back to the gate.
+func (g *Gate) Lookup(tool string) (path string, managed bool, err error) {
+	return g.lookup(tool, false)
 }
 
 func (g *Gate) executable(path string) bool { return host.Executable(g.Path(path)) }

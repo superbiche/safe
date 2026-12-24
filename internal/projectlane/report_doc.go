@@ -41,6 +41,7 @@ var (
 	baselines    = map[string]bool{baselineGraph: true, baselineEmpty: true, baselineUnreadable: true}
 	outcomeState = map[string]bool{"clear": true, "stopped": true, "unbound": true}
 	classNames   = map[string]bool{ClassMalice: true, ClassBlockingAdvisory: true, ClassAdverseAdvisory: true, ClassPrivateReview: true, ClassMissingEvidence: true, "wait": true, ClassSocketRoot: true}
+	unscoredWhy  = map[string]bool{"": true, UnscoredAge: true, UnscoredMode: true, UnscoredEcosystem: true}
 	socketOut    = map[string]bool{SocketClear: true, SocketAdverse: true, SocketUnavailable: true, SocketRateLimited: true, SocketConsentRequired: true, SocketPending: true, SocketBlocked: true}
 	gapCauses    = map[string]bool{GapAdvisoryReading: true, GapPublishTime: true, GapSocketUntied: true, GapSocketCache: true, GapBaselineUnreadable: true, GapBundle: true}
 	gapSides     = map[string]bool{"baseline": true, "target": true}
@@ -299,6 +300,8 @@ type ReportSocket struct {
 	Version string `json:"version"`
 	Outcome string `json:"outcome"`
 	Cleared bool   `json:"cleared"`
+	// Unscored: nobody asked Socket about the root, and why (SocketRootReport.Unscored).
+	Unscored string `json:"unscored,omitempty"`
 }
 
 // ReportAdverse is an exact artifact the decision's evidence is on; the host is where its bytes came from, never a location.
@@ -646,7 +649,7 @@ func decisionOf(r Report, countsOnly bool) ReportDecision {
 	if r.Socket != nil {
 		for _, s := range r.Socket.Roots {
 			if goodName(s.Name) && goodVersion(s.Version) && socketOut[s.Outcome] {
-				d.Socket = append(d.Socket, ReportSocket{Name: s.Name, Version: s.Version, Outcome: s.Outcome, Cleared: s.Cleared})
+				d.Socket = append(d.Socket, ReportSocket{Name: s.Name, Version: s.Version, Outcome: s.Outcome, Cleared: s.Cleared, Unscored: s.Unscored})
 			} else {
 				d.SocketOther++
 			}
@@ -1039,7 +1042,7 @@ func ValidateReportDocument(d ReportDocument) error {
 		}
 	}
 	for _, s := range dec.Socket {
-		if !goodName(s.Name) || !goodVersion(s.Version) || !socketOut[s.Outcome] {
+		if !goodName(s.Name) || !goodVersion(s.Version) || !socketOut[s.Outcome] || !unscoredWhy[s.Unscored] {
 			return bad("a Socket root")
 		}
 	}
