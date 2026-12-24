@@ -110,7 +110,7 @@ func TestWhatTheProjectAlreadyTakes(t *testing.T) {
 
 func commandOf(t *testing.T, project string) (*command, *lane.Run) {
 	t.Helper()
-	c := &command{live: map[string]string{}, rt: runtime{env: []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}}}
+	c := &command{snapshot: t.TempDir(), live: map[string]string{}, rt: runtime{env: []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}}}
 	c.settings.allow = []allowance{{readAllowances(true)[0].pattern, true}}
 	return c, &lane.Run{Project: project, Manager: c}
 }

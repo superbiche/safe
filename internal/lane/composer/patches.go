@@ -51,6 +51,9 @@ func (c *command) patchesOf(r *lane.Run, own manifest, lock *lockfile, plugin pk
 	settings := extra.object("composer-patches")
 	raw, err := lane.ReadFile(r.Project + "/" + patchesLock)
 	locked := err == nil
+	if locked {
+		c.copyOf(patchesLock, raw)
+	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, "has a " + patchesLock + " that cannot be read", files
 	}
@@ -61,6 +64,12 @@ func (c *command) patchesOf(r *lane.Run, own manifest, lock *lockfile, plugin pk
 			file = extra.text("patches-file")
 		} else if file == "" {
 			file = "patches.json"
+		}
+		if file != "" && lane.Exists(r.Project+"/"+file) {
+			files = append(files, file)
+			if raw, err := lane.ReadFile(r.Project + "/" + file); err == nil {
+				c.copyOf(file, raw)
+			}
 		}
 		brought := (major >= 2 || extra.is("enable-patching")) && slices.ContainsFunc(lock.packages, func(p pkg) bool { return p.patches })
 		if len(extra.object("patches")) == 0 && (file == "" || !lane.Exists(r.Project+"/"+file)) && !brought && !locked {
@@ -79,8 +88,11 @@ func (c *command) patchesOf(r *lane.Run, own manifest, lock *lockfile, plugin pk
 	c.live[patchesLock] = lane.Digest(raw)
 	for name := range doc.object("patches") {
 		for _, item := range inlined(doc.object("patches")[name]) {
-			one, why := readPatch(r.Project, strings.ToLower(name), item)
+			one, why := c.readPatch(r.Project, strings.ToLower(name), item)
 			if why != "" {
+				if one.rel != "" {
+					files = append(files, one.rel)
+				}
 				return nil, why, files
 			}
 			c.live[one.rel] = "sha256:" + one.digest
@@ -102,12 +114,20 @@ func (c *command) patchesOf(r *lane.Run, own manifest, lock *lockfile, plugin pk
 	return all, "", nil
 }
 
-func readPatch(project, name string, item object) (one patch, why string) {
+// copyOf keeps a file with the copies of the project: a shape it causes is
+// compared with the committed one there.
+func (c *command) copyOf(rel string, raw []byte) {
+	// A copy that could not be made reads as a file that was not read, which is
+	// no established state.
+	_ = lane.WriteFile(c.snapshot+"/"+rel, raw)
+}
+
+func (c *command) readPatch(project, name string, item object) (one patch, why string) {
 	address := item.text("url")
-	one = patch{rel: path.Clean(address), digest: item.text("sha256"), depth: 1}
 	if _, ok := inProject(address); !ok || strings.Contains(address, ":") {
 		return one, "applies a patch that is not a file of the project"
 	}
+	one = patch{rel: path.Clean(address), digest: item.text("sha256"), depth: 1}
 	if item.object("extra")["freeform"] != nil {
 		return one, "applies a patch with a program of its own"
 	}
@@ -125,6 +145,7 @@ func readPatch(project, name string, item object) (one patch, why string) {
 	if err != nil {
 		return one, "applies a patch that cannot be read (" + one.rel + ")"
 	}
+	c.copyOf(one.rel, raw)
 	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != one.digest {
 		return one, "applies a patch that is not the one of " + patchesLock + " (" + one.rel + ")"
 	}
