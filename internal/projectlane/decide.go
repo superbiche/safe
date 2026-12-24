@@ -1038,6 +1038,7 @@ func judgePrivateOrigins(target Graph, confirmations Confirmations) (
 	overriddenPrivate map[Identity]bool,
 	confirmedConflict map[Identity]bool,
 ) {
+	eco := target.ecosystem()
 	overriddenPrivate = map[Identity]bool{}
 	confirmedConflict = map[Identity]bool{}
 	violated := map[Identity]bool{}
@@ -1112,7 +1113,7 @@ func judgePrivateOrigins(target Graph, confirmations Confirmations) (
 		switch occ.PrivateLane {
 		case PrivateLaneTrusted:
 			if occ.Kind == KindRegistry && privateTarball(occ.descriptor, occ.PrivateOrigin) {
-				if !occ.Shrinkwrap && validIntegrity(occ.Integrity) && validPackageName(occ.Name) && validVersion(occ.Version) {
+				if !occ.Shrinkwrap && eco.hash(occ.Integrity) && eco.ValidName(occ.Name) && eco.ValidVersion(occ.Version) {
 					k := artifactKey{name, occ.Version, occ.PrivateOrigin}
 					if _, exists := seenArtifacts[k]; !exists {
 						seenArtifacts[k] = PrivateArtifact{

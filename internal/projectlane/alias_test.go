@@ -600,7 +600,7 @@ func TestAliasBaselineAndDifferenceCountTheRealIdentity(t *testing.T) {
 func TestAliasReportNamesBothNames(t *testing.T) {
 	graph := graphOf(t, map[string]map[string]any{"node_modules/p": entry("p", "1.0.0"), "node_modules/x-cjs": aliasEntry("x", "1.2.0"), "node_modules/x": entry("x", "1.2.0")})
 	d := Diff(Graph{}, graph)
-	report := differenceOf(d, false)
+	report := ecosystems[npm].differenceOf(d, false)
 	var found *ReportIntroduced
 	for i := range report.Introduced {
 		if report.Introduced[i].Name == "x" {
@@ -616,20 +616,20 @@ func TestAliasReportNamesBothNames(t *testing.T) {
 		}
 	}
 	// a directory that is no package name never reaches the document
-	if got := installedAs("x", []string{"node_modules/x?y", "node_modules/x-cjs", "node_modules/x"}); !reflect.DeepEqual(got, []string{"x-cjs"}) {
+	if got := ecosystems[npm].installedAs("x", []string{"node_modules/x?y", "node_modules/x-cjs", "node_modules/x"}); !reflect.DeepEqual(got, []string{"x-cjs"}) {
 		t.Fatalf("installedAs = %v", got)
 	}
 	// the document keeps its closed grammar: a directory that is the package's own name, or no name, is refused
 	doc := ReportDifference{Listed: true, Introduced: []ReportIntroduced{{Name: "x", Version: "1.2.0", Reason: IntroducedNew, InstalledAs: []string{"x"}}}}
-	if err := validateIntroducedDirs(doc); err == nil {
+	if err := ecosystems[npm].validateIntroducedDirs(doc); err == nil {
 		t.Fatal("a directory equal to the package's name is accepted")
 	}
 	doc.Introduced[0].InstalledAs = []string{"x y"}
-	if err := validateIntroducedDirs(doc); err == nil {
+	if err := ecosystems[npm].validateIntroducedDirs(doc); err == nil {
 		t.Fatal("a directory that is not a package name is accepted")
 	}
 	doc.Introduced[0].InstalledAs = []string{"x-cjs"}
-	if err := validateIntroducedDirs(doc); err != nil {
+	if err := ecosystems[npm].validateIntroducedDirs(doc); err != nil {
 		t.Fatal(err)
 	}
 }
