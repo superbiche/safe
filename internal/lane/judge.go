@@ -286,6 +286,16 @@ func longPublished(_ context.Context, queries []releases.Query) (results []relea
 	return results
 }
 
+// RegistryReader reads the records of the manager's registry, with the publish
+// times safe keeps. A manager can use it for what else a record says.
+func (r *Run) RegistryReader() *releases.Reader {
+	reader := &releases.Reader{Parallel: 8, Registry: r.Manager.Releases(), Cache: projectlane.PublishCache{StateDir: r.Storage.Dir("state")}}
+	if base, ok := seam.Value("releases_base"); ok {
+		reader.BaseFor = func(string) string { return base }
+	}
+	return reader
+}
+
 func (r *Run) readReleases(d *decision) projectlane.Releases {
 	doc := r.unreadReleases(d, projectlane.ReadingMissing, "the publish time could not be read")
 	if len(doc.Identities) == 0 {
@@ -293,10 +303,7 @@ func (r *Run) readReleases(d *decision) projectlane.Releases {
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, releasesLimit)
 	defer cancel()
-	reader := &releases.Reader{Parallel: 8, Registry: r.Manager.Releases(), Cache: projectlane.PublishCache{StateDir: r.Storage.Dir("state")}}
-	if base, ok := seam.Value("releases_base"); ok {
-		reader.BaseFor = func(string) string { return base }
-	}
+	reader := r.RegistryReader()
 	queries := make([]releases.Query, len(doc.Identities))
 	for i, item := range doc.Identities {
 		queries[i] = releases.Query{Name: item.Name, Version: item.Version, Host: item.Host}

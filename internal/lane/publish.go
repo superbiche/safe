@@ -140,8 +140,16 @@ func (r *Run) bindOutcome(request projectlane.BindRequest, report projectlane.Bi
 		var problems []string
 		if report.Verification != nil {
 			for _, problem := range report.Verification.Problems[:min(3, len(report.Verification.Problems))] {
-				problems = append(problems, problem.Path+": "+problem.Problem)
+				text := problem.Path + ": " + problem.Problem
+				if !r.npm() && problem.Detail != "" {
+					text += ", " + laneredact.Text(problem.Detail)
+				}
+				problems = append(problems, text)
 			}
+		}
+		if !r.npm() {
+			return Refuse(host.Policy, "the installed tree differs from the judged plan ("+strings.Join(problems, "; ")+"); nothing was published: the project is as it was",
+				"look at the difference it names; retry, and report it with safe doctor if it repeats")
 		}
 		return Refuse(host.Policy, "the installed tree differs from the judged lockfile ("+strings.Join(problems, "; ")+"); nothing was published: the project is as it was",
 			"if the lockfile lists entries that no dependency of the manifest needs (a stale or hand-edited one), run "+r.Manager.Tool()+" install first to refresh it and retry; otherwise retry, and report it with safe doctor if it repeats")
@@ -219,7 +227,7 @@ func present(graph projectlane.Graph, report projectlane.BindReport, targets []s
 	for _, dir := range targets {
 		var entries []projectlane.TreePresent
 		for _, place := range graph.Places(dir, name) {
-			if entries = at(place); len(entries) > 0 {
+			if entries = append(entries, at(place)...); len(entries) > 0 && graph.Nearest() {
 				break
 			}
 		}

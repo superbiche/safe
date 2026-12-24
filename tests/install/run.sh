@@ -1966,6 +1966,8 @@ skip_lockdiff_case() {
 # unavailable — is covered by case_gate_lib_missing_fails_closed below.
 
 case_gate_lib_missing_fails_closed() {
+  # The compiled gate holds its own code: no library beside it can be missing.
+  bash_only_case "$FUNCNAME" || return 0
   prepare_case "gate-lib-missing-fails-closed"
   # `safe` resolving to a copy with no gate library beside it (no gate-lib.sh in its directory, no ../lib/gate-lib.sh) must refuse legibly, never
   # delegate unaudited. A library under the config root of the home (where earlier releases kept it) is NOT looked at: a planted one there is
@@ -1990,6 +1992,7 @@ case_wrapper_passthrough_is_cheap() {
   # invocations. Timed without the zsh layer, so it measures the wrapper path
   # itself (wrapper -> bin/safe -> gate-lib -> exec).
   local start end elapsed
+  write_stub_env0 "${HOME_DIR}" "${LOG_FILE}"   # the gate drops its own names from what the real tool gets
   start="$(date +%s%N)"
   (
     cd "${WORK_DIR}" || exit 99
@@ -6788,6 +6791,8 @@ case_scan_scope_reader_failure_keeps_the_total() {
 }
 
 case_scan_verdict_reader_failure_is_not_a_clean_scan() {
+  # The compiled gate reads the result itself: internal/gate's tests give it one that cannot be read.
+  bash_only_case "$FUNCNAME" || return 0
   prepare_case "scan-verdict-reader-failure"
   lane_off
   touch "${WORK_DIR}/package.json"
@@ -7684,6 +7689,9 @@ case_gate_audit_receives_socket_budget() {
   # and the PATH-injected timeout recorder pins the exact leash argv at the
   # REAL call site (a self-reported mirror could lie if the call site
   # regressed to a constant — delta N2).
+  # The compiled gate bounds the auditor itself, with no `timeout` process: the
+  # length of its leash is held by the tests of internal/gate.
+  local leash_argv=1; bash_only || leash_argv=0
   prepare_case "gate-audit-socket-budget"
   lane_off
   write_timeout_recorder "${BIN_DIR}"
@@ -7691,7 +7699,7 @@ case_gate_audit_receives_socket_budget() {
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_TIMEOUT=15' "$FUNCNAME" || return
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=90' "$FUNCNAME" || return
-  if ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t730\t' "${LOG_FILE}"; then
+  if (( leash_argv )) && ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t730\t' "${LOG_FILE}"; then
     printf 'no timeout argv with the computed default leash\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "$FUNCNAME"
     return
@@ -7705,7 +7713,7 @@ case_gate_audit_receives_socket_budget() {
   SAFE_AUDIT_SOCKET_TIMEOUT=25 SAFE_INSTALL_TEST_SCRIPT='npm install left-pad@1.2.3' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_TIMEOUT=25' "$FUNCNAME" || return
-  if ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t750\t' "${LOG_FILE}"; then
+  if (( leash_argv )) && ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t750\t' "${LOG_FILE}"; then
     printf 'no timeout argv with the caller-budget leash\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "$FUNCNAME"
     return
@@ -7727,12 +7735,13 @@ case_gate_audit_receives_socket_budget() {
   SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=31 SAFE_INSTALL_TEST_SCRIPT='npm install left-pad@1.2.3' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=31' "$FUNCNAME" || return
-  if ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t612\t' "${LOG_FILE}"; then
+  if (( leash_argv )) && ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t612\t' "${LOG_FILE}"; then
     printf 'no timeout argv with the caller fresh-score budget\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "$FUNCNAME"
     return
   fi
 
+  if ! bash_only; then pass "$FUNCNAME"; return; fi
   # The child env and timeout argv must derive from the exact captured reads.
   # This helper emits 31 once then 7: a leash that re-reads the fresh budget
   # would pass 31 to safe-audit but incorrectly calculate from 7.
@@ -7760,7 +7769,7 @@ case_gate_audit_receives_socket_budget() {
     return
   fi
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=31' "$FUNCNAME" || return
-  if ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t612\t' "${LOG_FILE}"; then
+  if (( leash_argv )) && ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t612\t' "${LOG_FILE}"; then
     printf 'captured fresh budget did not reach matching timeout argv\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "$FUNCNAME"
     return
@@ -24344,6 +24353,8 @@ case_project_lane_standing_the_question_gets_the_environment_the_delegate_gets()
 # 21. (review 2, finding 5; the switch is off) The ordinary exec leaves the caller's variables alone: a value the caller exported
 # reaches the delegate as it was.
 case_gate_exec_leaves_the_callers_delegate_variables_alone() {
+  # Names of the Bash gate's own state. The compiled gate keeps none in the environment.
+  bash_only_case "$FUNCNAME" || return 0
   prepare_case "exec-caller-vars"
   local delegates="${CASE_DIR}/delegates" out
   mkdir -p "${delegates}"

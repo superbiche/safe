@@ -127,7 +127,8 @@ else
   fail "missing grype: rc=$rc stderr=[$(cat "$TEST_ROOT/err")] report=$(jq -c . "$out")"
 fi
 
-# A safe-core from another release is refused before it runs.
+# A safe-core from another release is refused before it runs. The Go has no other file to differ from.
+if ! safe_test_ported safe-audit; then
 printf '#!/usr/bin/env bash\necho 0.0.1\n' > "$TEST_ROOT/old-core"
 chmod +x "$TEST_ROOT/old-core"
 set +e
@@ -138,6 +139,7 @@ if [[ $rc -ne 0 ]] && grep -q 'safe-core 0.0.1 does not match' "$TEST_ROOT/err";
   pass "version-skewed safe-core is refused"
 else
   fail "skewed safe-core: rc=$rc stderr=[$(cat "$TEST_ROOT/err")]"
+fi
 fi
 
 printf '%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"

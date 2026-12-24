@@ -2,6 +2,7 @@ package projectlane
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -160,5 +161,31 @@ func TestTheReportDocumentIsAboutOneEcosystem(t *testing.T) {
 	raw, _ := json.Marshal(mustBuild(t, baseInputs(clearReport)))
 	if strings.Contains(string(raw), "ecosystem") {
 		t.Errorf("npm's document changed: %s", raw)
+	}
+}
+
+func TestAYarnChecksumTiesOnlyWhatYarnSupplied(t *testing.T) {
+	sum := strings.Repeat("0a", 64)
+	source := "https://registry.npmjs.org/left/-/left-1.0.0.tgz"
+	for hash, bound := range map[string]bool{"10c0/" + sum: true, "8/" + sum: true, "unchecked": true, sum: false, "10c0/" + sum[2:]: false, "": false} {
+		graph, err := NewGraph("npm", []Artifact{{Name: "left", Version: "1.0.0", Source: source, Hash: hash, Path: "left@npm:1.0.0"}}, Hosts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := CheckBindable(graph, nil).Bound; got != bound {
+			t.Errorf("%q: bound is %v", hash, got)
+		}
+	}
+	lock := `{"lockfileVersion":3,"packages":{"":{},"node_modules/left":{"version":"1.0.0","resolved":"` + source + `","integrity":"unchecked"}}}`
+	path := t.TempDir() + "/package-lock.json"
+	if err := os.WriteFile(path, []byte(lock), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	graph, err := LoadGraph(path, Hosts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if CheckBindable(graph, nil).Bound {
+		t.Error("npm's lockfile can say that it has no hash")
 	}
 }
