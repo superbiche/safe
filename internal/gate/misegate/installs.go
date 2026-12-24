@@ -195,6 +195,12 @@ func (r *run) gateNotFound([]string) int {
 	if !r.autoInstall("not_found_auto_install") {
 		return 0
 	}
+	// Its other setting, off by default and absent from older releases, lets
+	// it install any tool of the registry that has a program of that name.
+	// Which tool that is, only mise knows.
+	if value, err := r.setting("not_found_auto_install_registry"); err == nil && value == "true" {
+		return r.refuse("safe: BLOCKED mise hook-not-found — not_found_auto_install_registry lets mise install a registry tool for any missing command, and safe cannot tell which one; to allow: set it to false, then name the tool (mise use <tool>@<version>); details: safe explain")
+	}
 	return r.preflight(0, "the command-not-found hook")
 }
 
