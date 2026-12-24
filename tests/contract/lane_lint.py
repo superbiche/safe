@@ -27,7 +27,9 @@ Rules
       only, no word that runs or enables scripts (rebuild, run-script, install-scripts, --allow-scripts, ...) appears as a command word or
       an option of the lane, and the binder is given the frozen command and nothing else. npm is never a bare command word of the lane
       (it is started through the owners' resolved command only), and what an owner starts is one of the lane's three commands (config,
-      a --package-lock-only projection, ci): `npm run`, `npm exec` and the like run code whatever --ignore-scripts says. The generic
+      a --package-lock-only projection, ci): `npm run`, `npm exec` and the like run code whatever --ignore-scripts says. A fourth, pack,
+      is started by one function, which starts nothing else: it fetches the tarball of a registry artifact the lockfile says bundles
+      others (ticket 2601), and npm runs no script of a registry artifact it packs. The generic
       launcher the lane shares with the lockfile-only route (safe_gate_npm_delegate_run) is started in the lane by the pinned project's
       npm question only. The words
       that run scripts are written in one function, the text of the report (safe_gate_project_lane_scripts_lines), which is one jq
@@ -157,6 +159,8 @@ PIN_BOUNDED = {"safe_gate_project_lane_pin_core", "safe_gate_project_lane_pin_he
 # R11
 NPM_OWNERS = {"safe_gate_lane_npm_in", "safe_gate_project_lane_run", "safe_gate_project_lane_frozen_check"}
 NPM_FIRST_WORDS = {"config", "--package-lock-only", "ci"}
+# the one function that fetches the tarballs of the packages that bundle others, and the one command it starts
+BUNDLE_OWNER, BUNDLE_FIRST_WORDS = "safe_gate_project_lane_bundles_npm", {"pack"}
 SCRIPT_TEXT = "safe_gate_project_lane_scripts_lines"
 SCRIPT_WORDS = re.compile(r"(?<![A-Za-z0-9_\-])(rebuild|run-script|install-scripts|approve-scripts|--allow-scripts|--strict-allow-scripts|"
                           r"--dangerously-allow-all-scripts|--no-ignore-scripts|--ignore-scripts=false)(?![A-Za-z0-9_])")
@@ -408,14 +412,15 @@ def main(path, doc=None):
         if command_at(bare, "npm") or command_at(bare, "npx") or re.search(r"(?<![A-Za-z0-9_\-])(?:command|exec|env)\s+np[mx](?![A-Za-z0-9_\-])", bare):
             problems.append(f"{number}:{fn}:R11: npm is a bare command word of the lane (the lane starts npm through its owners only)")
         started = re.search(r"(?<![A-Za-z0-9_])safe_gate_lane_npm_in\s+\S+\s+(\S+)", bare)
-        if command_at(bare, "safe_gate_lane_npm_in") and (not started or started.group(1) not in NPM_FIRST_WORDS):
-            problems.append(f"{number}:{fn}:R11: an owner starts an npm command that is not one of the lane's three (config, a projection, ci)")
+        first_words = BUNDLE_FIRST_WORDS if fn == BUNDLE_OWNER else NPM_FIRST_WORDS
+        if command_at(bare, "safe_gate_lane_npm_in") and (not started or started.group(1) not in first_words):
+            problems.append(f"{number}:{fn}:R11: an owner starts an npm command that is not one of its own (config, a projection, ci; pack for the bundles alone)")
         if bare.lstrip().startswith("frozen_args=(") and not bare.lstrip().startswith("frozen_args=(ci "):
             problems.append(f"{number}:{fn}:R11: the frozen command is not npm ci")
         launches = command_at(bare, "safe_gate_lane_npm_in") or bare.lstrip().startswith("frozen_args=(")
         if command_at(bare, DELEGATE_RUN) and not FN.match(text) and fn != DELEGATE_RUN_LANE_CALLER:
             problems.append(f"{number}:{fn}:R11: the generic npm launcher is started by the lane outside the pinned project's npm question")
-        if (launches or "SAFE_GATE_LANE_NPM[@]" in text) and fn not in NPM_OWNERS and fn != "safe_gate_npm_probe_run":
+        if (launches or "SAFE_GATE_LANE_NPM[@]" in text) and fn not in NPM_OWNERS | {BUNDLE_OWNER} and fn != "safe_gate_npm_probe_run":
             problems.append(f"{number}:{fn}:R11: npm is started outside the owners that carry --ignore-scripts")
         if launches and not FN.match(text) and "--ignore-scripts" not in bare.split():
             problems.append(f"{number}:{fn}:R11: an npm of the lane is started without --ignore-scripts")

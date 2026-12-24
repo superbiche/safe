@@ -316,8 +316,12 @@ the flag on an entry the project needs excuses nothing. A member that is present
 any entry. The entries stay in the judged graph: admission, binding, evidence,
 the cooldown and the decision read them like every entry, though the frozen
 installation leaves them out, and nothing is recorded for an artifact the
-verified tree does not hold. `TestExtraneousOracle` holds the computed set to
-npm's own flags on the lockfiles npm wrote.
+verified tree does not hold. The decision document names in `extraneous_only` the
+artifacts the target lockfile holds in such entries and in no other, by the same
+rule on the same edges (`Graph.MarkExtraneous`; a lockfile that reading refuses
+names none), and the gate says so on the line of a finding that names one (ticket
+2755). `TestExtraneousOracle` holds the computed set to npm's own flags on the
+lockfiles npm wrote.
 The flags are not checked against the lockfile's dependency edges (that
 check refused lockfiles npm 11 writes). Limit: a lockfile whose flags lie yields
 an incomplete tree, never a foreign or an extra package. Extras include hidden
@@ -388,6 +392,21 @@ run from the workspace root.
   3. **Member `directories.bin` and `..` in `bin`:** refused at admission rather than expanded or cleaned.
   4. **Running from a workspace member or nested workspace root under an ancestor workspace root:** workspace members refuse naming the workspace root and `-w <member>`; a nested workspace root under another workspace root refuses naming the outer root; a standalone project (declaring no `workspaces` of its own) outside every ancestor root's `workspaces` patterns is served as its own project with `--no-workspaces` pinning.
 
+### Project lane: the tarballs of the packages that bundle others
+
+Ticket 2601; what it refuses is in [configuration](configuration.md). npm fetches and Go reads, so no HTTP client, credential or
+registry rule is duplicated. `safe-core project-bundles --list <lockfile>` prints the registry artifacts that cover a bundled
+entry, each with an `id` made of its name, version, location and integrity. `safe_gate_npm_bundles_read` (`lib/gate-lib.sh`), which the lane
+and the two older npm routes share, runs `npm pack` once per artifact into `<dir>/<id>/` with the npm and the configuration of
+its caller. `safe-core project-bundles --tarballs <dir> <lockfile>` (`internal/projectlane/bundles.go`) prints one reading per
+bundled entry: a `reason` when the tarball does not hold it as stated, a `gap` when that could not be established, neither when it
+does. It opens each tarball without following a link, compares its bytes with the integrity first (the strongest algorithm it names,
+as npm does), and reads the archive as npm unpacks it: the first path component is dropped, a link is no
+`package.json`, and a path written twice must agree each time. `project-decide --bundles <file>` turns the readings into
+unbound entries and `bundle` gaps; which entries need one comes from the judged graph, so an entry the document leaves out counts as not read. The
+covering artifact of an entry is found by one function, `lockdiff.CoveringPath`, for the comparison of two lockfiles, the binding and
+this reading.
+
 ### Project lane: the entries of the auditor it calls
 
 The lane reads the world through the auditor installed beside the dispatcher (and `safe-run`), never one the caller names. Each entry, what the
@@ -449,7 +468,7 @@ and `tests/contract/roots_lint.sh` holds that no file expands a root selector, `
 
 Each program is started as `#!<system bash> -p` (so `BASH_ENV`, an exported function, `SHELLOPTS` and a `bash` on `PATH` change nothing); a shell a program starts itself is `"$BASH" --norc --noprofile -p -c`, because `-p` does not stop a `bash -c` that takes bash's remote-shell path (a socket for stdin, or `SSH_CLIENT`) from sourcing `$HOME/.bashrc`, and the auditor's local runner is no login shell; and
 assigns its own PATH, `/usr/bin:/bin`, before its first external command. The PATH the caller had is kept in `SAFE_CALLER_PATH` and read by
-one out-variable accessor per program (`safe_caller_path <var>`, never through a command substitution, so trailing newlines stay intact and never collapse into the current directory; ticket 2917); what is the caller's own (a delegate, the project's `node`) is looked up and run through it, everything else is not.
+one out-variable accessor per program (`safe_caller_path <var>`, never through a command substitution, so trailing newlines stay intact and never collapse into the current directory; ticket 2917; the directories of Node, npm and safe's own programs are read the same way, ticket 2951); what is the caller's own (a delegate, the project's `node`) is looked up and run through it, everything else is not.
 `share/tools.list` (installed beside the dispatcher) is the one source of what the programs run and of its class: plain tools from the two
 system directories, delegates and `node` from the caller's PATH, scanners from the tool cache and the install directories. The tests reach
 none of this by a variable: `safe_test_layout --tools-dir` / `--probe-dir` / `--system-path` lay out copies whose PATH or probe directories

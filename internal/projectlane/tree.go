@@ -968,7 +968,7 @@ func (v *verifier) isSelectionDeselected(key string) bool {
 // entryDeselected: the entry's own fields deselect it, or it belongs to the optional set and says so (optional: true),
 // or nothing needs it and it says so (extraneous: true).
 func (v *verifier) entryDeselected(key string, entry *lockEntry) bool {
-	return entry.deselected(v.sel) || v.optSet[key] && entry.Optional || v.extraneous[key] && entry.Extraneous
+	return entry.deselected(v.sel) || v.optSet[key] && entry.Optional || excusedAsExtraneous(v.extraneous, key, entry)
 }
 
 // provenAbsent is the one question every site asks before it excuses an entry the tree does not hold: the
@@ -1411,43 +1411,66 @@ func readManifestAt(dirAbs string) (name, version, problem, detail string) {
 	if err != nil {
 		return "", "", TreeManifestUnusable, err.Error()
 	}
-	// npm's property names are case-sensitive: exact members, no second
-	// spelling of the identity, one document.
-	members, err := strictjson.ParseObject(raw)
-	if err != nil {
+	if name, version, err = manifestIdentity(raw); err != nil {
 		return "", "", TreeManifestUnusable, err.Error()
-	}
-	if err := strictjson.RejectVariants(members, "name", "version"); err != nil {
-		return "", "", TreeManifestUnusable, err.Error()
-	}
-	for key, into := range map[string]*string{"name": &name, "version": &version} {
-		if value, ok := members[key]; ok {
-			if err := json.Unmarshal(value, into); err != nil {
-				return "", "", TreeManifestUnusable, key + " is not a string"
-			}
-		}
 	}
 	return name, version, "", ""
+}
+
+// manifestIdentity reads the name and the version a package.json declares, in
+// an installed tree or in a tarball. npm's property names are case-sensitive:
+// exact members, no second spelling of the identity, one document. A member
+// that is absent reads as empty.
+func manifestIdentity(raw []byte) (name, version string, err error) {
+	members, err := strictjson.ParseObject(raw)
+	if err != nil {
+		return "", "", err
+	}
+	if err := strictjson.RejectVariants(members, "name", "version"); err != nil {
+		return "", "", err
+	}
+	if value, ok := members["name"]; ok {
+		if err := json.Unmarshal(value, &name); err != nil {
+			return "", "", errors.New("name is not a string")
+		}
+	}
+	if value, ok := members["version"]; ok {
+		if err := json.Unmarshal(value, &version); err != nil {
+			return "", "", errors.New("version is not a string")
+		}
+	}
+	return name, version, nil
+}
+
+// openRegularNoFollow opens a regular file of at most limit bytes, refusing a
+// symbolic link at the final component.
+func openRegularNoFollow(name string, limit int64) (*os.File, error) {
+	file, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	switch {
+	case err != nil:
+	case !info.Mode().IsRegular():
+		err = fmt.Errorf("%s is not a regular file", name)
+	case info.Size() > limit:
+		err = fmt.Errorf("%s is larger than %d bytes", name, limit)
+	default:
+		return file, nil
+	}
+	file.Close()
+	return nil, err
 }
 
 // readFileNoFollow reads a regular file of at most limit bytes, refusing a
 // symbolic link at the final component.
 func readFileNoFollow(name string, limit int64) ([]byte, error) {
-	file, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := openRegularNoFollow(name, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", name)
-	}
-	if info.Size() > limit {
-		return nil, fmt.Errorf("%s is larger than %d bytes", name, limit)
-	}
 	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return nil, err

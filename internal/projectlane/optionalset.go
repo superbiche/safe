@@ -3,6 +3,8 @@ package projectlane
 import (
 	"sort"
 	"strings"
+
+	"github.com/superbiche/safe/internal/lockdiff"
 )
 
 // The optional set (ticket 2296).
@@ -342,6 +344,61 @@ func computeExtraneousSet(lock *judgedLock) map[string]bool {
 		}
 	}
 	return nil
+}
+
+// excusedAsExtraneous is the rule on one entry: it is in the set and it says so itself (extraneous: true).
+func excusedAsExtraneous(set map[string]bool, key string, entry *lockEntry) bool {
+	return set[key] && entry.Extraneous
+}
+
+// MarkExtraneous marks the occurrences of a graph the verifier would excuse as extraneous, from the lockfile the graph was
+// read from (ticket 2755). The decision judges every entry of that lockfile, these included, and says when what it found is
+// on nothing else. The workspace members are the directories the lockfile's links point at, as the lane admits them. A
+// lockfile this reading cannot prove anything on marks nothing: the verifier has the last word on the tree either way.
+func (g Graph) MarkExtraneous(lockfile []byte) {
+	locals, err := lockdiff.ParseLocalPackages(lockfile, "lockfile")
+	if err != nil {
+		return
+	}
+	var members map[string]bool
+	for _, local := range locals {
+		if members == nil {
+			members = map[string]bool{}
+		}
+		members[local.Path] = true
+	}
+	lock, err := parseJudgedLockfileWithMembers(lockfile, false, members)
+	if err != nil {
+		return
+	}
+	set := computeExtraneousSet(lock)
+	for i := range g.Occurrences {
+		occurrence := &g.Occurrences[i]
+		if entry := lock.entries[occurrence.Path]; entry != nil {
+			occurrence.extraneous = excusedAsExtraneous(set, occurrence.Path, entry)
+		}
+	}
+}
+
+// extraneousOnly lists the artifacts, under each name a finding can give them (the package's, the directory's, a private
+// one), that the graph holds in extraneous occurrences and in no other.
+func extraneousOnly(graph Graph) []Identity {
+	only, elsewhere := map[Identity]struct{}{}, map[Identity]struct{}{}
+	for _, occurrence := range graph.Occurrences {
+		into := elsewhere
+		if occurrence.extraneous {
+			into = only
+		}
+		for _, name := range []string{occurrence.Name, occurrence.Alias, occurrence.privateIdentityName()} {
+			if name != "" {
+				into[Identity{Name: name, Version: occurrence.Version}] = struct{}{}
+			}
+		}
+	}
+	for identity := range elsewhere {
+		delete(only, identity)
+	}
+	return sortedIdentities(only)
 }
 
 // unneededEntries is the computation itself: the entries no project node reaches through edges that are not optional
