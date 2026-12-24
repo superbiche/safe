@@ -395,6 +395,8 @@ safe_test_shell() { if [[ -f "$1/$2.bash" ]]; then printf '%s\n' "$1/$2.bash"; e
 # (a program run from the checkout with no record uses the checkout's .safe-dev-roots, which parallel suites would share).
 safe_test_default_layout() {
   local root="$1" dir="${SAFE_TEST_ROOT:?}/default-layout"
+  # The runner of a layout is the built core.
+  [[ -n "${SAFE_TEST_CORE:-}" ]] || safe_core_test_prepare "$root" "${SAFE_TEST_ROOT}/default-core" >&2 || return 1
   [[ -f "$dir/safe-roots" ]] || safe_test_layout "$root" "$dir" >/dev/null || return 1
   printf '%s\n' "$dir"
 }

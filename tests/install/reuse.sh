@@ -49,6 +49,10 @@ export PATH="$tmp/bin:$PATH"
 # resolved location (ticket 1682), so a reuse that audited anything would be recorded.
 # shellcheck source=tests/lib/safe-core.sh
 source "$ROOT/tests/lib/safe-core.sh"
+if ! safe_core_test_prepare "$ROOT" "$tmp/safe-core"; then
+  [[ "${SAFE_TEST_STRICT:-}" == "1" ]] && fail "safe-core could not be built and SAFE_TEST_STRICT=1"
+  exit 0
+fi
 LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
 install -m 0755 "$tmp/bin/safe-audit-stub" "$LAYOUT/safe-audit"
 SAFE="$(safe_test_front "$LAYOUT")/safe"   # the suite names its stores (test parameters above): the front binds them into the layout's record
@@ -507,11 +511,6 @@ pass "a project in a repository subdirectory reuses the same subdirectory of the
 
 # --- node_modules (operator ruling 2026-11-17) --------------------------------------
 # The tree check runs in safe-core, built from this working tree.
-if ! safe_core_test_prepare "$ROOT" "$tmp/safe-core"; then
-  [[ "${SAFE_TEST_STRICT:-}" == "1" ]] && fail "safe-core could not be built and SAFE_TEST_STRICT=1"
-  printf '\n%d passed, 0 failed (node_modules cases skipped: no Go toolchain)\n' "$PASS_COUNT"
-  exit 0
-fi
 install -m 0755 "$SAFE_TEST_CORE" "$LAYOUT/safe-core"
 for tool in yarn pnpm bun node; do
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$0 $*" >> "%s/forbidden-calls"\nexit 97\n' "$tmp" > "$tmp/bin/$tool"

@@ -46,8 +46,9 @@ source "${ROOT_DIR}/tests/lib/real-tool.sh"
 # shellcheck source=tests/lib/npm-bundles.sh
 source "${ROOT_DIR}/tests/lib/npm-bundles.sh"
 if GO_BIN="$(real_tool go)"; then
-  if ( cd "${ROOT_DIR}" && "${GO_BIN}" build -trimpath -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
+  if ( cd "${ROOT_DIR}" && "${GO_BIN}" build -trimpath -tags safetest -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
     SAFE_CORE_TEST_AVAILABLE=1
+    export SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}"
   else
     printf 'not ok - safe-core test binary build failed\n' >&2
     exit 1
