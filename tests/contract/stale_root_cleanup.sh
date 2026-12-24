@@ -236,10 +236,12 @@ list_case 'no tag, several tags, a tag without a value, more words after the sup
 list_case 'a mounted namespace' '' $'9 1 0:4 net:[4026532736] /run/docker/netns/x rw shared:254 - nsfs nsfs rw\n'
 list_case 'the four escapes, a percent sign and a byte that is no text' '' $'9 1 0:4 / /a\\040b\\011c\\012d\\134e%s\351 rw - tmpfs none rw\n'
 list_case 'a mount in the root, with tags' 'something is mounted at /the/root/a 1' "$GOOD"$'\n9 1 0:4 / /the/root/a\\0401 rw shared:1 master:2 - tmpfs none rw\n'
-while IFS='|' read -r label bad; do
-  list_case "$label" 'row 1 of the list of mounts of this machine cannot be understood' "$bad"$'\n'
-  list_case "$label, after a good row and before another" 'row 2 of the list of mounts of this machine cannot be understood' "$GOOD"$'\n'"$bad"$'\n'"$GOOD"$'\n'
-done <<'ROWS'
+bad_row() { # <label> <row>
+  list_case "$1" 'row 1 of the list of mounts of this machine cannot be understood' "$2"$'\n'
+  list_case "$1, after a good row and before another" 'row 2 of the list of mounts of this machine cannot be understood' "$GOOD"$'\n'"$2"$'\n'"$GOOD"$'\n'
+}
+bad_row 'super options that are empty' '36 35 98:0 / /unrelated rw shared:1 - ext3 /dev/root '
+while IFS='|' read -r label bad; do bad_row "$label" "$bad"; done <<'ROWS'
 five words|a b c d /unrelated
 nothing in the row|
 a mount ID that is no number|x6 35 98:0 / /unrelated rw shared:1 - ext3 /dev/root rw
@@ -262,7 +264,6 @@ a separator that is longer|36 35 98:0 / /unrelated rw shared:1 -- ext3 /dev/root
 nothing after the separator|36 35 98:0 / /unrelated rw shared:1 -
 no source and no super options|36 35 98:0 / /unrelated rw shared:1 - ext3
 no super options|36 35 98:0 / /unrelated rw shared:1 - ext3 /dev/root
-super options that are empty|36 35 98:0 / /unrelated rw shared:1 - ext3 /dev/root 
 an empty source|36 35 98:0 / /unrelated rw shared:1 - tmpfs  rw
 two spaces between fields|36 35  98:0 / /unrelated rw shared:1 - ext3 /dev/root rw
 ROWS
