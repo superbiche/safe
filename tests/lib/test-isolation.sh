@@ -291,7 +291,8 @@ safe_test_npm_global_prefix() {
   while IFS= read -r line; do
     [[ -n "$line" ]] && prefix="$line"
   done <<< "$stdout"
-  if printf '%s\n%s\n' "$stdout" "$stderr" | grep -Fq 'safe: BLOCKED'; then
+  # no pipe: under pipefail, a grep that ends at its first match can fail the writer before it
+  if [[ "$stdout"$'\n'"$stderr" == *'safe: BLOCKED'* ]]; then
     printf '%s\n' 'SKIP: npm delegate is gate-bound and refuses under the scratch HOME; live abbreviation oracle skipped'
     return 1
   fi
@@ -463,57 +464,29 @@ ENGINE
     exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$@"' _ "$uid" "$gid" "$dir/mise" "$sockets" "${#targets[@]}" "${targets[@]}" "${#engines[@]}" "${engines[@]}" "${#hidden[@]}" "${hidden[@]}" "${argv[@]}"
 }
 
-# The names the gate itself holds about its caller's environment, one `<holder><TAB><name>` per line, read from the gate's own files so that no copy of them is kept here (ticket 2114):
-#   the rows of share/env.list (what it takes: the holder is the row's second column);
-#   what safe_ignored_variables_note of bin/safe names as ignored (holder `ignored`): the names of its `for name in ...` loop, the names and prefixes it compares "$name" with, and the
-#   labels of its `case`.
-# A name that ends in `*` is a prefix. A row that is not a name, or a source in which nothing is found any more, fails: the isolation then stops instead of scrubbing less than the gate reads.
+# The names the gate itself holds about its caller's environment, one `<holder><TAB><name>` per line, read from the gate's own list so that no copy of it is kept here (ticket 2114): the
+# rows of share/env.list, what it takes and what it ignores; the holder is the row's second column. A name that ends in `*` is a prefix. A row that is not a name, or a list without a name
+# it takes or a name it ignores, fails: the isolation then stops instead of scrubbing less than the gate reads.
 safe_test_gate_env_names() {
   local root
   root="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../.." || return 1
   # the names are ASCII; the program is awk's alone, so a name never reaches the shell as code
   LC_ALL=C awk '
-    function isname(s) { return s ~ /^[A-Za-z_][A-Za-z0-9_]*[*]?$/ }
-    function emit(holder, s) { if (!((holder, s) in seen)) { seen[holder, s] = 1; print holder "\t" s } }
-    function bad(why) { printf "safe-test: FATAL: %s: %s\n", FILENAME, why > "/dev/stderr"; failed = 1; exit 1 }
-    FNR == 1 { file++ }
     { sub(/\r$/, "") }
-    file == 1 {
-      if ($0 ~ /^[ \t]*(#|$)/) next
-      n = split($0, col, "\t"); name = col[1]; gsub(/^ +| +$/, "", name)
-      if (n < 2 || !isname(name) || col[2] == "") bad("line " FNR " is not a `name<TAB>holder` row")
-      emit(col[2], name); listed++
-      next
-    }
-    /^safe_ignored_variables_note\(\) \{/ { inside = 1; next }
-    inside && /^\}/ { inside = 0 }
-    !inside || /^[ \t]*#/ { next }
+    /^[ \t]*(#|$)/ { next }
     {
-      line = $0
-      if (match(line, /^[ \t]*for name in [A-Za-z0-9_ ]+; do/)) {
-        words = substr(line, RSTART, RLENGTH); sub(/^[ \t]*for name in /, "", words); sub(/; do$/, "", words)
-        n = split(words, col, " ")
-        for (i = 1; i <= n; i++) { if (!isname(col[i])) bad("line " FNR ": " col[i] " is not a name"); emit("ignored", col[i]); looped++ }
+      n = split($0, col, "\t"); name = col[1]; gsub(/^ +| +$/, "", name)
+      if (n < 2 || name !~ /^[A-Za-z_][A-Za-z0-9_]*[*]?$/ || col[2] == "") {
+        printf "safe-test: FATAL: %s: line %d is not a `name<TAB>holder` row\n", FILENAME, FNR > "/dev/stderr"; failed = 1; exit 1
       }
-      rest = line
-      while (match(rest, /"\$name" == [A-Za-z_][A-Za-z0-9_]*[*]?/)) {
-        word = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
-        sub(/^.* == /, "", word); emit("ignored", word); compared++
-      }
-      if (match(line, /^[ \t]*[A-Za-z_][A-Za-z0-9_|*]*\)/)) {
-        words = substr(line, RSTART, RLENGTH - 1); gsub(/[ \t]/, "", words)
-        n = split(words, col, "|")
-        for (i = 1; i <= n; i++) { if (!isname(col[i])) bad("line " FNR ": " col[i] " is not a name"); emit("ignored", col[i]) }
-      }
+      if (col[2] == "ignored") ignored++; else taken++
+      if (!((col[2], name) in seen)) { seen[col[2], name] = 1; print col[2] "\t" name }
     }
     END {
       if (failed) exit 1
-      if (!listed || !looped || !compared) {
-        printf "safe-test: FATAL: the names the gate takes and ignores were not found (share/env.list: %d, safe_ignored_variables_note of bin/safe: %d and %d)\n", listed, looped, compared > "/dev/stderr"
-        exit 1
-      }
+      if (!taken || !ignored) { printf "safe-test: FATAL: share/env.list names %d variables the gate takes and %d it ignores\n", taken, ignored > "/dev/stderr"; exit 1 }
     }
-  ' "$root/share/env.list" "$root/bin/safe"
+  ' "$root/share/env.list"
 }
 
 # Scrub the inherited caller environment to a strict non-secret allowlist (ticket 2240): ambient credentials, tokens, package-manager overrides and exported functions must never reach

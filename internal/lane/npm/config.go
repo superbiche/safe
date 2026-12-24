@@ -176,6 +176,13 @@ func (l lines) check() []string {
 	return slices.Concat([]string{"ci", "--dry-run"}, l.common(), readable, l.pin(), l.carried)
 }
 
+// archive downloads one package. The project's own workspaces are nothing to
+// it, so every project gets the pin.
+func (l lines) archive(spec, dir string) []string {
+	return slices.Concat([]string{"pack", spec, "--ignore-scripts"}, l.places(),
+		[]string{"--no-workspaces", "--pack-destination=" + dir, "--dry-run=false", "--min-release-age=0"}, l.tarballs())
+}
+
 // --- the configuration in effect -------------------------------------------------
 
 // finding is a setting the lane cannot follow, by name and never by value.
@@ -191,6 +198,8 @@ type reading struct {
 	finding
 	Registries json.RawMessage `json:"registries"`
 	Platform   json.RawMessage `json:"platform"`
+	// InURL: a registry's own URL carries credentials.
+	InURL bool `json:"credentialsInURL"`
 }
 
 var variableName = regexp.MustCompile(`\A[A-Za-z_][A-Za-z0-9_]*\z`)
@@ -311,6 +320,9 @@ func (c *command) refuse(r *lane.Run, f finding) *lane.Stop {
 func (c *command) lines(r *lane.Run) lines {
 	l := lines{cache: r.Storage.Dir("npm-cache"), logs: r.Storage.Dir("npm-logs"), days: r.Policy.CooldownDays, excludes: c.excludes,
 		alone: c.alone, lockOnly: r.Plan.LockOnly, projected: c.projected, carried: c.carried, allowRemote: c.rt.allowRemote}
+	if c.ownCache {
+		l.cache = r.Scratch + "/npm-cache"
+	}
 	if r.Verb == "ci" {
 		l.carried = append(slices.Clone(c.carried), c.choice.args...)
 	}
@@ -321,6 +333,12 @@ func (c *command) lines(r *lane.Run) lines {
 // what it says of the platform and of the registries.
 func (c *command) configure(r *lane.Run) *lane.Stop {
 	answer, found, err := c.rt.settings(c.lines(r))
+	if err == nil && found == nil && answer.InURL {
+		// npm names each entry of its cache by the URL it asked, credentials
+		// included. Such a command gets a cache that ends with it.
+		c.ownCache = true
+		answer, found, err = c.rt.settings(c.lines(r))
+	}
 	if err != nil {
 		return lane.Broken(err.Error(), "fix npm configuration or rerun install.sh, then retry")
 	}

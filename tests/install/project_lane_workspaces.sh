@@ -21,6 +21,8 @@ PASS=0
 FAIL=0
 pass() { printf 'ok - %s\n' "$1"; PASS=$((PASS + 1)); }
 fail() { printf 'FAIL - %s\n' "$1"; FAIL=$((FAIL + 1)); }
+# compiled [<row> <where it is held>]: the dispatcher under test is the compiled one. A row that comes between two programs of the Bash lane has no place in it: the note says which Go test holds it.
+compiled() { [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]] || return 1; [[ -z "${1:-}" ]] || printf '# %s: held by %s\n' "$1" "$2"; }
 
 # shellcheck source=tests/lib/safe-core.sh
 source "${ROOT}/tests/lib/safe-core.sh"
@@ -1228,7 +1230,8 @@ case_section_a_routing_and_member_paths() {
     reset_stub_state; set_default_ws_map
     printf '%s\n' "${m_json}" > "${STUB_STATE}/admit-override.json"
     run_gate_npm "${ws}" install
-    if (( GATE_RC == 100 )) && grep -q 'admission returned no usable document' "${WORK}/err" && [[ ! -s "${STUB_STATE}/delegate.log" ]]; then
+    if compiled "malformed admit document (${m_label})" "nothing: the lane reads the manifests itself"; then :
+    elif (( GATE_RC == 100 )) && grep -q 'admission returned no usable document' "${WORK}/err" && [[ ! -s "${STUB_STATE}/delegate.log" ]]; then
       pass "malformed admit document (${m_label}): refused 100 as unreadable document"
     else
       fail "malformed admit document (${m_label}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
@@ -1270,7 +1273,8 @@ case_section_b_mutation_guards() {
   ln -s "../../packages/alpha" "${STUB_STATE}/ci-tree/node_modules/@ws/alpha"
   ln -s "../@ws/alpha/bin/cli.js" "${STUB_STATE}/ci-tree/node_modules/.bin/alpha-cli"
   run_gate_npm "${ws}" ci -w @ws/alpha
-  if (( GATE_RC == 100 )) && grep -q 'project-bind returned no usable result' "${WORK}/err"; then
+  if compiled "B3" TestASuccessMustShowWhatItClaims; then :
+  elif (( GATE_RC == 100 )) && grep -q 'project-bind returned no usable result' "${WORK}/err"; then
     pass "B3 (published_set_any): unexpected published manifest set rejected by bind_result"
   else
     fail "B3 failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
@@ -1557,7 +1561,8 @@ case_section_g_h_i_j() {
     fail "G3 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null)"
   fi
 
-  # G4: standalone project in a git repo with NO workspace ancestor -> unchanged (passes ci, NO --no-workspaces pin)
+  # G4: standalone project in a git repo with NO workspace ancestor -> served. The compiled lane pins it like any project without workspaces, since a manifest can appear above it after
+  # the reading; the Bash pins only under an ancestor manifest.
   local solo="${WORK}/solo-git"
   rm -rf "${solo}"; mkdir -p "${solo}"
   printf '{"name":"solo","version":"1.0.0"}\n' > "${solo}/package.json"
@@ -1565,7 +1570,11 @@ case_section_g_h_i_j() {
   ( cd "${solo}" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m init )
   reset_stub_state
   run_gate_npm "${solo}" ci
-  if (( GATE_RC == 0 )) && ! grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null && ! grep -q -- '--no-workspaces' "${STUB_STATE}/npm.log" 2>/dev/null; then
+  local g4_pinned=0
+  ! grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null || g4_pinned=1
+  if compiled && (( GATE_RC == 0 && g4_pinned == 1 )); then
+    pass "G4: standalone project in a git repo with no workspace ancestor is served, pinned to itself"
+  elif ! compiled && (( GATE_RC == 0 && g4_pinned == 0 )) && ! grep -q -- '--no-workspaces' "${STUB_STATE}/npm.log" 2>/dev/null; then
     pass "G4: standalone project in a git repo with no workspace ancestor is unchanged (no pin added)"
   else
     fail "G4 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
@@ -2590,7 +2599,8 @@ JSON
   printf '{"name":"kept","version":"1.0.0"}\n' > "${STUB_STATE}/ci-tree/node_modules/kept/package.json"
   printf '%s\n' "${race}" > "${STUB_STATE}/vanish-ancestor-manifest"
   run_gate_npm "${race}/examples/mono" ci
-  if (( GATE_RC == 100 )) \
+  if compiled "T11a" TestAManifestThatChangesWhileItIsReadStopsTheCommand; then :
+  elif (( GATE_RC == 100 )) \
       && [[ "$(cat "${STUB_STATE}/vanish.log" 2>/dev/null)" == "VANISHED: --strict-ancestor" ]] \
       && grep -qF -- "${race_line}" "${WORK}/err" \
       && grep -qF -- "retry the command once nothing is moving or rewriting ${race} or its package.json" "${WORK}/err" \
@@ -2605,7 +2615,8 @@ JSON
   reset_stub_state; write_race_maps; prep_standalone_install "solo"
   printf '%s\n' "${race}" > "${STUB_STATE}/vanish-ancestor-manifest"
   run_gate_npm "${race}/examples/solo" install clean@2.0.0
-  if (( GATE_RC == 100 )) \
+  if compiled "T11b" TestAManifestThatChangesWhileItIsReadStopsTheCommand; then :
+  elif (( GATE_RC == 100 )) \
       && [[ "$(cat "${STUB_STATE}/vanish.log" 2>/dev/null)" == "VANISHED: --ancestor" ]] \
       && grep -qF -- "${race_line}" "${WORK}/err" \
       && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/frozen.log" && ! -s "${STUB_STATE}/delegate.log" ]] \
@@ -2651,7 +2662,8 @@ JSON
   reset_stub_state; write_member_maps; prep_standalone_install "solo"
   printf '%s\n%s\n' "${linked}" "${linked}/outer-target.json" > "${STUB_STATE}/vanish-ancestor-manifest"
   run_gate_npm "${linked}/examples/solo" install clean@2.0.0
-  if (( GATE_RC == 100 )) \
+  if compiled "T11d" TestAManifestThatChangesWhileItIsReadStopsTheCommand; then :
+  elif (( GATE_RC == 100 )) \
       && [[ "$(cat "${STUB_STATE}/vanish.log" 2>/dev/null)" == "VANISHED: --ancestor" ]] \
       && grep -qF -- "ancestor manifest ${linked}/package.json changed between the lane's listing and its reading (its link's target was there, then not), so the lane cannot tell whether ${linked} is a workspace root" "${WORK}/err" \
       && grep -qF -- "retry the command once nothing is moving or rewriting ${linked} or its package.json" "${WORK}/err" \
@@ -2693,7 +2705,8 @@ JSON
     reset_stub_state; write_member_maps; prep_standalone_install "solo"
     printf '%s\n%s\nunreadable\n' "${locked}" "${locked}/package.json" > "${STUB_STATE}/vanish-ancestor-manifest"
     run_gate_npm "${locked}/examples/solo" install clean@2.0.0
-    if (( GATE_RC == 100 )) \
+    if compiled "T11f" TestAManifestThatChangesWhileItIsReadStopsTheCommand; then :
+    elif (( GATE_RC == 100 )) \
         && [[ "$(cat "${STUB_STATE}/vanish.log" 2>/dev/null)" == "UNREADABLE: --ancestor" ]] \
         && grep -qF -- "ancestor manifest ${locked}/package.json changed between the lane's listing and its reading (it was readable, then not), so the lane cannot tell whether ${locked} is a workspace root" "${WORK}/err" \
         && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/frozen.log" && ! -s "${STUB_STATE}/delegate.log" ]] \

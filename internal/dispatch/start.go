@@ -11,44 +11,34 @@ import (
 	"github.com/superbiche/safe/share"
 )
 
-// The network settings that were taken from the environment once and are
-// configuration now.
-var networkNames = []string{
-	"SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
-	"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
-}
-
 const scannerName = "AUBE_SECURITY_SCANNER"
 
-// What replaces an ignored variable, in the order it is said.
-var replacements = []struct {
-	text  string
-	names []string
-}{
-	{"the roots are the record's (install.sh --config-dir/--data-dir/--bin-dir at your terminal changes them)", []string{
-		"SAFE_BIN_DIR", "SAFE_CONFIG_DIR", "SAFE_DATA_DIR", "SAFE_RUN_CONFIG_DIR", "SAFE_RUN_DATA_DIR", "SAFE_AUDIT_CONFIG_DIR", "SAFE_AUDIT_DATA_DIR",
-		"SAFE_AUDIT_BIN_DIR", "SAFE_ZSH_COMPLETION_DIR", "SAFE_ZSHRC", "SAFE_AUDIT_AUDIT_LOG", "SAFE_AUDIT_HOST_ALLOW_LOG"}},
-	{"the Socket cache directory is the configuration key install.socket.cache_dir", []string{"SAFE_AUDIT_SOCKET_CACHE_DIR"}},
-	{"there is one trust store, nothing to bless", []string{"SAFE_RUN_TRUST_OVERRIDE"}},
-	{"a store is never seeded from a directory", []string{"SAFE_RUN_SEED_DIR"}},
-	{"components are the ones beside safe", []string{
-		"SAFE_AUDIT_BIN", "SAFE_AUDIT_PATH", "SAFE_GATE_AUDIT_BIN", "SAFE_GATE_LIB", "SAFE_CORE_BIN", "SAFE_RUN_PATH", "SAFE_AGENT_CONTRACT", "SAFE_AUDIT_SCANNER_DIR"}},
-	{"a proxy and a certificate bundle are the configuration keys install.network.proxy, install.network.no_proxy and install.network.ca_file", networkNames},
-	{"check the calling shell or launcher for an unnecessary SSL_CERT_FILE export", []string{"SSL_CERT_FILE"}},
-	{"the Socket credential is the operator's, never the caller's: the vault mapping read by the credential helper, or socket login under the operator's home", []string{"SOCKET_"}},
-	{"the scanner adapter beside safe is the delegate's scanner when it is installed", []string{scannerName}},
-	{"the Socket consent is the argument --socket-consent, given by the gate after the operator's yes", []string{"SAFE_AUDIT_SOCKET_CONSENT"}},
-	{"the gate hands its programs these as arguments, never as variables", []string{
-		"SAFE_AUDIT_RESULT_OUT", "SAFE_AUDIT_ARTIFACT_LOCKFILE", "SAFE_AUDIT_NO_INIT", "SAFE_RUN_NO_INIT", "SAFE_RUN_RUNNER_ARGV0", "SAFE_GATE_TTY_MIRROR"}},
-	{"the scan mode, its cache and the advisory sources are flags and constants, never variables", []string{
-		"SAFE_AUDIT_SCAN_MODE", "SAFE_AUDIT_ALLOW_MISSING_TOOLS", "SAFE_AUDIT_SCAN_NO_CACHE", "SAFE_AUDIT_SCAN_CACHE_TTL_SECONDS",
-		"SAFE_AUDIT_GRYPE_DB_MAX_AGE_DAYS", "SAFE_AUDIT_CISA_KEV_URL"}},
+// row is one row of share/env.list.
+type row struct{ name, holder, sentence string }
+
+func rows() []row {
+	var all []row
+	for line := range strings.Lines(share.Env()) {
+		field := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 3)
+		if len(field) == 3 && !strings.HasPrefix(field[0], "#") {
+			all = append(all, row{field[0], field[1], field[2]})
+		}
+	}
+	return all
+}
+
+func (r row) ignores(name string) bool {
+	if r.holder != "ignored" {
+		return false
+	}
+	prefix, ok := strings.CutSuffix(r.name, "*")
+	return r.name == name || ok && strings.HasPrefix(name, prefix)
 }
 
 // Ignored lists, sorted, the variables the caller set that name something of
 // safe's and change nothing.
 func Ignored(h *host.Host) []string {
-	listed := listedNames()
+	list, taken := rows(), listedNames()
 	passed, _ := seam.Value("env_passthrough")
 	var names []string
 	for _, name := range h.Caller.Names() {
@@ -59,7 +49,7 @@ func Ignored(h *host.Host) []string {
 		switch {
 		case strings.HasPrefix(name, "SAFE_TEST_"):
 		case strings.HasPrefix(name, "SAFE_"):
-			if passed != "all" && !slices.Contains(listed, name) {
+			if passed != "all" && !slices.Contains(taken, name) {
 				names = append(names, name)
 			}
 		case name == scannerName:
@@ -69,7 +59,7 @@ func Ignored(h *host.Host) []string {
 			if info, err := os.Stat(adapter); value != adapter || err != nil || !info.Mode().IsRegular() {
 				names = append(names, name)
 			}
-		case strings.HasPrefix(name, "SOCKET_") || slices.Contains(networkNames, name):
+		case slices.ContainsFunc(list, func(r row) bool { return r.ignores(name) }):
 			names = append(names, name)
 		}
 	}
@@ -77,12 +67,12 @@ func Ignored(h *host.Host) []string {
 	return names
 }
 
-// listedNames is what safe takes from its caller (share/env.list).
+// listedNames is what safe takes from its caller.
 func listedNames() []string {
 	var names []string
-	for line := range strings.Lines(share.Env()) {
-		if name, _, ok := strings.Cut(line, "\t"); ok && !strings.HasPrefix(name, "#") {
-			names = append(names, name)
+	for _, r := range rows() {
+		if r.holder != "ignored" {
+			names = append(names, r.name)
 		}
 	}
 	return names
@@ -95,15 +85,19 @@ func SayIgnored(h *host.Host) {
 	if len(names) == 0 {
 		return
 	}
-	line := "safe: ignoring " + strings.Join(names, ", ") + " from the environment (not read any more)"
-	for _, r := range replacements {
-		if slices.ContainsFunc(names, func(name string) bool {
-			return slices.Contains(r.names, name) || r.names[0] == "SOCKET_" && strings.HasPrefix(name, "SOCKET_")
-		}) {
-			line += "; " + r.text
+	var how []string
+	for _, r := range rows() {
+		if !slices.ContainsFunc(names, r.ignores) {
+			continue
+		}
+		for part := range strings.SplitSeq(r.sentence, "; ") {
+			if !slices.Contains(how, part) {
+				how = append(how, part)
+			}
 		}
 	}
-	h.Errorf("%s; safe takes from the environment only the names safe doctor lists", line)
+	how = append(how, "safe takes from the environment only the names safe doctor lists")
+	h.Errorf("safe: ignoring %s from the environment (not read any more); %s", strings.Join(names, ", "), strings.Join(how, "; "))
 }
 
 // SayMissingTools names the plain tools this machine lacks, for the commands

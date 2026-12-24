@@ -1,10 +1,13 @@
 package dispatch
 
 import (
+	_ "embed"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
+	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/reuse"
 )
@@ -81,19 +84,43 @@ func readInstall(args []string) (line installLine, err error) {
 // sandboxFlags are options of "safe run install", which only make sense there.
 var sandboxFlags = []string{"--allow-scripts", "--strict", "-w", "--write", "-n", "--network", "-s", "--allow-secrets", "--proxy"}
 
-// InstallPorted reports whether this program runs an install line itself.
-func InstallPorted(args []string) bool {
+// InstallPorted reports whether this program runs an install line itself: an
+// install on the host goes through the gate of its package manager.
+func InstallPorted(args []string, tools map[string]gate.Tool) bool {
 	line, err := readInstall(args)
-	return err == nil && line.reuse && !line.help
+	return err != nil || line.help || line.reuse || line.project || !line.host || tools[line.manager] != nil
 }
 
-// Install is "safe install".
-func Install(h *host.Host, args []string) int {
+//go:embed install.txt
+var installUsage string
+
+// Install is "safe install". Without an option that says where, a package goes
+// to the sandbox, and a project without one is audited.
+func Install(g *gate.Gate, args []string) int {
+	h := g.Host
 	line, err := readInstall(args)
-	if err != nil {
+	switch {
+	case err != nil:
 		return fail(h, "%v", err)
+	case line.help:
+		io.WriteString(h.Stdout, installUsage)
+		return 0
+	case line.reuse:
+		return line.runReuse(h)
+	case line.project && line.sandbox:
+		return fail(h, "--project cannot be used with --sandbox")
+	case line.project && line.host:
+		return fail(h, "--project audits this project and installs nothing; it cannot be combined with -g/--host/--manager/--trust-host")
+	case line.project && len(line.rest) > 0:
+		return fail(h, "--project takes no package arguments (got: %s); drop --project to install them", printable(strings.Join(line.rest, " ")))
+	case line.project, !line.sandbox && !line.host && len(line.rest) == 0 && len(manifestsHere()) > 0:
+		return auditProject(g, line.yes)
+	case line.sandbox && line.trust:
+		return fail(h, "--trust-host cannot be used with --sandbox")
+	case line.host:
+		return line.onHost(g)
 	}
-	return line.runReuse(h)
+	return Run(h, append([]string{"install"}, line.rest...))
 }
 
 // runReuse takes no package and no option of an install: nothing the caller

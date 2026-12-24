@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -23,6 +24,9 @@ import (
 // in a staging directory, its tree is compared with the judged lockfile, and
 // only then do the files and the tree take their places.
 func (r *Run) publish() *Stop {
+	if m, ok := r.Manager.(Elsewhere); ok {
+		return r.publishElsewhere(m)
+	}
 	previous := r.readPreviousTree()
 	if r.Plan.DryRun {
 		r.Say("--dry-run: nothing was written to the project")
@@ -47,6 +51,8 @@ func (r *Run) publish() *Stop {
 	if r.Plan.LockOnly {
 		r.facts.published = "lockfile"
 	}
+	r.step("scan")
+	r.startScan()
 	r.logPrivate()
 	if !r.Plan.LockOnly {
 		// The tree is in place: only now is anything recorded about it.
@@ -96,6 +102,7 @@ func (r *Run) recordPlan() *Stop {
 	if err != nil {
 		return Missing("the judged lockfile cannot be recorded ("+err.Error()+"), so nothing was published", "fix safe's data directory ("+state+") and retry")
 	}
+	r.recorded = true
 	// A record that began inside the window can end after it.
 	return r.tooOld()
 }
@@ -325,20 +332,23 @@ const auditedRoots = 16
 // says what changed, and tells the operator of a finding on what it just
 // installed. The command's status stays.
 func (r *Run) auditRoots(report projectlane.BindReport) {
-	audited, absent, skipped := 0, 0, 0
+	absent, skipped := 0, 0
+	var audits []installed
 	for _, item := range r.decision.report.Records {
 		if !present(r.decision.target, report, r.Plan.Targets, item.Name, item.Version) {
 			absent++
 			continue
 		}
-		if audited == auditedRoots {
+		if len(audits) == auditedRoots {
 			skipped++
 			continue
 		}
-		audited++
-		spec, before := label(item.Name, item.Version), r.receipt(item.Name, item.Version)
-		diagnostic, code := r.auditInstalled(item.Name + "@" + item.Version)
-		after := r.receipt(item.Name, item.Version)
+		audits = append(audits, installed{identity: identity{Name: item.Name, Version: item.Version}, before: r.receipt(item.Name, item.Version)})
+	}
+	r.auditInstalled(audits)
+	for _, a := range audits {
+		spec, before, diagnostic, code := label(a.Name, a.Version), a.before, a.diagnostic, a.code
+		after := r.receipt(a.Name, a.Version)
 		if code == gate.BlockedGate || code == gate.Warned {
 			what := "an adverse result"
 			if code == gate.BlockedGate {
@@ -371,14 +381,41 @@ func (r *Run) auditRoots(report projectlane.BindReport) {
 	}
 }
 
-func (r *Run) auditInstalled(spec string) (diagnostic []byte, code int) {
+// installed is a named package whose install is audited: the receipt it had,
+// and how the audit ended.
+type installed struct {
+	identity
+	before     string
+	diagnostic []byte
+	code       int
+}
+
+// auditInstalled audits the packages, a few at once: each audit takes seconds
+// and the auditor locks what it writes.
+func (r *Run) auditInstalled(audits []installed) {
 	score, fresh := r.Gate.Budgets()
-	cmd := r.Gate.Auditor(context.Background(), "--socket-budget", fmt.Sprint(score), "--fresh-budget", fmt.Sprint(fresh), "--scratch", r.Scratch,
-		"package-audit", spec, "--ecosystem", r.Manager.Ecosystem(), "--gate", "install", "--op", "install")
-	var said bytes.Buffer
-	cmd.Stderr = &said
-	code = r.bounded(cmd, r.Gate.Leash(1))
-	return said.Bytes(), code
+	r.checkpoint()
+	halt := r.ctx.Done()
+	if r.deferred {
+		halt = nil
+	}
+	slots := make(chan struct{}, 4)
+	var all sync.WaitGroup
+	for i := range audits {
+		a := &audits[i]
+		cmd := r.Gate.Auditor(context.Background(), "--socket-budget", fmt.Sprint(score), "--fresh-budget", fmt.Sprint(fresh), "--scratch", r.Scratch,
+			"package-audit", a.Name+"@"+a.Version, "--ecosystem", r.Manager.Ecosystem(), "--gate", "install", "--op", "install")
+		var said bytes.Buffer
+		cmd.Stderr = &said
+		slots <- struct{}{}
+		all.Go(func() {
+			a.code = runLimited(cmd, r.Gate.Leash(1), halt)
+			a.diagnostic = said.Bytes()
+			<-slots
+		})
+	}
+	all.Wait()
+	r.checkpoint()
 }
 
 func findingLines(diagnostic []byte) (lines []string) {

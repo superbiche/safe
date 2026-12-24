@@ -188,6 +188,8 @@ func (t *transaction) keeps() (BindReport, bool) {
 		return BindReport{}, false
 	}
 	t.report.Verification = &verification
+	// The installed tree is the one of the published files again.
+	t.settleInterrupted()
 	return t.end(OutcomePublished, ReasonKept, "the tree of an earlier command is the one this plan installs"), true
 }
 

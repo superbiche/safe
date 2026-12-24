@@ -193,9 +193,9 @@ safe_ignored_variables_note() {
   [[ "$SAFE_ENTRY" == 1 ]] || return 0
   # Every SAFE_* name the entry removed (a name that is not on share/env.list changes nothing), then the non-SAFE names that used to be taken and are configuration now.
   # a name on share/env.list is never named as ignored (the scanner adapter inside the delegate takes SAFE_SCANNER_TIMEOUT_MS: it is purged here, given back to the delegate, and listed): the list is the one source
-  local listed_names="" list_file="" entry_name
+  local listed_names="" list_file="" entry_name holder
   if (( ${#SAFE_PURGED[@]} )); then
-    for list_file in "$SAFE_DIR/safe-env.list" "$SAFE_DIR/../share/env.list"; do [[ -r "$list_file" ]] && { while IFS=$'\t' read -r entry_name _; do [[ "$entry_name" == \#* ]] || listed_names+=" $entry_name"; done < "$list_file"; break; }; done
+    for list_file in "$SAFE_DIR/safe-env.list" "$SAFE_DIR/../share/env.list"; do [[ -r "$list_file" ]] && { while IFS=$'\t' read -r entry_name holder _; do [[ "$entry_name" == \#* || "$holder" == ignored ]] || listed_names+=" $entry_name"; done < "$list_file"; break; }; done
   fi
   for name in ${SAFE_PURGED[@]+"${SAFE_PURGED[@]}"}; do
     [[ " $listed_names " != *" $name "* && -n "${SAFE_CALLER_ENV[$name]-}" ]] && SAFE_IGNORED_VARIABLES+=("$name")
@@ -861,37 +861,45 @@ SAFE_RUNNER_LIST=(npx bunx uvx)
 # safe-run) | gated-via-mise (a mise shim whose wrapper routes the runner to
 # safe-run) | ungated (resolves to something else) | missing (not on PATH) |
 # unreadable (mise wrapper could not be read to check its marker).
-# Prints "<state> <resolved path>".
+# Sets the variables named by $1 and $2 to the state and the resolved path of the
+# runner $3 (no path when missing): two values, never one line to split, so a path
+# keeps every byte it has.
+runner_gate_state_into() {
+  local -n _rgs_state="$1" _rgs_path="$2"
+  _rgs_state="" _rgs_path=""
+  { IFS= read -r -d '' _rgs_state && IFS= read -r -d '' _rgs_path; } < <(runner_gate_state "$3") || true
+}
+# Prints "<state>\0<resolved path>\0".
 runner_gate_state() {
   local runner="$1" resolved canon run_canon mise_canon mrc=0 rrc=0
   resolved="$(safe_caller_command_v "$runner")"
   if [[ -z "$resolved" || ! -x "$resolved" ]]; then
-    printf 'missing'
+    printf 'missing\0\0'
     return 0
   fi
   canon="$(readlink -f -- "$resolved" 2>/dev/null || true)"
   run_canon="$(readlink -f -- "$SAFE_ROOT_BIN/safe-run" 2>/dev/null || true)"
   mise_canon="$(readlink -f -- "$SAFE_ROOT_BIN/mise" 2>/dev/null || true)"
   if [[ -n "$canon" && "$canon" == "$run_canon" ]]; then
-    printf 'gated %s' "$resolved"
+    printf 'gated\0%s\0' "$resolved"
   elif [[ -n "$canon" && "$canon" == "$mise_canon" ]]; then
     gate_wrapper_marked "$SAFE_ROOT_BIN/mise" mise || mrc=$?
     if (( mrc == 0 )); then
       mise_wrapper_routes_runner "$SAFE_ROOT_BIN/mise" "$runner" || rrc=$?
       if (( rrc == 0 )); then
-        printf 'gated-via-mise %s' "$resolved"
+        printf 'gated-via-mise\0%s\0' "$resolved"
       elif (( rrc == 2 )); then
-        printf 'unreadable %s' "$resolved"
+        printf 'unreadable\0%s\0' "$resolved"
       else
-        printf 'ungated %s' "$resolved"
+        printf 'ungated\0%s\0' "$resolved"
       fi
     elif (( mrc == 2 )); then
-      printf 'unreadable %s' "$resolved"
+      printf 'unreadable\0%s\0' "$resolved"
     else
-      printf 'ungated %s' "$resolved"
+      printf 'ungated\0%s\0' "$resolved"
     fi
   else
-    printf 'ungated %s' "$resolved"
+    printf 'ungated\0%s\0' "$resolved"
   fi
 }
 
@@ -984,7 +992,7 @@ cmd_status() {
   fi
   local runner rstate rpath rhealthy=0 runner_bad=()
   for runner in "${SAFE_RUNNER_LIST[@]}"; do
-    read -r rstate rpath <<<"$(runner_gate_state "$runner")"
+    runner_gate_state_into rstate rpath "$runner"
     case "$rstate" in
       gated|gated-via-mise) rhealthy=$((rhealthy + 1)) ;;
       *) runner_bad+=("$runner:$rstate${rpath:+ ($rpath)}") ;;
@@ -2218,7 +2226,7 @@ doctor_payload_json() {
   done
   local runner_links_json='{}' runner_links_healthy=true rl_runner rl_state rl_path
   for rl_runner in "${SAFE_RUNNER_LIST[@]}"; do
-    read -r rl_state rl_path <<<"$(runner_gate_state "$rl_runner")"
+    runner_gate_state_into rl_state rl_path "$rl_runner"
     case "$rl_state" in gated|gated-via-mise) ;; *) runner_links_healthy=false ;; esac
     runner_links_json=$(jq -cn --argjson acc "$runner_links_json" --arg t "$rl_runner" --arg s "$rl_state" --arg p "${rl_path:-}" \
       '$acc + {($t): {state: $s, resolved: (if $p == "" then null else $p end)}}')
@@ -2709,7 +2717,7 @@ safe_environment_json() {
   local -a names=() set_names=() loader=() funcs=()
   for c in "$SAFE_DIR/safe-env.list" "$SAFE_DIR/../share/env.list"; do [[ -r "$c" ]] && { list="$c"; break; }; done
   if [[ -n "$list" ]]; then
-    while IFS=$'\t' read -r name _; do [[ -n "$name" && "$name" != \#* ]] && names+=("$name"); done < "$list"
+    while IFS=$'\t' read -r name e _; do [[ -n "$name" && "$name" != \#* && "$e" != ignored ]] && names+=("$name"); done < "$list"
   fi
   for name in ${names[@]+"${names[@]}"}; do [[ -z "$(safe_caller_val "$name")" ]] || set_names+=("$name"); done
   if [[ -r /proc/self/environ ]]; then

@@ -23,6 +23,7 @@ USAGE
   safe install --manager npm|pnpm|yarn|bun|composer -g [--yes] [--trust-host] <pkg> [...]
   safe install --sandbox [--allow-scripts] <pkg> [...]
   safe vendor update --name NAME --path PATH --reason TEXT -- COMMAND...
+  safe ref add <https url> --for PROJECT --why TEXT [--at BRANCH|TAG|COMMIT]
   safe release follow [--dry-run] [--checkout <dir>]
   safe setup [<machine> | --all | --machine <csv>]
   safe status
@@ -138,13 +139,7 @@ func socketCache(r roots.Roots, cfg runconfig.Config) (dir, origin string) {
 	if raw == "" {
 		return dir, origin
 	}
-	named := raw
-	if raw == "~" {
-		named = r.Home
-	} else if rest, ok := strings.CutPrefix(raw, "~/"); ok {
-		named = r.Home + "/" + rest
-	}
-	if strings.HasPrefix(named, "/") && printable(named) == named {
+	if named, ok := directory(r, raw); ok {
 		return named, "the configuration key install.socket.cache_dir"
 	}
 	shown := []rune(printable(raw))
@@ -152,12 +147,27 @@ func socketCache(r roots.Roots, cfg runconfig.Config) (dir, origin string) {
 		string(shown[:min(60, len(shown))]) + "), so it is refused"
 }
 
+// directory is a directory the operator names in a configuration: an absolute
+// path, or one under their home.
+func directory(r roots.Roots, value string) (dir string, ok bool) {
+	if value == "~" {
+		value = r.Home
+	} else if rest, home := strings.CutPrefix(value, "~/"); home {
+		value = r.Home + "/" + rest
+	}
+	return value, strings.HasPrefix(value, "/") && printable(value) == value
+}
+
 // installSetting reads a text value of a section of "install".
-func installSetting(cfg runconfig.Config, section, key string) string {
-	install, _ := cfg["install"].(map[string]any)
-	group, _ := install[section].(map[string]any)
-	value, _ := group[key].(string)
+func installSetting(cfg runconfig.Config, name, key string) string {
+	value, _ := section(section(cfg, "install"), name)[key].(string)
 	return value
+}
+
+// section is an object of a configuration, empty when it is not there.
+func section(object map[string]any, name string) map[string]any {
+	inner, _ := object[name].(map[string]any)
+	return inner
 }
 
 func (r rootsReport) origin() string {

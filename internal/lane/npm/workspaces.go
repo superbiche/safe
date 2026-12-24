@@ -222,9 +222,15 @@ func (c *command) match(value string) (paths []string, why string) {
 
 // npm reads the package.json of every directory above the project, up to the
 // root of the filesystem: a workspace root there makes the project one of its
-// members, and npm then works on that root instead. A project outside all of
-// them is served with --no-workspaces on every npm of the lane, so that the
-// question cannot be answered another way later.
+// members, and npm then works on that root instead. A project that declares no
+// workspaces and is outside all of them is served with --no-workspaces on every
+// npm of the lane: npm then never looks above its working directory, whatever
+// appears there during the command.
+//
+// A workspace root cannot take that option, which switches its own workspaces
+// off. For it the probe script reads the configuration once more in the
+// process that becomes npm, and refuses when npm's prefix is not the working
+// directory. What is left open is the time from there to npm's own reading.
 //
 // The pin rests on one fact: no npm of the lane installs onto a node_modules
 // that is there. With that option, npm would leave packages in it that the
@@ -253,17 +259,13 @@ func ancestors(project string) (found []ancestor) {
 const breakageAbove = "rerun install.sh or run safe doctor, then retry"
 
 func (c *command) above(r *lane.Run) *lane.Stop {
-	list := ancestors(r.Project)
-	if len(list) == 0 {
-		return nil
-	}
 	root := false
 	if lane.Regular(r.Project + "/package.json") {
 		own, err := projectlane.ProjectHasWorkspaces(r.Project, projectlane.WorkspaceLimits{})
 		root = err == nil && own.HasWorkspaces
 	}
 	outside := ""
-	for i, a := range list {
+	for i, a := range ancestors(r.Project) {
 		declares, stop := c.memberOf(r, a, i, root)
 		if stop != nil {
 			return stop

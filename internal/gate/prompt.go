@@ -43,7 +43,19 @@ func (g *Gate) Ask(format string, args ...any) Reply {
 // ConfirmSocket asks whether Socket checks a fresh release before the install.
 // Enter means yes; no installs without that check.
 func (g *Gate) ConfirmSocket(spec string) Reply {
-	g.Host.Printf("safe: %s resolves to a fresh (or unknown-age) release inside the Socket window — no behavioral evidence yet.\nsafe: run the Socket behavioral check now? [Y/n] ", spec)
+	return g.askYes("safe: %s resolves to a fresh (or unknown-age) release inside the Socket window — no behavioral evidence yet.\nsafe: run the Socket behavioral check now? [Y/n] ", spec)
+}
+
+// ConfirmSandbox asks to install in the sandbox, which contains what the
+// missing signal could have told. Enter means yes; no installs on the host.
+func (g *Gate) ConfirmSandbox(spec, cause string) Reply {
+	return g.askYes("safe: %s for %s — the install would proceed WITHOUT the behavioral (Socket) signal; infrastructure failure, NOT a package finding.\n"+
+		"safe: Y runs: %s\nsafe: install under the safe run sandbox instead? [Y/n] ", cause, spec, g.Sandbox)
+}
+
+// askYes puts a yes/no question whose answer is yes unless it is no.
+func (g *Gate) askYes(format string, args ...any) Reply {
+	g.Host.Printf(format, args...)
 	line, ok := g.answer()
 	switch {
 	case !ok:
