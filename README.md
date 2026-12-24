@@ -22,7 +22,6 @@ cd safe
 safe audit repo-audit .
 ./install.sh
 safe audit setup
-safe run link
 safe status
 safe install -g cowsay@1.6.0
 ```
