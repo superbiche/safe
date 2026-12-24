@@ -17,6 +17,7 @@ var safeCommands = map[string]command{
 	"help":           dispatch.Help,
 	"implicit":       dispatch.Run,
 	"install":        func(h *host.Host, args []string) int { return dispatch.Install(newGate(h), args) },
+	"ref":            dispatch.Ref,
 	"release-follow": dispatch.Follow,
 	"release-usage":  dispatch.ReleaseUsage,
 	"report-fp":      dispatch.ReportFP,

@@ -9,7 +9,7 @@ _safe() {
   local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} words="" files=0
   COMPREPLY=()
   if (( COMP_CWORD == 1 )); then
-    words="run audit install vendor release setup status doctor explain report-fp version help"
+    words="run audit install vendor ref release setup status doctor explain report-fp version help"
   else
     case "${COMP_WORDS[1]}" in
       run)
@@ -62,6 +62,10 @@ _safe() {
         if (( COMP_CWORD == 2 )); then words="update"
         elif [[ $prev == --path ]]; then files=1
         else words="--name --path --reason --"; fi
+        ;;
+      ref)
+        if (( COMP_CWORD == 2 )); then words="add list remove"
+        else words="--for --why --at --name"; fi
         ;;
       release)
         if (( COMP_CWORD == 2 )); then words="follow"
