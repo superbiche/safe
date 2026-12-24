@@ -34,11 +34,11 @@ func Doctor(h *host.Host, args []string) int {
 			return fail(h, "unexpected argument for doctor: %s", arg)
 		}
 	}
-	ctx, stop := interruptible()
+	ctx, stop := host.Stoppable()
 	defer stop()
 	report := diagnose(ctx, h)
-	if ctx.Err() != nil {
-		return 130
+	if code := host.Stopped(ctx); code != 0 {
+		return code
 	}
 	if !asJSON {
 		report.print(h.Stdout)

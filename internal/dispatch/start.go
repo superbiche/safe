@@ -1,12 +1,9 @@
 package dispatch
 
 import (
-	"context"
 	"os"
-	"os/signal"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/jsonfile"
@@ -126,11 +123,6 @@ func SayMissingTools(h *host.Host) {
 		h.Errorf("safe: note — %d plain tool(s) missing from %s: %s; install them; details: safe doctor",
 			len(missing), strings.ReplaceAll(host.SystemPath(), ":", " and "), strings.Join(missing, ", "))
 	}
-}
-
-// interruptible ends the processes a command started when it is asked to stop.
-func interruptible() (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 }
 
 // fail prints one line and returns the status of a usage or a working error,

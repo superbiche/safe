@@ -42,7 +42,7 @@ func Help(h *host.Host, _ []string) int {
 // Version prints the version of each program.
 func Version(h *host.Host, _ []string) int {
 	fmt.Fprintf(h.Stdout, "safe %s\n", h.Version)
-	ctx, stop := interruptible()
+	ctx, stop := host.Stoppable()
 	defer stop()
 	if code := show(ctx, h, "safe-run", "version"); code != 0 {
 		return code
@@ -65,7 +65,7 @@ func show(ctx context.Context, h *host.Host, name string, args ...string) int {
 func Status(h *host.Host, _ []string) int {
 	fmt.Fprintf(h.Stdout, "safe %s\n\n=== roots ===\n", h.Version)
 	printRoots(h, readRoots(h))
-	ctx, stop := interruptible()
+	ctx, stop := host.Stoppable()
 	defer stop()
 	for _, part := range [][2]string{{"run", "safe-run"}, {"audit", "safe-audit"}} {
 		fmt.Fprintf(h.Stdout, "\n=== %s ===\n", part[0])

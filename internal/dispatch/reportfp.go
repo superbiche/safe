@@ -78,11 +78,11 @@ func ReportFP(h *host.Host, args []string) int {
 	if opt.ecosystem != "" {
 		check = append(check, "--ecosystem", opt.ecosystem)
 	}
-	ctx, stop := interruptible()
+	ctx, stop := host.Stoppable()
 	defer stop()
 	raw, err := h.Sibling(ctx, "safe-audit", check...).Output()
-	if ctx.Err() != nil {
-		return 130
+	if code := host.Stopped(ctx); code != 0 {
+		return code
 	}
 	// The exit status is the verdict: only a missing document is a failure.
 	code := host.ExitCode(err)

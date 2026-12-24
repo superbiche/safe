@@ -132,7 +132,7 @@ func vendorUpdate(h *host.Host, args []string) int {
 	if text := option["--rollback"]; text != "" {
 		entry.Rollback = &text
 	}
-	ctx, stop := interruptible()
+	ctx, stop := host.Stoppable()
 	defer stop()
 	version := strings.Fields(option["--version-cmd"])
 	entry.Before = vendorState(ctx, h, entry.Path, version)

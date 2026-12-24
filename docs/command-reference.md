@@ -359,9 +359,10 @@ the package, as `composer install` would have made it.
 Integrity is trust on first use. The first reuse from a source checkout records
 a baseline per ecosystem: the SHA-256 of every file and the target of every
 link it copies. Caches that test and build tools write inside the tree —
-pest's `vendor/pestphp/pest/.temp`, the Node caches above — are neither copied
-nor part of the baseline, so a coverage run in the source does not read as a
-change (a baseline recorded with them still matches). Later reuses from that checkout must match it; a changed file is a
+what is in pest's `vendor/pestphp/pest/.temp`, the Node caches above — are
+neither copied nor part of the baseline, so a coverage run in the source does
+not read as a change (a baseline recorded with them still matches). Pest's
+directory itself is part of the package and is there, empty. Later reuses from that checkout must match it; a changed file is a
 gap, and an operator who accepts it re-records the baseline. A source
 reinstalled with a new lockfile starts a new baseline. The first use is not
 verified, and the receipt says which case applied. `--dry-run` hashes the

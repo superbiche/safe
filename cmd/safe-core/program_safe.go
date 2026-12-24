@@ -16,6 +16,7 @@ var safeCommands = map[string]command{
 	"explain":        explainCommand,
 	"help":           dispatch.Help,
 	"implicit":       dispatch.Run,
+	"install":        dispatch.Install,
 	"release-follow": dispatch.Follow,
 	"release-usage":  dispatch.ReleaseUsage,
 	"report-fp":      dispatch.ReportFP,
@@ -53,6 +54,9 @@ func safeHandler(args []string) func(h *host.Host) int {
 	run := safeCommands[to.Handler]
 	if to.Handler == "doctor" && len(rest) > 0 && strings.HasSuffix(rest[0], "-probe") {
 		// The two readings of the gate that doctor starts are not ported.
+		return nil
+	}
+	if to.Handler == "install" && !dispatch.InstallPorted(rest) {
 		return nil
 	}
 	if to.Handler == "gate" && len(rest) > 0 {

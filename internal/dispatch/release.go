@@ -64,7 +64,7 @@ func Follow(h *host.Host, args []string) int {
 			return fail(h, followUsage)
 		}
 	}
-	ctx, stop := interruptible()
+	ctx, stop := host.Stoppable()
 	defer stop()
 	f.ctx = ctx
 	line, err := f.pass(explicit)
