@@ -16,12 +16,13 @@ import (
 // removed that its judgment contradicts. Neither command can give an
 // acceptance: only an audit and the operator's terminal do.
 
-// Every record the lane reads or removes is about the default registry. An
-// artifact from another host gets none of them.
-const publicRegistryHost = "registry.npmjs.org"
-
-func fromPublicRegistry(row auditcli.LaneRow) bool {
-	return row.Name != "" && row.Version != "" && strings.EqualFold(row.Host, publicRegistryHost)
+// publicArtifact is the artifact of a row. Every record the lane reads or
+// removes is about the default registry of the ecosystem: a row from another
+// host is none of them.
+func publicArtifact(row auditcli.LaneRow) (artifact, bool) {
+	eco, known := projectlane.EcosystemOf(row.Ecosystem)
+	public := known && row.Name != "" && row.Version != "" && strings.EqualFold(row.Host, eco.Registry)
+	return artifact{eco.Receipts, row.Name, row.Version, implicitDefault}, public
 }
 
 func (a *Auditor) laneRequest(verb, shape string) ([]auditcli.LaneRow, bool) {
@@ -64,31 +65,30 @@ func (a *Auditor) Acceptances() int {
 		Acceptances   []acceptance `json:"acceptances"`
 	}{1, []acceptance{}}
 	for _, row := range rows {
-		if fromPublicRegistry(row) {
-			answer.Acceptances = append(answer.Acceptances, a.acceptances(store, row)...)
+		if id, ok := publicArtifact(row); ok {
+			answer.Acceptances = append(answer.Acceptances, a.acceptances(store, id, row)...)
 		}
 	}
 	return a.give(answer)
 }
 
-func (a *Auditor) acceptances(store map[string]any, row auditcli.LaneRow) (out []acceptance) {
+func (a *Auditor) acceptances(store map[string]any, id artifact, row auditcli.LaneRow) (out []acceptance) {
 	accept := func(kind string, advisories, causes []string) {
 		out = append(out, acceptance{kind, row.Name, row.Version, row.Host, some(advisories), some(causes)})
 	}
-	id := artifact{"npm", row.Name, row.Version, implicitDefault}
-	pin, pinned := a.hostGrant("npm", row.Name, row.Version)
+	pin, pinned := a.hostGrant(id.ecosystem, row.Name, row.Version)
 	if id.approved(store) || pinned && pin.followed == "" {
 		accept("local_exact_approval", nil, nil)
 	}
 	if pinned {
-		if s, ok := a.followedGrant("npm", row.Name, pin); ok {
+		if s, ok := a.followedGrant(id.ecosystem, row.Name, pin); ok {
 			accept("followed_grant", nil, nil)
-			if s.overridesBlock("npm", row.Name, pin, row.Advisories) {
+			if s.overridesBlock(id.ecosystem, row.Name, pin, row.Advisories) {
 				accept("followed_advisory_override", row.Advisories, nil)
 			}
 		}
 	}
-	_, installed := a.followedInstall("npm", row.Name, row.Version)
+	_, installed := a.followedInstall(id.ecosystem, row.Name, row.Version)
 	if !installed {
 		_, installed = a.peerInstall(id, nil)
 	}
@@ -108,7 +108,7 @@ func (a *Auditor) acceptances(store map[string]any, row auditcli.LaneRow) (out [
 	}
 	for _, d := range a.peerDecisions() {
 		switch {
-		case !d.Closure || d.Ecosystem != "npm" || d.Name != row.Name || d.Version != row.Version:
+		case !d.Closure || d.Ecosystem != id.ecosystem || d.Name != row.Name || d.Version != row.Version:
 		case d.ClosureBlock:
 			accept("followed_closure_override", d.Advisories, nil)
 		default:
@@ -116,7 +116,7 @@ func (a *Auditor) acceptances(store map[string]any, row auditcli.LaneRow) (out [
 		}
 	}
 	for _, s := range a.statements() {
-		if given, ok := s.closureAnswer(row.Name, row.Version); ok {
+		if given, ok := s.closureAnswer(row.Name, row.Version); ok && id.ecosystem == "npm" {
 			accept("followed_closure_allowance", given.advisories, waits(given.wait))
 		}
 	}
@@ -169,10 +169,10 @@ func (a *Auditor) Revoke() int {
 	err := a.editInstalls(false, func(store map[string]any) error {
 		changed := false
 		for _, row := range rows {
-			if !fromPublicRegistry(row) {
+			id, ok := publicArtifact(row)
+			if !ok {
 				continue
 			}
-			id := artifact{"npm", row.Name, row.Version, implicitDefault}
 			removed := !(row.OwnCleared && ownDecision(store, id)) && dropReceipt(store, id)
 			key := id.key() + "@" + id.version
 			if record, found := closureRecords(store)[key]; found && !(row.OwnCleared && runstore.ValidClosureRecord(key, record)) {

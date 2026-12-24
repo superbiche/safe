@@ -14,8 +14,8 @@ import (
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-// The batch asks the advisory database about every npm package of an install
-// at once. It has two readers.
+// The batch asks the advisory database about every package of an install at
+// once, all of one ecosystem. It has two readers.
 //
 // The scanner of Bun and mise wants a list of advisories, and stops the
 // install when the command fails. It gives an answer thirty seconds, so the
@@ -38,8 +38,11 @@ type batchPackage struct {
 
 type batch struct {
 	*Auditor
-	evidence bool
-	packages []*batchPackage
+	// lane is the ecosystem by the project lane's name, ecosystem by the
+	// auditor's.
+	lane, ecosystem string
+	evidence        bool
+	packages        []*batchPackage
 	// stamps are the modification times the database gave each advisory in
 	// this run, empty for one it did not give. An advisory with several was
 	// changed meanwhile.
@@ -62,9 +65,14 @@ func (b *batch) stopped() bool { return b.broken != "" && !b.evidence || b.ctx.E
 
 // Batch is the "scanner-batch" command.
 func (a *Auditor) Batch(args []string) int {
+	name, args := auditcli.BatchEcosystem(args)
+	eco, known := projectlane.EcosystemOf(name)
 	mode := auditcli.BatchMode(args)
-	b := &batch{Auditor: a, evidence: mode != "verdict", stamps: map[string][]string{}}
+	b := &batch{Auditor: a, lane: eco.Name, ecosystem: eco.Receipts, evidence: mode != "verdict", stamps: map[string][]string{}}
 	a.bodyInFile = true
+	if !known {
+		return a.host.Refuse(2, "safe audit: scanner-batch: unknown ecosystem %q", name)
+	}
 	fail := func(format string, args ...any) int {
 		return a.host.Refuse(batchBroken, "safe audit: scanner-batch: "+format, args...)
 	}
@@ -94,7 +102,7 @@ func (a *Auditor) Batch(args []string) int {
 	for _, pkg := range request.Packages {
 		p := &batchPackage{BatchPackage: pkg, bands: map[string]string{}}
 		b.packages = append(b.packages, p)
-		if view != nil && isPrivate(view.Match("npm", pkg.Name)) {
+		if view != nil && isPrivate(view.Match(b.lane, pkg.Name)) {
 			// The question alone would tell a public service that the package
 			// exists, and its answer would be about another one.
 			p.gaps = append(p.gaps, "a private name is not asked of the public advisory database")
@@ -142,7 +150,7 @@ func (b *batch) read(packages []*batchPackage) {
 		}
 		queries := make([]osvQuery, len(chunk))
 		for i, p := range chunk {
-			queries[i] = newQuery("npm", p.Name, p.Version)
+			queries[i] = newQuery(b.ecosystem, p.Name, p.Version)
 		}
 		raw, err := b.post(osvAPI+"querybatch", seconds, map[string]any{"queries": queries})
 		if err != nil {
@@ -209,7 +217,7 @@ func (b *batch) readResult(p *batchPackage, value any) {
 	}
 	// The batch gives only a first page. The rest is asked for one package,
 	// and what every page said is kept.
-	answer := b.queryOSV(newQuery("npm", p.Name, p.Version))
+	answer := b.queryOSV(newQuery(b.ecosystem, p.Name, p.Version))
 	if !b.add(p, answer.Vulns) {
 		b.lose("malformed paginated OSV response for "+p.Name, p)
 	}
@@ -247,13 +255,18 @@ func (b *batch) stamp(id string) string {
 }
 
 // classifier names the rules a stored reading was made with, so that a reading
-// is never used under others: this release of safe, and the catalog it read.
+// is never used under others: this release of safe, the ecosystem whose part of
+// the record was read, and the catalog.
 func (b *batch) classifier() string {
+	rules := "severity-" + b.host.Version
+	if b.ecosystem != "npm" {
+		rules += "-" + b.ecosystem
+	}
 	catalog, _ := b.kev()
 	if catalog == nil {
-		return "severity-" + b.host.Version + "-kev-unread"
+		return rules + "-kev-unread"
 	}
-	return "severity-" + b.host.Version + "-kev-" + catalog.Digest()
+	return rules + "-kev-" + catalog.Digest()
 }
 
 const withdrawnBand = "withdrawn"
@@ -372,7 +385,7 @@ func (b *batch) fetchBands(id string, names []string) (map[string]string, string
 			bands[name] = withdrawnBand
 			continue
 		}
-		affected, err := affectedEntries(record, "npm", name)
+		affected, err := affectedEntries(record, advisoryEcosystem(b.ecosystem), name)
 		if err == nil {
 			bands[name], err = severity(record, affected, catalog)
 		}
