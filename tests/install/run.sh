@@ -45,6 +45,8 @@ SAFE_CORE_TEST_AVAILABLE=0
 source "${ROOT_DIR}/tests/lib/real-tool.sh"
 # shellcheck source=tests/lib/npm-bundles.sh
 source "${ROOT_DIR}/tests/lib/npm-bundles.sh"
+# shellcheck source=tests/lib/hex.sh
+source "${ROOT_DIR}/tests/lib/hex.sh"
 if GO_BIN="$(real_tool go)"; then
   if ( cd "${ROOT_DIR}" && "${GO_BIN}" build -trimpath -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
     SAFE_CORE_TEST_AVAILABLE=1
@@ -1697,10 +1699,20 @@ assert_status() {
   return 0
 }
 
+# holds_text -F|-Fx <text> <file>: 0 when a line of <file> holds <text> (-Fx: is <text>), 1 when none does. A text that starts with `--` is an option
+# for a bare `grep "${text}"`, which then ends with 2, and a "must not hold" check that only asks whether grep succeeded takes that error for "not
+# there" and passes whatever the file holds (tickets 3719, 3779). Here grep gets the text with -e, and an error of grep is said and is neither answer.
+holds_text() {
+  local status=0
+  grep -q "$1" -e "$2" -- "$3" || status=$?
+  (( status < 2 )) || printf 'grep ended with %s on the text %q in %s\n' "${status}" "$2" "$3" >&2
+  return "${status}"
+}
+
 assert_log_contains() {
   local needle="$1"
   local label="$2"
-  if ! grep -Fqx "${needle}" "${LOG_FILE}"; then
+  if ! holds_text -Fx "${needle}" "${LOG_FILE}"; then
     printf 'missing log line: %s\n' "${needle}" >&2
     printf 'log:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "${label}"
@@ -1763,13 +1775,15 @@ assert_lane_scan_only_after_npm() {
 assert_log_not_contains_fragment() {
   local fragment="$1"
   local label="$2"
-  if grep -Fq "${fragment}" "${LOG_FILE}"; then
+  local status=0
+  holds_text -F "${fragment}" "${LOG_FILE}" || status=$?
+  (( status != 1 )) || return 0
+  if (( status == 0 )); then
     printf 'unexpected log fragment: %s\n' "${fragment}" >&2
     printf 'log:\n%s\n' "$(cat "${LOG_FILE}")" >&2
-    fail "${label}"
-    return 1
   fi
-  return 0
+  fail "${label}"
+  return 1
 }
 
 assert_count() {
@@ -1777,8 +1791,12 @@ assert_count() {
   local pattern="$2"
   local file="$3"
   local label="$4"
-  local count
-  count="$(grep -Fxc "${pattern}" "${file}" || true)"
+  local count status=0
+  count="$(grep -Fxc -e "${pattern}" -- "${file}")" || status=$?
+  if (( status > 1 )); then   # grep could not read the file: that is no count of zero
+    fail "${label}"
+    return 1
+  fi
   if [[ "${count}" != "${expected}" ]]; then
     printf 'expected %s occurrences of %s in %s, got %s\n' "${expected}" "${pattern}" "${file}" "${count}" >&2
     fail "${label}"
@@ -1790,7 +1808,7 @@ assert_count() {
 assert_err_contains_fragment() {
   local fragment="$1"
   local label="$2"
-  if ! grep -Fq "${fragment}" "${ERR_FILE}"; then
+  if ! holds_text -F "${fragment}" "${ERR_FILE}"; then
     printf 'missing stderr fragment: %s\n' "${fragment}" >&2
     printf 'stderr:\n%s\n' "$(cat "${ERR_FILE}")" >&2
     fail "${label}"
@@ -1802,13 +1820,15 @@ assert_err_contains_fragment() {
 assert_err_not_contains_fragment() {
   local fragment="$1"
   local label="$2"
-  if grep -Fq "${fragment}" "${ERR_FILE}"; then
+  local status=0
+  holds_text -F "${fragment}" "${ERR_FILE}" || status=$?
+  (( status != 1 )) || return 0
+  if (( status == 0 )); then
     printf 'unexpected stderr fragment: %s\n' "${fragment}" >&2
     printf 'stderr:\n%s\n' "$(cat "${ERR_FILE}")" >&2
-    fail "${label}"
-    return 1
   fi
-  return 0
+  fail "${label}"
+  return 1
 }
 
 # every_line_matches -F|-P <pattern> <text>: no line of <text> lacks the pattern. Not `! grep -qv PATTERN`: a pattern that starts with `--` is an
@@ -6963,6 +6983,42 @@ case_requirement_install_scans() {
 # A requirement file with any basename routes through the project scan and
 # its packages reach the scan's pip-audit lane (inbox 2026-10-11); a remote
 # requirement file cannot be inventoried and refuses before delegating.
+# The suite's own assertions on the command log and on stderr, given a text that starts with `--` (an option for a grep that is not told otherwise) and
+# a file grep cannot read: what must not be there is found when it is there, and an error of grep never passes for "not there" (ticket 3779). Each row
+# runs in a subshell: the failures it provokes are counted there and nowhere else.
+case_log_assertions_never_take_a_grep_error_for_an_absent_text() {
+  prepare_case "log-assertions-grep-error"
+  local row want helper text label file missing="${CASE_DIR}/no-such-file" bad=""
+  printf 'AUDIT\trepo-audit\t.\t--pip-requirement\tdeps/prod.txt\n--whole-line\n' > "${LOG_FILE}"
+  cp -- "${LOG_FILE}" "${ERR_FILE}"
+  while IFS='|' read -r want helper text file; do
+    [[ -n "${want}" ]] || continue
+    label="${helper} ${text} ${file:-in place}"
+    if (
+      [[ "${file}" != missing ]] || { LOG_FILE="${missing}"; ERR_FILE="${missing}"; }
+      "${helper}" "${text}" "${label}"
+    ) >/dev/null 2>"${CASE_DIR}/row.err"; then row=pass; else row=fail; fi
+    [[ "${row}" == "${want}" ]] || bad+="${bad:+; }${label}: ${row}, ${want} expected"
+    if [[ "${want}" == fail ]] && ! grep -qF -e "not ok - ${label}" "${CASE_DIR}/row.err"; then bad+="${bad:+; }${label}: the failure is not reported"; fi
+  done <<'ROWS'
+fail|assert_log_not_contains_fragment|--pip-requirement|
+fail|assert_err_not_contains_fragment|--pip-requirement|
+pass|assert_log_not_contains_fragment|--no-such-option|
+pass|assert_err_not_contains_fragment|--no-such-option|
+fail|assert_log_not_contains_fragment|--no-such-option|missing
+fail|assert_err_not_contains_fragment|--no-such-option|missing
+pass|assert_log_contains|--whole-line|
+fail|assert_log_contains|--whole|
+pass|assert_log_has|--pip-requirement|
+fail|assert_log_has|--no-such-option|
+pass|assert_err_contains_fragment|--pip-requirement|
+fail|assert_err_contains_fragment|--no-such-option|
+ROWS
+  [[ -z "${bad}" ]] || { fail "$FUNCNAME: ${bad}"; return 1; }
+  ( assert_count 1 --whole-line "${LOG_FILE}" "$FUNCNAME" ) >/dev/null 2>&1 || { fail "$FUNCNAME: assert_count does not count a line that starts with --"; return 1; }
+  pass "$FUNCNAME"
+}
+
 case_pip_requirement_any_basename() {
   prepare_case "pip-requirement-any-basename"
   mkdir -p "${WORK_DIR}/deps"
@@ -10654,7 +10710,7 @@ CASE_SEQ=0
 assert_log_has() {
   local needle="$1"
   local label="$2"
-  if ! grep -Fq -- "${needle}" "${LOG_FILE}"; then
+  if ! holds_text -F "${needle}" "${LOG_FILE}"; then
     printf 'missing log fragment: %s\n' "${needle}" >&2
     printf 'log:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "${label}"
@@ -10979,9 +11035,7 @@ case_pnpm_run_verbs_cannot_auto_install() {
 # ---------------------------------------------------------------------------
 
 # A sha512 integrity token that is a function of its seed.
-lane_integrity() {
-  printf 'sha512-%s' "$(printf '%s' "$1" | sha512sum | cut -d' ' -f1 | xxd -r -p | base64 -w0)"
-}
+lane_integrity() { sha512_integrity "$1"; }
 
 # A lockfileVersion 3 document with canonical registry entries for the
 # name@version arguments. A "name@version:flag" argument adds a lockfile flag
@@ -13301,7 +13355,7 @@ case_project_lane_a_bundled_entry_is_held_to_the_tarball_that_carries_it() {
         assert_err_contains_fragment 'bundles: 1 of 1 bundled entries are what the tarball that carries them holds' "${label}" || return
       else
         assert_status 102 "${label}" || return
-        assert_lane_final_line "${cmd#npm }" "${label}" 2>/dev/null || assert_lane_final_line "$([[ "${verb}" == ci ]] && echo ci || echo install)" "${label}" || return
+        assert_lane_final_line "$([[ "${verb}" == ci ]] && echo ci || echo install)" "${label}" || return
         assert_err_contains_fragment "${fragment}" "${label}" || return
         assert_lane_untouched "${before}" "${label}" || return
       fi
@@ -13714,7 +13768,7 @@ case_project_lane_input_changed_since_judging_is_never_overwritten() {
   assert_status 100 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
   assert_err_contains_fragment 'a project input changed since it was judged (package.json)' "$FUNCNAME" || return
-  [[ "$(tail -c 1 "${WORK_DIR}/package.json" | xxd -p)" == "0a" && "$(wc -l < "${WORK_DIR}/package.json")" -ge 2 ]] || { fail "$FUNCNAME: the concurrent edit was lost"; return; }
+  [[ "$(tail -c 1 "${WORK_DIR}/package.json" | od -An -tx1)" == " 0a" && "$(wc -l < "${WORK_DIR}/package.json")" -ge 2 ]] || { fail "$FUNCNAME: the concurrent edit was lost"; return; }
   [[ "$(sha256sum "${WORK_DIR}/package-lock.json" | cut -d' ' -f1)" == "${before_lock}" ]] || { fail "$FUNCNAME: lockfile written"; return; }
   [[ ! -e "${WORK_DIR}/node_modules" ]] || { fail "$FUNCNAME: tree published"; return; }
   assert_lane_no_leftover "$FUNCNAME" || return
@@ -17384,7 +17438,7 @@ lane_commit_with_raw_mode() { # <raw mode> -- commits package-lock.json under a 
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
     blob="$(git hash-object -w package-lock.json)"
     manifest="$(git hash-object -w package.json)"
-    tree="$( { printf '%s package-lock.json\0' "${mode}"; printf '%s' "${blob}" | xxd -r -p; printf '100644 package.json\0'; printf '%s' "${manifest}" | xxd -r -p; } \
+    tree="$( { printf '%s package-lock.json\0' "${mode}"; hex_bytes "${blob}"; printf '100644 package.json\0'; hex_bytes "${manifest}"; } \
       | git hash-object -w -t tree --literally --stdin)"
     commit="$(git -c user.name=l -c user.email=l@example.invalid commit-tree "${tree}" -p HEAD -m rawmode)"
     git update-ref HEAD "${commit}"
@@ -25454,6 +25508,7 @@ main() {
     case_pip_complex_flags \
     case_requirement_install_scans \
     case_pip_local_wheel \
+    case_log_assertions_never_take_a_grep_error_for_an_absent_text \
     case_pip_requirement_any_basename \
     case_cargo_parser \
     case_go_parser \

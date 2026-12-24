@@ -477,3 +477,29 @@ FRONT
   done
   printf '%s\n' "$front"
 }
+
+# safe_test_native_scanner <name>...
+# Standalone executables that stand in for scanners, one per path, where a script does not do: a bundle takes no script (ticket 3420). Each prints
+# "<its file name> mock 1.2.3" and nothing else. The source is built outside the checkout's module, by the real toolchain and with no request.
+safe_test_native_scanner() {
+  local go src out
+  go="$(real_tool go)" || return 1
+  src="$(mktemp -d)" || return 1
+  cat > "$src/main.go" <<'GO'
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func main() { fmt.Println(filepath.Base(os.Args[0]), "mock 1.2.3") }
+GO
+  ( cd "$src" && env -u GOROOT GO111MODULE=off GOTOOLCHAIN=local CGO_ENABLED=0 "$go" build -o "$src/program" main.go ) || return 1
+  for out in "$@"; do
+    mkdir -p "$(dirname -- "$out")" && install -m 0755 "$src/program" "$out" || return 1
+    printf '%s' "$out" >> "$out"   # its own bytes: two of them are never the same file
+  done
+  rm -rf -- "$src"
+}
