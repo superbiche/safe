@@ -46,7 +46,7 @@ source "${ROOT_DIR}/tests/lib/real-tool.sh"
 # shellcheck source=tests/lib/npm-bundles.sh
 source "${ROOT_DIR}/tests/lib/npm-bundles.sh"
 if GO_BIN="$(real_tool go)"; then
-  if ( cd "${ROOT_DIR}" && "${GO_BIN}" build -trimpath -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
+  if ( cd "${ROOT_DIR}" && "${GO_BIN}" build -trimpath -tags safetest -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
     SAFE_CORE_TEST_AVAILABLE=1
   else
     printf 'not ok - safe-core test binary build failed\n' >&2
@@ -1340,9 +1340,9 @@ prepare_case() {
   # The real dispatcher: `safe gate` is under test, so nothing about it is stubbed. It is a COPY laid out in BIN_DIR with its siblings beside it
   # (ticket 1682: a component finds its siblings from its own resolved location and from nothing else): the gate library, the real safe-run,
   # the stub auditor below and the core. The copy of the real auditor the stub forwards some plumbing to has the core beside it too.
-  install -m 0755 "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
+  harness_program safe "${BIN_DIR}"
   ln -s "${ROOT_DIR}/lib/gate-lib.sh" "${BIN_DIR}/safe-gate-lib.sh"
-  install -m 0755 "${ROOT_DIR}/bin/safe-run" "${BIN_DIR}/safe-run"
+  harness_program safe-run "${BIN_DIR}"
   mkdir -p "${CASE_DIR}/real"
   install -m 0755 "${ROOT_DIR}/bin/safe-audit" "${CASE_DIR}/real/safe-audit"
   ln -s "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/real/safe-gate-lib.sh"   # beside the program: an installed layout, whose record names this directory
@@ -1368,18 +1368,45 @@ prepare_case() {
 harness_tools_dir() {
   local dir="$1" f
   shift
-  for f in "$@"; do [[ -f "$f" ]] && sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${dir}:/usr/bin:/bin#" "$f"; done
+  for f in "$@"; do
+    [[ -f "$f" ]] || continue
+    if [[ "$(head -c 2 -- "$f")" != '#!' ]]; then
+      harness_seam "$(dirname -- "$f")" system_path "${dir}:/usr/bin:/bin"
+      f="$f.bash"
+    fi
+    sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${dir}:/usr/bin:/bin#" "$f"
+  done
   return 0
 }
 harness_lower_floor() {
   local f
   for f in "$@"; do
     [[ -f "$f" ]] || continue
+    if [[ "$(head -c 2 -- "$f")" != '#!' ]]; then
+      harness_seam "$(dirname -- "$f")" deadline_floor 1
+      harness_seam "$(dirname -- "$f")" env_passthrough all
+      f="$f.bash"
+    fi
     sed -i 's#^SAFE_DEADLINE_FLOOR=5$#SAFE_DEADLINE_FLOOR=1#; s#^SAFE_DEADLINE_DEFAULT_FLOORS=1 #SAFE_DEADLINE_DEFAULT_FLOORS=0 #' "$f"
     # the stubs of this suite are driven by hundreds of SAFE_* parameters: the harness copy keeps them (ticket 1682, B3; tests/contract/env_inherit.sh runs the entry as installed)
     safe_test_env_passthrough_all "$f" || return 1
   done
   return 0
+}
+# One program of a case, as safe_test_layout lays it out: the Bash of the checkout, or, for a name in SAFE_TEST_PORT, the built core under that name with
+# the Bash beside it as <name>.bash for the commands the Go does not cover yet.
+harness_program() { # <name> <dir>
+  if [[ " ${SAFE_TEST_PORT:-} " == *" $1 "* ]]; then
+    install -m 0755 "${ROOT_DIR}/bin/$1" "$2/$1.bash" && install -m 0755 "${SAFE_CORE_TEST_BIN}" "$2/$1"
+  else
+    install -m 0755 "${ROOT_DIR}/bin/$1" "$2/$1"
+  fi
+}
+# A test parameter of the compiled programs of a directory (internal/seam).
+harness_seam() { # <dir> <name> <value>
+  local file="$1/safe-test-seams"
+  [[ ! -f "$file" ]] || sed -i "/^$2=/d" "$file"
+  printf '%s=%s\n' "$2" "$3" >> "$file"
 }
 
 # lockdiff trusts the helper installed beside the real dispatcher. Most gate
@@ -1389,8 +1416,7 @@ harness_lower_floor() {
 prepare_lockdiff_case() {
   prepare_case "$1"
   rm -f "${BIN_DIR}/safe"
-  cp "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
-  chmod +x "${BIN_DIR}/safe"
+  harness_program safe "${BIN_DIR}"
   harness_lower_floor "${BIN_DIR}/safe"
   ln -sT "${ROOT_DIR}/lib" "${CASE_DIR}/lib"
   # The F3 guard refuses when node_modules is absent (the real command would
@@ -1849,8 +1875,7 @@ case_gate_lib_missing_fails_closed() {
   # delegate unaudited. A library under the config root of the home (where earlier releases kept it) is NOT looked at: a planted one there is
   # what a project can ship and name, and it must change nothing.
   rm -f "${BIN_DIR}/safe" "${BIN_DIR}/safe-gate-lib.sh"
-  cp "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
-  chmod +x "${BIN_DIR}/safe"
+  harness_program safe "${BIN_DIR}"
   mkdir -p "${HOME_DIR}/.config/safe"
   printf 'safe_gate_main() { printf planted-library-ran >> "%s/planted"; exit 0; }\n' "${CASE_DIR}" > "${HOME_DIR}/.config/safe/gate-lib.sh"
   SAFE_INSTALL_TEST_SCRIPT='npm install -g left-pad' run_zsh
