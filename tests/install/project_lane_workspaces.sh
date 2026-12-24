@@ -1986,7 +1986,7 @@ JSON
   make_private_ws
   reset_stub_state; set_default_ws_map; write_mapped_registries
   write_private_projection "https://npm.corp.example/api/npm"
-  : > "${audit_log}" 2>/dev/null || true
+  mkdir -p "${audit_log%/*}"; : > "${audit_log}"
   run_gate_npm "${ws}" install -w @ws/alpha @corp/lib@1.0.0 clean@2.0.0
   if (( GATE_RC == 0 )) \
       && grep -q '"@corp/lib":"1.0.0"' "${ws}/packages/alpha/package.json" \
