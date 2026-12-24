@@ -78,6 +78,35 @@ func TestTheManagerThatCorepackFetchesIsAudited(t *testing.T) {
 	}
 }
 
+// corepack puts its pnpm and yarn beside the first corepack on PATH, over
+// what is there. With a wrapper of corepack that would be safe's own.
+func TestCorepackLeavesTheWrappersAlone(t *testing.T) {
+	t.Parallel()
+	m := withCorepack(t, "")
+	m.program("bin/corepack", "#!/bin/sh\n# safe-gate-wrapper v1 tool=corepack\n")
+	os.Symlink(m.root+"/bin", m.root+"/link")
+	at := m.root + "/node/bin"
+	for _, c := range []struct {
+		line, runs string
+		code       int
+	}{
+		{"enable", "enable --install-directory=" + at, 0},
+		{"disable pnpm", "disable --install-directory=" + at + " pnpm", 0},
+		{"enable --install-directory " + m.root + "/node pnpm", "enable --install-directory " + m.root + "/node pnpm", 0},
+		{"enable --install-directory " + m.root + "/bin", "", host.Policy},
+		{"disable --install-directory=" + m.root + "/link", "", host.Policy},
+	} {
+		g := newGate(m.root, "PATH="+m.root+"/bin:"+at)
+		g.Host.Stderr, _ = os.Create(m.root + "/stderr")
+		args := strings.Fields(c.line)
+		g.Subcommand = args[0]
+		args, code := g.corepackLinks(args)
+		if code != c.code || code == 0 && strings.Join(args, " ") != c.runs {
+			t.Errorf("%s: %d %q", c.line, code, args)
+		}
+	}
+}
+
 func TestCorepackChoosesAReleaseAsItDoes(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
@@ -22,10 +24,39 @@ import (
 var managerOf = map[string]string{"npm": "npm", "npx": "npm", "pnpm": "pnpm", "pnpx": "pnpm", "yarn": "yarn", "yarnpkg": "yarn"}
 
 func corepack(g *Gate, args []string) int {
-	if code := g.corepackCheck(args); code != 0 {
+	code := g.corepackCheck(args)
+	if code == 0 && (g.Subcommand == "enable" || g.Subcommand == "disable") {
+		args, code = g.corepackLinks(args)
+	}
+	if code != 0 {
 		return code
 	}
 	return g.Exec("corepack", args...)
+}
+
+// corepackLinks keeps "corepack enable" and "disable" away from safe's
+// wrappers. They write and remove pnpm and yarn beside the first corepack on
+// PATH, which is safe's own wrapper, and replace any file there. So corepack is
+// told the directory it would have found without safe.
+func (g *Gate) corepackLinks(args []string) ([]string, int) {
+	const option = "--install-directory"
+	dir, given := optionValue(args, option)
+	if !given {
+		d, refusal := g.FindDelegate("corepack")
+		if refusal != nil || d.Argv0 != "" {
+			// The version manager puts its own corepack first.
+			return args, 0
+		}
+		dir = filepath.Dir(g.absolute(d.Path))
+		at := slices.Index(args, g.Subcommand) + 1
+		args = slices.Insert(slices.Clone(args), at, option+"="+dir)
+	}
+	real, err := physical(g.Path(dir))
+	wrappers, _ := physical(g.Host.Roots.Bin)
+	if err == nil && real == wrappers {
+		return args, g.refuse(host.Policy, "safe: BLOCKED corepack %s — it would replace safe's own pnpm and yarn in %s, and what they install would no longer be audited; to allow: name another directory (%s=<directory>), then retry; details: safe explain", g.Subcommand, laneredact.Text(dir), option)
+	}
+	return args, 0
 }
 
 func (g *Gate) corepackCheck(args []string) int {

@@ -6,6 +6,8 @@
 
 - Security: the release of a package manager is audited when a command fetches it: `pnpm self-update`, `pnpm with <version>`, `yarn set version`, `yarn policies set-version`, and everything corepack downloads.
 
+- `corepack enable` and `corepack disable`, started through the gate, write their links beside the real corepack, and are refused a directory that holds the wrappers of safe: they would replace them.
+
 - Security: `safe gate` knows `pn`, `pnx`, `yarnpkg`, `corepack` and `vpx`, and gates `vp create` and `vp env`. A `pnpm` or `yarn` that is a shim of corepack is gated like corepack.
 
 - Security: with pnpm 12, crates and Python packages (`pnpm add crate:<name>`, `pypi:<name>`, `pkg:cargo/...`) are audited as what they are, and `pnpm add -g a,b` as two packages. `--save-types` is refused and the setting `saveTypes` has no effect behind the gate: pnpm added `@types` packages that nobody had audited. `bun add --analyze`, which installs what a file imports, is refused.
