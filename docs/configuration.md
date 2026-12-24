@@ -1128,6 +1128,19 @@ pass and warnings under `environment.release_follow`.
   afterward to observe the launcher's own public view in both directories
   (catching directory-dependent settings, and a launcher that answers otherwise
   in the scratch directory).
+  **No update check (ticket 3632).** npm looks for its own update beside every
+  command it runs, `npm config list` included, at the registry of the
+  configuration it has just loaded. The configuration probes run before the audit
+  can refuse, so on npm 12 a project's `registry=https://host/${NAME}` sent the
+  value of the caller's variable to that host. Every configuration probe now ends
+  with `--update-notifier=false`, after the command's own arguments, so that no
+  argument, environment variable or npmrc turns the check on again; the
+  projections carry it too, and an option terminator in any spelling (`--`,
+  `---`) is refused, or leaves the lockfile-only route, before npm runs. The
+  setting is an argument and never a variable of npm's environment, which a
+  configuration file could expand. The auditor's own npm runs (`npm config get`
+  for a private scope, the project scan's `npm audit`) carry it as well. The real
+  `npm dedupe` or `npm prune` keeps the operator's setting.
   **One runtime on these two routes (ticket 2881).** Before their first npm run,
   they resolve once, in the project, the npm the lane would run there (the same
   resolver, with the same refusals and the same lines), and every npm run whose

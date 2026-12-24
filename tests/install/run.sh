@@ -3526,7 +3526,7 @@ case_npm_dedupe_lockdiff_empty_delegates_without_scan() {
   NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/kept":{"version":"1.0.0"}}}' \
     SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 0 "$FUNCNAME" || return
-  assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\tdedupe' "$FUNCNAME" || return
+  assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false\tdedupe' "$FUNCNAME" || return
   assert_log_contains $'REAL\tnpm\tdedupe' "$FUNCNAME" || return
   assert_log_not_contains_fragment $'AUDIT\trepo-audit' "$FUNCNAME" || return
   assert_log_not_contains_fragment $'AUDIT\tpackage-audit' "$FUNCNAME" || return
@@ -3817,7 +3817,7 @@ case_npm_lockdiff_mirrors_workspace_member_manifests() {
   NPM_LOCK_MUTATION_JSON="${LOCKDIFF_WORKSPACE_LOCK}" \
     SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 104 "$FUNCNAME" || return
-  assert_log_contains $'PROJECTION\tnpm\tPROJMANIFEST:packages/a/package.json\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\tdedupe' "$FUNCNAME" || return
+  assert_log_contains $'PROJECTION\tnpm\tPROJMANIFEST:packages/a/package.json\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false\tdedupe' "$FUNCNAME" || return
   assert_log_contains $'AUDIT\tpackage-audit\tblockme@2.0.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME" || return
   assert_count 0 $'REAL\tnpm\tdedupe' "${LOG_FILE}" "$FUNCNAME" || return
   pass "$FUNCNAME"
@@ -3861,7 +3861,7 @@ case_npm_lockdiff_refuses_escaping_workspace_pattern() {
     SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 104 "$FUNCNAME (root-relative)" || return
   assert_err_not_contains_fragment 'reaches outside the project root' "$FUNCNAME (root-relative)" || return
-  assert_log_contains $'PROJECTION\tnpm\tPROJMANIFEST:packages/a/package.json\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\tdedupe' "$FUNCNAME (root-relative)" || return
+  assert_log_contains $'PROJECTION\tnpm\tPROJMANIFEST:packages/a/package.json\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false\tdedupe' "$FUNCNAME (root-relative)" || return
   assert_log_contains $'AUDIT\tpackage-audit\tblockme@2.0.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME (root-relative)" || return
   pass "$FUNCNAME"
 }
@@ -3903,7 +3903,7 @@ case_npm_lockdiff_mirrors_file_dependency_manifest() {
   printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
   NPM_LOCK_MUTATION_JSON="${lock}" SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 0 "$FUNCNAME" || return
-  assert_log_contains $'PROJECTION\tnpm\tPROJMANIFEST:local-pkg/package.json\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\tdedupe' "$FUNCNAME" || return
+  assert_log_contains $'PROJECTION\tnpm\tPROJMANIFEST:local-pkg/package.json\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false\tdedupe' "$FUNCNAME" || return
   assert_log_contains $'REAL\tnpm\tdedupe' "$FUNCNAME" || return
   assert_log_not_contains_fragment $'AUDIT\tpackage-audit' "$FUNCNAME" || return
   pass "$FUNCNAME"
@@ -4481,7 +4481,7 @@ case_npm_lock_only_remediation_publishes_the_judged_lockfile() {
     SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
   assert_status 0 "$FUNCNAME" || return
   # judged in a projection, its scan, its introduced artifact audited; npm never ran in the project
-  assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--git=/bin/false\t--allow-git=none\tinstall\t--package-lock-only' "$FUNCNAME" || return
+  assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false\t--git=/bin/false\t--allow-git=none\tinstall\t--package-lock-only' "$FUNCNAME" || return
   # three scans: the project, its root files alone (the critical is theirs), and the projection, afresh
   assert_count 3 "$(printf 'AUDIT\trepo-audit\t.\t--deps-only\t--allow-missing-tools')" <(grep -F $'AUDIT\trepo-audit\t' "${LOG_FILE}" | cut -f1-5) "$FUNCNAME" || return
   assert_count 1 "$(printf 'AUDIT\trepo-audit\t.\t--deps-only\t--allow-missing-tools\t--no-cache')" <(grep -F $'AUDIT\trepo-audit\t' "${LOG_FILE}" | cut -f1-6) "$FUNCNAME" || return
@@ -4923,14 +4923,14 @@ REALMISE
     # npm the manager named in the project (its npm-cli.js under the Node beside
     # it), never the shim and never the manager under npm's argv0.
     assert_log_not_contains_fragment 'MISE_REACHED' "$FUNCNAME (${verb})" || return
-    [[ "$(grep -cP "^REAL\tnpm\tconfig\tlist\t--package-lock-only\t.*\t${verb}\t--json\$" "${LOG_FILE}")" -eq 2 ]] \
+    [[ "$(grep -cP "^REAL\tnpm\tconfig\tlist\t--package-lock-only\t.*\t${verb}\t--json\t--update-notifier=false\$" "${LOG_FILE}")" -eq 2 ]] \
       || { grep -E '^(REAL|PROJECTION)' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): effective/parity config probes did not run"; return 1; }
-    grep -qx $'REAL\tnpm\tconfig\tlist\t'"${verb}"$'\t--json' "${LOG_FILE}" \
+    grep -qx $'REAL\tnpm\tconfig\tlist\t'"${verb}"$'\t--json\t--update-notifier=false' "${LOG_FILE}" \
       || { grep -E '^(REAL|PROJECTION)' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): registry hosts probe did not run"; return 1; }
     if grep '^NODEBIN' "${LOG_FILE}" | grep -vqF "${inst}/bin/node" || [[ "$(grep -c '^NODEBIN' "${LOG_FILE}")" -ne 5 ]]; then
       grep '^NODEBIN' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): the five npm runs did not all start the installation the manager named"; return 1
     fi
-    assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t'"${verb}" "$FUNCNAME (${verb})" || return
+    assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false\t'"${verb}" "$FUNCNAME (${verb})" || return
     assert_log_contains $'REAL\tnpm\t'"${verb}" "$FUNCNAME (${verb})" || return
   done
   pass "$FUNCNAME"
@@ -5319,13 +5319,13 @@ case_npm_lockdiff_routes_run_the_npm_their_audit_loaded() {
         done < <(grep -oP '^NODERUN\t[^\t]*\tnpm-cli\.js\t.*\t\K[^\t]*/safe-gate-node\.[^/\t]*(?=/node$)' "${LOG_FILE}" | sort -u)
       fi
       if [[ "${route}" == lock-only ]]; then
-        grep -qP '^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--git=/bin/false\t--allow-git=none\tinstall' "${LOG_FILE}" \
+        grep -qP '^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false\t--git=/bin/false\t--allow-git=none\tinstall' "${LOG_FILE}" \
           || { fail "${label}: no projection"; return 1; }
         grep -qx $'REAL\tnpm\t--version' "${LOG_FILE}" || { fail "${label}: npm's version was not asked"; return 1; }
         assert_project_lockfile_is "${LOCK_ONLY_AFTER}" "${label}" || return
       else
         verb="${route}"
-        assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t'"${verb}" "${label}" || return
+        assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false\t'"${verb}" "${label}" || return
         assert_log_contains $'REAL\tnpm\t'"${verb}" "${label}" || return
         # the configuration audit's own Node is the same installation's
         grep -qP "^NODERUN\t[^\t]*/installs/node/${inst}/bin/node\tlane-probe\.cjs\tconfig-lockdiff\t" "${LOG_FILE}" \
@@ -5453,7 +5453,7 @@ case_npm_lockdiff_routes_without_the_managers_project_environment() {
   lockdiff_pin_run dedupe
   assert_status 1 "${label}" || return
   [[ "$(tail -n 1 "${ERR_FILE}")" == 'npm error code E401' ]] || { cat "${ERR_FILE}" >&2; fail "${label}: npm's own line is not the last"; return 1; }
-  assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\tdedupe' "${label}" || return
+  assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false\tdedupe' "${label}" || return
   assert_err_not_contains_fragment 'safe: BLOCKED' "${label}" || return
   # Review round 2, F2: not so for a variable that the launcher itself gives npm (a launcher changed by hand). The launcher is the
   # operator's and is started as it is, in the project and in the scratch copy alike: what it sets reaches every npm run, the
@@ -5772,7 +5772,7 @@ case_npm_lockdiff_projection_sees_project_npmrc() {
   NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/kept":{"version":"1.0.0"}}}' \
     SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 0 "$FUNCNAME" || return
-  assert_log_contains $'PROJECTION\tnpm\tPROJNPMRC\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\tdedupe' "$FUNCNAME" || return
+  assert_log_contains $'PROJECTION\tnpm\tPROJNPMRC\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false\tdedupe' "$FUNCNAME" || return
   assert_log_contains $'REAL\tnpm\tdedupe' "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
@@ -5835,7 +5835,7 @@ case_npm_lockdiff_prefixes_route_to_projection() {
     NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-blockme"}}}' \
       SAFE_INSTALL_TEST_SCRIPT="npm ${token}" run_zsh
     assert_status 104 "$FUNCNAME" || return
-    assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t'"${token}" "$FUNCNAME" || return
+    assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false\t'"${token}" "$FUNCNAME" || return
     assert_count 0 $'REAL\tnpm\t'"${token}" "${LOG_FILE}" "$FUNCNAME" || return
   done
   pass "$FUNCNAME"
@@ -5918,9 +5918,60 @@ case_npm_lockdiff_effective_config_oracle() {
     SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 0 "$FUNCNAME" || return
   # Invariant flags first (user argv may override them — that is the point of
-  # the mirror), but `--json` LAST so an ordinary user `--json=false` cannot
-  # disable the probe's own transport (delta-4 F2).
-  assert_log_contains $'REAL\tnpm\tconfig\tlist\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\tdedupe\t--json' "$FUNCNAME" || return
+  # the mirror), but `--json` AFTER it so an ordinary user `--json=false` cannot
+  # disable the probe's own transport (delta-4 F2), then the update check off
+  # (ticket 3632).
+  assert_log_contains $'REAL\tnpm\tconfig\tlist\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\tdedupe\t--json\t--update-notifier=false' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+# npm asks the registry of the configuration it loads whether a newer npm exists, beside every command and `config list` too. The
+# probes run before the configuration is audited, so a project's `registry=https://host/${NAME}` sent the variable's value there
+# before the refusal (ticket 3632). Every one of them ends with safe's own `--update-notifier=false`: after the command's arguments,
+# so that neither those, nor the environment, nor a file turns the check on again. The real npm's requests are counted by
+# tests/live/lockdiff_config_audit.sh; here, what each run is started with.
+case_npm_probes_never_let_npm_check_for_its_own_update() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"}}}' verb probes want
+  for verb in dedupe prune 'install --package-lock-only'; do
+    if [[ "${verb}" == install* ]]; then
+      prepare_lock_only_case "npm-probes-update-check-lock-only"
+      # effective configuration, registry hosts, copy, and the projection's own settings
+      want=4
+      npm_config_update_notifier=true SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" \
+        SAFE_INSTALL_TEST_SCRIPT="npm ${verb} --update-notifier" run_zsh
+    else
+      prepare_lockdiff_case "npm-probes-update-check-${verb}"
+      lane_off
+      printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+      printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
+      want=3
+      npm_config_update_notifier=true NPM_LOCK_MUTATION_JSON="${lock}" SAFE_INSTALL_TEST_SCRIPT="npm ${verb} --update-notifier" run_zsh
+    fi
+    assert_status 0 "$FUNCNAME (${verb})" || return
+    probes="$(grep -P '^REAL\tnpm\tconfig\t' "${LOG_FILE}")"
+    [[ "$(grep -c . <<<"${probes}")" -eq "${want}" ]] && ! grep -qvP '\t--update-notifier\t--json\t--update-notifier=false$' <<<"${probes}" \
+      || { printf 'probes (want %s):\n%s\n' "${want}" "${probes}" >&2; fail "$FUNCNAME (${verb}): a configuration probe lets npm check for its own update"; return 1; }
+    grep -P '^PROJECTION\tnpm\t' "${LOG_FILE}" | grep -qF $'\t--no-fund\t--update-notifier=false\t' \
+      || { grep -P '^PROJECTION' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): the projection does not turn the check off"; return 1; }
+  done
+
+  # nopt takes `---` for `--`: what the probes add after it would be operands, so it is refused as `--` is, before npm runs.
+  : > "${LOG_FILE}"
+  prepare_lockdiff_case "npm-probes-update-check-terminator"
+  lane_off
+  printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+  printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
+  SAFE_INSTALL_TEST_SCRIPT='npm dedupe --json --update-notifier ---' run_zsh
+  assert_status 100 "$FUNCNAME (---)" || return
+  assert_err_contains_fragment ' --- disables the lock-diff projection invariant' "$FUNCNAME (---)" || return
+  assert_log_not_contains_fragment $'REAL\tnpm\t' "$FUNCNAME (---)" || return
+
+  # No probe is written past the helper: each `npm config`/`npm audit` safe starts itself carries the setting.
+  local stray
+  stray="$(grep -nE '^[^#]*(_run|\}"|npm) (config (list|get)|audit --json)|^[^#]*args=\(config get' "${ROOT_DIR}/lib/gate-lib.sh" "${ROOT_DIR}/bin/safe" "${ROOT_DIR}/bin/safe-run" "${ROOT_DIR}/bin/safe-audit" \
+    | grep -vF -e '--update-notifier=false' -e '"${common_args[@]}"')"
+  [[ -z "${stray}" ]] || { printf '%s\n' "${stray}" >&2; fail "$FUNCNAME: an npm question without --update-notifier=false"; return 1; }
   pass "$FUNCNAME"
 }
 
@@ -24840,6 +24891,7 @@ main() {
     case_project_lane_the_update_notifier_is_forced_off_and_a_nul_platform_refuses \
     case_npm_lockdiff_refuses_bare_option_terminator \
     case_npm_lockdiff_effective_config_oracle \
+    case_npm_probes_never_let_npm_check_for_its_own_update \
     case_npm_lockdiff_refuses_nonregistry_sources \
     case_npm_lockdiff_registry_host_provenance \
     case_npm_lockdiff_safe_core_is_pinned_and_strict \

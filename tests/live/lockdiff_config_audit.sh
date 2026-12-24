@@ -287,6 +287,8 @@ JSON
 
 # Run safe gate npm in ${PROJ} with optional extra env pairs (passed as K=V
 # before `--` so non-identifier names like npm_config_//host/:_authToken work!).
+# CI=false: npm skips its update check where it recognizes a CI service, and a
+# row that expects no request must not pass for that reason (ticket 3632).
 run_gate() {
   local node_bin_dir="$1"; shift
   local -a extra_env=()
@@ -302,6 +304,7 @@ run_gate() {
       -u npm_config_prefix -u NPM_CONFIG_PREFIX \
       HOME="${STUB_HOME}" \
       PATH="${node_bin_dir}:/usr/local/bin:/usr/bin:/bin" \
+      CI=false \
       npm_config_cache="${NPM_CACHE}" \
       ${LIVE_AGENT:+CLAUDECODE=1} \
       ${extra_env[@]+"${extra_env[@]}"} \
@@ -499,6 +502,52 @@ run_for_npm() {
   else
     fail "${ver}: L_lockdiff_d2_visible_project_registry_expansion rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
   fi
+
+  # --- Ticket 3632: npm's check for its own update, beside the configuration probes, asks the registry of the configuration it has
+  # loaded: the value of a variable in a project's registry URL left in that request before the refusal. No request at all, on every
+  # route, and also when the command, the environment and the project's file each ask for the check.
+  # The control asks the same npm the probes' question in the same directory without safe. npm 12 sends the check every time and it
+  # must carry the value, or the rows would show nothing; npm 11 ends `config list` before its check has left (0 of 6 runs, 11.21.3),
+  # so on 11 the rows hold the outcome and the control says that it could not show the leak.
+  local leak_value="leak-value-3632" leak_mode
+  for route in "${routes[@]}"; do
+    for leak_mode in plain check-asked-for; do
+      setup_case "${tag}_update_check_${route}_${leak_mode}" || exit 1
+      case "${route}" in
+        dedupe) write_dedupe_project ""; cmd=(dedupe) ;;
+        prune) write_prune_project ""; cmd=(prune) ;;
+        lock-only) write_lock_only_project ""; cmd=(install --package-lock-only) ;;
+      esac
+      printf 'registry=http://127.0.0.1:%s/api/packages/pub/npm/${LEAK_VALUE_VAR}/\n' "${PORT2}" > "${PROJ}/.npmrc"
+      local -a leak_env=("LEAK_VALUE_VAR=${leak_value}")
+      if [[ "${leak_mode}" == check-asked-for ]]; then
+        printf 'update-notifier=true\n' >> "${PROJ}/.npmrc"
+        leak_env+=(npm_config_update_notifier=true)
+        cmd+=(--update-notifier)
+      fi
+      if [[ "${leak_mode}" == plain ]]; then
+        reset_req_log
+        ( cd "${PROJ}" && env HOME="${STUB_HOME}" PATH="${l_bin}:/usr/bin:/bin" CI=false LEAK_VALUE_VAR="${leak_value}" \
+            npm_config_cache="${CASE}/control/_cache" "${l_bin}/npm" config list --json ) >/dev/null 2>&1
+        if ! jq -se --arg v "${leak_value}" 'any(.[]; .decoded_path | endswith("/" + $v + "/npm"))' "${REQ_LOG}" >/dev/null 2>&1; then
+          if (( ${ver%%.*} >= 12 )); then
+            fail "${ver}: L_lockdiff_update_check (${route}) control: npm config list sent no update check: $(format_req_log)"
+            continue
+          fi
+          printf '# %s: this npm ends config list before its update check leaves (%s); the rows below cannot tell a leak\n' "${ver}" "${route}"
+        fi
+      fi
+      reset_req_log
+      run_gate "${l_bin}" "${leak_env[@]}" -- "${cmd[@]}"
+      if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
+        && [[ "$(final_err_line)" == *'npm setting registry in the project configuration expands ${LEAK_VALUE_VAR}, which cannot be verified on this route'* ]] \
+        && ! grep -Fq "${leak_value}" "${CASE}/stderr"; then
+        pass "${ver}: L_lockdiff_update_check_sends_nothing_before_the_refusal (${route}, ${leak_mode})"
+      else
+        fail "${ver}: L_lockdiff_update_check_sends_nothing_before_the_refusal (${route}, ${leak_mode}) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
+      fi
+    done
+  done
 
   # --- Positive case (R4 & R8): user ~/.npmrc takes token from env, both runs send exact Bearer header ---
   setup_case "${tag}_pos_dedupe" || exit 1

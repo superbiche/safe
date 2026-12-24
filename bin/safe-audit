@@ -1991,7 +1991,8 @@ run_npm_audit_dir() {
     return 0
   fi
   local rc=0
-  (cd "$dir" && npm audit --json) > "$output.raw" 2>"$output.stderr" || rc=$?
+  # its one question is the advisories: npm's check for its own update would be a second request to the same registry (ticket 3632)
+  (cd "$dir" && npm audit --json --update-notifier=false) > "$output.raw" 2>"$output.stderr" || rc=$?
   normalize_ecosystem_audit npm-audit "$output" "$rc"
 }
 
@@ -3484,7 +3485,8 @@ run_npm_audit_dir() {
     return 0
   fi
   local rc=0
-  (cd "$dir" && npm audit --json) > "$output.raw" 2>"$output.stderr" || rc=$?
+  # its one question is the advisories: npm's check for its own update would be a second request to the same registry (ticket 3632)
+  (cd "$dir" && npm audit --json --update-notifier=false) > "$output.raw" 2>"$output.stderr" || rc=$?
   # npm audit exits 1 when it finds something, so only the shape can tell a
   # result from a failure.
   if ! jq -e '(.metadata.vulnerabilities | type) == "object"' "$output.raw" >/dev/null 2>&1; then
@@ -8262,7 +8264,9 @@ private_npm_scope_registry() {
   npm_bin=$(private_real_tool npm "${CHECK_PROJECT_DIR:-.}") || rc=$?
   (( rc != 3 )) || return 47
   (( rc == 0 )) || return 46
-  local -a args=(config get "${scope}:registry")
+  # npm checks for its own update beside `config get` too, at the default registry the context names, whose URL can hold the value of
+  # a caller's variable (`registry=https://host/${NAME}` in a project's .npmrc): this question asks the network nothing (ticket 3632).
+  local -a args=(config get "${scope}:registry" --update-notifier=false)
   for tok in ${CHECK_REGISTRY:-}; do
     [[ "$tok" == "${scope}:registry="* ]] && args+=("--${tok}")
   done
