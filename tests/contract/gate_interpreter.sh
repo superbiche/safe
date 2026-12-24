@@ -336,7 +336,7 @@ done
 # detection: the operator's home holds the hostile text; the scanners under it are recorded by their path, and grype is asked for the state of its database by that path. (The roots
 # record holds one path on each line, so a newline is not one of the cases.)
 for i in 0 1 2 3 5; do
-  rm -f "$STRMARK"; opd="$TEST_ROOT/str-detect/$(hostile $i)"; mkdir -p "$opd/.local/bin"; printf '#!/usr/bin/bash -p\nexit 0\n' > "$opd/.local/bin/osv-scanner"; chmod +x "$opd/.local/bin/osv-scanner"
+  rm -f "$STRMARK"; opd="$TEST_ROOT/str-detect/$(hostile $i)"; mkdir -p "$opd/.local/bin"; printf '#!/usr/bin/bash -p\nexit 0\n' | tee "$opd/.local/bin/syft" > "$opd/.local/bin/osv-scanner"; chmod +x "$opd/.local/bin/syft" "$opd/.local/bin/osv-scanner"
   printf '#!/usr/bin/bash -p\nprintf "ran\\n" >> %q\nprintf "{\\"status\\":{\\"schemaVersion\\":\\"5\\",\\"built\\":\\"2026-01-01T00:00:00Z\\",\\"valid\\":true}}\\n"\n' "$TEST_ROOT/str-grype-ran" > "$opd/.local/bin/grype"; chmod +x "$opd/.local/bin/grype"
   rm -f "$TEST_ROOT/str-cfg/tools.json" "$TEST_ROOT/str-grype-ran"
   ( cd "$TEST_ROOT" && env -i HOME="$opd" SAFE_TEST_FRONT_HOME=1 PATH=/usr/bin:/bin LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/str-data" /usr/bin/bash --norc --noprofile -p "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-str-detect-$i").front/safe-audit" setup --machine local </dev/null >/dev/null 2>&1 ) || true
