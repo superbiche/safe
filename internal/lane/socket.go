@@ -66,14 +66,25 @@ func readSocketAnswer(raw []byte) (answer socketAnswer, whole bool) {
 }
 
 // readSocketCache asks whether the cache holds a blocking result for a public
-// artifact of the graph. What cannot be read is a gap beside the sound rows.
+// artifact of the graph.
 func (r *Run) readSocketCache(target projectlane.Graph) projectlane.SocketEvidence {
 	asked := publicIdentities(target)
-	doc := projectlane.SocketEvidence{SchemaVersion: projectlane.SocketSchema, Informs: true, Roots: []projectlane.SocketRoot{}, CachedBlocks: []projectlane.SocketBlock{}, Untied: []projectlane.SocketUntied{}}
 	if len(asked) == 0 {
-		return doc
+		return noSocketEvidence()
 	}
 	raw, why := r.askSocket("Socket cache reader", localReading, socketRequest{Roots: []identity{}, Cached: asked})
+	return cachedBlocks(asked, raw, why)
+}
+
+func noSocketEvidence() projectlane.SocketEvidence {
+	return projectlane.SocketEvidence{SchemaVersion: projectlane.SocketSchema, Informs: true, Roots: []projectlane.SocketRoot{}, CachedBlocks: []projectlane.SocketBlock{}, Untied: []projectlane.SocketUntied{}}
+}
+
+// cachedBlocks reads the cache reader's answer about the asked artifacts (none
+// when the call failed: why). What cannot be read is a gap beside the sound
+// rows.
+func cachedBlocks(asked []identity, raw []byte, why string) projectlane.SocketEvidence {
+	doc := noSocketEvidence()
 	if why != "" {
 		doc.CacheGap = why
 		return doc
@@ -232,6 +243,14 @@ func (r *Run) readScores(asked []identity) []projectlane.SocketRoot {
 	}
 	calls := (len(asked) + socketCall - 1) / socketCall
 	raw, why := r.askSocket("Socket evidence reader", calls*socketSeconds, socketRequest{Roots: asked, Cached: []identity{}})
+	return socketResults(asked, raw, why)
+}
+
+// socketResults reads the reader's answer about the asked packages (none when
+// the call failed: why), and holds it to exactly one consistent row for each.
+// A row that is missing, repeated or that contradicts itself becomes an
+// unavailable result, never a clear one.
+func socketResults(asked []identity, raw []byte, why string) []projectlane.SocketRoot {
 	var rows []json.RawMessage
 	if why == "" {
 		if answer, whole := readSocketAnswer(raw); whole {
@@ -240,13 +259,6 @@ func (r *Run) readScores(asked []identity) []projectlane.SocketRoot {
 			why = "the Socket evidence reader's answer is not one well-formed document"
 		}
 	}
-	return socketRows(asked, rows, why)
-}
-
-// socketRows holds the answer (why there is none) to exactly one consistent
-// row for each package. A row that is missing, repeated or that contradicts
-// itself becomes an unavailable result, never a clear one.
-func socketRows(asked []identity, rows []json.RawMessage, why string) []projectlane.SocketRoot {
 	about := map[identity][]json.RawMessage{}
 	for _, row := range rows {
 		var named identity
