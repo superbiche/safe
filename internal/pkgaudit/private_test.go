@@ -47,6 +47,7 @@ func TestAPrivatePackageComesFromItsRegistryOrIsRefused(t *testing.T) {
 	}{
 		{"mapped", "echo https://npm.example/r/", "@own/x@1.0.0", "", exitPrivate, "ALLOWED_VIA_PRIVATE_REGISTRY: @own/x@1.0.0"},
 		{"mapped elsewhere", "echo https://user:" + madeUp + "@evil.example/r/?token=" + madeUp + "#" + madeUp, "@own/x@1.0.0", "", exitBlock, "https://evil.example/r"},
+		{"npm is asked with its update check off, as the last word", `for last; do :; done; [ "$last" = --update-notifier=false ] && echo https://npm.example/r/`, "@own/x@1.0.0", "", exitPrivate, "ALLOWED_VIA_PRIVATE_REGISTRY"},
 		{"beside the origin", "echo https://npm.example/r-other/", "@own/x@1.0.0", "", exitBlock, "npm.example/r-other"},
 		{"not mapped", "echo undefined", "@own/x@1.0.0", "", exitBlock, "its default registry"},
 		{"npm does not answer", "exit 1", "@own/x@1.0.0", "", exitPrivateAsk, "audit-infrastructure breakage"},

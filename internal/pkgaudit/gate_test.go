@@ -125,7 +125,7 @@ func TestOnlyAnAdvisoryNamesTheVersionItWarnsAbout(t *testing.T) {
 		{[]string{"socket_not_found"}, both},
 	} {
 		g := &audit{resolved: resolution{versions: both}, Result: verdict.Result{Causes: one.causes},
-			versions: []versionAdvisories{{Version: "1.0.0", Classification: classification{Affecting: []verdict.Advisory{{ID: "CVE-x"}}}}, {Version: "2.0.0"}}}
+			versions: []versionAdvisories{{Version: "1.0.0", Classification: classification{Affecting: []advisory{{ID: "CVE-x"}}}}, {Version: "2.0.0"}}}
 		if got := g.warnedVersions(); !slices.Equal(got, one.want) {
 			t.Errorf("%v: %v, want %v", one.causes, got, one.want)
 		}
