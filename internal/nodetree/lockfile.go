@@ -726,6 +726,15 @@ func detectLibc() string {
 	return "glibc"
 }
 
+// PlatformAllows reports whether a package with this list of its manifest (kind
+// is os, cpu or libc) is for this machine.
+func PlatformAllows(kind string, list []string) bool {
+	if len(list) == 1 && list[0] == "none" {
+		return false
+	}
+	return platformAllows(kind, list)
+}
+
 // platformAllows evaluates an npm os/cpu/libc allowlist ("darwin",
 // "!win32") for this machine. An empty list allows everything.
 func platformAllows(kind string, list []string) bool {
