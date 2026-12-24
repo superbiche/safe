@@ -19,9 +19,11 @@ func (a *Auditor) Package(args []string) int {
 		return fail("--evidence-progress needs --evidence-only")
 	case p.EvidenceOnly && p.Gate != "":
 		return fail("--evidence-only takes no --gate")
+	case p.Batch && (!p.EvidenceOnly || p.Spec != "" || p.Progress != ""):
+		return fail("--batch goes with --evidence-only alone, and reads the packages from stdin")
 	case p.EvidenceOnly && p.Spec == "":
 		a.readOnly = true
-		return a.facts(ecosystemName(cmp.Or(p.Ecosystem, "npm")), p.Progress)
+		return a.facts(ecosystemName(cmp.Or(p.Ecosystem, "npm")), p.Progress, p.Batch)
 	case p.Spec == "":
 		return fail("usage: safe audit package-audit <pkg>[@<version>] [--ecosystem <name>] [--installer <name>] [--op install|update] [--gate install] [--dist-tag <t>] [--registry <url>] [--project-dir <dir>] [--json] [--evidence-only]")
 	case p.Op != "install" && p.Op != "update":

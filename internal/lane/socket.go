@@ -7,20 +7,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-// Socket scores what the command names, and nothing else of the graph. A
-// blocking result that is already in the cache counts for any public artifact:
-// no call is made for those.
+// Socket scores what the command introduces or names, in one call for all of
+// it. What it says informs: only a package it knows is malware holds the
+// command back, and such a result that is already in the cache counts for any
+// public artifact of the graph.
 
 type identity = projectlane.Identity
 
@@ -40,22 +38,17 @@ type socketAnswer struct {
 // The seconds a reading of local files may take.
 const localReading = 120
 
-// auditorCall runs one bounded entry of the auditor on a request and returns
-// what it printed. why says how the call failed, naming it as what.
-func (r *Run) auditorCall(what string, limit time.Duration, consent bool, request any, args ...string) (out []byte, why string) {
+// askSocket runs the auditor's reading of Socket on a request and returns what
+// it printed. why says how the call failed, naming it as what.
+func (r *Run) askSocket(what string, seconds int, request socketRequest) (out []byte, why string) {
 	raw, err := json.Marshal(request)
 	if err != nil {
 		return nil, "the " + what + " could not be asked"
 	}
-	score, fresh := r.Gate.Budgets()
-	words := []string{"--socket-budget", strconv.Itoa(score), "--fresh-budget", strconv.Itoa(fresh), "--scratch", r.Scratch}
-	if consent {
-		words = append(words, "--socket-consent")
-	}
-	cmd := r.Gate.Auditor(context.Background(), append(words, args...)...)
+	cmd := r.Gate.Auditor(context.Background(), "--scratch", r.Scratch, "package-audit", "--ecosystem", r.Manager.Ecosystem(), "--evidence-only", "--batch")
 	var said bytes.Buffer
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(raw), &said
-	switch code := r.bounded(cmd, limit); code {
+	switch code := r.bounded(cmd, r.Gate.AtLeast(seconds)); code {
 	case 0:
 		return said.Bytes(), ""
 	case gate.TimedOut, 137:
@@ -76,12 +69,11 @@ func readSocketAnswer(raw []byte) (answer socketAnswer, whole bool) {
 // artifact of the graph. What cannot be read is a gap beside the sound rows.
 func (r *Run) readSocketCache(target projectlane.Graph) projectlane.SocketEvidence {
 	asked := publicIdentities(target)
-	doc := projectlane.SocketEvidence{SchemaVersion: projectlane.SocketSchema, Roots: []projectlane.SocketRoot{}, CachedBlocks: []projectlane.SocketBlock{}, Untied: []projectlane.SocketUntied{}}
+	doc := projectlane.SocketEvidence{SchemaVersion: projectlane.SocketSchema, Informs: true, Roots: []projectlane.SocketRoot{}, CachedBlocks: []projectlane.SocketBlock{}, Untied: []projectlane.SocketUntied{}}
 	if len(asked) == 0 {
 		return doc
 	}
-	raw, why := r.auditorCall("Socket cache reader", r.Gate.AtLeast(localReading), false, socketRequest{Roots: []identity{}, Cached: asked},
-		"package-audit", "--ecosystem", r.Manager.Ecosystem(), "--evidence-only")
+	raw, why := r.askSocket("Socket cache reader", localReading, socketRequest{Roots: []identity{}, Cached: asked})
 	if why != "" {
 		doc.CacheGap = why
 		return doc
@@ -133,21 +125,6 @@ func wholeSocketRow(row json.RawMessage, list string, members ...string) (projec
 	}
 	read, err := projectlane.ReadSocket(raw)
 	return read, err == nil
-}
-
-func wholeSocketRoot(row json.RawMessage) (projectlane.SocketRoot, bool) {
-	doc, ok := wholeSocketRow(row, "roots", "name", "version", "outcome", "gate_exit", "line", "causes", "cached")
-	if !ok {
-		return projectlane.SocketRoot{}, false
-	}
-	root := doc.Roots[0]
-	switch root.Outcome {
-	case projectlane.SocketAdverse:
-		ok = len(root.Causes) > 0
-	case projectlane.SocketRateLimited:
-		ok = len(root.Causes) > 0 && !slices.ContainsFunc(root.Causes, func(cause string) bool { return cause != "socket_rate_limited" })
-	}
-	return root, ok
 }
 
 // Tie finds what a named package became in the graph. A manager can write
@@ -217,120 +194,85 @@ func publicIdentities(graph projectlane.Graph) []identity {
 			out = append(out, o.Identity())
 		}
 	}
-	slices.SortFunc(out, func(a, b identity) int { return strings.Compare(a.Name+"\x00"+a.Version, b.Name+"\x00"+b.Version) })
+	slices.SortFunc(out, byIdentity)
 	return slices.Compact(out)
 }
 
-// readSocketRoots reads the results of the given identities in one call.
-// Exactly one consistent row per identity counts. A row that is missing,
-// repeated or that contradicts itself becomes an unavailable result, never a
-// clear one.
-func (r *Run) readSocketRoots(asked []identity, consent bool) ([]projectlane.SocketRoot, error) {
+func byIdentity(a, b identity) int {
+	return strings.Compare(a.Name+"\x00"+a.Version, b.Name+"\x00"+b.Version)
+}
+
+// introducedIdentities are the public artifacts the command adds to the
+// project.
+func introducedIdentities(d *decision) []identity {
+	added := map[projectlane.ArtifactKey]bool{}
+	for _, item := range d.difference.Introduced {
+		added[item.ArtifactKey] = true
+	}
+	var graph projectlane.Graph
+	for _, o := range d.target.Occurrences {
+		if added[o.Key()] {
+			graph.Occurrences = append(graph.Occurrences, o)
+		}
+	}
+	return publicIdentities(graph)
+}
+
+// One call scores up to socketCall packages, and the auditor ends it after a
+// minute. The lane allows it a little more, for the reading of the login.
+const (
+	socketCall    = 1024
+	socketSeconds = 90
+)
+
+// readScores reads what Socket says of the given packages, a row for each.
+func (r *Run) readScores(asked []identity) []projectlane.SocketRoot {
 	if len(asked) == 0 {
-		return []projectlane.SocketRoot{}, nil
+		return []projectlane.SocketRoot{}
 	}
-	// The reader appends each result as it has it, so a deadline loses only
-	// what was not read yet.
-	progress := r.Scratch + "/socket-roots.progress"
-	if err := os.WriteFile(progress, nil, 0o600); err != nil {
-		return nil, err
-	}
-	raw, why := r.auditorCall("Socket evidence reader", r.Gate.Leash(len(asked)), consent, socketRequest{Roots: asked, Cached: []identity{}},
-		"package-audit", "--ecosystem", r.Manager.Ecosystem(), "--evidence-only", "--evidence-progress", progress)
-	var final []json.RawMessage
+	calls := (len(asked) + socketCall - 1) / socketCall
+	raw, why := r.askSocket("Socket evidence reader", calls*socketSeconds, socketRequest{Roots: asked, Cached: []identity{}})
+	var rows []json.RawMessage
 	if why == "" {
-		answer, whole := readSocketAnswer(raw)
-		if whole {
-			final = *answer.Roots
+		if answer, whole := readSocketAnswer(raw); whole {
+			rows = *answer.Roots
 		} else {
 			why = "the Socket evidence reader's answer is not one well-formed document"
 		}
 	}
-	written, err := os.ReadFile(progress)
-	if err != nil {
-		written = nil
-	}
-	return socketRoots(asked, final, progressRows(written, len(asked)), why), nil
+	return socketRows(asked, rows, why)
 }
 
-// progressRows are the rows the reader wrote on its way. One reader writes one
-// row per identity: more than a few times that many is not read.
-func progressRows(raw []byte, asked int) []json.RawMessage {
-	var rows []json.RawMessage
-	for i, line := range bytes.Split(raw, []byte("\n")) {
-		if i > 2*asked+8 {
-			break
+// socketRows holds the answer (why there is none) to exactly one consistent
+// row for each package. A row that is missing, repeated or that contradicts
+// itself becomes an unavailable result, never a clear one.
+func socketRows(asked []identity, rows []json.RawMessage, why string) []projectlane.SocketRoot {
+	about := map[identity][]json.RawMessage{}
+	for _, row := range rows {
+		var named identity
+		if json.Unmarshal(row, &named) == nil {
+			about[named] = append(about[named], row)
 		}
-		if len(line) > 0 && strictjson.RejectRepeatedMembers(line) == nil && json.Valid(line) {
-			rows = append(rows, line)
-		}
-	}
-	return rows
-}
-
-// socketRoots holds the final rows (none when the call failed: why) against
-// the rows written on the way.
-func socketRoots(asked []identity, final, progress []json.RawMessage, why string) []projectlane.SocketRoot {
-	about := func(rows []json.RawMessage, id identity) (found []json.RawMessage) {
-		for _, row := range rows {
-			var named identity
-			if json.Unmarshal(row, &named) == nil && named == id {
-				found = append(found, row)
-			}
-		}
-		return found
 	}
 	out := make([]projectlane.SocketRoot, 0, len(asked))
 	for _, id := range asked {
-		unavailable := func(why string) projectlane.SocketRoot {
-			return projectlane.SocketRoot{Name: id.Name, Version: id.Version, Outcome: projectlane.SocketUnavailable, GateExit: 11,
-				Line: "audit infrastructure unavailable (" + why + ")", Causes: []string{}}
-		}
-		answers, before := about(final, id), about(progress, id)
-		const inconsistent = "the reader answered inconsistently for this package"
-		if why != "" {
-			root, ok := projectlane.SocketRoot{}, false
-			if len(before) == 1 {
-				root, ok = wholeSocketRoot(before[0])
+		missing := why
+		switch found := about[id]; {
+		case missing != "":
+		case len(found) == 0:
+			missing = "the reader's answer does not hold this package"
+		case len(found) == 1:
+			doc, whole := wholeSocketRow(found[0], "roots", "name", "version", "outcome", "gate_exit", "line", "causes", "cached")
+			if whole && (doc.Roots[0].Outcome != projectlane.SocketAdverse || len(doc.Roots[0].Causes) > 0) {
+				out = append(out, doc.Roots[0])
+				continue
 			}
-			switch {
-			case ok:
-				out = append(out, root)
-			case len(before) == 0:
-				out = append(out, unavailable(why))
-			default:
-				out = append(out, unavailable(inconsistent))
-			}
-			continue
+			fallthrough
+		default:
+			missing = "the reader answered inconsistently for this package"
 		}
-		switch {
-		case len(answers) == 0 && len(before) > 0:
-			out = append(out, unavailable("the reader's final answer does not hold this package, a row it wrote on the way does"))
-			continue
-		case len(answers) == 0:
-			out = append(out, unavailable("the reader's answer does not hold this package"))
-			continue
-		case len(answers) > 1:
-			out = append(out, unavailable(inconsistent))
-			continue
-		}
-		root, ok := wholeSocketRoot(answers[0])
-		if !ok {
-			out = append(out, unavailable(inconsistent))
-			continue
-		}
-		for _, row := range before {
-			if earlier, whole := wholeSocketRoot(row); !whole || !sameSocketRoot(earlier, root) {
-				root = unavailable("the reader's final answer and a row it wrote on the way disagree for this package")
-				break
-			}
-		}
-		out = append(out, root)
+		out = append(out, projectlane.SocketRoot{Name: id.Name, Version: id.Version, Outcome: projectlane.SocketUnavailable, GateExit: 11,
+			Line: "audit infrastructure unavailable (" + missing + ")", Causes: []string{}})
 	}
 	return out
-}
-
-func sameSocketRoot(a, b projectlane.SocketRoot) bool {
-	return slices.Equal(a.Causes, b.Causes) && a.Name == b.Name && a.Version == b.Version && a.Outcome == b.Outcome &&
-		a.GateExit == b.GateExit && a.Line == b.Line && a.Cached == b.Cached
 }
