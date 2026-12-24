@@ -54,6 +54,7 @@ func SystemLinks(ctx context.Context, file, bin, path, verb string, ops SystemOp
 			return err
 		}
 		var undo []func() error
+		var replaced []string
 		var tx linkTransaction
 		committed := false
 		defer func() {
@@ -78,26 +79,29 @@ func SystemLinks(ctx context.Context, file, bin, path, verb string, ops SystemOp
 					return fmt.Errorf("%s: backup changed: %s", r.Name, backup)
 				}
 				fmt.Fprintf(stderr, linkWarn+"%s: --force: overwriting current binary at %s; backup %s preserved\n", r.Name, r.Path, backup)
-			} else {
-				if _, err := os.Lstat(backup); !errors.Is(err, os.ErrNotExist) {
-					return fmt.Errorf("%s: backup changed: %s", r.Name, backup)
-				}
-				fmt.Fprintf(stderr, linkInfo+"%s: backing up %s -> %s\n", r.Name, r.Path, backup)
-				if err := ops.Move(r.Path, backup); err != nil {
-					return err
-				}
-				path := r.Path
-				undo = append(undo, func() error {
-					if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-						return ops.Move(backup, path)
-					}
-					return nil
-				})
+				// The displaced file stays until the change commits.
+				backup = r.Path + ".safe-replaced"
+				replaced = append(replaced, backup)
 			}
-			if err := ops.Link(target, r.Path); err != nil {
+			if _, err := os.Lstat(backup); !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("%s: unexpected file: %s", r.Name, backup)
+			}
+			if !r.Preserve {
+				fmt.Fprintf(stderr, linkInfo+"%s: backing up %s -> %s\n", r.Name, r.Path, backup)
+			}
+			if err := ops.Move(r.Path, backup); err != nil {
 				return err
 			}
 			path := r.Path
+			undo = append(undo, func() error {
+				if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+					return ops.Move(backup, path)
+				}
+				return nil
+			})
+			if err := ops.Link(target, r.Path); err != nil {
+				return err
+			}
 			undo = append(undo, func() error {
 				if pointsTo(path, target) {
 					return ops.Remove(path)
@@ -115,6 +119,11 @@ func SystemLinks(ctx context.Context, file, bin, path, verb string, ops SystemOp
 			}
 		}
 		tx.committed, committed = true, true
+		for _, path := range replaced {
+			if err := ops.Remove(path); err != nil {
+				fmt.Fprintln(stderr, linkWarn+"cannot remove the replaced runner", path)
+			}
+		}
 		fmt.Fprintln(stderr, linkInfo+"link complete. Run: safe run status")
 		fmt.Fprintln(stderr, linkInfo+"note: pipx was intentionally not linked. Use 'safe-pipx-run' for sandboxed pipx execution.")
 		return nil
@@ -142,9 +151,6 @@ func systemRestores(ctx context.Context, file string, raw []byte, cfg Config, ta
 		backup := r.Path + ".original"
 		if info, err := os.Stat(backup); err != nil || !info.Mode().IsRegular() || !pointsTo(r.Path, target) {
 			return fmt.Errorf("%s: runner or backup changed: %s", r.Name, r.Path)
-		}
-		if err := ops.Remove(r.Path); err != nil {
-			return err
 		}
 		if err := ops.Move(backup, r.Path); err != nil {
 			return err

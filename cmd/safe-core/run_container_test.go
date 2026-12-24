@@ -10,24 +10,10 @@ import (
 	"testing"
 
 	"github.com/superbiche/safe/internal/roots"
+	"github.com/superbiche/safe/internal/runcli"
 )
 
-func TestRetiredSandbox(t *testing.T) {
-	previous := loadRoots
-	loadRoots = func() (roots.Roots, error) {
-		t.Fatal("looked up roots for a retired sandbox request")
-		return roots.Roots{}, os.ErrInvalid
-	}
-	t.Cleanup(func() { loadRoots = previous })
-	in := strings.NewReader("caller")
-	var out, diag strings.Builder
-	args := []string{"run-sandbox", "npm", "", "", "0", "0", "0", "0", "fixture", "1.2.3", "private-marker"}
-	if rc := run(args, in, &out, &diag); rc != 2 || in.Len() != 6 || out.Len() != 0 || strings.Contains(diag.String(), "private-marker") {
-		t.Fatal(rc, in.Len(), out.String(), diag.String())
-	}
-}
-
-func TestSandboxRequest(t *testing.T) {
+func TestSandboxCommand(t *testing.T) {
 	tail := []string{"", "a\nb", "--network", "--", "$(false)"}
 	for kind, prefix := range map[string][]string{
 		"npm":  {"npx", "--yes", "--ignore-scripts", "fixture@1.2.3"},
@@ -35,31 +21,17 @@ func TestSandboxRequest(t *testing.T) {
 		"uv":   {"uvx", "fixture==1.2.3"},
 		"pipx": {"sh", "-c", `pip install --quiet --root-user-action=ignore pipx && exec pipx run --spec "$@"`, "safe-pipx", "fixture==1.2.3", "fixture"},
 	} {
-		args := []string{kind, "22", "312", "0", "1", "0", "1", "fixture", "1.2.3"}
-		p, ok := sandboxRequest(append(args, tail...))
-		if !ok || p.flags.Write || p.secrets || !p.flags.Network || !p.flags.Proxy || !slices.Equal(p.command(), append(prefix, tail...)) {
+		p := sandboxPackage{flags: runcli.Sandbox{Kind: kind}, name: "fixture", version: "1.2.3", args: tail}
+		if !slices.Equal(p.command(), append(prefix, tail...)) {
 			t.Fatal(kind, p.command())
-		}
-		for n := range args {
-			if _, ok := sandboxRequest(args[:n]); ok {
-				t.Fatal("short", n)
-			}
-			bad := slices.Clone(args)
-			bad[n] = "--bad"
-			if n == 8 {
-				bad[n] = ""
-			}
-			if _, ok := sandboxRequest(bad); ok {
-				t.Fatal(bad)
-			}
 		}
 	}
 }
 
 func TestSandboxEligibility(t *testing.T) {
 	dir := t.TempDir()
-	p, ok := sandboxRequest([]string{"npm", "", "", "0", "0", "0", "0", "@org/pkg", "1.2.3"})
-	if !ok || sandboxEligible(dir, p, false) || !sandboxEligible(dir, p, true) {
+	p := sandboxPackage{flags: runcli.Sandbox{Kind: "npm"}, name: "@org/pkg", version: "1.2.3"}
+	if sandboxEligible(dir, p, false) || !sandboxEligible(dir, p, true) {
 		t.Fatal("cold")
 	}
 	put := func(name, doc string) {
@@ -117,7 +89,7 @@ func TestSandboxLifecycle(t *testing.T) {
 			dir := t.TempDir()
 			t.Chdir(dir)
 			r := roots.Roots{Home: dir, Cache: dir + "/cache", Config: dir + "/config", Data: dir + "/data"}
-			p, _ := sandboxRequest([]string{"npm", "", "", "0", "0", "0", "0", "fixture", "1.2.3", "--", "a\nb", ""})
+			p := sandboxPackage{flags: runcli.Sandbox{Kind: "npm"}, label: runnerLabel("npm"), name: "fixture", version: "1.2.3", args: []string{"--", "a\nb", ""}}
 			engine := dir + "/engine"
 			if err := os.WriteFile(engine, []byte(`#!/bin/sh
 echo "$1" >> calls

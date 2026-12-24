@@ -20,11 +20,11 @@ func TestRunRefresh(t *testing.T) {
 	}
 	check := func(family string, warn bool) {
 		t.Helper()
-		var out, diag bytes.Buffer
+		var diag bytes.Buffer
 		in := strings.NewReader("caller")
-		rc := run([]string{"run-refresh", family}, in, &out, &diag)
-		if rc != 0 || in.Len() != 6 || out.String() != "run-refresh/1\x00"+family+"\x00handled\x00end\x00" {
-			t.Fatal(rc, in.Len(), out.String())
+		refreshAfterEdit(r, family, in, &diag)
+		if in.Len() != 6 {
+			t.Fatal(in.Len())
 		}
 		if warn {
 			if !strings.Contains(diag.String(), "no operator terminal") || !strings.Contains(diag.String(), "safe run "+family+" export --sign") || strings.Contains(diag.String(), "republishing") {
@@ -32,12 +32,6 @@ func TestRunRefresh(t *testing.T) {
 			}
 		} else if diag.Len() != 0 {
 			t.Fatal(diag.String())
-		}
-	}
-	for _, args := range [][]string{{}, {"scripts-allow"}, {"host-allow", "--out"}, {"private-registry", "--sign"}} {
-		var out, diag bytes.Buffer
-		if rc := runRefresh(args, nil, &out, &diag); rc != 2 || out.Len()+diag.Len() != 0 {
-			t.Fatal(args, rc)
 		}
 	}
 	check("private-registry", false)

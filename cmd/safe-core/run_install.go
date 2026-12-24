@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,34 +19,6 @@ import (
 	"github.com/superbiche/safe/internal/runhistory"
 	"github.com/superbiche/safe/internal/runprobe"
 )
-
-// The shell has handled startup. Keep stdout and stdin attached to the
-// caller. Only the core can write the completion receipt on fd 3.
-func runContainer(verb string, args []string, stdin io.Reader, out, stderr io.Writer) int {
-	// Bash passed this descriptor across exec. Do not pass it on to
-	// either Podman invocation, even when the child stays in the background.
-	syscall.CloseOnExec(3)
-	receipt := os.NewFile(3, "container receipt")
-	if receipt == nil {
-		return 2
-	}
-	defer receipt.Close()
-	if s, err := receipt.Stat(); err != nil || s.Mode()&os.ModeNamedPipe == 0 {
-		return 2
-	}
-	r, err := loadRoots()
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 100
-	}
-	var rc int
-	if verb == "run-package" {
-		rc = runPackage(r, args, stdin, out, stderr)
-	} else {
-		rc = nativeInstall(r, args, stdin, out, stderr)
-	}
-	return writeToolFields(receipt, []string{verb + "/1", strconv.Itoa(rc)})
-}
 
 func nativeInstall(r roots.Roots, args []string, stdin io.Reader, out, stderr io.Writer) int {
 	p, words := runcli.InstallOperands(args)

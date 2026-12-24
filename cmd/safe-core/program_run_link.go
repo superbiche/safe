@@ -17,7 +17,7 @@ import (
 // links replaces the system runners with links to the runner, or restores
 // them. A runner in a directory this user cannot write is moved through sudo.
 func (r *runner) links(verb string) int {
-	rc := nativeLinks(r.r, verb, true, r.h.Stderr)
+	rc := nativeLinks(r.r, verb, true, r.stderr)
 	if rc != 77 {
 		return rc
 	}
@@ -25,7 +25,7 @@ func (r *runner) links(verb string) int {
 	defer stopTerm()
 	ctx, stop := signal.NotifyContext(term, os.Interrupt)
 	defer stop()
-	err := runconfig.SystemLinks(ctx, r.config()+"/config.json", r.r.Bin, callerValue("PATH"), verb, sudoOps{r.h}, r.h.Stderr)
+	err := runconfig.SystemLinks(ctx, r.config()+"/config.json", r.r.Bin, callerValue("PATH"), verb, sudoOps{r.h}, r.stderr)
 	switch {
 	case err == nil:
 		return 0
@@ -56,7 +56,7 @@ func (s sudoOps) run(path string, argv ...string) error {
 	return nil
 }
 
-func (s sudoOps) Move(from, to string) error { return s.run(to, "mv", "-T", "--", from, to) }
+func (s sudoOps) Move(from, to string) error { return s.run(to, "mv", "-fT", "--", from, to) }
 func (s sudoOps) Link(target, path string) error {
 	return s.run(path, "ln", "-sfT", "--", target, path)
 }

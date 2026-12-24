@@ -27,29 +27,6 @@ type sandboxPackage struct {
 	args                 []string
 }
 
-// Only the fixed prefix describes the launch. The tail has already passed
-// the runner's separator handling and consists entirely of package arguments.
-func sandboxRequest(args []string) (sandboxPackage, bool) {
-	var p sandboxPackage
-	if len(args) < 9 || args[8] == "" {
-		return p, false
-	}
-	for _, v := range args[3:7] {
-		if v != "0" && v != "1" {
-			return p, false
-		}
-	}
-	if args[1] != "" && args[1] != "22" && args[1] != "24" || args[2] != "" && args[2] != "312" && args[2] != "314" {
-		return p, false
-	}
-	p.flags = runcli.Sandbox{Kind: args[0], Node: args[1], Python: args[2], Write: args[3] == "1", Network: args[4] == "1", Proxy: args[6] == "1"}
-	p.secrets = args[5] == "1"
-	p.label = runnerLabel(args[0])
-	p.name, p.version, p.args = args[7], args[8], args[9:]
-	pkg := runcli.ParsePackage(p.flags.Kind, p.name)
-	return p, p.label != "" && pkg.Role == "bare" && pkg.Name == p.name
-}
-
 // The dispatcher's decision is not a new grant. Recheck the stores at
 // the process boundary, including the scope wildcard and the npm host tier.
 func sandboxPolicyAllows(dir string, p sandboxPackage) bool {
