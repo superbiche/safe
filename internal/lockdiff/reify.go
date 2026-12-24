@@ -18,7 +18,10 @@ type Candidate struct {
 	Version   string `json:"version"`
 	Source    string `json:"source"`
 	Integrity string `json:"integrity,omitempty"`
+	Host      string `json:"host,omitempty"`
+	Unbound   string `json:"unbound,omitempty"`
 	Reason    string `json:"reason"`
+	Resolved  string `json:"-"`
 }
 
 // Candidates is the versioned reify-candidate set emitted by
@@ -100,7 +103,9 @@ func ReifyCandidates(entries []Entry, projectDir string, platform Platform) Cand
 			Version:   entry.Package.Version,
 			Source:    entry.Package.Source,
 			Integrity: entry.Package.Integrity,
+			Host:      entry.Package.Host,
 			Reason:    reason,
+			Resolved:  entry.Package.Resolved,
 		})
 	}
 

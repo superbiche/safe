@@ -4530,6 +4530,53 @@ safe_gate_lockdiff_scan_project() {
   return 0
 }
 
+# The checks of one row of the difference or of the candidates, shared by the two routes that read them (a jq definition).
+safe_gate_lockdiff_jq_rows() {
+  printf '%s' 'def optional_text($k): (has($k) | not) or (.[$k] | type == "string");
+    def artifact_facts: (.name | type == "string") and (.source | type == "string") and optional_text("integrity") and optional_text("host") and optional_text("unbound");
+    def package_entry: type == "object" and artifact_facts and (.version | type == "string");
+    def change_entry: type == "object" and artifact_facts and (.from | type == "string") and (.to | type == "string");'
+}
+
+# The audit of name@version reads the public registry's package. A registry artifact the command introduces, or would fetch,
+# whose lockfile entry does not tie npm to those bytes (safe-core names the reason, projectlane.MarkUnaudited, ticket 2563) is not
+# judged by that audit. $1 the verb, rest: one "name@version<TAB>reason<TAB>host" per artifact. One question for all of them at
+# the operator's terminal, for this command alone; 102 for a session with no operator, 100 when the operator declines.
+safe_gate_npm_lockdiff_unbound() {
+  local subcommand="$1" row artifact reason host what first="" said=""
+  local -a lines=()
+  shift
+  for row in "$@"; do
+    IFS=$'\t' read -r artifact reason host <<<"${row}"
+    case "${reason}" in
+      integrity_missing) what="its lockfile entry has no integrity" ;;
+      integrity_malformed) what="the integrity of its lockfile entry is not a hash npm can compare" ;;
+      origin_not_canonical) what="its lockfile entry names another location than the registry's tarball of that name and version" ;;
+      registry_moved) what="it would come from ${host}, with another integrity than the project's lockfile records for that version" ;;
+      identity_invalid) what="its name or version is not one a registry serves" ;;
+      *) what="${reason}" ;;
+    esac
+    what="$(safe_gate_lane_clean "${artifact}: ${what}")"
+    lines+=("${what}")
+    [[ -n "${first}" ]] || first="${what}"
+  done
+  (( ${#lines[@]} > 0 )) || return 0
+  (( ${#lines[@]} == 1 )) || said=" (and $(( ${#lines[@]} - 1 )) more)"
+  if safe_gate_operator_terminal; then
+    for what in "${lines[@]}"; do safe_gate_tty_printf '%s\n' "safe:   ${what}"; done
+    if safe_gate_confirm_infra "these artifacts" \
+        "safe: the audit reads the public registry's package of a name and version; it does not speak for what npm would fetch for ${#lines[@]} artifact(s) listed above." \
+        "safe: proceeding lets npm ${subcommand} take them as the lockfile names them, for this command only; nothing is recorded." \
+        "safe: proceed? [y/N] "; then
+      return 0
+    fi
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — ${first}${said}, so its audit does not speak for what npm would fetch, and you declined to proceed; repair the lockfile and retry; details: safe explain"
+    return 100
+  fi
+  safe_gate_err "safe: BLOCKED npm ${subcommand} — ${first}${said}, so its audit does not speak for what npm would fetch; repair the lockfile and retry; to allow: ask the operator to run this command at their terminal and confirm; details: safe explain"
+  return 102
+}
+
 # Project an npm dedupe/prune lockfile mutation into a scratch directory, then
 # audit only the package identities introduced by that projection. Existing
 # project findings are deliberately not decisions in this lane.
@@ -4539,7 +4586,8 @@ safe_gate_lockdiff_scan_project() {
 # process for the whole closure, with the plan frozen and bound, and calls neither this function nor the per-artifact audit loop
 # at its end. They reach it only when the lane hands the command over: a confirmed command, a project the operator put on the
 # one-shot lane, an established project shape the lane cannot bind, or the switch off. It judges the introduced artifacts one by
-# one where it can and refuses otherwise, with no override of its own. The case_npm_*lockdiff* suite is its parity belt. The
+# one where it can and refuses otherwise, with no override of its own but one: an artifact whose audit does not speak for what npm
+# would fetch (safe_gate_npm_lockdiff_unbound) asks the operator. The case_npm_*lockdiff* suite is its parity belt. The
 # lockfile-only route below (safe_gate_npm_lock_only_route*, ticket 2479) projects the same way and stays with it; it is taken
 # only with the switch off. The project lane shares safe_gate_npm_lockdiff_config_path_guard with these routes.
 safe_gate_npm_lockdiff_preflight() {
@@ -4553,7 +4601,7 @@ safe_gate_npm_lockdiff_preflight() {
     had_oldpwd=1
     ambient_oldpwd="${OLDPWD}"
   fi
-  local -a introduced=() registry_host_args=() platform_args=()
+  local -a introduced=() unbound_rows=() registry_host_args=() platform_args=()
 
   if [[ -n "${SAFE_GATE_PROJECT_DIR:-}" ]]; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} — --prefix/--cwd project selectors cannot be lock-diff projected safely; cd to that project and retry (audit-infrastructure breakage, not a package finding); details: safe explain"
@@ -4714,10 +4762,7 @@ safe_gate_npm_lockdiff_preflight() {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — lock-diff analysis failed with exit ${rc} (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
     return 100
   fi
-  if ! jq -e '
-    def optional_integrity: (has("integrity") | not) or (.integrity | type == "string");
-    def package_entry: type == "object" and (.name | type == "string") and (.version | type == "string") and (.source | type == "string") and optional_integrity;
-    def change_entry: type == "object" and (.name | type == "string") and (.from | type == "string") and (.to | type == "string") and (.source | type == "string") and optional_integrity;
+  if ! jq -e "$(safe_gate_lockdiff_jq_rows)"'
     type == "object"
     and (.schema == 1)
     and (.added | type == "array")
@@ -4753,9 +4798,8 @@ safe_gate_npm_lockdiff_preflight() {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — reify-candidate analysis failed with exit ${rc} (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
     return 100
   fi
-  if ! jq -e '
-    def optional_integrity: (has("integrity") | not) or (.integrity | type == "string");
-    def candidate_entry: type == "object" and (.path | type == "string") and (.name | type == "string") and (.version | type == "string") and (.source | type == "string") and (.reason == "missing" or .reason == "version-mismatch" or .reason == "symlinked") and optional_integrity;
+  if ! jq -e "$(safe_gate_lockdiff_jq_rows)"'
+    def candidate_entry: package_entry and (.path | type == "string") and (.reason == "missing" or .reason == "version-mismatch" or .reason == "symlinked");
     type == "object"
     and (.schema == 1)
     and (.candidates | type == "array")
@@ -4777,10 +4821,9 @@ safe_gate_npm_lockdiff_preflight() {
   fi
 
   if introduced_rows="$(jq -er '
-    [ .added[], (.changed[] | {name, version: .to, source, integrity}) ]
-    | unique_by(.name, .version, .source, .integrity)
-    | sort_by(.name, .version, .source, .integrity)
-    | map([ .name, .version, .source ] | @tsv)
+    [ .added[], (.changed[] | .version = .to) ] | map({name, version, source, unbound: (.unbound // ""), host: (.host // "")})
+    | unique
+    | map([ .name, .version, .source, (if .unbound == "" then "-" else .unbound end), .host ] | @tsv)
     | join("\n")
   ' <<<"${diff_json}")"; then
     :
@@ -4790,22 +4833,28 @@ safe_gate_npm_lockdiff_preflight() {
     return 100
   fi
 
-  local package name version source
-  while IFS=$'\t' read -r name version source; do
+  # What an artifact of the delta moved to (a registry, a hash) is in its row: the audit below reads its name and version, and
+  # `unbound` says when that is not what npm would fetch.
+  local package name version source unbound host seen known
+  while IFS=$'\t' read -r name version source unbound host; do
     [[ -n "${name}" ]] || continue
     if [[ "${source}" != "registry" ]]; then
       safe_gate_scratch_keeper_done "${scratch}"
       safe_gate_err "safe: BLOCKED npm ${subcommand} — ${name}@${version} is a ${source} artifact, not a registry artifact; not audit-gated; details: safe explain"
       return 100
     fi
-    introduced+=("${name}@${version}")
+    [[ "${unbound}" == "-" ]] || unbound_rows+=("${name}@${version}"$'\t'"${unbound}"$'\t'"${host}")
+    known=0
+    for seen in "${introduced[@]}"; do
+      [[ "${seen}" == "${name}@${version}" ]] && { known=1; break; }
+    done
+    (( known )) || introduced+=("${name}@${version}")
   done <<<"${introduced_rows}"
 
   if candidate_rows="$(jq -er '
-    .candidates
-    | unique_by(.name, .version, .source)
-    | sort_by(.name, .version, .source)
-    | map([ .name, .version, .source ] | @tsv)
+    .candidates | map({name, version, source, unbound: (.unbound // ""), host: (.host // "")})
+    | unique
+    | map([ .name, .version, .source, (if .unbound == "" then "-" else .unbound end), .host ] | @tsv)
     | join("\n")
   ' <<<"${reify_json}")"; then
     :
@@ -4818,8 +4867,8 @@ safe_gate_npm_lockdiff_preflight() {
   # The delta's own targets were refused above with the message that names
   # them, so a target in both sets keeps that wording; only a reify-only
   # target reaches this one.
-  local seen known
-  while IFS=$'\t' read -r name version source; do
+  local row
+  while IFS=$'\t' read -r name version source unbound host; do
     [[ -n "${name}" ]] || continue
     if [[ "${source}" != "registry" ]]; then
       safe_gate_scratch_keeper_done "${scratch}"
@@ -4831,7 +4880,23 @@ safe_gate_npm_lockdiff_preflight() {
       [[ "${seen}" == "${name}@${version}" ]] && { known=1; break; }
     done
     (( known )) || introduced+=("${name}@${version}")
+    [[ "${unbound}" != "-" ]] || continue
+    known=0
+    row="${name}@${version}"$'\t'"${unbound}"$'\t'"${host}"
+    for seen in "${unbound_rows[@]}"; do
+      [[ "${seen}" == "${row}" ]] && { known=1; break; }
+    done
+    (( known )) || unbound_rows+=("${row}")
   done <<<"${candidate_rows}"
+
+  if (( ${#unbound_rows[@]} > 0 )); then
+    safe_gate_npm_lockdiff_unbound "${subcommand}" "${unbound_rows[@]}"
+    rc=$?
+    if (( rc != 0 )); then
+      safe_gate_scratch_keeper_done "${scratch}"
+      return "${rc}"
+    fi
+  fi
 
   safe_gate_lockdiff_scan_project "${scratch}" "${subcommand}"
   rc=$?
@@ -5128,17 +5193,14 @@ safe_gate_npm_lock_only_route_in() {
   safe_gate_npm_lock_only_route_admit "${subcommand}" "${safe_core}" "the lockfile it would write" \
     --manifest "${proj}/package.json" --lockfile "${proj}/package-lock.json" || return $?
 
-  # What it introduces, from the two lockfiles.
+  # What it introduces, from the two lockfiles: a name, a version, or other bytes for a version the project already had (another
+  # registry, another hash). Whether an entry is the artifact its audit reads is asked of every entry further down.
   if ! diff_json="$("${safe_core}" lockdiff ${registry_host_args[@]+"${registry_host_args[@]}"} "${scratch}/before-lock.json" "${proj}/package-lock.json" 2>/dev/null)" \
-      || ! jq -e '
-        def optional_integrity: (has("integrity") | not) or (.integrity | type == "string");
-        def package_entry: type == "object" and (.name | type == "string") and (.version | type == "string") and (.source | type == "string") and optional_integrity;
-        def change_entry: type == "object" and (.name | type == "string") and (.from | type == "string") and (.to | type == "string") and (.source | type == "string") and optional_integrity;
+      || ! jq -e "$(safe_gate_lockdiff_jq_rows)"'
         type == "object" and (.schema == 1) and (.added | type == "array") and (.removed | type == "array") and (.changed | type == "array")
         and ([ (.added[] | package_entry), (.removed[] | package_entry) ] | all) and ([.changed[] | change_entry] | all)' <<<"${diff_json}" >/dev/null 2>&1 \
       || ! introduced_rows="$(jq -er '
-        [ .added[], (.changed[] | {name, version: .to, source, integrity}) ]
-        | unique_by(.name, .version, .source) | sort_by(.name, .version, .source)
+        [ .added[], (.changed[] | .version = .to) ] | map({name, version, source}) | unique
         | map([ .name, .version, .source ] | @tsv) | join("\n")' <<<"${diff_json}")"; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the lockfile it would write cannot be compared with the project's (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
     return 100

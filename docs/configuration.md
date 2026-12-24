@@ -747,7 +747,7 @@ pass and warnings under `environment.release_follow`.
   A clear `ci` records its lockfile as judged, like the other verbs. `dedupe` and `prune` name no
   packages (that refuses). Their one-shot route is today's **older differential path** (one audit process per introduced
   artifact, resolved again by npm after its checks; it judges them where it can, refuses the rest in its own words and has no
-  override of its own): an established shape the lane cannot judge, a confirmed command, a project the operator put on the
+  override of its own but one question, on an artifact its audit does not speak for): an established shape the lane cannot judge, a confirmed command, a project the operator put on the
   one-shot lane and the switched-off lane send them there, as they send `install` and `ci` to today's gate. Nothing of that
   path was deleted at the cutover (ticket 1641; held by `case_project_lane_routing_ci_dedupe_and_prune_follow_the_routing_rule`
   and `case_project_lane_oneshot_dedupe_and_prune_go_to_the_older_differential_path`).
@@ -1592,7 +1592,9 @@ which serves plain project commands, not a workspace selection, a global command
 
 An agent session gets the same exits and the same line and is never asked. **Refusals of today's gate** (the one-shot route, the lane
 switched off, every other tool) keep their own words and their own ways out; the older differential path of `npm dedupe` and
-`npm prune` is the one that refuses what it cannot judge with no override of its own (it predates the lane).
+`npm prune` is the one that refuses what it cannot judge with no override of its own (it predates the lane), except for an
+artifact whose lockfile entry its audit does not speak for, which the operator can take for one command at their terminal
+([install wrappers](install-wrappers.md)).
 
 ### The npm project lane: machine readiness (`safe doctor`)
 

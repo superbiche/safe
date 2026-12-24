@@ -1,6 +1,7 @@
 package lockdiff
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -84,8 +85,91 @@ func TestLoadFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load() error = %v", err)
 			}
-			if !reflect.DeepEqual(got, tt.want) {
+			if got = withoutLocations(got); !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("Load() = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+// withoutLocations leaves the identity and the class of what was loaded: where it comes from has its own test below.
+func withoutLocations(packages []Package) []Package {
+	out := append([]Package(nil), packages...)
+	for i := range out {
+		out[i].Host, out[i].Resolved = "", ""
+	}
+	return out
+}
+
+func TestLoadKeepsTheLocationAndPrintsItsHostAlone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "package-lock.json")
+	const lock = `{"lockfileVersion":3,"packages":{
+	  "node_modules/a":{"version":"1.0.0","resolved":"https://user:s3cret@Registry.Example.Test/a/-/a-1.0.0.tgz?token=s3cret","integrity":"sha512-a"},
+	  "node_modules/b":{"version":"1.0.0","resolved":"registry.npmjs.org/b/-/b-1.0.0.tgz","integrity":"sha512-b"},
+	  "node_modules/c":{"version":"1.0.0"}
+	}}`
+	if err := os.WriteFile(path, []byte(lock), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadWithRegistryHosts(path, []string{"registry.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Package{
+		{Name: "a", Version: "1.0.0", Source: "registry", Integrity: "sha512-a", Host: "registry.example.test", Resolved: "https://user:s3cret@Registry.Example.Test/a/-/a-1.0.0.tgz?token=s3cret"},
+		{Name: "b", Version: "1.0.0", Source: "registry", Integrity: "sha512-b", Host: "registry.npmjs.org", Resolved: "registry.npmjs.org/b/-/b-1.0.0.tgz"},
+		{Name: "c", Version: "1.0.0", Source: "unknown"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("LoadWithRegistryHosts() = %#v, want %#v", got, want)
+	}
+	printed, err := json.Marshal(Compare(nil, got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(printed), "s3cret") {
+		t.Fatalf("the difference prints a credential of the lockfile: %s", printed)
+	}
+}
+
+// Ticket 2563: an entry kept at one name and version is the same artifact only when npm would fetch the same bytes for it.
+func TestCompareIsOnWhatNpmWouldFetchNotOnTheVersionAlone(t *testing.T) {
+	at := func(resolved, integrity string) Package {
+		return Package{Name: "p", Version: "1.0.0", Source: "registry", Integrity: integrity, Host: HostOf(resolved), Resolved: resolved}
+	}
+	const public, mirror = "https://registry.npmjs.org/p/-/p-1.0.0.tgz", "https://registry.example.test/p/-/p-1.0.0.tgz"
+	kept := func(to Package) Diff {
+		return Diff{Schema: 1, Added: []Package{}, Removed: []Package{}, Changed: []Change{{
+			Name: "p", From: "1.0.0", To: "1.0.0", Source: "registry", Integrity: to.Integrity, Host: to.Host, Resolved: to.Resolved,
+		}}}
+	}
+	same := Diff{Schema: 1, Added: []Package{}, Removed: []Package{}, Changed: []Change{}}
+	for name, tc := range map[string]struct {
+		before, after []Package
+		want          Diff
+	}{
+		"the same location and hash":               {[]Package{at(public, "sha512-a")}, []Package{at(public, "sha512-a")}, same},
+		"another registry with the same hash":      {[]Package{at(public, "sha512-a")}, []Package{at(mirror, "sha512-a")}, kept(at(mirror, "sha512-a"))},
+		"another path on the same registry":        {[]Package{at(public, "sha512-a")}, []Package{at("https://registry.npmjs.org/q/-/q-1.0.0.tgz", "sha512-a")}, kept(at("https://registry.npmjs.org/q/-/q-1.0.0.tgz", "sha512-a"))},
+		"another hash at the same location":        {[]Package{at(public, "sha512-a")}, []Package{at(public, "sha512-b")}, kept(at(public, "sha512-b"))},
+		"the hash is gone":                         {[]Package{at(public, "sha512-a")}, []Package{at(public, "")}, kept(at(public, ""))},
+		"no hash on either side":                   {[]Package{at(public, "")}, []Package{at(public, "")}, kept(at(public, ""))},
+		"no hash on either side, another location": {[]Package{at(public, "")}, []Package{at(mirror, "")}, kept(at(mirror, ""))},
+		"one of two occurrences moves": {[]Package{at(public, "sha512-a"), at(public, "sha512-a")}, []Package{at(public, "sha512-a"), at(mirror, "sha512-a")},
+			kept(at(mirror, "sha512-a"))},
+		"an occurrence is added elsewhere": {[]Package{at(public, "sha512-a")}, []Package{at(public, "sha512-a"), at(mirror, "sha512-b")},
+			Diff{Schema: 1, Added: []Package{at(mirror, "sha512-b")}, Removed: []Package{}, Changed: []Change{}}},
+		"entries that are not a registry's keep their own comparison": {
+			[]Package{{Name: "g", Version: "1.0.0", Source: "git", Resolved: "git+ssh://git@h/g.git#1"}, {Name: "u", Version: "1.0.0", Source: "unknown"}},
+			[]Package{{Name: "g", Version: "1.0.0", Source: "git", Resolved: "git+ssh://git@h/g.git#1"}, {Name: "u", Version: "1.0.0", Source: "unknown"}}, same},
+		"a git entry at another commit": {
+			[]Package{{Name: "g", Version: "1.0.0", Source: "git", Resolved: "git+ssh://git@h/g.git#1"}},
+			[]Package{{Name: "g", Version: "1.0.0", Source: "git", Resolved: "git+ssh://git@h/g.git#2"}},
+			Diff{Schema: 1, Added: []Package{}, Removed: []Package{}, Changed: []Change{{Name: "g", From: "1.0.0", To: "1.0.0", Source: "git", Resolved: "git+ssh://git@h/g.git#2"}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Compare(tc.before, tc.after); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Compare() = %#v, want %#v", got, tc.want)
 			}
 		})
 	}
@@ -154,7 +238,10 @@ func TestCompareSourceAndIntegrityChangesAreVisible(t *testing.T) {
 		Schema:  1,
 		Added:   []Package{},
 		Removed: []Package{},
-		Changed: []Change{{Name: "left-pad", From: "1.3.0", To: "1.3.0", Source: "git", Integrity: "sha512-git"}},
+		Changed: []Change{{
+			Name: "left-pad", From: "1.3.0", To: "1.3.0", Source: "git", Integrity: "sha512-git",
+			Host: "example.invalid", Resolved: "git+https://example.invalid/left-pad.git#deadbeef",
+		}},
 	}
 	if got := Compare(oldPackages, newPackages); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Compare() = %#v, want %#v", got, want)
@@ -193,7 +280,7 @@ func TestLoadRegistryHostProvenance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(got, tt.want) {
+			if got = withoutLocations(got); !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("LoadWithRegistryHosts() = %#v, want %#v", got, tt.want)
 			}
 		})

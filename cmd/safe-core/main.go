@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/lockdiff"
+	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/strictjson"
 	"github.com/superbiche/safe/internal/verdict"
 )
@@ -305,7 +306,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	encoder := json.NewEncoder(stdout)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(lockdiff.Compare(oldPackages, newPackages)); err != nil {
+	diff := lockdiff.Compare(oldPackages, newPackages)
+	projectlane.MarkUnaudited(&diff, oldPackages)
+	if err := encoder.Encode(diff); err != nil {
 		fmt.Fprintf(stderr, "safe-core: lockdiff: write JSON: %v\n", err)
 		return 3
 	}
@@ -398,7 +401,9 @@ func reifyCandidates(args []string, stdout, stderr io.Writer) int {
 
 	encoder := json.NewEncoder(stdout)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(lockdiff.ReifyCandidates(entries, projectDir, platform)); err != nil {
+	candidates := lockdiff.ReifyCandidates(entries, projectDir, platform)
+	projectlane.MarkUnauditedCandidates(&candidates)
+	if err := encoder.Encode(candidates); err != nil {
 		fmt.Fprintf(stderr, "safe-core: reify-candidates: write JSON: %v\n", err)
 		return 3
 	}

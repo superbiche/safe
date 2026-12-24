@@ -327,7 +327,8 @@ included, stops the route (102); the projected lockfile is scanned afresh (no sc
 dependencies (nor unattributed, nor in npm audit's own rows), with
 osv-scanner having read the lockfile and npm's own audit run at its root, and
 every scanner complete; every artifact it introduces passes the ordinary
-package audit. Then the judged
+package audit, an entry kept at its version with another location or another
+integrity included. Then the judged
 `package.json` and `package-lock.json` are published by `safe-core
 project-bind --files-only`, which refuses when a project file changed since it
 was copied; npm does not run in the project, nothing is installed and no script
@@ -480,7 +481,7 @@ disk, and malice is read over the whole graph. A shape the lane cannot judge tha
 file it comes from committed and unchanged: a recognised legacy lockfile, a source that is not a registry
 package, a committed `.npmrc` setting outside the allow-list) goes to the checks below after a
 `[lane: one-shot, …]` line for `install`, `update` and `ci`, as do the `install-test` families; `dedupe`
-and `prune` go to today's older differential path, which judges them where it can and refuses the rest in its own words, with no override of its own. A flag or environment setting, a failed guard, an npm without
+and `prune` go to today's older differential path, which judges them where it can and refuses the rest in its own words, with no override of its own but the question on an artifact its audit does not speak for (below). A flag or environment setting, a failed guard, an npm without
 the capabilities the lane needs, `mise exec -- npm <lane command>`, `ci` or `prune` with `--package-lock-only` and the same
 shapes in uncommitted changes refuse with `[lane: project]`; a global command, in the plain form `-g` or
 `--global` only, keeps the checks below ([routing](configuration.md)). Private names matching an
@@ -490,6 +491,16 @@ to `repo-audit` so private npm entries are filtered out of npm scanners (`npm au
 fresh directory holding only the filtered lockfile and manifest, with no `.npmrc`) while every other
 ecosystem in the project is still scanned and reported ([private registries](private-registries.md)). The older lock-diff path of `dedupe` and
 `prune` is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind) and their whole gate with the lane switched off; its configuration probes, scratch projection and real command start the one Node and npm the configuration audit loads, resolved once in the project by the lane's resolver (ticket 2881; never the shim itself, and never the version manager, which would pick npm by directory), in the delegate's environment (a launcher that is a program of its own, a file named `npm-cli.js` whose first line does not start `node` included, is started as it is, the Node beside it held first on its `PATH` by a directory that holds nothing else; no other `PATH` entry moves); a `NODE_OPTIONS` token outside the lane's list refuses (100) before the route's own npm and Node runs. For the gate's own Node-backed steps outside those routes (the project scan's `npm audit`, the private-registry scope query, the standing-pin `prefix`/`root` questions and the `scripts-allow` `npm --version` check — ticket 2906), the same allow-list filters `NODE_OPTIONS` without refusing (admitted tokens are carried, every other token and `npm_config_node_options` are dropped), while the delegated command keeps the caller's environment as it came. The Socket CLI and the scanners get no `NODE_OPTIONS` at all.
+
+**What the older lock-diff path compares.** Two lockfile entries are the same artifact when the name, the version, the
+source, the resolved location and the integrity are the same (`safe-core lockdiff`, ticket 2563). An entry that `npm dedupe`
+or `npm prune` keeps at its version and moves to another registry, or gives another integrity, is therefore introduced and
+audited, and so is a registry entry with no integrity, even when it was there before. The audit reads the public registry's
+package of that name and version, so each registry artifact the command introduces, or would fetch because `node_modules`
+lacks it, must be tied to it by its own entry: an integrity npm can compare; on `registry.npmjs.org`, the canonical tarball
+of that name and version; on another registry of npm's configuration, for a version the project's lockfile already holds,
+the integrity recorded there. An artifact that is not tied refuses 102 on one line that names it, with nothing run. At the
+operator's terminal one question covers all of them, for that command alone; a no refuses 100.
 
 When an operator-authorized private registry exists, project operations also
 check the origin binding of their private identities before delegating

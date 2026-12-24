@@ -15,21 +15,37 @@ import (
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-// Package identifies one registry package occurrence in an npm lockfile.
+// Package identifies one registry package occurrence in an npm lockfile: what
+// npm would fetch for it, not only what it is called. Two occurrences are the
+// same artifact when the location and the hash are the same too (ticket 2563).
 type Package struct {
 	Name      string `json:"name"`
 	Version   string `json:"version"`
 	Source    string `json:"source"`
 	Integrity string `json:"integrity,omitempty"`
+	// Host is the host of the resolved location, for the operator to read.
+	Host string `json:"host,omitempty"`
+	// Unbound is why the audit of the name and version does not speak for this
+	// artifact, empty when it does. Compare leaves it empty: the command that
+	// prints the difference fills it (projectlane.MarkUnaudited).
+	Unbound string `json:"unbound,omitempty"`
+	// Resolved is the location as the lockfile writes it. It can carry
+	// credentials, so it is compared and never printed.
+	Resolved string `json:"-"`
 }
 
 // Change records a package name whose sole old and new occurrences differ.
+// From equals To when the version stays and what npm would fetch for it does
+// not: another location, another hash, or no hash to compare.
 type Change struct {
 	Name      string `json:"name"`
 	From      string `json:"from"`
 	To        string `json:"to"`
 	Source    string `json:"source"`
 	Integrity string `json:"integrity,omitempty"`
+	Host      string `json:"host,omitempty"`
+	Unbound   string `json:"unbound,omitempty"`
+	Resolved  string `json:"-"`
 }
 
 // Diff is the versioned lockfile delta emitted by safe-core lockdiff.
@@ -97,8 +113,11 @@ func LoadEntries(path string, registryHosts []string) ([]Entry, error) {
 			continue
 		}
 		loaded = append(loaded, Entry{
-			Path:     record.Path,
-			Package:  Package{Name: record.Name, Version: record.Version, Source: record.Source, Integrity: record.Integrity},
+			Path: record.Path,
+			Package: Package{
+				Name: record.Name, Version: record.Version, Source: record.Source, Integrity: record.Integrity,
+				Host: HostOf(record.Resolved), Resolved: record.Resolved,
+			},
 			Optional: record.Optional,
 			Dev:      record.Dev,
 			OS:       record.OS,
@@ -353,6 +372,23 @@ func sourceClass(resolved string, present bool, registryHosts map[string]struct{
 	}
 }
 
+// HostOf is the host of a resolved location, in lower case and without any
+// credentials; empty when the location is not a URL. npm's host-only spelling
+// of its default registry ("registry.npmjs.org/...") names that registry.
+func HostOf(resolved string) string {
+	if strings.HasPrefix(strings.ToLower(resolved), "registry.npmjs.org/") {
+		return "registry.npmjs.org"
+	}
+	if !strings.Contains(resolved, "://") {
+		return ""
+	}
+	parsed, err := url.Parse(resolved)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(parsed.Host)
+}
+
 func validateText(label, value string) error {
 	if value == "" || strings.IndexFunc(value, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.IsSpace(r)
@@ -380,11 +416,22 @@ func validatePackageName(value string) error {
 // removed first; only one residual old and new occurrence for the same name
 // is represented as a change. All other multiplicity is explicit additions or
 // removals.
+//
+// Identical means the same bytes: the name, the version, the class of source,
+// the resolved location and the integrity. A registry entry with no integrity
+// is identical to nothing, itself included: nothing says that what npm fetches
+// for it today is what it fetched before, so the new lockfile introduces it.
+// An entry with no resolved location is not a registry entry (a member of a
+// bundle, or an entry npm wrote without its location); it is compared as it is
+// written, and the reader of the tree refuses it when npm would fetch it.
 func Compare(oldPackages, newPackages []Package) Diff {
 	oldCounts := count(oldPackages)
 	newCounts := count(newPackages)
 
 	for pair, oldCount := range oldCounts {
+		if pair.Source == "registry" && pair.Integrity == "" {
+			continue
+		}
 		if newCount := newCounts[pair]; newCount > 0 {
 			common := min(oldCount, newCount)
 			oldCounts[pair] -= common
@@ -406,10 +453,11 @@ func Compare(oldPackages, newPackages []Package) Diff {
 	for name := range allNames {
 		oldResidual := oldByName[name]
 		newResidual := newByName[name]
-		if len(oldResidual) == 1 && len(newResidual) == 1 && oldResidual[0] != newResidual[0] {
+		if len(oldResidual) == 1 && len(newResidual) == 1 {
 			diff.Changed = append(diff.Changed, Change{
 				Name: name, From: oldResidual[0].Version, To: newResidual[0].Version,
 				Source: newResidual[0].Source, Integrity: newResidual[0].Integrity,
+				Host: newResidual[0].Host, Resolved: newResidual[0].Resolved,
 			})
 			continue
 		}
@@ -468,7 +516,10 @@ func packageLess(a, b Package) bool {
 	if a.Source != b.Source {
 		return a.Source < b.Source
 	}
-	return a.Integrity < b.Integrity
+	if a.Integrity != b.Integrity {
+		return a.Integrity < b.Integrity
+	}
+	return a.Resolved < b.Resolved
 }
 
 // EntryFields are the members of a lockfile entry that decide what is

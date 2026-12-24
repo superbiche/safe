@@ -416,19 +416,7 @@ func keyText(key ArtifactKey) string {
 	return key.Name + "@" + key.Version + "\x00" + key.Origin + "\x00" + key.Integrity
 }
 
-func hostOf(origin string) string {
-	if strings.HasPrefix(strings.ToLower(origin), DefaultRegistryHost+"/") {
-		return DefaultRegistryHost
-	}
-	if !strings.Contains(origin, "://") {
-		return ""
-	}
-	parsed, err := url.Parse(origin)
-	if err != nil {
-		return ""
-	}
-	return strings.ToLower(parsed.Host)
-}
+func hostOf(origin string) string { return lockdiff.HostOf(origin) }
 
 func packageNameOfPath(path string) string {
 	const marker = "node_modules/"

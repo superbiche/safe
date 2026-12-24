@@ -98,6 +98,9 @@ func TestReifyCandidatesReadsTheTreeNotTheLockDelta(t *testing.T) {
 	if got.Schema != 1 {
 		t.Fatalf("ReifyCandidates() schema = %d, want 1", got.Schema)
 	}
+	for i := range got.Candidates { // the location travels with the entry; it has its own test
+		got.Candidates[i].Host, got.Candidates[i].Resolved = "", ""
+	}
 	if !reflect.DeepEqual(got.Candidates, want) {
 		t.Fatalf("ReifyCandidates() = %#v, want %#v", got.Candidates, want)
 	}
@@ -152,6 +155,9 @@ func TestReifyCandidatesTreatsSymlinkedEntriesAsCandidates(t *testing.T) {
 		{Path: "node_modules/parent/node_modules/nested", Name: "nested", Version: "1.0.0", Source: "unknown", Reason: ReasonSymlinked},
 	}
 	got := ReifyCandidates(loadEntriesForTest(t, lockfile), root, Platform{})
+	for i := range got.Candidates { // the location travels with the entry; it has its own test
+		got.Candidates[i].Host, got.Candidates[i].Resolved = "", ""
+	}
 	if !reflect.DeepEqual(got.Candidates, want) {
 		t.Fatalf("ReifyCandidates() = %#v, want %#v", got.Candidates, want)
 	}
@@ -226,6 +232,9 @@ func TestReifyCandidatesTreatsAnUnreadableManifestAsMissing(t *testing.T) {
 	want := []Candidate{
 		{Path: "node_modules/truncated", Name: "truncated", Version: "1.0.0", Source: "unknown", Reason: ReasonMissing},
 		{Path: "node_modules/versionless", Name: "versionless", Version: "1.0.0", Source: "unknown", Reason: ReasonMissing},
+	}
+	for i := range got.Candidates { // the location travels with the entry; it has its own test
+		got.Candidates[i].Host, got.Candidates[i].Resolved = "", ""
 	}
 	if !reflect.DeepEqual(got.Candidates, want) {
 		t.Fatalf("ReifyCandidates() = %#v, want %#v", got.Candidates, want)

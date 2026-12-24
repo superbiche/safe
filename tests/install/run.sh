@@ -3564,7 +3564,7 @@ case_npm_lockdiff_absent_node_modules_refuses() {
 
 # The lockfile both sides of the projection agree on, so the delta is empty and
 # only the tree decides whether anything is still fetched.
-LOCKDIFF_PARTIAL_TREE_LOCK='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-blockme"}}}'
+LOCKDIFF_PARTIAL_TREE_LOCK='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}'
 
 case_npm_lockdiff_partial_tree_audits_reify_candidates() {
   skip_lockdiff_case "$FUNCNAME" || return
@@ -3611,7 +3611,7 @@ case_npm_lockdiff_exempts_never_installed_optional_entries() {
   # entry would BLOCK if it reached the audit, so delegation proves the
   # exemption.
   printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
-  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","optional":true,"os":["aix"],"resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-blockme"}}}'
+  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","optional":true,"os":["aix"],"resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}'
   printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
   NPM_LOCK_MUTATION_JSON="${lock}" SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 0 "$FUNCNAME" || return
@@ -3652,7 +3652,7 @@ case_npm_lockdiff_target_platform_follows_npm_argv() {
   # optional that case_npm_lockdiff_exempts_never_installed_optional_entries
   # proves it skips without the flag (r1 review F2).
   printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
-  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","optional":true,"os":["aix"],"resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-blockme"}}}'
+  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","optional":true,"os":["aix"],"resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}'
   printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
 
   local invocation
@@ -3676,7 +3676,7 @@ case_npm_lockdiff_dash_led_target_platform_travels_verbatim() {
   # gate must forward the value verbatim rather than discard it, or the
   # exemption silently re-aims at the host (r2 review, F2 residual).
   printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
-  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","optional":true,"os":["-weird"],"resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-blockme"}}}'
+  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","optional":true,"os":["-weird"],"resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}'
   printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
   NPM_LOCK_MUTATION_JSON="${lock}" SAFE_INSTALL_TEST_SCRIPT='npm dedupe --os=-weird' run_zsh
   assert_status 104 "$FUNCNAME" || return
@@ -3688,7 +3688,7 @@ case_npm_lockdiff_dash_led_target_platform_travels_verbatim() {
 # One aix-only optional entry: exempt on this machine, installed — and so
 # audited — as soon as the effective target platform is aix, whichever config
 # source says so.
-LOCKDIFF_AIX_OPTIONAL_LOCK='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","optional":true,"os":["aix"],"resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-blockme"}}}'
+LOCKDIFF_AIX_OPTIONAL_LOCK='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","optional":true,"os":["aix"],"resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}'
 
 case_npm_lockdiff_target_platform_follows_npm_environment() {
   skip_lockdiff_case "$FUNCNAME" || return
@@ -3807,7 +3807,7 @@ case_npm_lockdiff_refuses_relative_config_paths() {
 # A workspace root: the member manifest lives outside the root package.json,
 # and the lockfile names both the member itself and the registry dependency it
 # hoists to the root tree.
-LOCKDIFF_WORKSPACE_LOCK='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0","workspaces":["packages/*"]},"packages/a":{"name":"a","version":"1.0.0","dependencies":{"blockme":"^2.0.0"}},"node_modules/a":{"resolved":"packages/a","link":true},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-blockme"}}}'
+LOCKDIFF_WORKSPACE_LOCK='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0","workspaces":["packages/*"]},"packages/a":{"name":"a","version":"1.0.0","dependencies":{"blockme":"^2.0.0"}},"node_modules/a":{"resolved":"packages/a","link":true},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}'
 
 prepare_lockdiff_workspace_fixture() {
   printf '{"name":"lockdiff-test","version":"1.0.0","workspaces":["packages/*"]}\n' > "${WORK_DIR}/package.json"
@@ -5795,7 +5795,7 @@ case_npm_dedupe_lockdiff_introduced_block_refuses_without_delegation() {
   lane_off
   printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
   printf '{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"}}}\n' > "${WORK_DIR}/package-lock.json"
-  NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-blockme"}}}' \
+  NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}' \
     SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 104 "$FUNCNAME" || return
   assert_project_scan_logged "$FUNCNAME" || return
@@ -5826,7 +5826,7 @@ case_npm_prune_lockdiff_introduced_block_refuses_without_delegation() {
   lane_off
   printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
   printf '{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"}}}\n' > "${WORK_DIR}/package-lock.json"
-  NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-blockme"}}}' \
+  NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}' \
     SAFE_INSTALL_TEST_SCRIPT='npm prune' run_zsh
   assert_status 104 "$FUNCNAME" || return
   assert_project_scan_logged "$FUNCNAME" || return
@@ -5844,7 +5844,7 @@ case_npm_lockdiff_prefixes_route_to_projection() {
   local token
   for token in dd ded dedu dedup pru prun ddp; do
     : > "${LOG_FILE}"
-    NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-blockme"}}}' \
+    NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}' \
       SAFE_INSTALL_TEST_SCRIPT="npm ${token}" run_zsh
     assert_status 104 "$FUNCNAME" || return
     assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false\t'"${token}" "$FUNCNAME" || return
@@ -6061,11 +6061,131 @@ case_npm_lockdiff_registry_host_provenance() {
   printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
   printf '{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"}}}\n' > "${WORK_DIR}/package-lock.json"
   NPM_LOCKDIFF_REGISTRY_CONFIG_JSON='{"registry":"https://registry.example.test/","@scope:registry":null}' \
-    NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/alias":{"name":"private-pkg","version":"1.0.0","resolved":"https://registry.example.test/private-pkg/-/private-pkg-1.0.0.tgz","integrity":"sha512-private"}}}' \
+    NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/alias":{"name":"private-pkg","version":"1.0.0","resolved":"https://registry.example.test/private-pkg/-/private-pkg-1.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}' \
     SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDIT\tpackage-audit\tprivate-pkg@1.0.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME" || return
   assert_log_contains $'REAL\tnpm\tdedupe' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+# Ticket 2563: an entry kept at its name and version whose registry or hash changes (or that has no hash) is introduced, and its
+# audit has to speak for what npm would fetch. $1 the integrity (empty: the entry has none), $2 the registry, $3 the package its URL names.
+moved_lock() {
+  jq -nc --arg i "$1" --arg r "$2" --arg p "${3:-moved}" '{lockfileVersion: 3, packages: {"": {name: "lockdiff-test", version: "1.0.0"},
+    "node_modules/moved": ({version: "1.0.0", resolved: "\($r)/\($p)/-/\($p)-1.0.0.tgz"} + (if $i == "" then {} else {integrity: $i} end))}}'
+}
+moved_sri() { printf 'sha512-%s' "$(head -c 64 </dev/zero | tr '\0' "$1" | base64 -w0)"; }
+
+case_npm_lockdiff_an_entry_kept_at_its_version_is_judged_on_its_registry_and_hash() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local public=https://registry.npmjs.org mirror=https://registry.example.test config a b
+  local row verb label before after status fragment audits
+  a="$(moved_sri A)"; b="$(moved_sri B)"
+  config='{"registry":"https://registry.npmjs.org/","@corp:registry":"https://registry.example.test/"}'
+  # label | lockfile of the project | projected lockfile | status | fragment of the refusal. The tree holds the package at its
+  # version throughout: only the lockfile says anything moved.
+  local -a rows=(
+    "unchanged|$(moved_lock "${a}" "${public}")|$(moved_lock "${a}" "${public}")|0|"
+    "another-registry-same-hash|$(moved_lock "${a}" "${public}")|$(moved_lock "${a}" "${mirror}")|0|audit"
+    "back-to-the-public-registry|$(moved_lock "${b}" "${mirror}")|$(moved_lock "${a}" "${public}")|0|audit"
+    "another-hash-at-the-public-registry|$(moved_lock "${a}" "${public}")|$(moved_lock "${b}" "${public}")|0|audit"
+    "another-registry-another-hash|$(moved_lock "${a}" "${public}")|$(moved_lock "${b}" "${mirror}")|102|moved@1.0.0: it would come from registry.example.test, with another integrity than the project's lockfile records for that version"
+    "the-hash-is-dropped|$(moved_lock "${a}" "${public}")|$(moved_lock "" "${public}")|102|moved@1.0.0: its lockfile entry has no integrity"
+    "no-hash-on-either-side|$(moved_lock "" "${public}")|$(moved_lock "" "${public}")|102|moved@1.0.0: its lockfile entry has no integrity"
+    "another-package-at-the-public-registry|$(moved_lock "${a}" "${public}")|$(moved_lock "${a}" "${public}" evil)|102|moved@1.0.0: its lockfile entry names another location than the registry's tarball of that name and version"
+  )
+  for verb in dedupe prune; do
+    for row in "${rows[@]}"; do
+      IFS='|' read -r label before after status fragment <<<"${row}"
+      prepare_lockdiff_case "npm-lockdiff-moved-${verb}-${label}"
+      lane_off
+      install_lockdiff_package moved 1.0.0
+      printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+      printf '%s\n' "${before}" > "${WORK_DIR}/package-lock.json"
+      label="$FUNCNAME (${verb}, ${label})"
+      NPM_LOCKDIFF_REGISTRY_CONFIG_JSON="${config}" NPM_LOCK_MUTATION_JSON="${after}" SAFE_INSTALL_TEST_SCRIPT="npm ${verb}" run_zsh
+      assert_status "${status}" "${label}" || return
+      audits="$(grep -cF $'AUDIT\tpackage-audit\tmoved@1.0.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "${LOG_FILE}")"
+      if [[ "${status}" == 0 ]]; then
+        [[ "${audits}" == "$([[ "${fragment}" == audit ]] && echo 1 || echo 0)" ]] || { cat "${LOG_FILE}" >&2; fail "${label}: ${audits} audit(s) of moved@1.0.0"; return; }
+        assert_log_contains $'REAL\tnpm\t'"${verb}" "${label}" || return
+      else
+        [[ "$(tail -n 1 "${ERR_FILE}")" == "safe: BLOCKED npm ${verb} — ${fragment}, so its audit does not speak for what npm would fetch; "*"; details: safe explain" ]] \
+          || { cat "${ERR_FILE}" >&2; fail "${label}: the final line"; return; }
+        [[ "$(err_lines)" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "${label}: more than one line"; return; }
+        assert_log_not_contains_fragment $'AUDIT\t' "${label}" || return
+        assert_count 0 $'REAL\tnpm\t'"${verb}" "${LOG_FILE}" "${label}" || return
+      fi
+    done
+  done
+  # nothing moved, but npm would fetch the entry (the tree lacks it): it is held to its own entry all the same
+  label="$FUNCNAME (a candidate)"
+  prepare_lockdiff_case "npm-lockdiff-moved-candidate"
+  lane_off
+  printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+  moved_lock "${a}" "${public}" evil > "${WORK_DIR}/package-lock.json"
+  NPM_LOCK_MUTATION_JSON="$(moved_lock "${a}" "${public}" evil)" SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
+  assert_status 102 "${label}" || return
+  assert_err_contains_fragment "names another location than the registry's tarball of that name and version" "${label}" || return
+  assert_count 0 $'REAL\tnpm\tdedupe' "${LOG_FILE}" "${label}" || return
+  pass "$FUNCNAME"
+}
+
+# The operator's own answer, at their terminal and for one command: yes goes on to the audit, anything else refuses 100.
+case_npm_lockdiff_an_unbound_artifact_asks_the_operator() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local answer status
+  for answer in y n; do
+    prepare_lockdiff_case "npm-lockdiff-unbound-operator-${answer}"
+    lane_off
+    install_lockdiff_package moved 1.0.0
+    printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+    moved_lock "$(moved_sri A)" https://registry.npmjs.org > "${WORK_DIR}/package-lock.json"
+    status=0; [[ "${answer}" == y ]] || status=100
+    LANE_PTY=1 LANE_PTY_ANSWERS="${answer}"$'\n' NPM_LOCK_MUTATION_JSON="$(moved_lock "" https://registry.npmjs.org)" SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
+    assert_status "${status}" "$FUNCNAME (${answer})" || return
+    [[ "$(<"${OUT_FILE}")" == *'moved@1.0.0: its lockfile entry has no integrity'*'safe: proceed? [y/N]'* ]] || { cat "${OUT_FILE}" >&2; fail "$FUNCNAME (${answer}): the question"; return; }
+    if [[ "${answer}" == y ]]; then
+      assert_log_contains $'AUDIT\tpackage-audit\tmoved@1.0.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME (y)" || return
+      assert_log_contains $'REAL\tnpm\tdedupe' "$FUNCNAME (y)" || return
+    else
+      assert_log_not_contains_fragment $'AUDIT\tpackage-audit' "$FUNCNAME (n)" || return
+      assert_count 0 $'REAL\tnpm\tdedupe' "${LOG_FILE}" "$FUNCNAME (n)" || return
+    fi
+  done
+  pass "$FUNCNAME"
+}
+
+# The lockfile-only route (ticket 2479) reads the same difference: an entry that comes back from another registry at the version
+# and hash it had is audited as an introduced one, and the whole lockfile is still held to the public registry.
+case_npm_lock_only_remediation_audits_an_entry_that_changes_registry() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local before after a manifest config='{"registry":"https://registry.npmjs.org/","@corp:registry":"https://registry.example.test/"}'
+  a="$(moved_sri A)"
+  manifest="$(jq -c '.dependencies.moved = "^1.0.0"' <<<"${LOCK_ONLY_MANIFEST}")"
+  with_moved() { jq -c --arg r "$2" --arg i "${a}" '.packages[""].dependencies.moved = "^1.0.0" | .packages["node_modules/moved"] = {version: "1.0.0", resolved: "\($r)/moved/-/moved-1.0.0.tgz", integrity: $i}' <<<"$1"; }
+  before="$(with_moved "${LOCK_ONLY_BEFORE}" https://registry.example.test)"
+  after="$(with_moved "${LOCK_ONLY_AFTER}" https://registry.npmjs.org)"
+  prepare_lock_only_case "npm-lock-only-remediation-moved-registry"
+  printf '%s\n' "${manifest}" > "${WORK_DIR}/package.json"
+  printf '%s\n' "${before}" > "${WORK_DIR}/package-lock.json"
+  SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCKDIFF_REGISTRY_CONFIG_JSON="${config}" NPM_LOCK_MUTATION_JSON="${after}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 0 "$FUNCNAME" || return
+  assert_log_contains $'AUDIT\tpackage-audit\tmoved@1.0.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME" || return
+  assert_project_lockfile_is "${after}" "$FUNCNAME" || return
+  # the other way round the entry leaves the registry its audit reads: refused, nothing written
+  before="$(with_moved "${LOCK_ONLY_BEFORE}" https://registry.npmjs.org)"
+  after="$(with_moved "${LOCK_ONLY_AFTER}" https://registry.example.test)"
+  prepare_lock_only_case "npm-lock-only-remediation-leaves-registry"
+  printf '%s\n' "${manifest}" > "${WORK_DIR}/package.json"
+  printf '%s\n' "${before}" > "${WORK_DIR}/package-lock.json"
+  SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCKDIFF_REGISTRY_CONFIG_JSON="${config}" NPM_LOCK_MUTATION_JSON="${after}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 102 "$FUNCNAME (leaves)" || return
+  assert_err_contains_fragment 'node_modules/moved: moved@1.0.0' "$FUNCNAME (leaves)" || return
+  assert_project_lockfile_is "${before}" "$FUNCNAME (leaves)" || return
   pass "$FUNCNAME"
 }
 
@@ -6123,7 +6243,7 @@ case_npm_lockdiff_refuses_missing_scan_coverage() {
   lane_off
   printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
   printf '{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"}}}\n' > "${WORK_DIR}/package-lock.json"
-  local mutation='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/okpkg":{"version":"1.0.0","resolved":"https://registry.npmjs.org/okpkg/-/okpkg-1.0.0.tgz","integrity":"sha512-okpkg"}}}'
+  local mutation='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/okpkg":{"version":"1.0.0","resolved":"https://registry.npmjs.org/okpkg/-/okpkg-1.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}'
 
   SAFE_AUDIT_SCAN_TOOL_STATUS='{"npm":1}' NPM_LOCK_MUTATION_JSON="${mutation}" SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 100 "$FUNCNAME" || return
@@ -6151,7 +6271,7 @@ case_npm_lockdiff_warn_matches_install_lane() {
   lane_off
   printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
   printf '{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"}}}\n' > "${WORK_DIR}/package-lock.json"
-  NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/warnme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/warnme/-/warnme-2.0.0.tgz","integrity":"sha512-warnme"}}}' \
+  NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/warnme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/warnme/-/warnme-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}' \
     SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 100 "$FUNCNAME" || return
   [[ "$(err_text)" == "${install_refusal}" ]] || { printf 'dedupe refusal diverged from install:\n%s\n' "$(err_text)" >&2; fail "$FUNCNAME"; return; }
@@ -11049,7 +11169,7 @@ case_project_lane_off_says_so_once_on_stderr_and_never_as_the_final_line() {
   printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
   printf '{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"}}}\n' > "${WORK_DIR}/package-lock.json"
   # a refusal of today's gate (the older path blocks an introduced artifact): the off line precedes it
-  NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-blockme"}}}' \
+  NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}' \
     SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 104 "$FUNCNAME" || return
   [[ "$(grep -Fc '[lane: one-shot, the operator turned the project lane off in the configuration' "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: not said exactly once: $(cat "${ERR_FILE}")"; return; }
@@ -25066,6 +25186,9 @@ main() {
     case_npm_probes_never_let_npm_check_for_its_own_update \
     case_npm_lockdiff_refuses_nonregistry_sources \
     case_npm_lockdiff_registry_host_provenance \
+    case_npm_lockdiff_an_entry_kept_at_its_version_is_judged_on_its_registry_and_hash \
+    case_npm_lockdiff_an_unbound_artifact_asks_the_operator \
+    case_npm_lock_only_remediation_audits_an_entry_that_changes_registry \
     case_npm_lockdiff_safe_core_is_pinned_and_strict \
     case_npm_lockdiff_refuses_missing_scan_coverage \
     case_npm_lockdiff_warn_matches_install_lane \
