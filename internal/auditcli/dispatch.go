@@ -24,6 +24,7 @@ var commands = map[string]string{
 	"capabilities":           "probe",
 	"effective-sources":      "probe",
 	"record-installed":       "probe",
+	"approvals":              "probe",
 	"lockfile-support":       "probe",
 	"lane-acceptances":       "probe",
 	"lane-revoke":            "probe",

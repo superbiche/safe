@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/superbiche/safe/internal/runstore"
 )
 
 // grantEcosystem is the one name of an ecosystem in the operator's grants and
@@ -191,8 +193,9 @@ func (a *Auditor) peerInstall(id artifact, advisories []string) (statement, bool
 	if id.source != implicitDefault {
 		source = digest([]byte(id.source))
 	}
+	ecosystem := runstore.PeerEcosystem(id.ecosystem)
 	for _, d := range a.peerDecisions() {
-		if d.Closure || d.Source != source || identity(d.Ecosystem, d.Name, d.Version) != identity(id.ecosystem, id.name, id.version) ||
+		if d.Closure || d.Source != source || d.Ecosystem != ecosystem || d.Name != id.name || d.Version != id.version ||
 			len(advisories) > 0 && !covers(d.Advisories, advisories) {
 			continue
 		}

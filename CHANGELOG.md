@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- `safe audit approvals` lists the installs you accepted on this machine, and `safe audit approvals remove <ecosystem>:<package>@<version>` takes one back at your terminal. The next install of that artifact is judged and asked again, and the next signed export no longer states it. Before, the only way was to edit the install store by hand.
+
+- An install you confirmed at the terminal stays confirmed for the machines that follow this one. The confirmation shared one slot per package with the result of the last check, so a check of another version, or a block that was lifted later, removed it from the signed export without a word while this machine kept installing. The two are now separate records, and a clean check of a confirmed package counts again for the offline fallback.
+
+- Security: a Socket score that this machine did not read can no longer clear a package. When `install.socket.cache_dir` names a shared directory, an entry that another machine or program wrote there can make a verdict worse, never better. The cache keeps only the score and the alerts, not the rest of Socket's answer, and refuses an entry dated in the future.
+
+- Security: the advisory batch (`safe audit scanner-batch`, used by the npm project lane and the Bun scanner) no longer sends the names of registered private packages to OSV.
+
+- Security: a `follow.signers` setting that cannot be read stops the audit (exit 30, with the repair to make). Before, every private namespace known only through a signed statement became public again without a word, and its names went to the public registry.
+
+- A private npm scope whose registry URL holds a credential (`@scope:registry=https://user:password@host/`) is found. npm refuses to print such a setting, so safe took the scope for unmapped. The credential stays in npm's own process.
+
+- Rust and Composer installs reach the install peers. They were recorded under a name that the exchange between peers does not accept, so each machine asked again.
+
+- Security: an OSV answer that names a member twice is no longer read by its last one, which could hide advisories. It counts as a failed reading.
+
+- A CVSS v3 vector without its scope (`S:`) has an unknown severity, which warns. It was scored as if the scope were unchanged.
+
+- `safe audit package-audit torch==2.4.1 --ecosystem python` reads the version. The whole text was taken for the name of the package.
+
 - `safe install --reuse` copies `vendor/pestphp/pest/.temp` as an empty directory. It left the directory out with the files a test run writes in it, and Pest, which expects it, then passed an empty cache directory to PHPUnit.
 
 - Security: `safe install --reuse` no longer lets a checkout choose a program for its git questions. A checkout whose own `.git/config` names a file monitor (`core.fsmonitor`) or a hooks directory had it run by the gate's git.

@@ -56,6 +56,18 @@ func (d InstallDecision) Valid() bool {
 	return true
 }
 
+// PeerEcosystem is the name of an ecosystem between install peers. The stores
+// name Rust and PHP after the language, and a statement after the tool.
+func PeerEcosystem(eco string) string {
+	switch eco {
+	case "rust":
+		return "cargo"
+	case "php":
+		return "composer"
+	}
+	return canonicalEcosystem(eco)
+}
+
 // InstallDecisions selects local decisions from the two recorded stores.
 // A followed pin or allowance must never acquire a second origin. In
 // particular, the approvals map predates provenance and cannot on its own
@@ -75,7 +87,7 @@ func InstallDecisions(host, known []byte, lane bool, public func(string, string)
 	}
 	decisions := map[scoped][]string{}
 	add := func(eco, name, version, source string, ids ...string) {
-		eco = canonicalEcosystem(eco)
+		eco = PeerEcosystem(eco)
 		slices.Sort(ids)
 		d := InstallDecision{identity: identity{eco, name, version}, Advisories: slices.Compact(ids)}
 		switch {

@@ -75,6 +75,21 @@ func TestAPeerDecisionHoldsForItsExactArtifact(t *testing.T) {
 	}
 }
 
+// The stores name the ecosystem after the language, a statement after the tool.
+func TestAPeerDecisionHoldsForEveryEcosystem(t *testing.T) {
+	for ecosystem, spec := range map[string]string{"cargo": "serde@1.0.200", "composer": "a/b@3.1.0", "go": "a.example/b@v1.0.0", "python": "torch@2.4.1"} {
+		d := newDesk(t)
+		name, version := splitSpec(spec)
+		d.answers[spec] = `{"vulns":[{"id":"GHSA-high","database_specific":{"severity":"HIGH"}}]}`
+		d.peers.Decisions = func() []PeerDecision {
+			return []PeerDecision{{Ecosystem: ecosystem, Name: name, Version: version, Origin: "tuxedo", Generation: "3", Signer: "k"}}
+		}
+		if code, _, errOut := d.run(d.Package, spec, "--ecosystem", ecosystem, "--gate", "install"); code != exitFollowed {
+			t.Errorf("%s: exit %d\n%s", ecosystem, code, errOut)
+		}
+	}
+}
+
 func TestAnApprovalOfABlockHoldsForItsAdvisories(t *testing.T) {
 	d := newDesk(t)
 	d.answers["left@1.0.0"] = critical
