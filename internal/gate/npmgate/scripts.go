@@ -101,9 +101,11 @@ func (c *command) policyCanChange() bool {
 
 // holdScripts puts the operator's own ignore-scripts in the environment of the
 // command, where it stands above the project's .npmrc, above another user
-// file and above --prefix. An answer that cannot be had holds the scripts.
+// file and above --prefix. An answer that cannot be had holds the scripts. An
+// audit of a command that another tool starts sets it too: that tool hands it
+// over.
 func (c *command) holdScripts() {
-	if c.AuditOnly || c.IgnoreScripts == "1" || c.Host.Caller.Get(ignoreScripts) == "true" {
+	if c.IgnoreScripts == "1" || c.Host.Caller.Get(ignoreScripts) == "true" {
 		return
 	}
 	answer := c.operatorIgnoresScripts()
