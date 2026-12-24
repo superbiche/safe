@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The project lanes for Go and Cargo are in the code, and no installed command uses them yet. `go build` and `cargo build`, with the other commands that compile, start at once when their lockfile was judged before: no scan, no question, no network. When a module or a crate is new, it is judged before anything compiles. `go get`, `go mod tidy`, `cargo add` and `cargo update` are judged on what they introduce. `safe gate go` and `safe gate cargo` keep today's gate until a release runs the compiled gate.
+
 - The timers of `install.sh --review-timer` and `--tools-scan-timer` start when safe is installed under a path with a space. The units named the program and its `PATH` without quotes, so systemd cut the path at the space.
 
 - The project lane for pnpm 11 and 12 is in the code, and no installed command uses it yet. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. `safe gate pnpm` keeps today's gate until a release installs the compiled one, which has the lane in front of it.

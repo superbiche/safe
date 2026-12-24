@@ -142,6 +142,10 @@ The Yarn Berry lane (`internal/lane/yarn`) is in front of the compiled gate and
 serves no installed command yet. Its acceptance is
 `tests/install/project_lane_yarn.sh`.
 
+So are the Go and Cargo lanes (`internal/lane/golang`, `internal/lane/cargo`),
+with `tests/install/project_lane_go.sh` and
+`tests/install/project_lane_cargo.sh`.
+
 ### pnpm acceptance tests for slice 1
 
 In pnpm 12.18.0 an existing critical advisory stopped an unattended,
