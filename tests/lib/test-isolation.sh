@@ -99,15 +99,38 @@ safe_test_lock_root() {
   fi
 }
 
+# Whether nothing is mounted on the directory $1 (its canonical path) or anywhere below it; if something is, or if that cannot be known, one line of stderr says so and the answer is no.
+# The kernel's list of mounts is asked, not the device numbers: a bind mount of the same file system has the device of its surroundings, and `find -xdev` and `rm --one-file-system` enter it.
+# In the list a space, a tab, a newline and a backslash of a path are \040, \011, \012 and \134, which printf reads in its format (not with %b, which reads `\0401` as one number).
+safe_test_nothing_mounted_in() {
+  local root="$1" point why='the mounts of this machine cannot be read'
+  while IFS=' ' read -r _ _ _ _ point _; do
+    [[ "$point" == /* ]] || { why='the list of mounts of this machine cannot be understood'; break; }
+    why=""
+    # shellcheck disable=SC2059
+    printf -v point "${point//%/%%}"
+    [[ "$point/" != "$root"/* ]] || { why="something is mounted at $point"; break; }
+  done 2>/dev/null < /proc/self/mountinfo || true
+  [[ -n "$why" ]] || return 0
+  printf 'safe-test: nothing is removed from %s: %s\n' "$root" "$why" >&2
+  return 1
+}
+
 # Removes the root $1: its contents first, its lock and its marker last, so that a removal that is cut short leaves a root the next run still recognizes. A read-only or closed directory
 # (chmod 555, chmod 000) is opened first, one inside another too. Only directories are: removing a file does not depend on the file's mode, and a file can be a hard link to one outside the
-# root (a local git clone makes them), whose mode is not ours to change. No link is followed and no other file system is entered.
+# root (a local git clone makes them), whose mode is not ours to change. No link is followed. A root with a mount in it stays as it is, all of it: what is mounted there is not ours, and
+# neither its files nor its mode may change. That is asked again before each step that changes something, and rm refuses an operand that is on another device than its parent.
 safe_test_remove_root() {
-  local root="$1"
-  local -a contents=(/usr/bin/find "$root" -mindepth 1 -maxdepth 1 ! -name .safe-test-root ! -name .safe-test-lock)
-  if ! "${contents[@]}" -exec /usr/bin/rm -rf --one-file-system -- {} + 2>/dev/null; then
+  local root
+  local -a contents remove=(/usr/bin/rm -rf --one-file-system --preserve-root=all --)
+  [[ ! -L "$1" ]] && root="$(/usr/bin/realpath -e -- "$1" 2>/dev/null)" && [[ -d "$root" ]] || return 1
+  contents=(/usr/bin/find "$root" -mindepth 1 -maxdepth 1 ! -name .safe-test-root ! -name .safe-test-lock)
+  safe_test_nothing_mounted_in "$root" || return 1
+  if ! "${contents[@]}" -exec "${remove[@]}" {} + 2>/dev/null; then
+    safe_test_nothing_mounted_in "$root" || return 1
     /usr/bin/find "$root" -xdev -type d ! -perm -u=rwx -exec /usr/bin/chmod u+rwx -- {} \; 2>/dev/null || true
-    "${contents[@]}" -exec /usr/bin/rm -rf --one-file-system -- {} + 2>/dev/null || true
+    safe_test_nothing_mounted_in "$root" || return 1
+    "${contents[@]}" -exec "${remove[@]}" {} + 2>/dev/null || true
   fi
   [[ -z "$("${contents[@]}" -print -quit 2>/dev/null)" ]] || return 1
   /usr/bin/rm -f -- "$root/.safe-test-lock" "$root/.safe-test-root" 2>/dev/null

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Abandoned test roots (ticket 3335). A suite that is killed leaves its root, <temporary directory>/safe-test-env.XXXXXX, with what it held; the next run removes it (tests/lib/test-isolation.sh,
 # safe_test_reclaim_stale_roots). Held here: the root of a suite that runs is never touched, whatever its dates and its owner record say; an abandoned one goes, closed and read-only directories
-# included, and nothing outside it changes; what is not provably an abandoned root of ours stays. Every directory of these cases is below this suite's own root.
+# included, and nothing outside it changes; a root with something mounted in it is left whole; what is not provably an abandoned root of ours stays. Every directory of these cases is below
+# this suite's own root, and every mount in a namespace that ends with its case.
 set -uo pipefail
 
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
@@ -134,16 +135,100 @@ if ! skip_without_namespaces 'the roots without a lock'; then
   wait $!; kill "$unread"; wait "$unread" 2>/dev/null
   if [[ "$(/usr/bin/unshare -r /usr/bin/bash -c '{ : < "/proc/$1/environ"; } 2>/dev/null && printf read' _ "$$")" == read ]]; then printf '# SKIP: every process can be read from a namespace here\n'
   else check 'no lock, and a process of this user that cannot be read: it stays' test -d "$R" -a ! -s "$OUT"; fi
+fi
 
-  # --- 6. a removal that fails, or is cut short: the root is still recognized, and the next run ends it --------------------------------------------------------------------------------------
-  new_parent; make_root safe-test-env.Mounts dead; mkdir "$R/mounted"
-  reclaim_seeing_all "/usr/bin/mount -t tmpfs none '$R/mounted' && : > '$R/mounted/file'"
-  check 'a removal that cannot end (another file system in the root) says which root, and keeps its marker and its lock' \
-    test "$(cat "$OUT")" = "safe-test: abandoned test root(s) that could not be removed entirely: $R" -a -f "$R/.safe-test-root" -a -f "$R/.safe-test-lock" -a ! -e "$R/home"
+# --- 6. something is mounted in the root ------------------------------------------------------------------------------------------------------------------------------------------------------------
+# Another file system, or a bind mount of a directory or a file of the SAME one, which has the device number of its surroundings: `find -xdev` and `rm --one-file-system` enter that one. The
+# root stays whole: every name, mode, size and change time in it and in the mount (the change time shows a mode that was changed and put back), and in the directory the bind mount shows.
+# In the namespace: <kind> <place of the mount in the root> <mode of the mounted directory> <command>, which gets the root. Exit 3: the mount is not what the case says it is.
+cat > "$SAFE_TEST_ROOT/mounted.sh" <<'MOUNTED'
+. "$1"; P="$2" R="$3" shown="$4" kind="$5" at="$6" mode="$7" run="$8"
+state() { /usr/bin/find "$P" "$shown" -printf '%p|%y|%m|%s|%C@|%i\n'; /usr/bin/cat "$R/$at/keep" "$R/$at/closed/keep" "$R/$at" 2>/dev/null; }
+m="$R/$at"; same="$(/usr/bin/stat -c %d "$R")"
+case "$kind" in
+  tmpfs) /usr/bin/mount -t tmpfs none "$m" && /usr/bin/mkdir "$m/closed" && printf 'in the mount\n' | /usr/bin/tee "$m/keep" > "$m/closed/keep" && /usr/bin/chmod 0500 "$m/closed" ;;
+  *) /usr/bin/mount --bind "$shown" "$m" ;;
+esac || exit 3
+/usr/bin/chmod "$mode" "$m"
+/usr/bin/mountpoint -q -- "$m" || exit 3
+case "$kind" in tmpfs) [[ "$(/usr/bin/stat -c %d "$m")" != "$same" ]] ;; *) [[ "$(/usr/bin/stat -c %d "$m")" == "$same" ]] ;; esac || exit 3
+before="$(state)"
+"$run" "$R"
+after="$(state)"
+[[ "$before" == "$after" && "$before" == *"$m|"* ]] && exit 0
+/usr/bin/diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | /usr/bin/head -5
+exit 1
+MOUNTED
+# mounted_case <label> <kind: tmpfs|bind|file> <place> <mode> <run: reclaim_all|safe_test_remove_root> [<parent>]
+mounted_case() {
+  local label="$1" kind="$2" at="$3" mode="$4" run="$5" shown rc=0 said
+  new_parent; P="$P${6:-}"; mkdir -p "$P"; make_root safe-test-env.Mounts dead
+  shown="$P.shown"; mkdir -p "$shown"; mkdir -p "$(dirname "$R/$at")"
+  if [[ "$kind" == file ]]; then rmdir "$shown"; printf 'shown\n' > "$shown"; : > "$R/$at"
+  else mkdir -p "$R/$at" "$shown/closed"; printf 'shown\n' | tee "$shown/keep" > "$shown/closed/keep"; chmod 0500 "$shown/closed"; fi
+  /usr/bin/unshare -r -m /usr/bin/bash -c 'reclaim_all() { safe_test_reclaim_stale_roots "$P"; }; . "$1" "${@:2}"' _ "$SAFE_TEST_ROOT/mounted.sh" "$LIB" "$P" "$R" "$shown" "$kind" "$at" "$mode" "$run" > "$OUT" 2>&1 || rc=$?
+  said="safe-test: nothing is removed from $R: something is mounted at $R/$at"
+  [[ "$run" != reclaim_all ]] || said+=$'\n'"safe-test: abandoned test root(s) that could not be removed entirely: $R"
+  if [[ "$rc" == 0 && "$(cat "$OUT")" == "$said" ]]; then pass "left whole, $label"; else fail "$label (rc=$rc): $(cat "$OUT")"; fi
+}
+if ! /usr/bin/unshare -r -m /usr/bin/true 2>/dev/null; then
+  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then fail 'the roots with a mount: no user namespace can be made here'; else printf '# SKIP: no user namespace can be made here: the roots with a mount\n'; fi
+else
+  for place in mounted home/deep/mounted; do
+    for mode in 0555 0700 0000; do
+      mounted_case "another file system at $place, mode $mode" tmpfs "$place" "$mode" reclaim_all
+      mounted_case "a bind mount of the same file system at $place, mode $mode" bind "$place" "$mode" reclaim_all
+    done
+    mounted_case "a file of the same file system bound at $place" file "$place" 0444 reclaim_all
+  done
+  mounted_case 'a suite that removes its own root: another file system' tmpfs mounted 0555 safe_test_remove_root
+  mounted_case 'a suite that removes its own root: a bind mount' bind home/deep/mounted 0555 safe_test_remove_root
+  # what the kernel escapes in its list of mounts: a space with a digit after it, a tab, a newline, a backslash; and a percent sign, which it does not
+  mounted_case 'a path with characters the list of mounts escapes' bind home/mounted 0555 safe_test_remove_root $'/a 1%s\t2\n3\\040x'
+  # the root itself is a mount
+  new_parent; make_root safe-test-env.Itself dead
+  /usr/bin/unshare -r -m /usr/bin/bash -c '. "$1"; /usr/bin/mount --bind "$2" "$2" && safe_test_remove_root "$2"' _ "$LIB" "$R" > "$OUT" 2>&1
+  check 'left whole, a root that is itself a mount' test -f "$R/home/deep/file" -a "$(cat "$OUT")" = "safe-test: nothing is removed from $R: something is mounted at $R"
+  # a mount beside the root whose name begins with the root's: not in it
+  new_parent; make_root safe-test-env.Beside dead; mkdir "$R.d"
+  /usr/bin/unshare -r -m /usr/bin/bash -c '. "$1"; /usr/bin/mount -t tmpfs none "$2.d" && safe_test_remove_root "$2"' _ "$LIB" "$R" > "$OUT" 2>&1
+  check 'a mount beside the root, whose name begins with the name of the root, does not keep it' test ! -e "$R" -a ! -s "$OUT"
+  # the list of mounts cannot be read (no /proc), or says nothing, or is something else: nothing is removed
+  for row in 'cannot be read:true:the mounts of this machine cannot be read' 'is empty:: > /proc/self/mountinfo:the mounts of this machine cannot be read' \
+    'is not one:printf "%s\n" "a b c d e f" > /proc/self/mountinfo:the list of mounts of this machine cannot be understood'; do
+    new_parent; make_root safe-test-env.NoList dead; chmod 0555 "$R/home/deep"; label="${row%%:*}"; why="${row##*:}"; row="${row#*:}"
+    /usr/bin/unshare -r -m /usr/bin/bash -c '. "$1"; /usr/bin/mount -t tmpfs none /proc && /usr/bin/mkdir /proc/self && eval "$3" && safe_test_remove_root "$2"' _ "$LIB" "$R" "${row%:*}" > "$OUT" 2>&1
+    check "left whole, the list of mounts $label" test -f "$R/home/deep/file" -a "$(stat -c %a "$R/home/deep")" = 555 -a "$(cat "$OUT")" = "safe-test: nothing is removed from $R: $why"
+  done
+  # A mount that appears while the root is being removed: a stand-in for the step that runs before the next check makes it. What it shows keeps its files and its mode.
+  for step in rm chmod; do
+    new_parent; make_root safe-test-env.Midway dead; mkdir "$R/late" "$R/closed" "$P/shown"; printf 'shown\n' > "$P/shown/keep"; chmod 0555 "$P/shown"; chmod 0500 "$R/closed"
+    printf '#!/usr/bin/bash\n/usr/bin/mountpoint -q %q || /usr/bin/mount --bind %q %q\nexit 1\n' "$R/late" "$P/shown" "$R/late" > "$P/mounts"
+    cp /usr/bin/rm "$P/real-rm"; printf '#!/usr/bin/bash\n[[ -e %q ]] && exec %q "$@"\n: > %q; exit 1\n' "$P/failed-once" "$P/real-rm" "$P/failed-once" > "$P/fails"; chmod 0755 "$P/mounts" "$P/fails"
+    /usr/bin/unshare -r -m /usr/bin/bash -c '. "$1"; if [[ "$3" == rm ]]; then /usr/bin/mount --bind "$2/mounts" /usr/bin/rm; else /usr/bin/mount --bind "$2/fails" /usr/bin/rm && /usr/bin/mount --bind "$2/mounts" /usr/bin/chmod; fi && safe_test_remove_root "$4"' \
+      _ "$LIB" "$P" "$step" "$R" > "$OUT" 2>&1
+    check "a mount that appears during the $step of a removal ends it, and stays whole" \
+      test "$(cat "$OUT")" = "safe-test: nothing is removed from $R: something is mounted at $R/late" -a -f "$P/shown/keep" -a "$(stat -c %a "$P/shown")" = 555 -a -f "$R/.safe-test-root"
+  done
+  # Once the mount is gone, the next run removes the root, and what the bind mount showed is still there.
+  mounted_case 'the root of the next case' bind home/deep/mounted 0555 reclaim_all
+  reclaim; check 'the same root once nothing is mounted in it: the next run removes it, and what was mounted there stays' \
+    test ! -e "$R" -a "$(cat "$OUT")" = "safe-test: removed 1 abandoned test root(s) of interrupted runs in $P" -a "$(cat "$P.shown/keep" "$P.shown/closed/keep")" = $'shown\nshown' -a "$(stat -c %a "$P.shown")" = 555
+fi
+
+# --- 7. a removal that is cut short ----------------------------------------------------------------------------------------------------------------------------------------------------------------
+# rm leaves one entry of the root: the root is still recognized, and the next run ends it. The stand-in is the machine's rm but for that entry, in a namespace that ends with the case.
+if /usr/bin/unshare -r -m /usr/bin/true 2>/dev/null; then
+  new_parent; make_root safe-test-env.CutOff dead; mkdir "$R/stuck"
+  cp /usr/bin/rm "$P/real-rm"
+  printf '#!/usr/bin/bash\nrc=0 args=()\nfor a; do [[ "$a" != */stuck ]] && args+=("$a") || rc=1; done\n%q "${args[@]}" || rc=1\nexit "$rc"\n' "$P/real-rm" > "$P/rm"; chmod 0755 "$P/rm"
+  /usr/bin/unshare -r -m /usr/bin/bash -c '. "$1"; /usr/bin/mount --bind "$2/rm" /usr/bin/rm && safe_test_reclaim_stale_roots "$2"' _ "$LIB" "$P" > "$OUT" 2>&1
+  check 'a removal that is cut short says which root, and keeps its marker and its lock' \
+    test "$(cat "$OUT")" = "safe-test: abandoned test root(s) that could not be removed entirely: $R" -a -f "$R/.safe-test-root" -a -f "$R/.safe-test-lock" -a -d "$R/stuck" -a ! -e "$R/home"
   reclaim; check 'the next run ends it' test ! -e "$R" -a -s "$OUT"
 fi
 
-# --- 7. once per run ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+# --- 8. once per run ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 new_parent; make_root safe-test-env.Nested dead
 env TMPDIR="$P" SAFE_TEST_ROOT="$SAFE_TEST_ROOT" /usr/bin/bash -c '. "$1"; safe_test_setup_isolation' _ "$LIB" > "$OUT" 2>&1
 check 'a suite started by another suite looks for none: the outermost one did' test -d "$R" -a ! -s "$OUT"
