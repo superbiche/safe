@@ -13267,7 +13267,8 @@ case_project_lane_scan_a_signal_stops_the_scan_and_ends_the_command_at_once() {
   local pids="${CASE_DIR}/scan-pids" began=${SECONDS} pid live=0
   SAFE_AUDIT_SCAN_SIGNAL_LANE=TERM SAFE_AUDIT_SCAN_SLEEP=25 SAFE_AUDIT_SCAN_GRANDCHILD="${CASE_DIR}/grandchild-ran" SAFE_AUDIT_SCAN_PIDFILE="${pids}" scan_run
   assert_status 143 "$FUNCNAME" || return
-  (( SECONDS - began < 15 )) || { fail "$FUNCNAME: the command waited $(( SECONDS - began )) s for a scan it was told to stop"; return; }
+  # the scan sleeps 25 s: a command that waited for it cannot be over sooner, however loaded the machine is
+  (( SECONDS - began < 25 )) || { fail "$FUNCNAME: the command waited $(( SECONDS - began )) s for a scan it was told to stop"; return; }
   [[ -s "${pids}" ]] || { fail "$FUNCNAME: the scan never started"; return; }
   while read -r pid; do kill -0 "${pid}" 2>/dev/null && live=$((live + 1)); done < "${pids}"
   (( live == 0 )) || { fail "$FUNCNAME: ${live} process(es) of the scan are still running"; return; }
