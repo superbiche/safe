@@ -186,8 +186,7 @@ func (c *command) route(r *lane.Run) *lane.Stop {
 	case c.line.fruitless != "":
 		return r.OneShot(c.line.fruitless)
 	case r.Gate.AuditOnly:
-		return lane.Refuse(host.Policy, "mise exec -- pnpm "+r.Verb+" is not covered by the project lane: mise would run the original command after an audit that binds nothing",
-			"run pnpm in the project directory instead (the mise shims select the same tools), then retry").As(lane.CommandForm)
+		return r.StartedElsewhere()
 	case c.line.refused != "":
 		return r.Unsupported(c.line.refused).As(lane.CommandForm)
 	}

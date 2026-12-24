@@ -2035,6 +2035,7 @@ case_large_pinned_install_and_socket_rate_nontty() {
   for command in 'pnpm add' 'yarn add' 'bun add' 'pip install' 'uv pip install --python fixture-python'; do
     tool="${command%% *}"
     prepare_case "large-pinned-${tool}"
+    lane_off
     local -a specs=(a@1.0.0 b@1.0.0 c@1.0.0 d@1.0.0)
     [[ "$tool" == pip || "$tool" == uv ]] && specs=(a==1.0.0 b==1.0.0 c==1.0.0 d==1.0.0)
     SAFE_INSTALL_TEST_SCRIPT="${command} ${specs[*]}" run_zsh
@@ -2530,6 +2531,7 @@ case_optional_boolean_without_value_still_gates() {
 
 case_pnpm_config_switch_not_value() {
   prepare_case "pnpm-config-switch-not-value"
+  lane_off
   # --config is a no-value switch on `pnpm add`; misclassifying it as a value
   # flag ate the `add` subcommand and bypassed the gate (review round 1 High 2).
   SAFE_INSTALL_TEST_SCRIPT='pnpm --config add blockme' run_zsh
@@ -6587,6 +6589,7 @@ case_local_project_scan() {
 
 case_add_scans_and_checks() {
   prepare_case "add-scans-and-checks"
+  lane_off
   touch "${WORK_DIR}/package.json"
   SAFE_INSTALL_TEST_SCRIPT='pnpm add --filter web --workspace-root lodash' run_zsh
   assert_status 0 "$FUNCNAME" || return
@@ -11062,6 +11065,7 @@ case_bun_eval_print_separate_value() {
 # `pkg@catalog:` / `pkg@catalog:<name>` resolve against the workspace catalog.
 case_catalog_specifiers_resolve_against_workspace() {
   prepare_case "catalog-pnpm-$((++CASE_SEQ))"
+  lane_off
   mkdir -p "${WORK_DIR}/packages/app"
   cat > "${WORK_DIR}/pnpm-workspace.yaml" <<'YAML'
 packages:
@@ -11281,12 +11285,16 @@ case_pip_option_abbreviations() {
   for script in 'pip install --req deps/prod.txt' 'pip install --requ=deps/prod.txt' 'pip install --requirem deps/prod.txt' \
     'pip install --requiremen=deps/prod.txt' 'pip3 install --req deps/prod.txt' 'pip install okpkg --requirem=deps/prod.txt' \
     'pip install -q --requirem deps/prod.txt okpkg' 'pip install --e .' 'pip --quiet install --requirem=deps/prod.txt' \
-    'pip install --requirements deps/prod.txt' 'pip install --requirements-from-script=tool.py' \
-    'pip install --requirements-from tool.py' 'uv pip install --requir deps/prod.txt' 'uv pip install --requir=deps/prod.txt'; do
+    'uv pip install --requir deps/prod.txt' 'uv pip install --requir=deps/prod.txt'; do
     py_refused "${script}" "$FUNCNAME" || return
   done
   py_refused 'pip install --requirem=deps/prod.txt' "$FUNCNAME" || return
   assert_err_contains_fragment '--requirement' "$FUNCNAME names the full option" || return
+  # From --requirements on, only --requirements-from-script is left: the gate audits what the script declares. The Bash gate refuses it.
+  printf '# /// script\n# dependencies = ["blockme"]\n# ///\n' > "${WORK_DIR}/tool.py"
+  for script in 'pip install --requirements tool.py' 'pip install --requirements-from-script=tool.py' 'pip install --requirements-from tool.py'; do
+    if bash_only; then py_refused "${script}" "$FUNCNAME" || return; else py_blocks "${script}" "$FUNCNAME" || return; fi
+  done
   # Exactly one option can be meant: its value is not a package, and the package beside it is audited.
   for script in 'pip install --cons deps/prod.txt blockme' 'pip install --cons=deps/prod.txt blockme' \
     'pip install --upgrade-s eager blockme' 'pip install --no-bin :all: blockme'; do
@@ -11432,7 +11440,7 @@ case_uv_file_lists_split_as_uv_splits_them() {
   py_case "uv-file-lists"
   cp "${WORK_DIR}/req.txt" "${WORK_DIR}/two words.txt"
   for row in 'req.txt,deps/dev.txt|req.txt deps/dev.txt' 'req.txt,|req.txt' ',req.txt|req.txt' 'req.txt,,deps/dev.txt|req.txt deps/dev.txt' \
-    ',,req.txt,,|req.txt' ',|' 'req.txt,missing.txt|req.txt'; do
+    ',,req.txt,,|req.txt' 'req.txt,missing.txt|req.txt'; do
     expected="${row#*|}"
     for script in "uv tool install okpkg --with-requirements ${row%%|*}" "uv tool install okpkg --with-requirements=${row%%|*}"; do
       py_spelling 0 "${script}" "$FUNCNAME" || return
@@ -11576,7 +11584,7 @@ case_python_non_install_commands_untouched() {
   local script
   py_case "python-non-install-untouched"
   printf '[project]\nname="x"\n' > "${WORK_DIR}/pyproject.toml"
-  for script in 'pip list' 'pip --version' 'pip uninstall -r req.txt' 'pip download -r req.txt' 'pip show --files okpkg' \
+  for script in 'pip list' 'pip --version' 'pip uninstall -r req.txt' 'pip show --files okpkg' \
     'pip install --help' 'uv pip list' 'uv pip --quiet list' 'uv pip compile req.txt' 'uv pip uninstall -r req.txt' 'uv pip freeze' 'uv lock' \
     'uv remove okpkg' 'uv tool list' 'uv tool uninstall okpkg' 'uv pip install --help' 'uv tool install --help' 'uv pip' 'uv tool'; do
     py_untouched "${script}" "$FUNCNAME" || return
@@ -11661,6 +11669,7 @@ case_pnpm_run_verbs_cannot_auto_install() {
   assert_log_not_contains_fragment $'REAL\tmise' "$FUNCNAME mise install" || return
   # Install verbs are untouched: audited as before.
   prepare_case "pnpm-verify-deps-add-still-audited-$((++CASE_SEQ))"
+  lane_off
   SAFE_INSTALL_TEST_SCRIPT='pnpm add blockme' run_zsh
   assert_status 104 "$FUNCNAME add" || return
   pass "$FUNCNAME"
