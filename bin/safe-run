@@ -734,29 +734,11 @@ default_config_json() {
 JSON
 }
 
-# Recheck the selection in a fresh process after the producer exits.
-# Only the request goes on argv. Keep the selected values on the pipe
-# and withhold them from the caller until both processes succeed.
-read_run_setting() {
+# Only standalone paths read settings in Bash. Installed commands use
+# their native config reader, including the verified system unlink plan.
+standalone_setting() {
   local -n setting_out=$1
   local key=$2 expected=''
-  if [[ -x "$CORE_EXE" ]]; then
-    local -a fields=() receipt=()
-    read_run_config fields setting "$CONFIG_FILE" "$key" &&
-      [[ ${#fields[@]} == 5 && ${fields[1]} == "$key" ]] || return 1
-    mapfile -d '' -t receipt < <(
-      local rc=0
-      set -o pipefail
-      printf '%s\0' "${fields[@]:0:4}" |
-        "$CORE_EXE" run-config-check setting "$CONFIG_FILE" "$key" || rc=$?
-      printf 'rc=%s\0' "$rc"
-    )
-    [[ ${#receipt[@]} == 5 && ${receipt[0]} == run-config-check/1 &&
-       ${receipt[1]} == setting && ${receipt[2]} == "$key" &&
-       ${receipt[3]} == end && ${receipt[4]} == rc=0 ]] || return 1
-    setting_out=${fields[2]}
-    return 0
-  fi
   if [[ ! -e "$CONFIG_FILE" && ! -L "$CONFIG_FILE" ]]; then
     case "$key" in warn-env|auto-export) expected=true ;; esac
   else
@@ -781,7 +763,7 @@ read_run_setting() {
 # A failed automatic refresh must leave a successful grant intact.
 auto_export_enabled() {
   local enabled
-  if ! read_run_setting enabled auto-export; then
+  if ! standalone_setting enabled auto-export; then
     warn "could not read follow.auto_export; check $CONFIG_FILE and refresh the signed export manually"
     return 1
   fi
@@ -1589,7 +1571,7 @@ host_runner_unavailable() {
 host_runner_binary() {
   local kind="$1"
   local saved
-  read_run_setting saved "$kind" || return 100
+  standalone_setting saved "$kind" || return 100
   if [[ -n "$saved" ]] && is_stale_volta_path "$saved"; then
     warn "configured ${kind}_real points into a retired Volta install: $saved (ignored, remove the stale setting from config.json)"
     saved=""
@@ -1704,7 +1686,7 @@ build_runner_cmd_in_container() {
 # Stop before exposing secret-like files to the sandbox, unless explicitly allowed.
 check_secrets_in_cwd() {
   local enabled
-  read_run_setting enabled warn-env || run_config_unusable
+  standalone_setting enabled warn-env || run_config_unusable
   [[ "$enabled" == "true" ]] || return 0
   [[ "$ALLOW_SECRETS" == "1" ]] && return 0
 
@@ -3026,7 +3008,7 @@ publish_signed_pair() (
 
 signed_export_publish() {
   local staging="$1" signing_key
-  read_run_setting signing_key signing-key || run_config_unusable
+  standalone_setting signing_key signing-key || run_config_unusable
   local key_args=()
   [[ -z "$signing_key" ]] || key_args=(--local-user "$signing_key")
   safe_gpg --armor --detach-sign "${key_args[@]}" \
@@ -4981,7 +4963,7 @@ shell_unlink() (
       backup=$path.original
       [[ -f $backup ]] || die "$k: backup changed: $backup"
     else
-      read_run_setting backup "$k" || run_config_unusable
+      standalone_setting backup "$k" || run_config_unusable
       [[ -z "$backup" || ! -e "$backup" ]] && continue
       path="${backup%.original}"
     fi

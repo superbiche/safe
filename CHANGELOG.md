@@ -8,6 +8,8 @@
 
 - Each check of the local blocklist now reads it once, and a lookup in it that fails is reported as breakage. Before, a `blocked.json` replaced or damaged between its check and its search read as "not blocked", in `safe audit`, in both `scanner-batch` modes and in the standalone runner. An entry whose reason is empty now blocks too, and a dangling link at that path counts as unreadable instead of absent. For a name declared private, an unreadable blocklist used to be ignored: the install now needs an operator decision (exit 19, 102 for an agent) until the file is repaired or removed.
 
+- Removed the development-only `run-config setting` and `run-config-check setting` requests. Installed commands already read these settings in Go. Standalone checkouts retain their jq reader. Update older development copies together with `install.sh`.
+
 - Removed the development-only `run-config limits` and `run-config-check limits` requests. Installed sandbox launches already validate resource limits in Go. Standalone checkouts keep their Bash checks. Update older development copies together with `install.sh`.
 
 - Removed the development-only `run-dispatch --install` and `run-dispatch --sandbox` requests. Public `safe install --sandbox`, `safe run install` and standalone package runs keep their existing behavior. Update older development copies of `safe-run` and `safe-core` together with `install.sh`.
@@ -45,8 +47,6 @@
 - Go now checks unsigned `host-allow` and `private-registry` exports before printing them. A completed transfer with duplicate JSON keys, unexpected top-level fields or an invalid export date now stops with exit 100. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - On the system-directory path for `safe run link` and `unlink`, Go now checks each proposed configuration edit before the runner moves. Duplicate keys, unrelated changes and stale replies stop the operation. Update `safe-run` and `safe-core` together with `install.sh`.
-
-- Go now rechecks settings and sandbox limits requested by the runner shell. A stale limit reply stops the operation even when the reported input and calculated value agree with each other. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - Go now checks the recorded runner directories before initialization and verifies all seven files again after the writer exits. A changed path or lost confirmation stops startup without retrying. Update `safe-run` and `safe-core` together with `install.sh`.
 

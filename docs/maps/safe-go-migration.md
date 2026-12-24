@@ -168,10 +168,12 @@ The shell matches both receipts to the requested step and directories.
 The standalone runner creates and checks its own stores. The development
 command `run-config init` was retired before release.
 
-`safe-core run-config` also reads individual runner and follow settings.
-For these shell requests, `run-config-check` reads the file again after
-the producer exits and compares the complete selection received over a
-pipe. Bash checks the receipt before using the setting.
+Installed launches, signing, automatic refresh and runner restores
+read their settings directly through `runconfig.Config.Setting`.
+The system unlink path uses the restore targets from the verified Go
+plan. Only standalone commands use the shell setting reader. The
+development requests `run-config setting` and `run-config-check setting`
+were retired before release.
 
 Installed sandbox launches validate all five limits and emit fallback
 warnings from a single Go snapshot. Standalone launches retain their jq

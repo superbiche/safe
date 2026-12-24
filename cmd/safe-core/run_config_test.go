@@ -11,33 +11,12 @@ import (
 	"github.com/superbiche/safe/internal/roots"
 )
 
-func TestRunConfig(t *testing.T) {
-	dir := t.TempDir()
-	file := dir + "/config.json"
-	for _, c := range []struct {
-		args []string
-		rc   int
-		want string
-	}{
-		{nil, 2, ""},
-		{[]string{"setting", "relative", "npx"}, 2, ""},
-		{[]string{"unknown", dir, "x"}, 2, ""},
-		{[]string{"setting", file, "auto-export"}, 0, "setting|auto-export|true|end|"},
-		{[]string{"setting", file, "npx"}, 0, "setting|npx||end|"},
-		{[]string{"setting", file, "unrelated"}, 3, ""},
-	} {
+func TestRunConfigUsage(t *testing.T) {
+	for _, args := range [][]string{nil, {"start", "relative", "data"}, {"unknown", t.TempDir(), "x"}} {
 		var out strings.Builder
-		rc := runConfig(c.args, nil, &out)
-		if rc != c.rc || out.String() != strings.ReplaceAll(c.want, "|", "\x00") {
-			t.Errorf("%v: %d %q", c.args, rc, out.String())
+		if rc := runConfig(args, nil, &out); rc != 2 || out.Len() != 0 {
+			t.Errorf("%v: %d %q", args, rc, out.String())
 		}
-	}
-	if err := os.WriteFile(file, []byte(`{"follow":{"signing_key":"marker"},"runners":{"npx_real":"end"}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	var out strings.Builder
-	if runConfig([]string{"setting", file, "npx"}, nil, &out) != 0 || out.String() != "setting\x00npx\x00end\x00end\x00" {
-		t.Error("selector mismatch")
 	}
 }
 
@@ -151,73 +130,22 @@ func TestRetiredLimitRequests(t *testing.T) {
 	}
 }
 
-func TestRunConfigCheck(t *testing.T) {
+func TestRetiredSettingRequests(t *testing.T) {
 	file := t.TempDir() + "/config.json"
-	write := func(raw string) {
-		t.Helper()
-		if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
-			t.Fatal(err)
+	const config = `{"runners":{"npx_real":"first\nsecond","uvx_real":"end"},"follow":{"signing_key":"private-marker","auto_export":false},"warn_env_files":false}`
+	if err := os.WriteFile(file, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{"npx": "first\nsecond", "bunx": "", "uvx": "end", "pipx": "", "signing-key": "private-marker", "auto-export": "false", "warn-env": "true"} {
+		frame := "setting\x00" + key + "\x00" + value + "\x00end\x00"
+		for _, cmd := range []string{"run-config", "run-config-check"} {
+			in := strings.NewReader(frame)
+			var out, diag strings.Builder
+			if rc := run([]string{cmd, "setting", file, key}, in, &out, &diag); rc != 2 || in.Len() != len(frame) || out.Len() != 0 || diag.Len() != 0 {
+				t.Errorf("%s %s: rc=%d remaining=%d out=%q diag=%q", cmd, key, rc, in.Len(), out.String(), diag.String())
+			}
 		}
 	}
-	selectFrame := func(args []string) string {
-		t.Helper()
-		var frame strings.Builder
-		if runConfig(args, nil, &frame) != 0 {
-			t.Fatal(args)
-		}
-		return frame.String()
-	}
-	check := func(args []string, frame string, code int) {
-		t.Helper()
-		var out, stderr strings.Builder
-		rc := run(append([]string{"run-config-check"}, args...), strings.NewReader(frame), &out, &stderr)
-		expected := ""
-		if code == 0 {
-			expected = "run-config-check/1\x00" + args[0] + "\x00" + args[2] + "\x00end\x00"
-		}
-		if rc != code || out.String() != expected || stderr.Len() != 0 {
-			t.Fatalf("%v: rc=%d out=%q stderr=%q", args, rc, out.String(), stderr.String())
-		}
-	}
-	setting := []string{"setting", file, "npx"}
-	cold := selectFrame(setting)
-	check(setting, cold, 0)
-	check([]string{"init", file, file}, cold, 2)
-	if _, err := os.Stat(file); !os.IsNotExist(err) {
-		t.Fatal("seeded on read")
-	}
-	const config = `{"runners":{"npx_real":"first\nsecond","uvx_real":"end"},"follow":{"signing_key":"private-marker","auto_export":false},"warn_env_files":false,"sandbox":{"pids_limit":"018","memory":"512M","cpus":"0.5","ulimit_nofile":128,"timeout_seconds":"030"}}`
-	write(config)
-	for _, key := range []string{"npx", "bunx", "uvx", "pipx", "signing-key", "auto-export", "warn-env"} {
-		args := []string{"setting", file, key}
-		frame := selectFrame(args)
-		check(args, frame, 0)
-		check(args, frame[:len(frame)-1], 3)
-		check(args, frame+"end\x00", 3)
-		check([]string{"setting", file, "other"}, frame, 3)
-		if checkRunConfig(args, strings.NewReader(frame), failedDiscoveryWriter{}) != 3 {
-			t.Fatal("failed receipt")
-		}
-	}
-	frame := selectFrame(setting)
-	check(setting, frame, 0)
-	check(setting, cold, 3)
-	fields := strings.Split(frame, "\x00")
-	for i := range fields {
-		old := fields[i]
-		fields[i] = "private-marker"
-		check(setting, strings.Join(fields, "\x00"), 3)
-		fields[i] = old
-	}
-	key := []string{"setting", file, "signing-key"}
-	selector := selectFrame(key)
-	write(`{"follow":{"signing_key":"private-marker"},"sandbox":{"cpus":5,"memory":"255m"}}`)
-	check(key, selector, 0) // An unrelated edit is harmless.
-	write(`{}`)
-	check(key, selector, 3)
-	write(`{"follow":{},"follow":{}}`)
-	check(key, selector, 3)
-	check(setting, cold, 3)
 }
 
 func TestRunConfigVerifyEdit(t *testing.T) {
