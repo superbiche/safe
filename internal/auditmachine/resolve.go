@@ -1,6 +1,7 @@
 package auditmachine
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"os"
@@ -116,6 +117,56 @@ func (r Resolver) Resolve(name string) string {
 	default:
 		return findTool(name, strings.Split(r.System, ":"), false)
 	}
+}
+
+// Where a toolchain is that its own installer put on the machine for everyone.
+var toolchains = []string{"/usr/local/bin", "/usr/local/go/bin"}
+
+// ScannerDirs is the PATH a scanner starts its own programs from: the go of
+// govulncheck, the node of a scanner written for it. The caller's PATH is not
+// in it: a program a project puts first there would answer for the check.
+func (r Resolver) ScannerDirs() []string {
+	return slices.Concat(r.Dirs, strings.Split(r.System, ":"), toolchains)
+}
+
+// Unfound names the programs a scanner of this machine starts by name and does
+// not find, though the caller's PATH has them.
+func (r Resolver) Unfound() []string {
+	var names []string
+	for _, t := range r.Tools {
+		if t.Class != "probed" {
+			continue
+		}
+		if path := r.Resolve(t.Name); path != "" {
+			name := needs(t.Name, path)
+			if !slices.Contains(names, name) && findTool(name, r.ScannerDirs(), false) == "" && findTool(name, strings.Split(r.Caller, ":"), true) != "" {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+// needs names the program a scanner starts by name, when that can be told
+// from its file.
+func needs(name, path string) string {
+	if name == "govulncheck" {
+		return "go"
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	line, _ := bufio.NewReader(io.LimitReader(file, 256)).ReadString('\n')
+	words := strings.Fields(strings.TrimPrefix(line, "#!"))
+	if !strings.HasPrefix(line, "#!") || len(words) < 2 || filepath.Base(words[0]) != "env" {
+		return ""
+	}
+	if words[1] == "-S" && len(words) > 2 {
+		return words[2]
+	}
+	return words[1]
 }
 
 // Detection includes distribution tools. Normal resolution of a probed

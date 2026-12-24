@@ -106,8 +106,8 @@ else fail "tool TMPDIR: '$ENVTMP'"; fi
 : > "$SEEN"
 run_env "$L/safe-audit" ioc --update
 # the constant of the layout's auditor (a layout names a closed loopback address unless a suite gives one, ticket 2331)
-KEV_CONST="$(sed -n 's/^DEFAULT_CISA_KEV_URL="\(.*\)"$/\1/p' "$L/safe-audit" | head -n 1)"
-if [[ -n "$KEV_CONST" ]] && grep -qF "argv=-fsS $KEV_CONST" "$SEEN" && ! grep -q '127.0.0.1:9' "$SEEN"; then pass "auditor: SAFE_AUDIT_CISA_KEV_URL names nothing: the KEV call goes to the constant"
+KEV_CONST="$(sed -n 's/^kev_url=//p' "$L/safe-test-seams")"
+if [[ -n "$KEV_CONST" ]] && grep '^curl argv=-fsS ' "$SEEN" | grep -qF " $KEV_CONST" && ! grep -q '127.0.0.1:9' "$SEEN"; then pass "auditor: SAFE_AUDIT_CISA_KEV_URL names nothing: the KEV call goes to the constant"
 else fail "KEV constant: $(grep '^curl argv' "$SEEN" | head -c 200)"; fi
 # the result document: written where --result-out says, and nowhere a variable says (a package audit decides, with a verdict or an infrastructure exit, and writes one; the layout has no OSV service, so the audit ends 20)
 rm -f "$X/result.json" "$W/res-arg.json"
@@ -516,6 +516,8 @@ if [[ -n "$LW" ]]; then
   mt_check "safe's wrapper first on PATH, every plain tool there: it is skipped and the manager behind it is asked" '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
   [[ ! -e "$D/wrap/wrapper.log" ]] && mt_started_ok "$D" 8 && pass "doctor, version manager trust: the wrapper was not started, the manager behind it was asked" || fail "doctor, version manager trust: wrapper first: wrapper=[$(cat "$D/wrap/wrapper.log" 2>/dev/null)] starts=[$(head -c 300 "$D/bin/started.log" 2>/dev/null)]"
   for tool in head tr sed grep; do
+    # The compiled dispatcher bounds what it reads itself, without head.
+    [[ "$tool" != head || "$(head -c 2 "$LW/safe")" == '#!' ]] || continue
     rm -f "$MT_FARM/$tool"
     D="$(mt_row_dir "wrapper_no_${tool}")"; mkdir -p "$D/wrap"; cp "$MT/wrapper-mise" "$D/wrap/mise"; mt_doctor "$LW" "$D" "$D/wrap:$D/bin"
     if [[ "$tool" == head ]]; then

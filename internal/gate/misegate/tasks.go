@@ -13,11 +13,15 @@ type task struct {
 	names   []string
 	refs    []string // the tasks it starts, "" for one safe cannot name
 	targets []target
+	sources []string // the configuration files of its project
 }
 
 // loadTasks reads every task mise knows, hidden ones and those of the other
 // projects of a monorepo included.
 func (r *run) loadTasks() ([]task, error) {
+	if r.tasksRead {
+		return r.tasks, nil
+	}
 	out, err := r.mise("tasks", "ls", "--json", "--hidden", "--all")
 	if err != nil {
 		// A mise without monorepos does not know --all.
@@ -25,7 +29,12 @@ func (r *run) loadTasks() ([]task, error) {
 			return nil, err
 		}
 	}
-	return parseTasks(out)
+	tasks, err := parseTasks(out)
+	if err != nil {
+		return nil, err
+	}
+	r.tasks, r.tasksRead = tasks, true
+	return tasks, nil
 }
 
 func parseTasks(raw []byte) ([]task, error) {
@@ -54,6 +63,10 @@ func parseTasks(raw []byte) ([]task, error) {
 					return nil, errSchema
 				}
 				t.names = append(t.names, aliases...)
+			case "config_sources":
+				if json.Unmarshal(m.value, &t.sources) != nil {
+					return nil, errSchema
+				}
 			case "depends", "depends_post":
 				if t.refs, err = addRefs(t.refs, m.value, false); err != nil {
 					return nil, err
@@ -67,6 +80,9 @@ func parseTasks(raw []byte) ([]task, error) {
 					return nil, err
 				}
 			}
+		}
+		if len(t.names) == 0 {
+			return nil, errSchema
 		}
 		tasks = append(tasks, t)
 	}
@@ -176,14 +192,20 @@ func taskTargets(value json.RawMessage) ([]target, error) {
 	return targets, nil
 }
 
-// reached is what the named tasks and every task they start can install. A
-// name that is not in the list (a pattern, a template) could be any task, so
-// all of them count.
-func reached(tasks []task, names []string) []target {
+// reached are the named tasks and every task they start. A name that is not in
+// the list (a pattern, a template) could be any task, so all of them count.
+//
+// A monorepo lists //project:name. Inside a project, name and :name are its
+// own task: safe takes that of every project.
+func reached(tasks []task, names []string) []int {
 	index := map[string][]int{}
 	for i, t := range tasks {
 		for _, name := range t.names {
 			index[name] = append(index[name], i)
+			if _, own, ok := strings.Cut(name, ":"); ok && strings.HasPrefix(name, "//") {
+				index[own] = append(index[own], i)
+				index[":"+own] = append(index[":"+own], i)
+			}
 		}
 	}
 	seen := make([]bool, len(tasks))
@@ -202,11 +224,22 @@ func reached(tasks []task, names []string) []target {
 			}
 		}
 	}
+	var out []int
+	for i := range tasks {
+		if seen[i] {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// toolsOf are the tools of some tasks, each once.
+func toolsOf(tasks []task, some []int) []target {
 	var targets []target
 	listed := map[target]bool{}
-	for i, t := range tasks {
-		for _, tool := range t.targets {
-			if seen[i] && !listed[tool] {
+	for _, i := range some {
+		for _, tool := range tasks[i].targets {
+			if !listed[tool] {
 				listed[tool] = true
 				targets = append(targets, tool)
 			}
@@ -234,8 +267,9 @@ func taskNames(words []string) []string {
 // tools, the tools of the tasks and those named with --tool, unless a
 // setting turns that off.
 func (r *run) gateTask(words, tools []string) int {
+	r.taskNames = taskNames(words)
 	if !r.autoInstall("auto_install") {
-		return 0
+		return r.audit(nil)
 	}
 	var targets []target
 	for _, tool := range tools {
@@ -246,9 +280,9 @@ func (r *run) gateTask(words, tools []string) int {
 	}
 	tasks, err := r.loadTasks()
 	if err != nil {
-		return r.infra("cannot read the tools of the tasks (mise tasks ls failed or returned malformed output) — a task run would install unaudited")
+		return r.unreadTasks()
 	}
-	for _, t := range reached(tasks, taskNames(words)) {
+	for _, t := range toolsOf(tasks, reached(tasks, r.taskNames)) {
 		if !r.isInstalled(t.spec) {
 			targets = append(targets, t)
 		}
@@ -260,4 +294,8 @@ func (r *run) gateTask(words, tools []string) int {
 func (r *run) isInstalled(spec string) bool {
 	_, err := r.mise("where", spec)
 	return err == nil
+}
+
+func (r *run) unreadTasks() int {
+	return r.infra("cannot read the tools of the tasks (mise tasks ls failed or returned malformed output) — a task run would install unaudited")
 }

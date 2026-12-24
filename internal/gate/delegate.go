@@ -125,6 +125,19 @@ func (g *Gate) Lookup(tool string) (path string, managed bool, err error) {
 
 func (g *Gate) executable(path string) bool { return host.Executable(g.Path(path)) }
 
+// Executable reports whether the command could start that file.
+func (g *Gate) Executable(path string) bool { return g.executable(path) }
+
+// Wrapped reports whether a file is one of safe's wrappers. One that cannot be
+// read is not known to be.
+func (g *Gate) Wrapped(path string) bool {
+	if !g.executable(path) {
+		return false
+	}
+	wrapped, _, err := g.wrapper(path)
+	return err == nil && wrapped
+}
+
 var readHeader = runprobe.WrapperHeader
 
 // wrapper reads the marker of the generated wrappers. marker is the tool the
@@ -190,7 +203,7 @@ func (g *Gate) FindDelegate(tool string) (Delegate, *Refusal) {
 
 // Exec ends the command: it replaces this process with the real tool, in the
 // caller's environment and with the caller's words. It returns when the tool
-// could not start, and at once in an audit-only pass.
+// could not start, at once in an audit-only pass, and after the tool with Wait.
 func (g *Gate) Exec(tool string, args ...string) int {
 	if g.AuditOnly {
 		return 0
@@ -198,6 +211,12 @@ func (g *Gate) Exec(tool string, args ...string) int {
 	d, refusal := g.FindDelegate(tool)
 	if refusal != nil {
 		return g.refuse(refusal.Code, "%s", refusal.Line(tool))
+	}
+	if g.Wait {
+		cmd, finish := g.DelegateCommand(context.Background(), d, args...)
+		defer finish()
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = g.Host.Stdin, g.Host.Stdout, g.Host.Stderr
+		return host.ExitCode(cmd.Run())
 	}
 	g.offerScanner()
 	if d.Argv0 == "" {

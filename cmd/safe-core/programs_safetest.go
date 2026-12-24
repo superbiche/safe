@@ -15,8 +15,8 @@ import (
 
 // portFor starts the port of a program for the commands it covers. The others
 // go to the Bash program, which a layout made with SAFE_TEST_PORT keeps as
-// <name>.bash. A layout without that file has the Bash under its own name and
-// never comes here.
+// <name>.bash. The Go installer leaves no such file: there only what is ported
+// starts.
 func portFor(name string, argv []string) program {
 	exe, err := os.Executable()
 	if err == nil {
@@ -26,11 +26,11 @@ func portFor(name string, argv []string) program {
 		return nil
 	}
 	dir := filepath.Dir(exe)
-	if _, err := os.Stat(filepath.Join(dir, name+".bash")); err != nil {
-		return nil
-	}
 	if ported, ok := ports[name]; ok && ported.covers(argv[0], argv[1:]) {
 		return ported.start
+	}
+	if _, err := os.Stat(filepath.Join(dir, name+".bash")); err != nil {
+		return nil
 	}
 	err = startShell(dir, name, argv)
 	return func(*host.Host, string, []string) int {

@@ -193,9 +193,9 @@ safe_ignored_variables_note() {
   [[ "$SAFE_ENTRY" == 1 ]] || return 0
   # Every SAFE_* name the entry removed (a name that is not on share/env.list changes nothing), then the non-SAFE names that used to be taken and are configuration now.
   # a name on share/env.list is never named as ignored (the scanner adapter inside the delegate takes SAFE_SCANNER_TIMEOUT_MS: it is purged here, given back to the delegate, and listed): the list is the one source
-  local listed_names="" list_file="" entry_name
+  local listed_names="" list_file="" entry_name holder
   if (( ${#SAFE_PURGED[@]} )); then
-    for list_file in "$SAFE_DIR/safe-env.list" "$SAFE_DIR/../share/env.list"; do [[ -r "$list_file" ]] && { while IFS=$'\t' read -r entry_name _; do [[ "$entry_name" == \#* ]] || listed_names+=" $entry_name"; done < "$list_file"; break; }; done
+    for list_file in "$SAFE_DIR/safe-env.list" "$SAFE_DIR/../share/env.list"; do [[ -r "$list_file" ]] && { while IFS=$'\t' read -r entry_name holder _; do [[ "$entry_name" == \#* || "$holder" == ignored ]] || listed_names+=" $entry_name"; done < "$list_file"; break; }; done
   fi
   for name in ${SAFE_PURGED[@]+"${SAFE_PURGED[@]}"}; do
     [[ " $listed_names " != *" $name "* && -n "${SAFE_CALLER_ENV[$name]-}" ]] && SAFE_IGNORED_VARIABLES+=("$name")
@@ -2709,7 +2709,7 @@ safe_environment_json() {
   local -a names=() set_names=() loader=() funcs=()
   for c in "$SAFE_DIR/safe-env.list" "$SAFE_DIR/../share/env.list"; do [[ -r "$c" ]] && { list="$c"; break; }; done
   if [[ -n "$list" ]]; then
-    while IFS=$'\t' read -r name _; do [[ -n "$name" && "$name" != \#* ]] && names+=("$name"); done < "$list"
+    while IFS=$'\t' read -r name e _; do [[ -n "$name" && "$name" != \#* && "$e" != ignored ]] && names+=("$name"); done < "$list"
   fi
   for name in ${names[@]+"${names[@]}"}; do [[ -z "$(safe_caller_val "$name")" ]] || set_names+=("$name"); done
   if [[ -r /proc/self/environ ]]; then

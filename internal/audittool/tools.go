@@ -36,8 +36,13 @@ func New(h *host.Host) *Finder {
 	if err != nil {
 		panic("share/tools.list: " + err.Error()) // built into the binary, and tested
 	}
+	// No PATH at all is the system's. An empty one names the current directory.
+	caller, ok := h.Caller.Lookup("PATH")
+	if !ok {
+		caller = host.SystemPath()
+	}
 	f := &Finder{h: h, Resolver: auditmachine.Resolver{
-		Tools: tools, System: host.SystemPath(), Caller: h.Caller.Get("PATH"), Dirs: ProbeDirs(h),
+		Tools: tools, System: host.SystemPath(), Caller: caller, Dirs: ProbeDirs(h),
 	}}
 	config := h.Roots.Config + "/audit"
 	machine := "local"
@@ -94,13 +99,13 @@ func (f *Finder) Command(ctx context.Context, name string, args ...string) *exec
 
 // Probed prepares a scanner by its resolved path. It runs under the
 // operator's home, where a version manager keeps its trust state and a
-// toolchain its caches. The caller's PATH comes last: a scanner may need the
-// project's toolchain, but a shim must not start the caller's own manager.
+// toolchain its caches. What it starts by name comes from the directories of
+// the operator and of the system, never from the caller's PATH.
 func (f *Finder) Probed(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = withEnv(f.h.ToolEnv(), []string{
 		"HOME=" + f.h.Roots.Home,
-		"PATH=" + strings.Join(f.Dirs, ":") + ":" + f.System + ":" + f.Caller,
+		"PATH=" + strings.Join(f.ScannerDirs(), ":"),
 	}, "NODE_OPTIONS")
 	return cmd
 }
