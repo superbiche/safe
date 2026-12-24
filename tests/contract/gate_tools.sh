@@ -379,9 +379,6 @@ done
 pass "install: the installed programs hold exactly the production PATH /usr/bin:/bin"
 # from here the installed copies are the suite's own: the refusing curl stands in front of the system directories (no network in this suite)
 . "$ROOT/tests/lib/safe-core.sh"
-# The layouts below start the installed core. A release starts no port: a run on one (SAFE_TEST_PORT) has the core that does.
-LAID_CORE="$BIN/safe-core"
-if [[ -n "${SAFE_TEST_PORT:-}" ]]; then safe_core_test_prepare "$ROOT" "$TEST_ROOT/port-core" || exit 1; LAID_CORE="$SAFE_TEST_CORE"; unset SAFE_TEST_CORE; fi
 safe_test_deny_network "$BIN" "$TEST_ROOT/netdeny" || { fail "the installed copies could not be given the refusing curl"; finish; exit 1; }
 
 # a recording shim for EVERY plain name, first on the caller's PATH
@@ -653,7 +650,10 @@ printf '#!/usr/bin/bash -p\nprintf "PLANTED-MISE as %%s\\n" "${0##*/}" >> %q\n' 
 mkdir -p "$TEST_ROOT/scanproj"; printf '{"name":"scan-project","version":"1.0.0","lockfileVersion":3}\n' > "$TEST_ROOT/scanproj/package.json"
 for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do ln -sf "$BIN/mise" "$MLINKS/$t"; done
 # Discovery runs before the first scanner in the repo-audit probe.
-ML="$(SAFE_TEST_CORE="$LAID_CORE" safe_test_layout "$ROOT" "$TEST_ROOT/layout-mise" --tools-dir "$MSTUB" --probe-dir "$MLINKS" --operator-home "$TEST_ROOT/ophome-empty")"
+# The installed core is a release and holds no port under test: the layouts then take a test build.
+LAYOUT_CORE="$BIN/safe-core"
+if [[ -n "${SAFE_TEST_PORT:-}" ]]; then safe_core_test_prepare "$ROOT" "$TEST_ROOT/layout-core" || exit 1; LAYOUT_CORE="$SAFE_TEST_CORE"; fi
+ML="$(SAFE_TEST_CORE="$LAYOUT_CORE" safe_test_layout "$ROOT" "$TEST_ROOT/layout-mise" --tools-dir "$MSTUB" --probe-dir "$MLINKS" --operator-home "$TEST_ROOT/ophome-empty")"
 for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do
   : > "$MARK/mise"
   ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_TEST_AUDIT="$ML.front/safe-audit" SAFE_TEST_TOOL="$t" /usr/bin/bash --norc --noprofile -p -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; "$SAFE_TEST_TOOL" --version' </dev/null >/dev/null 2>&1 ) || true
@@ -714,7 +714,7 @@ gated() { # as above, with the environment of the caller carried through env -i 
 GATED_CWD="$TEST_ROOT/scanproj"
 # An installed program reads the passwd entry's home for its scanner directories, which on this machine is the operator's real home: every route here that can reach a scan, a detection or `socket`
 # run on the installed files laid out beside an empty operator's home (safe_test_layout, with the refusing curl): the machine's own scanners and `socket` are never reached.
-ELAY="$(SAFE_TEST_CORE="$LAID_CORE" safe_test_layout "$ROOT" "$TEST_ROOT/layout-envdir" --tools-dir "$TEST_ROOT/netdeny" --operator-home "$TEST_ROOT/ophome-empty")"
+ELAY="$(SAFE_TEST_CORE="$LAYOUT_CORE" safe_test_layout "$ROOT" "$TEST_ROOT/layout-envdir" --tools-dir "$TEST_ROOT/netdeny" --operator-home "$TEST_ROOT/ophome-empty")"
 envdir_case "a project install (npm install of a project with no dependency)" "$ELAY.front/safe" gate npm -- install
 envdir_case "a package install (npm install -g of a package the blocklist does not hold)" "$ELAY.front/safe" gate npm -- install -g cleanpkg@1.0.0
 envdir_case "safe audit repo-audit" "$ELAY.front/safe" audit repo-audit "$TEST_ROOT/scanproj"
@@ -727,7 +727,7 @@ mkdir -p "$TEST_ROOT/onpath"
 printf '#!/usr/bin/env bash\nprintf "scanner-ran\\n" >> %q\nprintf "{\\"results\\":[]}\\n"\n' "$MARK/scanner" > "$TEST_ROOT/onpath/osv-scanner"; chmod +x "$TEST_ROOT/onpath/osv-scanner"
 # (a layout whose operator's home is an empty directory: an installed program reads the passwd entry, which on a machine of the fleet holds scanners of its own)
 . "$ROOT/tests/lib/safe-core.sh"; mkdir -p "$TEST_ROOT/ophome-empty"
-UNREC="$(SAFE_TEST_CORE="$LAID_CORE" safe_test_layout "$ROOT" "$TEST_ROOT/layout-unrec" --operator-home "$TEST_ROOT/ophome-empty")"
+UNREC="$(SAFE_TEST_CORE="$LAYOUT_CORE" safe_test_layout "$ROOT" "$TEST_ROOT/layout-unrec" --operator-home "$TEST_ROOT/ophome-empty")"
 doc="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC.front/safe" doctor --json)"
 jq -e '(.tools.unrecorded_on_caller_path | index("osv-scanner")) and ([.tools.tools[] | select(.name == "osv-scanner")][0] | .present == false)' <<<"$doc" >/dev/null && pass "a scanner only on the caller's PATH is not found, and doctor names it" || fail "unrecorded scanner: $(jq -c '.tools.unrecorded_on_caller_path' <<<"$doc")"
 status_out="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC.front/safe" status 2>&1)"
@@ -795,7 +795,7 @@ report_missing_case jq refuses jq
 # (the `report` column); `readlink`, which locates the program's own siblings, is refused by the hard-wired line.
 SWEEP="$TEST_ROOT/sweep"; mkdir -p "$SWEEP/farm" "$SWEEP/ophome"
 for b in /usr/bin/*; do ln -s "$b" "$SWEEP/farm/${b##*/}" 2>/dev/null || true; done
-SWL="$(SAFE_TEST_CORE="$LAID_CORE" safe_test_layout "$ROOT" "$SWEEP/lay" --system-path "$SWEEP/farm" --operator-home "$SWEEP/ophome")"
+SWL="$(SAFE_TEST_CORE="$LAYOUT_CORE" safe_test_layout "$ROOT" "$SWEEP/lay" --system-path "$SWEEP/farm" --operator-home "$SWEEP/ophome")"
 sweep_bad=""; sweep_n=0
 while IFS=$'\t' read -r n c p pd w nb rep; do
   [[ "$c" == plain && "$w" == start ]] || continue
@@ -807,11 +807,12 @@ while IFS=$'\t' read -r n c p pd w nb rep; do
     refusal=0; [[ "$out_rc" == 100 && ! -s "$SWEEP/out" && "${#errlines[@]}" == 1 && "$last" == "safe: BLOCKED — $n is missing: "* ]] && refusal=1
     report=0; [[ "$out_rc" == 0 && -s "$SWEEP/out" ]] && report=1
     sweep_n=$((sweep_n + 1))
-    if [[ "$prog" == safe-run || "$prog" == safe-audit || "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then
+    if [[ " ${SAFE_TEST_PORT:-} " == *" $prog "* ]]; then
+      # a compiled program starts without these tools: a Bash program behind it may miss one, and its refusal stands on the last line, a gated install never goes through
+      if [[ "$out_rc" == 100 && "$last" == "safe: BLOCKED"* ]] || { (( report )) && [[ "$cmd" != "safe gate"* ]]; }; then :; else sweep_bad+=" [$n: $cmd: neither a refusal nor a full report: exit $out_rc: $last]"; fi
+    elif [[ "$prog" == safe-run || "$prog" == safe-audit || "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then
       # a program run on its own has no note to print, and a gated install, a row the reports need and readlink refuse
-      # a compiled program says its version without a tool of the system
-      if [[ "$prog" == safe-audit || "$prog" == safe-run ]] && safe_test_ported "$prog"; then (( report )) || sweep_bad+=" [$n: $cmd: a compiled program does not say its version: exit $out_rc]"
-      elif [[ "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then (( refusal )) || sweep_bad+=" [$n: $cmd: not the refusal: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
+      if [[ "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then (( refusal )) || sweep_bad+=" [$n: $cmd: not the refusal: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
       else (( report )) || sweep_bad+=" [$n: $cmd: not a full report although the list does not say it needs $n: exit $out_rc]"; fi
     else
       (( report )) || sweep_bad+=" [$n: $cmd: not a full report although the list does not say it needs $n: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
@@ -1008,7 +1009,7 @@ chmod +x "$NL_PROBE/osv-scanner" "$NL_PROBE/syft" "$NL_PROBE/grype" "$NL_PROBE/g
 
 # The real repo-audit below normalizes npm output before starting govulncheck.
 # Use the core built by this suite's isolated install for both steps.
-NL_LAY="$(SAFE_TEST_CORE="$LAID_CORE" safe_test_layout "$ROOT" "$NL_ROOT/layout" --strict-env --probe-dir "$NL_PROBE" --roots-under "$NL_ROOT/roots" --operator-home "$NL_OPHOME")"
+NL_LAY="$(SAFE_TEST_CORE="$LAYOUT_CORE" safe_test_layout "$ROOT" "$NL_ROOT/layout" --strict-env --probe-dir "$NL_PROBE" --roots-under "$NL_ROOT/roots" --operator-home "$NL_OPHOME")"
 
 # 4a. Built PATH for a started program: exec_run_launch and dispatch_run
 NL_RUNPROJ="$NL_ROOT/runproj"

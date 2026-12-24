@@ -395,6 +395,26 @@ func (s OneShotStore) CheckHere() int {
 	return result
 }
 
+// CheckDir says whether exactly one directory is a stored pin, for a manager whose project is the directory it is given: there is
+// nothing to ask it.
+func (s OneShotStore) CheckDir(path string) int {
+	doc, err := s.read()
+	if err != nil || len(doc.Projects) == 0 {
+		return OneShotNotPin
+	}
+	plan, err := openDirAsGiven(path)
+	if err != nil {
+		return OneShotNotPin
+	}
+	switch found, replaced := doc.lookup(plan); {
+	case found:
+		return OneShotPinned
+	case replaced:
+		return OneShotReplaced
+	}
+	return OneShotNotPin
+}
+
 // oneLine returns the single line of npm's answer (exactly one line, newline-terminated, absolute, no control character), or "".
 func oneLine(output []byte) string {
 	text := string(output)
@@ -479,7 +499,7 @@ func oneShotPathOK(path string) error {
 }
 
 // Resolve gives the physical path and identity of each directory operand, as the operator will be shown them. needManifest
-// requires a regular package.json in the directory (only an npm project goes on the route).
+// requires a regular manifest in the directory (only a project the lane covers goes on the route).
 func Resolve(dirs []string, needManifest bool) ([]OneShotPlan, error) {
 	plans := make([]OneShotPlan, 0, len(dirs))
 	for _, dir := range dirs {
@@ -493,10 +513,13 @@ func Resolve(dirs []string, needManifest bool) ([]OneShotPlan, error) {
 		}
 		if err == nil && needManifest {
 			// relative to the OPEN directory (its descriptor), the last component never followed
-			if info, serr := os.Lstat(fmt.Sprintf("/proc/self/fd/%d/package.json", file.Fd())); serr != nil || !info.Mode().IsRegular() {
-				err = fmt.Errorf("no package.json in %q: only an npm project can be put on the one-shot route", plan.Path)
+			regular := func(name string) bool {
+				info, err := os.Lstat(fmt.Sprintf("/proc/self/fd/%d/%s", file.Fd(), name))
+				return err == nil && info.Mode().IsRegular()
 			}
-
+			if !regular("package.json") && !regular("composer.json") {
+				err = fmt.Errorf("no package.json or composer.json in %q: only a project the lane covers can be put on the one-shot route", plan.Path)
+			}
 		}
 		file.Close()
 		if err != nil {

@@ -766,3 +766,45 @@ func TestOneShotRemovalCommitsWhatWasShown(t *testing.T) {
 		t.Fatalf("a gone directory: %v %v", removed, err)
 	}
 }
+
+func TestCheckDirIsOneDirectoryAndNoOther(t *testing.T) {
+	root := t.TempDir()
+	store := OneShotStore{Home: root, Config: filepath.Join(root, "config")}
+	project := filepath.Join(root, "project")
+	for _, dir := range []string{store.Config, project, project + "/below"} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Resolve([]string{project}, true); err == nil {
+		t.Error("a directory without a manifest is accepted")
+	}
+	if err := os.WriteFile(project+"/composer.json", []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plans, err := Resolve([]string{project}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.CheckDir(project); got != OneShotNotPin {
+		t.Errorf("without a decision: %d", got)
+	}
+	if err := store.Add(plans); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.CheckDir(project); got != OneShotPinned {
+		t.Errorf("the project: %d", got)
+	}
+	if got := store.CheckDir(project + "/below"); got != OneShotNotPin {
+		t.Errorf("a directory below it: %d", got)
+	}
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.CheckDir(project); got != OneShotReplaced {
+		t.Errorf("another directory in its place: %d", got)
+	}
+}

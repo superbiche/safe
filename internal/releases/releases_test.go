@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -251,7 +252,7 @@ func TestTheMemoryOfAReadingDoesNotGrowWithTheAnswer(t *testing.T) {
 	doc, err := parsePackument(counter, []string{"1.0.0"})
 	close(stop)
 	<-done
-	if err != nil || doc.name != "big" || doc.times["1.0.0"] == "" {
+	if err != nil || doc.Name != "big" || doc.Times["1.0.0"] == "" {
 		t.Fatalf("%+v %v", doc, err)
 	}
 	if counter.n < 150<<20 {
@@ -311,5 +312,34 @@ func TestTheClientIsNotSteeredByTheCallersEnvironment(t *testing.T) {
 	transport := NewClient().Transport.(*http.Transport)
 	if transport.Proxy != nil || transport.TLSClientConfig != nil {
 		t.Fatal("the transport takes a proxy or a TLS configuration")
+	}
+}
+
+// Another registry brings its own path and its own reader. One that answers a
+// version at a time is asked once for each.
+func TestAnotherRegistryIsReadByItsOwnRules(t *testing.T) {
+	var mu sync.Mutex
+	asked := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		asked = append(asked, req.URL.Path)
+		mu.Unlock()
+		io.WriteString(w, "2020-01-02T03:04:05Z") //nolint:errcheck
+	}))
+	defer server.Close()
+	reader := &Reader{BaseFor: func(string) string { return server.URL }, Registry: Registry{
+		Path: func(name, version string) string { return "/" + name + "/" + version },
+		Parse: func(r io.Reader, wanted []string) (Document, error) {
+			raw, err := io.ReadAll(r)
+			return Document{Name: "m", Times: map[string]string{wanted[0]: string(raw)}, Listed: map[string]bool{wanted[0]: true}}, err
+		}}}
+	for _, result := range reader.Read(context.Background(), []Query{{Name: "m", Version: "v1", Host: "x"}, {Name: "m", Version: "v2", Host: "x"}}) {
+		if !result.OK || result.Published.Year() != 2020 {
+			t.Errorf("%+v", result)
+		}
+	}
+	slices.Sort(asked)
+	if !slices.Equal(asked, []string{"/m/v1", "/m/v2"}) {
+		t.Errorf("asked %v", asked)
 	}
 }

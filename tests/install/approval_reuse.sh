@@ -5,9 +5,10 @@ set -euo pipefail
 safe_test_setup_isolation
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/tests/lib/safe-core.sh"
-AUDIT_FRONT="$(safe_test_front "$(safe_test_default_layout "$ROOT")")"   # the real auditor of a layout of its own (never bin/ of the checkout)
 tmp=$(mktemp -d)
 safe_test_compose_exit_trap 'rm -rf "$tmp"'
+! safe_test_ported safe-audit || safe_core_test_prepare "$ROOT" "$tmp/safe-core"
+AUDIT_FRONT="$(safe_test_front "$(safe_test_default_layout "$ROOT")")"   # the real auditor of a layout of its own (never bin/ of the checkout)
 source "$ROOT/tests/lib/gate-lib-under-test.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 safe_gate_audit_available() { return 0; }

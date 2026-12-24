@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -288,16 +289,36 @@ func (h *Host) Command(ctx context.Context, name string, args ...string) *exec.C
 // safe-core, beside this one.
 func (h *Host) Sibling(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, h.Dir+"/"+name, args...)
-	cmd.Env = h.Caller.ForProgram(h.accepted)
+	cmd.Env = h.programEnv()
+	return cmd
+}
+
+// programEnv is the environment of another program of safe.
+func (h *Host) programEnv() []string {
+	env := h.Caller.ForProgram(h.accepted)
 	if mode, _ := seam.Value("env_passthrough"); mode == "all" {
-		// A suite puts a stub in the program's place: it reads its parameters.
+		// A suite's stub of that program gets its parameters. Test builds only.
 		for _, name := range h.Caller.Names() {
-			if strings.HasPrefix(name, "SAFE_") {
-				cmd.Env = append(cmd.Env, name+"="+h.Caller.Get(name))
+			if strings.HasPrefix(name, "SAFE_") && !slices.ContainsFunc(h.accepted, func(set string) bool { return strings.HasPrefix(set, name+"=") }) {
+				env = append(env, name+"="+h.Caller.Get(name))
 			}
 		}
 	}
-	return cmd
+	return env
+}
+
+// delegateEnv is the environment of the tool behind the gate.
+func (h *Host) delegateEnv() []string {
+	env := h.Caller.ForDelegate()
+	if mode, _ := seam.Value("env_passthrough"); mode == "all" {
+		// A suite's stub of that tool gets its parameters. Test builds only.
+		for _, name := range h.Caller.Names() {
+			if strings.HasPrefix(name, "SAFE_INSTALL_") {
+				env = append(env, name+"="+h.Caller.Get(name))
+			}
+		}
+	}
+	return env
 }
 
 // AsCaller prepares a tool that must see what the delegate will see. path is
@@ -307,7 +328,7 @@ func (h *Host) AsCaller(ctx context.Context, path string, args ...string) *exec.
 	if !filepath.IsAbs(path) {
 		cmd.Err = fmt.Errorf("delegate path is not absolute: %q", path)
 	}
-	cmd.Env = h.Caller.ForDelegate()
+	cmd.Env = h.delegateEnv()
 	return cmd
 }
 
@@ -320,13 +341,13 @@ func (h *Host) ExecDelegate(path string, args ...string) int {
 // ExecDelegateAs is ExecDelegate under another argv[0], which is how a version
 // manager knows the tool it stands for.
 func (h *Host) ExecDelegateAs(argv0, path string, args ...string) int {
-	return h.exec(argv0, path, args, h.Caller.ForDelegate())
+	return h.exec(argv0, path, args, h.delegateEnv())
 }
 
 // ExecSibling replaces this process with another program of safe.
 func (h *Host) ExecSibling(name string, args ...string) int {
 	path := h.Dir + "/" + name
-	return h.exec(path, path, args, h.Caller.ForProgram(h.accepted))
+	return h.exec(path, path, args, h.programEnv())
 }
 
 func (h *Host) exec(argv0, path string, args, env []string) int {
