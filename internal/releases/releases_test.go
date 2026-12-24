@@ -297,6 +297,46 @@ func TestAReadingNeverAttemptedIsAFailure(t *testing.T) {
 	}
 }
 
+// Readings run side by side. Several that fail at once each keep their own cause,
+// and neither hides another or takes the answer of one that succeeded.
+func TestReadingsThatFailTogetherKeepTheirOwnCause(t *testing.T) {
+	const parallel = 6
+	var together sync.WaitGroup
+	together.Add(parallel)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// No answer leaves before every question is in.
+		together.Done()
+		together.Wait()
+		switch name := strings.TrimPrefix(r.URL.Path, "/"); name {
+		case "down1", "down2":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "cut1", "cut2":
+			io.WriteString(w, `{"name": "`+name+`", "versions": {`)
+		default:
+			json.NewEncoder(w).Encode(packument(name, map[string]string{"1.0.0": "2020-01-01T00:00:00.000Z"}))
+		}
+	}))
+	defer server.Close()
+	var queries []Query
+	names := []string{"down1", "good1", "cut1", "down2", "good2", "cut2"}
+	for _, name := range names {
+		queries = append(queries, Query{name, "1.0.0", "h"})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	reader := readerFor(server, &memCache{})
+	reader.Parallel = parallel
+	results := reader.Read(ctx, queries)
+	for i, name := range names {
+		if good := strings.HasPrefix(name, "good"); results[i].OK != good || (results[i].Failure == "") != good {
+			t.Errorf("%s: %+v", name, results[i])
+		}
+	}
+	if results[0].Failure != results[3].Failure || results[2].Failure != results[5].Failure || results[0].Failure == results[2].Failure {
+		t.Errorf("the causes are mixed: %+v", results)
+	}
+}
+
 func TestTheClientIsNotSteeredByTheCallersEnvironment(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
