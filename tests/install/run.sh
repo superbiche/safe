@@ -2998,6 +2998,7 @@ case_non_npm_abbreviations_stay_passthrough() {
 
 case_composer_canonical_or_refuse() {
   prepare_case "composer-canonical-or-refuse"
+  lane_off   # the ordinary gate; the lane has a suite of its own (project_lane_composer.sh)
   touch "${WORK_DIR}/composer.json"
   local token command args
 
@@ -3042,7 +3043,7 @@ case_composer_canonical_or_refuse() {
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="composer ${token} vendor/okpkg:^1" run_zsh
     assert_status 100 "$FUNCNAME" || return
-    [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
+    [[ "$(grep -vc '^safe: project lane: ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
     assert_err_contains_fragment 'spell it canonically (composer' "$FUNCNAME" || return
     assert_err_contains_fragment "or, if '${token}' is a project script, run it via composer run-script ${token}" "$FUNCNAME" || return
     assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME" || return
@@ -3055,7 +3056,7 @@ case_composer_canonical_or_refuse() {
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="composer global ${token} vendor/okpkg:^1" run_zsh
     assert_status 100 "$FUNCNAME" || return
-    [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
+    [[ "$(grep -vc '^safe: project lane: ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
     assert_err_contains_fragment 'spell it canonically (composer global' "$FUNCNAME" || return
     assert_err_contains_fragment "composer global run-script ${token}" "$FUNCNAME" || return
     assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME" || return
@@ -3069,7 +3070,7 @@ case_composer_canonical_or_refuse() {
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="composer ${token} vendor/okpkg:^1" run_zsh
     assert_status 100 "$FUNCNAME" || return
-    [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
+    [[ "$(grep -vc '^safe: project lane: ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
     assert_err_contains_fragment "or, if '${token}' is a project script, run it via composer run-script ${token}" "$FUNCNAME" || return
     assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME" || return
     assert_log_not_contains_fragment $'REAL\tcomposer' "$FUNCNAME" || return
@@ -3093,7 +3094,7 @@ case_composer_canonical_or_refuse() {
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="composer ${args}" run_zsh
     assert_status 100 "$FUNCNAME" || return
-    [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
+    [[ "$(grep -vc '^safe: project lane: ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
     assert_err_contains_fragment 'specify at least one package explicitly' "$FUNCNAME" || return
     assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME" || return
     assert_log_not_contains_fragment $'REAL\tcomposer' "$FUNCNAME" || return
@@ -3106,7 +3107,7 @@ case_composer_canonical_or_refuse() {
       : > "${LOG_FILE}"
       SAFE_INSTALL_TEST_SCRIPT="composer ${command} ${option} vendor/okpkg:^1" run_zsh
       assert_status 100 "$FUNCNAME" || return
-      [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
+      [[ "$(grep -vc '^safe: project lane: ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
       assert_err_contains_fragment 'specify at least one package explicitly' "$FUNCNAME" || return
       assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME" || return
       assert_log_not_contains_fragment $'REAL\tcomposer' "$FUNCNAME" || return
@@ -3135,6 +3136,7 @@ case_composer_canonical_or_refuse() {
 
 case_composer_reinstall_create_project() {
   prepare_case "composer-reinstall-create-project"
+  lane_off   # the ordinary gate; the lane has a suite of its own (project_lane_composer.sh)
 
   # reinstall re-fetches the locked tree, so it audits as an install-class
   # project scan and never treats a targeted package as a new install.
@@ -3297,6 +3299,7 @@ case_composer_reinstall_create_project() {
 
 case_composer_nonglobal_working_dir() {
   prepare_case "composer-nonglobal-working-dir"
+  lane_off   # the ordinary gate; the lane has a suite of its own (project_lane_composer.sh)
   local wd="${CASE_DIR}/wd-project"
   mkdir -p "${wd}"
   touch "${wd}/composer.json"
@@ -3360,7 +3363,7 @@ case_composer_nonglobal_working_dir() {
   SAFE_INSTALL_TEST_SCRIPT="composer install -d ${unreadable}" run_zsh
   chmod 755 "${unreadable}"
   assert_status 100 "$FUNCNAME (unreadable)" || return
-  [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (unreadable)"; return 1; }
+  [[ "$(grep -vc '^safe: project lane: ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (unreadable)"; return 1; }
   assert_err_contains_fragment 'cannot enter the --working-dir project' "$FUNCNAME (unreadable)" || return
   assert_log_not_contains_fragment $'REAL\tcomposer' "$FUNCNAME (unreadable)" || return
 
@@ -3416,6 +3419,7 @@ case_composer_nonglobal_working_dir() {
 
 case_composer_working_dir_missing_audit_warns_once() {
   prepare_case "composer-missing-audit-warns-once" no
+  lane_off   # the ordinary gate; the lane has a suite of its own (project_lane_composer.sh)
   # a wrappers-only installation (the operator's choice, ticket 1949): the components record says there is no auditor, so the notice is the answer
   printf 'schema=1\ncomponents=wrappers\n' > "${BIN_DIR}/safe-components"
   touch "${WORK_DIR}/composer.json"
