@@ -2137,7 +2137,7 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   chmod +x "${bindir}/podman"
   local doctor_out
   doctor_out="$(setpriv --no-new-privs env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   jq -e '.dependencies.sandbox.podman.present == true
     and .dependencies.sandbox.podman.probed == false
     and (.dependencies.sandbox.podman.note | test("no-new-privs"))' \
@@ -2152,7 +2152,7 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   # (review PR#62 F1) — and must not list podman as missing.
   local doctor_human
   doctor_human="$(setpriv --no-new-privs env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor 2>/dev/null)"
   grep -Fq 'podman present but unprobed' <<<"${doctor_human}" \
     || { printf '%s\n' "${doctor_human}" >&2; fail "$FUNCNAME"; return; }
   grep -A2 'missing prerequisites:' <<<"${doctor_human}" | grep -Fq 'podman' \
@@ -2161,7 +2161,7 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   # NoNewPrivs is inherited and cannot be cleared by omitting setpriv.
   # Check the real caller state; both decisions also have fixture coverage below.
   doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   if grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status 2>/dev/null; then
     jq -e '.dependencies.sandbox.podman.probed == false' <<<"${doctor_out}" >/dev/null \
       || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME"; return; }
@@ -2176,6 +2176,8 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
 }
 
 case_doctor_podman_probe_states() {
+  # The compiled program reads the kernel's file itself, with no grep to stand in front of: the case above starts it in both states where the caller can.
+  if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then pass "$FUNCNAME (Bash program only)"; return; fi
   prepare_case "doctor-podman-states"
   local bindir="${HOME_DIR}/stub-bin" real_grep nnp doctor_out doctor_human
   real_grep="$(command -v grep)"
@@ -2200,9 +2202,9 @@ STUB
     printf 'NoNewPrivs:\t%s\n' "$nnp" > "${HOME_DIR}/status-fixture"
     rm -f "${HOME_DIR}/nnp-queries.log" "${HOME_DIR}/podman-invocations.log"
     doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
-      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --operator-home "${HOME_DIR}")/safe" doctor --json 2>/dev/null)"
+      "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --operator-home "${HOME_DIR}")/safe" doctor --json 2>/dev/null)"
     doctor_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
-      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --operator-home "${HOME_DIR}")/safe" doctor 2>/dev/null)"
+      "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --operator-home "${HOME_DIR}")/safe" doctor 2>/dev/null)"
     [[ "$(cat "${HOME_DIR}/nnp-queries.log")" == $'query\nquery' ]] \
       || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME (fixture $nnp not consumed)"; return; }
     jq -e '.dependencies.sandbox.podman.present == true' <<<"$doctor_out" >/dev/null \
@@ -2230,8 +2232,9 @@ STUB
 
 # safe_in_bin <dir>: the dispatcher installed in <dir> (beside its library), whose record names <dir> as the bin directory: a bin root the case chooses
 safe_in_bin() {
-  install -m 0755 "${ROOT_DIR}/bin/safe" "$1/safe" && ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "$1/safe-gate-lib.sh" && install -m 0755 "${ROOT_DIR}/bin/safe-audit" "$1/safe-audit" \
-    && install -m 0755 "${ROOT_DIR}/bin/safe-run" "$1/safe-run" && layout_roots "$1" || { printf 'not ok - safe_in_bin %s\n' "$1" >&2; exit 1; }
+  local prog
+  for prog in safe safe-run safe-audit; do SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_program "${ROOT_DIR}" "$1" "$prog" || exit 1; done
+  { [[ ! -f "${ROOT_DIR}/lib/gate-lib.sh" ]] || ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "$1/safe-gate-lib.sh"; } && layout_roots "$1" || { printf 'not ok - safe_in_bin %s\n' "$1" >&2; exit 1; }
 }
 
 case_doctor_mise_shim_repair_is_actionable() {
@@ -2251,7 +2254,7 @@ case_doctor_mise_shim_repair_is_actionable() {
   local out
   safe_in_bin "${bindir}"
   out="$(env HOME="${HOME_DIR}" MISE_DATA_DIR="${misedir}" \
-    PATH="${bindir}:/usr/bin:/bin" bash "${bindir}/safe" doctor 2>/dev/null)"
+    PATH="${bindir}:/usr/bin:/bin" "${bindir}/safe" doctor 2>/dev/null)"
   if ! grep -Fq '1 bound to the gate wrapper (expected)' <<<"$out" ||
       grep -Eq 'repair:|mise reshim' <<<"$out"; then
     fail "$FUNCNAME (healthy shims should stay bound)"
@@ -2259,7 +2262,7 @@ case_doctor_mise_shim_repair_is_actionable() {
   fi
   ln -sfn /usr/bin/true "$misedir/shims/node"
   out="$(env HOME="$HOME_DIR" MISE_DATA_DIR="$misedir" \
-    PATH="$bindir:/usr/bin:/bin" bash "$bindir/safe" doctor 2>/dev/null)"
+    PATH="$bindir:/usr/bin:/bin" "$bindir/safe" doctor 2>/dev/null)"
   local repair='rerun ./install.sh --wrappers from the Safe checkout with your usual installation options.'
   if ! grep -Fq '1 unbound or broken' <<<"$out" ||
       ! grep -Fxq "  repair: $repair" <<<"$out" || grep -Fq 'mise reshim' <<<"$out"; then
@@ -2281,7 +2284,7 @@ case_doctor_mise_shim_repair_is_actionable() {
   local evil_repair
   safe_in_bin "${evil}"
   evil_repair="$(env HOME="${HOME_DIR}" MISE_DATA_DIR="${evilmise}" \
-    PATH="${evil}:/usr/bin:/bin" bash "${evil}/safe" doctor 2>/dev/null \
+    PATH="${evil}:/usr/bin:/bin" "${evil}/safe" doctor 2>/dev/null \
     | sed -n 's/^  repair: //p')"
   [[ "$evil_repair" == "$repair" ]] || { fail "$FUNCNAME (bin root changed the repair line)"; return; }
   pass "$FUNCNAME"
@@ -2300,7 +2303,7 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
   chmod +x "${bindir}/govulncheck"
   local doctor_out
   doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   jq -e '.features.ecosystem_auditors.govulncheck.present == true
     and (.features.ecosystem_auditors | has("pip_audit"))
     and (.features.ecosystem_auditors | has("cargo_audit"))
@@ -2308,7 +2311,7 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
     <<<"${doctor_out}" >/dev/null || { printf '%s\n' "${doctor_out}" >&2; fail "$FUNCNAME"; return; }
   local doctor_human
   doctor_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor 2>/dev/null)"
   grep -Fq 'ecosystem auditors' <<<"${doctor_human}" \
     || { printf '%s\n' "${doctor_human}" >&2; fail "$FUNCNAME"; return; }
   grep -Eq 'govulncheck \(Go\): +present' <<<"${doctor_human}" \
@@ -2327,12 +2330,12 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
   mkdir -p "${emptybin}"
   local doctor_absent_json doctor_absent_human
   doctor_absent_json="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${emptybin}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout-empty" --tools-dir "${emptybin}")/safe" doctor --json 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout-empty" --tools-dir "${emptybin}")/safe" doctor --json 2>/dev/null)"
   jq -e '.features.ecosystem_auditors.govulncheck.present == false' \
     <<<"${doctor_absent_json}" >/dev/null \
     || { printf '%s\n' "${doctor_absent_json}" >&2; fail "$FUNCNAME (govulncheck should read absent)"; return; }
   doctor_absent_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${emptybin}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout-empty" --tools-dir "${emptybin}")/safe" doctor 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout-empty" --tools-dir "${emptybin}")/safe" doctor 2>/dev/null)"
   grep -Eq 'govulncheck \(Go\): +absent' <<<"${doctor_absent_human}" \
     || { printf '%s\n' "${doctor_absent_human}" >&2; fail "$FUNCNAME (absent auditor not rendered as absent)"; return; }
   if sed -n '/missing prerequisites:/,$p' <<<"${doctor_absent_human}" \
@@ -23753,7 +23756,7 @@ case_gate_exec_leaves_the_callers_delegate_variables_alone() {
   printf '#!/bin/sh\nenv | grep "^SAFE_GATE_DELEGATE_" | sort\n' > "${delegates}/npm"
   chmod +x "${delegates}/npm"
   out="$(cd "${CASE_DIR}" && env -i HOME="${HOME_DIR}" PATH="${delegates}:/usr/bin:/bin" SAFE_GATE_DELEGATE_REAL=original-path SAFE_GATE_DELEGATE_ARGV0=original-name \
-    bash "${BIN_DIR}/safe" gate npm -- --version 2>&1)"
+    "${BIN_DIR}/safe" gate npm -- --version 2>&1)"
   [[ "${out}" == $'SAFE_GATE_DELEGATE_ARGV0=original-name\nSAFE_GATE_DELEGATE_REAL=original-path' ]] || { printf '%s\n' "${out}" >&2; fail "$FUNCNAME: the delegate did not get the caller's values"; return; }
   pass "$FUNCNAME"
 }
