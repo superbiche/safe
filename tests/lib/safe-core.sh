@@ -35,7 +35,8 @@ safe_core_test_prepare() {
 
   # The safetest build reads its test parameters from safe-test-seams beside it
   # (internal/seam). A release has no reader: tests/go checks that.
-  if ! ( cd "$root" && "$go" build -trimpath -tags safetest \
+  # Without a shared cache each suite compiles the standard library again in its own home, which is most of the time of a short suite.
+  if ! ( cd "$root" && { [[ -z "${SAFE_TEST_GO_CACHE:-}" ]] || export GOCACHE="$SAFE_TEST_GO_CACHE"; } && "$go" build -trimpath -tags safetest \
       -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" \
       -o "$out" ./cmd/safe-core ); then
     printf 'not ok - safe-core test binary build failed\n' >&2
@@ -554,7 +555,7 @@ import (
 
 func main() { fmt.Println(filepath.Base(os.Args[0]), "mock 1.2.3") }
 GO
-  ( cd "$src" && env -u GOROOT GO111MODULE=off GOTOOLCHAIN=local CGO_ENABLED=0 "$go" build -o "$src/program" main.go ) || return 1
+  ( cd "$src" && { [[ -z "${SAFE_TEST_GO_CACHE:-}" ]] || export GOCACHE="$SAFE_TEST_GO_CACHE"; } && env -u GOROOT GO111MODULE=off GOTOOLCHAIN=local CGO_ENABLED=0 "$go" build -o "$src/program" main.go ) || return 1
   for out in "$@"; do
     mkdir -p "$(dirname -- "$out")" && install -m 0755 "$src/program" "$out" || return 1
     printf '%s' "$out" >> "$out"   # its own bytes: two of them are never the same file
