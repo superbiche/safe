@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -708,5 +709,15 @@ func TestASuppliedGraphIsReadLikeNpms(t *testing.T) {
 	}
 	if r.key("a/b") != "php:a/b" {
 		t.Errorf("the auditor's store has no key %q", r.key("a/b"))
+	}
+}
+
+func TestTheReportNamesWhatWasRepairedAndWhatStays(t *testing.T) {
+	got := advisoryNames(projectlane.AdvisoryReport{
+		Fixed:          []projectlane.FixedAdvisory{{Name: "a/b", ID: "CVE-1", Severity: "critical", Versions: []string{"1.0"}}, {Name: "a/b", ID: "CVE-2", Severity: "low", Versions: []string{"1.0"}}},
+		AlreadyPresent: []projectlane.PresentAdvisory{{Name: "c/d", ID: "CVE-3", Severity: "high", VersionsAfter: []string{"2.0", "3.0"}}},
+	})
+	if want := []string{"fixed: a/b@1.0 CVE-1 (critical)", "still there: c/d@2.0, 3.0 CVE-3 (high)"}; !slices.Equal(got, want) {
+		t.Errorf("said %q", got)
 	}
 }

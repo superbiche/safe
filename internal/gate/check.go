@@ -11,6 +11,9 @@ import (
 
 // CheckMany checks packages in order and stops at the first refusal.
 func (g *Gate) CheckMany(ecosystem string, specs ...string) int {
+	if code := g.oneLine(ecosystem+" install", specs...); code != 0 {
+		return code
+	}
 	for _, spec := range specs {
 		if code := g.Check(spec, ecosystem); code != 0 {
 			return code

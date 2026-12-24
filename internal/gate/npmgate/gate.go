@@ -215,39 +215,13 @@ func (c *command) init() int {
 	switch {
 	case c.Usage:
 	case len(operands) > 0:
-		if code := c.CheckMany("npm", gate.NpmSpec(Initializer(operands[0]))); code != 0 {
+		if code := c.CheckMany("npm", gate.NpmSpec(gate.Initializer(operands[0]))); code != 0 {
 			return code
 		}
 	case c.Seen["workspace"] || c.Seen["workspaces"]:
 		return c.ordinary(ClassInit)
 	}
 	return c.start()
-}
-
-// Initializer is the package npm init runs for a word: create-<name>, or
-// <scope>/create for a scope alone. A word that names no registry package is
-// returned as it is.
-func Initializer(word string) string {
-	scoped := strings.HasPrefix(word, "@")
-	if scoped && !strings.Contains(word, "/") {
-		scope, version, pinned := strings.Cut(word[1:], "@")
-		if pinned && version != "" {
-			return "@" + scope + "/create@" + version
-		}
-		return "@" + scope + "/create"
-	}
-	name, spec := word, ""
-	if at := strings.IndexByte(word[min(1, len(word)):], '@'); at >= 0 {
-		name, spec = word[:at+1], word[at+1:]
-	}
-	scope := ""
-	if slash := strings.IndexByte(name, '/'); scoped {
-		scope, name = name[:slash+1], name[slash+1:]
-	}
-	if name == "" || strings.ContainsAny(name, "/:") || name[0] == '.' || name[0] == '~' {
-		return word
-	}
-	return scope + "create-" + name + spec
 }
 
 // isDirectory reports whether npm reads an operand as a directory on disk.
