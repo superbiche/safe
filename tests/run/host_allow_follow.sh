@@ -1407,7 +1407,9 @@ old_follower_case() { # <commit> <version>
     installer="$t/installer"
     rootargs=(--home-dir "$H" --bin-dir "$H/.local/bin" --config-dir "$H/.config/safe" --data-dir "$H/.local/share/safe")
   fi
-  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" GOCACHE="$t/gocache" bash "$installer/install.sh" "${rootargs[@]}" --run > "$t/install.log" 2>&1 || fail "$version: the release's own installation failed: $(tail -n 3 "$t/install.log")"
+  # GOFLAGS and the empty .git: as in old_updater_case of release_follow.sh (ticket 2564), v1.76.0 builds with Go's VCS stamp, which asks git about a directory above the scratch tree
+  mkdir "$t/.git"
+  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" GOCACHE="$t/gocache" GOFLAGS=-buildvcs=false bash "$installer/install.sh" "${rootargs[@]}" --run > "$t/install.log" 2>&1 || fail "$version: the release's own installation failed: $(tail -n 3 "$t/install.log")"
   # first, where it reads and writes: nothing outside the case
   if [[ -e "$H/.local/bin/safe-roots" ]]; then
     while IFS='=' read -r key path; do
