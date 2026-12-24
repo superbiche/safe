@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `safe audit socket-prefetch [<project>...]` scores with Socket, up to 1,024 packages in one call, what the lockfiles of this machine hold and the cache does not. The daily tools-scan timer runs it, so an install finds the score of a known version in the cache and has no question to ask about it. It uses at most `install.socket.prefetch_daily_units` of the quota a day (300 by default, 3 calls) and leaves 200 units for the commands of the hour. Private names are never sent. Only a package Socket knows as malware makes it fail (exit 20).
+- npm: a command whose directory is written in one of npm's rarer ways (`npm install -C=dir <package>`, `--prefi dir`, `-EC dir`) is judged on the project of that directory. The gate scanned the project of the current one.
+
 - Security: commands that fetched packages with no audit are now gated: `pip download`, `pip wheel` and `pip lock`, `uv tool upgrade`, the dependencies that a Python script declares in its own text (`uv run`, `uv sync --script`, pip's `--requirements-from-script`, which was refused), and the files and packages that the environment names for pip and uv (`PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `UV_CONSTRAINT`...). `uv run -` works again: the gate refused it.
 
 - Security: the release of a package manager is audited when a command fetches it: `pnpm self-update`, `pnpm with <version>`, `yarn set version`, `yarn policies set-version`, and everything corepack downloads.

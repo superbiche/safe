@@ -236,6 +236,19 @@ func TestTheOrdinaryGateAuditsWhatNpmInstalls(t *testing.T) {
 	m.expect("install --json=a", 100, "", "as a separate argument")
 }
 
+// The project a command changes is the one that is judged, however its
+// directory is written.
+func TestTheProjectOfThePrefixIsScanned(t *testing.T) {
+	m := newMachine(t)
+	m.program("bin/safe-audit", strings.Replace(auditor, "echo scan", `echo "$2"`, 1))
+	m.file("project/dir/package.json", "{}")
+	for _, args := range []string{"install --prefix=dir ok", "install --prefix dir ok", "install -C dir ok", "install -C=dir ok", "-C=dir install ok",
+		"install --prefi dir ok", "install -EC dir ok", "install --EC=dir ok"} {
+		m.expect(args, 0, "dir ok", "")
+	}
+	m.expect("install ok", 0, ". ok", "")
+}
+
 func TestTheLaneDecidesProjectCommandsUnlessTheOperatorTurnedItOff(t *testing.T) {
 	m := newMachine(t)
 	for _, config := range []string{"", "{}", `{"install":{"project_lane":"false"}}`, `{"install":{"project_lane":false}}{}`} {
