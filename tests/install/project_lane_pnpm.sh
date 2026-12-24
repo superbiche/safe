@@ -226,6 +226,11 @@ case_frozen() {
   lane install
   expect "another setting installs again" 0
   fails "it is not skipped either" grep -q "nothing was installed" <<<"${OUT}"
+  printf 'minimumReleaseAge: 60\n' > "${PROJ}/pnpm-workspace.yaml"
+  lane install
+  expect "a project with a release-age window" 0
+  lane install
+  expect "its tree is up to date for pnpm as well" 0 "nothing was installed"
   audit '.advisories["stays@2.0.0"] = '"${MALWARE}"
   lane install
   expect "malice blocks where there is nothing to install too" 104 "stays"
@@ -310,7 +315,7 @@ case_workspace() {
   expect "an update in the directory of a workspace" 0
   same "the workspace has the newer version" "$(version_of packages/one/node_modules/a)" 1.1.0
   lane --filter one install --frozen-lockfile
-  expect "an install of a selection installs the workspace, and says so" 0 "whole workspace"
+  expect "an install of a selection is judged, and pnpm installs the selection" 0 "pnpm itself installs" "--filter"
 }
 
 case_catalog() {
@@ -484,6 +489,7 @@ install --no-lockfile
 install --reporter append-only --loglevel warn
 install --network-concurrency 4 --child-concurrency 2 --fetch-timeout 60000
 install --ignore-workspace
+add --ignore-workspace a@1.1.0
 install --userconfig {S}/npmrc
 install --npmrc-auth-file {S}/npmrc
 install --https-proxy {P}
@@ -836,7 +842,7 @@ case_allow() {
   plain rebuild native >/dev/null
   holds "pnpm rebuild runs it" test -e "${PROJ}/node_modules/native/ran.txt"
   # A workspace can do without a manifest at its root.
-  git -C "${PROJ}" rm -rq --cached . && git -C "${PROJ}" clean -fdxq
+  git -C "${PROJ}" clean -fdxq
   mkdir -p "${PROJ}/packages/one"
   printf 'packages:\n  - packages/*\n' > "${PROJ}/pnpm-workspace.yaml"
   manifest '{"name":"one","version":"1.0.0","dependencies":{"a":"1.0.0"}}' packages/one/package.json
@@ -936,7 +942,10 @@ case_private() {
   MORE_ENV=(ACME_TOKEN=tok-very-secret)
   printf '//npm.acme.test/npm/:_authToken=${ACME_TOKEN}\nstore-dir=${HOME}/x\n' > "${USER_HOME}/.npmrc"
   lane install
-  expect "a variable for anything else is refused by its name" 100 "store-dir"
+  expect "a setting that pnpm does not read there stops nothing" 0
+  printf '//npm.acme.test/npm/:_authToken=${ACME_TOKEN}\nregistry=https://${HOME}/\n' > "${USER_HOME}/.npmrc"
+  lane install
+  expect "a variable for anything but a credential is refused by its name" 100 "registry" "HOME"
 }
 
 # A private package that no file of the project names: a public one brings it.

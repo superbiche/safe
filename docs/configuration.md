@@ -1633,7 +1633,7 @@ installed. An `add`, `update` or `remove` of a selection installs the whole work
 `--config.<setting>=<value>` for the settings the lane follows, `--allow-build`, `--interactive`. One that says only where or how packages are put
 down, or which part of the lockfile, does not take the command out of the judgement either: the lane judges and publishes the
 lockfile, and then **pnpm itself installs that lockfile** (`--frozen-lockfile`, scripts off unless the command has `--ignore-scripts=false`), and
-the output says so. No check of the tree follows on that route. It is the one for `--store-dir`, `--virtual-store-dir`, `--modules-dir`, `--offline`, `--cpu`, `--os`,
+the output says so. No check of the tree follows on that route. `--ignore-workspace` in a workspace takes it without `--frozen-lockfile`, which pnpm refuses there. It is the one for `--store-dir`, `--virtual-store-dir`, `--modules-dir`, `--offline`, `--cpu`, `--os`,
 `--libc`, `--filter` on an install, the settings of the same names, `enableGlobalVirtualStore`, `nodeLinker: pnp`, `symlink: false`, and a
 `node_modules` that is a symbolic link. `pnpm remove` is never refused for its form: what the lane cannot carry goes to the ordinary gate.
 

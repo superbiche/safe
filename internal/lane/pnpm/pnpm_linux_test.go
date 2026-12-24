@@ -46,7 +46,9 @@ func TestRestate(t *testing.T) {
 	}{
 		{nil, false, `{"minimumReleaseAge":1440,"nodeLinker":"isolated"}`},
 		{map[string]json.RawMessage{"minimumReleaseAge": json.RawMessage("60"), "minimumReleaseAgeExclude": json.RawMessage(`["x"]`)}, true,
-			`{"minimumReleaseAge":60,"minimumReleaseAgeExclude":["x"],"nodeLinker":"isolated","storeDir":"/s/v11"}`},
+			`{"minimumReleaseAge":60,"minimumReleaseAgeExclude":["x"],"minimumReleaseAgeStrict":true,"nodeLinker":"isolated","storeDir":"/s/v11"}`},
+		{map[string]json.RawMessage{"minimumReleaseAge": json.RawMessage("60"), "minimumReleaseAgeStrict": json.RawMessage("false")}, false,
+			`{"minimumReleaseAge":60,"minimumReleaseAgeStrict":false,"nodeLinker":"isolated"}`},
 	} {
 		tree := t.TempDir()
 		file := tree + "/.pnpm-workspace-state-v1.json"

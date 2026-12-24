@@ -178,8 +178,12 @@ func (c *command) restate(tree, store string) error {
 				settings[key] = value
 			}
 		}
-		if settings["minimumReleaseAge"] == nil {
+		switch {
+		case settings["minimumReleaseAge"] == nil:
 			settings["minimumReleaseAge"] = json.RawMessage(defaultAge)
+		case settings["minimumReleaseAgeStrict"] == nil:
+			// pnpm holds to a window that somebody set.
+			settings["minimumReleaseAgeStrict"] = json.RawMessage("true")
 		}
 		if !c.ownStore || store == "" {
 			delete(settings, "storeDir")

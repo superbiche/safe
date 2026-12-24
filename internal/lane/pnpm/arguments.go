@@ -321,7 +321,14 @@ func (c commandLine) install() []string {
 	if c.verb == "ci" {
 		args[0] = "ci"
 	}
-	args = append(args, "--frozen-lockfile")
+	if c.alone && c.verb != "ci" && !c.frozen {
+		// The lockfile keeps the catalogs of the workspace, and a frozen
+		// install that ignores the workspace refuses them. The lockfile was
+		// just resolved from the same manifests: it pins every version.
+		args = append(args, "--no-frozen-lockfile")
+	} else {
+		args = append(args, "--frozen-lockfile")
+	}
 	if !c.scripts {
 		args = append(args, "--ignore-scripts")
 	}
