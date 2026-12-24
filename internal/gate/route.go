@@ -39,8 +39,9 @@ var globalFlags = map[string]Flags{
 	"vp":  {Switch: words("--version -V --help -h")},
 	"pip": pipFlags, "pip3": pipFlags,
 	"uv": {
-		Value:  words("--cache-dir --config-file --directory --project --color"),
-		Switch: words("--version -V --help -h --offline -q --quiet -v --verbose --native-tls --no-cache -n --no-progress --no-config"),
+		Value: words("--cache-dir --config-file --directory --project --color --allow-insecure-host"),
+		Switch: words(`--version -V --help -h --offline -q -qq --quiet -v -vv -vvv --verbose --native-tls --system-certs --no-cache -n --no-progress
+			--no-config --managed-python --no-managed-python --no-python-downloads`),
 	},
 	"cargo": {
 		Value:  words("--color --config -Z -C"),
@@ -119,6 +120,9 @@ type ExecGate struct {
 	// LocalBin: a bare name runs the project's own program when it has one,
 	// and nothing is fetched.
 	LocalBin bool
+	// OwnCommand: the command is a program of the project. Only the options
+	// name packages (uv run).
+	OwnCommand bool
 	// AfterCommand: the tool reads its long options after the command too, up
 	// to "--" (npm).
 	AfterCommand bool
@@ -139,6 +143,7 @@ func (g *Gate) ExecGate(e ExecGate, args []string) int {
 	}
 	var from, extra []string
 	command, found := "", false
+	own := args
 	take := func(i int, into *[]string) (int, int) {
 		if i+1 >= len(args) {
 			return i, 0
@@ -159,12 +164,16 @@ read:
 			if !found && i+1 < len(args) {
 				command, found = args[i+1], true
 			}
+			if !e.AfterCommand {
+				own = args[:i]
+			}
 			break
 		}
 		if len(word) == 0 || word[0] != '-' {
 			if !found {
 				command, found = word, true
 				if !e.AfterCommand {
+					own = args[:i]
 					break read
 				}
 			}
@@ -183,7 +192,7 @@ read:
 		code := 0
 		switch {
 		case slices.Contains(e.Refuse, option):
-			return blocked("cannot vet the packages named by a requirements file inline; to allow: ask the operator to review them (safe audit package-audit <pkg> --ecosystem %s), then retry", e.Ecosystem)
+			return blocked("cannot vet the packages named by %s inline; to allow: ask the operator to review them (safe audit package-audit <pkg> --ecosystem %s), then retry", option, e.Ecosystem)
 		case slices.Contains(e.From, option) && attached:
 			from = append(from, value)
 		case slices.Contains(e.Extra, option) && attached:
@@ -217,7 +226,15 @@ read:
 		}
 	}
 	specs := append(extra, from...)
-	if len(from) == 0 && command != "" && !(e.LocalBin && BareName(command) && g.LocalBin(command)) {
+	if e.Ecosystem == "python" {
+		// The other words are the program's.
+		g.Selectors.read("python", own)
+		specs = nil
+		for _, list := range append(extra, from...) {
+			specs = append(specs, splitRequirements(list)...)
+		}
+	}
+	if len(from) == 0 && command != "" && !e.OwnCommand && !(e.LocalBin && BareName(command) && g.LocalBin(command)) {
 		specs = append(specs, command)
 	}
 	read := NpmSpec
@@ -247,6 +264,11 @@ func OptionName(word string) string {
 // is how the tool spells them: npm, python, cargo or composer.
 func ReadSelectors(family string, args []string) Selectors {
 	var s Selectors
+	s.read(family, args)
+	return s
+}
+
+func (s *Selectors) read(family string, args []string) {
 	set := func(option, value string) {
 		switch family {
 		case "npm":
@@ -273,6 +295,8 @@ func ReadSelectors(family string, args []string) Selectors {
 			case "--find-links", "-f":
 				s.AddRegistry(value)
 				s.FindLinks = true
+			case "--config-file":
+				s.UVConfigFile = true
 			}
 		case "cargo":
 			if option == "--registry" || option == "--index" {
@@ -299,5 +323,4 @@ func ReadSelectors(family string, args []string) Selectors {
 			set(args[i-1], word)
 		}
 	}
-	return s
 }

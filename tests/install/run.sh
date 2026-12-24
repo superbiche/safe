@@ -298,6 +298,12 @@ if [[ -n "${HOME:-}" && -e "${HOME}/.stub-log-env" && -n "${SAFE_INSTALL_COMMAND
     printf 'ENV_FIXTURE_OK\n' >> "${SAFE_INSTALL_COMMAND_LOG}"
   fi
 fi
+# The gate asks uv for its version when the reading of a command depends on it. Without one it takes both readings.
+if [[ "${tool}" == uv && "$*" == --version ]]; then
+  printf 'PROBE\tuv\t--version\n' >> "${SAFE_INSTALL_COMMAND_LOG}"
+  printf '%s\n' "${UV_STUB_VERSION:-}"
+  exit 0
+fi
 is_projection=0
 [[ "${SAFE_GATE_LOCKDIFF_PROJECTION:-0}" == "1" || "${1:-}" == "--package-lock-only" ]] && is_projection=1
 {

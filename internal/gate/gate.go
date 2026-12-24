@@ -95,7 +95,7 @@ type LaneResult struct {
 
 // New starts a gate with the tools of this package.
 func New(h *host.Host) *Gate {
-	g := &Gate{Host: h, Session: &Session{}, Tools: map[string]Tool{"pnpx": pnpx}}
+	g := &Gate{Host: h, Session: &Session{}, Tools: map[string]Tool{"pnpx": pnpx, "pip": pip, "pip3": pip, "uv": uv}}
 	for name, tool := range jsTools {
 		g.Tools[name] = tool.gate
 	}

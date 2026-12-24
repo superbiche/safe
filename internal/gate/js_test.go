@@ -44,6 +44,7 @@ func (m *machine) runWords(tool string, args []string, environ ...string) (code 
 }
 
 func TestEveryPackageOfAJavaScriptCommandIsAudited(t *testing.T) {
+	t.Parallel()
 	const nothing = ""
 	for _, c := range []struct{ line, audited string }{
 		{"pnpm add a b@1.0.0 @s/c@2", "a b@1.0.0 @s/c@2"},
@@ -115,6 +116,7 @@ func TestEveryPackageOfAJavaScriptCommandIsAudited(t *testing.T) {
 }
 
 func TestACommandThatInstallsTheProjectScansIt(t *testing.T) {
+	t.Parallel()
 	for line, scanned := range map[string]bool{
 		"pnpm install": true, "pnpm ci": true, "pnpm fetch": true, "pnpm deploy out": true, "pnpm dedupe": true, "pnpm add a": true,
 		"pnpm recursive install": true, "pnpm run build": true, "pnpm add -g a": false, "pnpm list": false,
@@ -139,6 +141,7 @@ func TestACommandThatInstallsTheProjectScansIt(t *testing.T) {
 }
 
 func TestBunMustReadTheProjectsOwnConfiguration(t *testing.T) {
+	t.Parallel()
 	for line, code := range map[string]int{
 		"add --config=x.toml a": host.Policy, "add -c=x.toml a": host.Policy, "--config=x.toml install": host.Policy,
 		"run --config=x.toml script": 0, "add a -- --config=x.toml": 0,
@@ -155,6 +158,7 @@ func TestBunMustReadTheProjectsOwnConfiguration(t *testing.T) {
 }
 
 func TestTheSourcesAndTheProjectOfAPnpmCommand(t *testing.T) {
+	t.Parallel()
 	s := jsTools["pnpm"].selectors(strings.Fields("--config.registry=https://a.example/ -C sub add --config.@s:registry=https://b.example/ x -- --config.registry=https://c.example/"))
 	if s.ProjectDir != "sub" || !slices.Equal(s.Registries, []string{"https://a.example", "@s:registry=https://b.example"}) {
 		t.Errorf("%+v", s)
@@ -163,6 +167,7 @@ func TestTheSourcesAndTheProjectOfAPnpmCommand(t *testing.T) {
 
 // pnpm would install what is out of date before a script, with no audit.
 func TestPnpmInstallsNothingOnItsOwn(t *testing.T) {
+	t.Parallel()
 	const lower, upper = "pnpm_config_verify_deps_before_run", "PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN"
 	for _, c := range []struct {
 		line, environ, gets string
@@ -194,6 +199,7 @@ func TestPnpmInstallsNothingOnItsOwn(t *testing.T) {
 }
 
 func TestACatalogEntryIsAuditedAsTheVersionItNames(t *testing.T) {
+	t.Parallel()
 	const workspace = `packages: ["*"]
 catalog:
   # the default one
