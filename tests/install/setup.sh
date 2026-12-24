@@ -128,7 +128,7 @@ rm -f "$W/waiting"; touch "$W/wait"
 for _ in $(seq 600); do [[ ! -s "$W/waiting" ]] || break; sleep 0.1; done
 kill -TERM "$installer"; RC=0; wait "$installer" || RC=$?
 rm -f "$W/wait"
-if [[ $RC == 143 && -s "$W/waiting" ]] && ! kill -0 "$(cat "$W/waiting")" 2>/dev/null && [[ "$("$BIN/safe" --version | head -n 1)" == "safe $VERSION" ]] && ! find "$H" -name '.safe-stage*' | grep -q .; then
+if [[ $RC == 143 && -s "$W/waiting" ]] && ! kill -0 "$(cat "$W/waiting")" 2>/dev/null && [[ "$("$BIN/safe" --version 2>/dev/null | head -n 1)" == "safe $VERSION" ]] && ! find "$H" -name '.safe-stage*' | grep -q .; then
   pass "an installer that is asked to stop ends what it started, returns 143, and leaves an installation that works and no staged file"
 else fail "stopped: rc=$RC $(cat "$W/out") $(find "$H" -name '.safe-stage*')"; fi
 

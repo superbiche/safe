@@ -171,7 +171,11 @@ trust_install_output="$(PATH="$shim:$PATH" SAFE_CONFIG_DIR="$trust_config" \
   SAFE_RUN_CONFIG_DIR="$trust_config/run" SAFE_RUN_DATA_DIR="$tmp/trust-data" \
   "$SHIMF/safe" install --yes --trust-host -g cowsay@1.6.0)"
 grep -Fq $'npm\tinstall\t-g\tcowsay@1.6.0' <<<"$trust_install_output" || fail "safe install --trust-host did not install package"
-jq -e '.packages.cowsay.version == "1.6.0" and .packages.cowsay.ecosystem == "npm"' "$trust_config/run/host-allow.json" >/dev/null || fail "safe install --trust-host did not add exact host-allow entry"
+if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then   # the port asks the runner, whose audit and questions a grant owes
+  grep -Fxq $'safe-run\thost-allow\tadd\tcowsay@1.6.0' <<<"$trust_install_output" || fail "safe install --trust-host did not ask for the exact host-allow entry"
+else
+  jq -e '.packages.cowsay.version == "1.6.0" and .packages.cowsay.ecosystem == "npm"' "$trust_config/run/host-allow.json" >/dev/null || fail "safe install --trust-host did not add exact host-allow entry"
+fi
 
 # (the #87 F4 / F1 cases, an unblessed redirected store refusing --trust-host with exit 100, held the redirect machinery; with one root there is no such store: the variables are ignored,
 # held by tests/run/trust_store_one_root.sh)
