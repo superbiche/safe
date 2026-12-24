@@ -125,6 +125,9 @@ func parse(args []string) (c commandLine) {
 			written += "=" + o.value
 		}
 		switch name := o.name; {
+		case name == "-h" || name == "--help":
+			// It installs nothing.
+			return commandLine{window: -1}
 		case name == "-g" || name == "--global":
 			c.global = true
 		case name == "--cwd":

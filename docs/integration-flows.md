@@ -139,6 +139,9 @@ The same lane exists for Yarn 3.3 to 4 (`internal/lane/yarn`), in front of the c
 `safe gate yarn` keeps the gate above. See [configuration](configuration.md#the-yarn-berry-project-lane), also for what it does
 with a `node_modules` that is already there.
 
+The same lane exists for Bun 1.4 and 1.5 with a text lockfile (`internal/lane/bun`), in front of the compiled gate only: `safe gate bun` keeps the
+gate above. See [configuration](configuration.md#the-bun-project-lane).
+
 ## Release Binaries
 
 Release binaries (GitHub, GitLab and similar release assets) are installed
