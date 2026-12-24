@@ -108,6 +108,7 @@ func TestFalsyWorkspacesDeclareNone(t *testing.T) {
 		{`-1`, false},
 		{`0.5`, false},
 		{`1e400`, false},
+		{`-1e400`, false},
 		{`" "`, false},
 		{`"0"`, false},
 		{`"false"`, false},
@@ -130,11 +131,9 @@ func TestFalsyWorkspacesDeclareNone(t *testing.T) {
 				"strict ancestor": func(snap string) (WorkspaceDiscovery, error) {
 					return DiscoverWorkspaceAncestor(dir, snap, true, WorkspaceLimits{})
 				},
-			}
-			if tc.value != `1e400` { // the non-strict reader's own JSON check does not read this number at all
-				readers["ancestor"] = func(snap string) (WorkspaceDiscovery, error) {
+				"ancestor": func(snap string) (WorkspaceDiscovery, error) {
 					return DiscoverWorkspaceAncestor(dir, snap, false, WorkspaceLimits{})
-				}
+				},
 			}
 			for name, read := range readers {
 				snap := t.TempDir()
@@ -159,6 +158,67 @@ func TestFalsyWorkspacesDeclareNone(t *testing.T) {
 				}
 				if got.Ok != tc.falsy {
 					t.Errorf("Admit(AllowWorkspaces=%v) = %+v, want ok=%v", allow, got, tc.falsy)
+				}
+			}
+		})
+	}
+}
+
+// A number no float64 holds is valid JSON: JSON.parse reads 1e400 as Infinity, and npm goes on to the
+// manifest's workspaces. The reading of a project's ancestor took it for "not JSON" and answered
+// "declares no workspaces", so a member below that root passed for a standalone project (ticket 3598).
+// What npm's JSON.parse refuses is still skipped, and what strictjson refuses is still refused.
+func TestAncestorNumberNoFloatHoldsIsNotASkip(t *testing.T) {
+	const ws = `"workspaces":["packages/*"]`
+	for _, tc := range []struct {
+		name, manifest  string
+		skipped, reason string // both empty: the workspaces are read
+	}{
+		{name: "before", manifest: `{"x":1e400,` + ws + `}`},
+		{name: "negative", manifest: `{"x":-1e400,` + ws + `}`},
+		{name: "after", manifest: `{` + ws + `,"x":1e400}`},
+		{name: "nested", manifest: `{"config":{"a":[1,{"b":-1E+999}]},` + ws + `}`},
+		{name: "beside the patterns", manifest: `{"workspaces":{"packages":["packages/*"],"x":1e400}}`},
+		{name: "an ordinary number", manifest: `{"x":1e300,` + ws + `}`},
+		{name: "no workspaces", manifest: `{"name":"plain","x":1e400}`, skipped: SkippedNoWorkspacesKey},
+		{name: "falsy workspaces", manifest: `{"x":1e400,"workspaces":0}`, skipped: SkippedFalsyWorkspaces},
+		{name: "an underflow is zero, as in JavaScript", manifest: `{"workspaces":1e-400}`, skipped: SkippedFalsyWorkspaces},
+		{name: "the number alone", manifest: `1e400`, skipped: SkippedNotObject},
+		{name: "in an array", manifest: `[1e400]`, skipped: SkippedNotObject},
+		{name: "a truncated document", manifest: `{"x":1e400,` + ws, skipped: SkippedNotJSON},
+		{name: "a second document", manifest: `{"x":1e400,` + ws + `}{}`, skipped: SkippedNotJSON},
+		{name: "Infinity", manifest: `{"x":Infinity,` + ws + `}`, skipped: SkippedNotJSON},
+		{name: "NaN", manifest: `{"x":NaN,` + ws + `}`, skipped: SkippedNotJSON},
+		{name: "not a JSON number", manifest: `{"x":1e,` + ws + `}`, skipped: SkippedNotJSON},
+		{name: "a leading plus", manifest: `{"x":+1e400,` + ws + `}`, skipped: SkippedNotJSON},
+		{name: "workspaces twice", manifest: `{"x":1e400,` + ws + `,"workspaces":null}`, reason: ReasonWorkspaceMalformed},
+		{name: "another member twice", manifest: `{"x":1e400,"x":1,` + ws + `}`, reason: ReasonWorkspaceMalformed},
+		{name: "a second spelling", manifest: `{"x":1e400,` + ws + `,"Workspaces":[]}`, reason: ReasonWorkspaceMalformed},
+		{name: "a byte-order mark", manifest: "\xEF\xBB\xBF" + `{"x":1e400,` + ws + `}`, reason: ReasonWorkspaceMalformed},
+		{name: "among the patterns", manifest: `{"workspaces":["packages/*",1e400]}`, reason: ReasonWorkspaceMalformed},
+		{name: "nested deeper than the reader goes", manifest: `{"x":` + strings.Repeat("[", 10001) + strings.Repeat("]", 10001) + `,` + ws + `}`,
+			reason: ReasonWorkspaceMalformed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeWSFile(t, filepath.Join(dir, "package.json"), tc.manifest)
+			writeWSFile(t, filepath.Join(dir, "packages/a/package.json"), `{"name":"a","version":"1.0.0"}`)
+			doc, err := DiscoverWorkspaceAncestor(dir, "", false, WorkspaceLimits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case tc.reason != "":
+				if doc.Ok || doc.Reason != tc.reason {
+					t.Fatalf("want a %s refusal, got %+v", tc.reason, doc)
+				}
+			case tc.skipped != "":
+				if !doc.Ok || doc.HasWorkspaces || doc.Skipped != tc.skipped {
+					t.Fatalf("want skipped=%s, got %+v", tc.skipped, doc)
+				}
+			default:
+				if !doc.Ok || !doc.HasWorkspaces || doc.Skipped != "" || len(doc.Candidates) != 1 || doc.Candidates[0].Path != "packages/a" {
+					t.Fatalf("want the workspace root and its member, got %+v", doc)
 				}
 			}
 		})
