@@ -747,7 +747,7 @@ func Admit(in AdmitInput) (Admission, error) {
 		for k, v := range rc.Scoped {
 			config[k] = v
 		}
-		checkRegistries(config, names, in.Private, refuseConfigExit)
+		checkRegistries("npm", config, names, in.Private, refuseConfigExit)
 	} else if in.ConfigFile != "" {
 		raw, err := os.ReadFile(in.ConfigFile)
 		if err != nil {
@@ -756,7 +756,7 @@ func Admit(in AdmitInput) (Admission, error) {
 		if err := json.Unmarshal(raw, &config); err != nil || config == nil {
 			return result, fmt.Errorf("configuration: not a JSON object")
 		}
-		checkRegistries(config, names, in.Private, refuseConfigExit)
+		checkRegistries("npm", config, names, in.Private, refuseConfigExit)
 	}
 
 	for name := range names {
@@ -1091,8 +1091,8 @@ func validRegistryMapping(raw, origin string) bool {
 // every registered npm scope must map to its registered origin (ruling a43,
 // blocking every npm project operation even when the project names no private
 // package); every non-private package name found must pick the canonical public
-// registry.
-func checkRegistries(config map[string]any, names map[string]struct{}, private *privtrust.View, refuse func(w, t, r string, exit int)) {
+// registry. tool is the manager whose configuration it is, for the messages.
+func checkRegistries(tool string, config map[string]any, names map[string]struct{}, private *privtrust.View, refuse func(w, t, r string, exit int)) {
 	registry, _ := config["registry"].(string)
 	if !canonicalRegistry(registry) {
 		refuse("configuration.registry", stripCredentials(registry), "a registry other than the canonical public one over https", 0)
@@ -1123,10 +1123,10 @@ func checkRegistries(config map[string]any, names map[string]struct{}, private *
 				}
 				if len(origins) == 1 {
 					refuse("configuration.private_scope", scope,
-						"npm maps "+scope+" to "+label+", not to its registered private origin "+origins[0], ExitBlock)
+						tool+" maps "+scope+" to "+label+", not to its registered private origin "+origins[0], ExitBlock)
 				} else {
 					refuse("configuration.private_scope", scope,
-						"npm maps "+scope+" to "+label+", not to any of its registered private origins ("+strings.Join(origins, ", ")+")", ExitBlock)
+						tool+" maps "+scope+" to "+label+", not to any of its registered private origins ("+strings.Join(origins, ", ")+")", ExitBlock)
 				}
 			}
 		}
@@ -1157,7 +1157,7 @@ func checkRegistries(config map[string]any, names map[string]struct{}, private *
 						label = stripCredentials(picked)
 					}
 					refuse("configuration.private_scope", name,
-						"npm maps "+name+" to "+label+", not to any of its registered private origins ("+strings.Join(match.Origins, ", ")+")", ExitBlock)
+						tool+" maps "+name+" to "+label+", not to any of its registered private origins ("+strings.Join(match.Origins, ", ")+")", ExitBlock)
 				}
 				continue
 			case "private":
@@ -1169,7 +1169,7 @@ func checkRegistries(config map[string]any, names map[string]struct{}, private *
 						label = stripCredentials(picked)
 					}
 					refuse("configuration.private_scope", name,
-						"npm maps "+name+" to "+label+", not to its registered private origin "+match.Origin, ExitBlock)
+						tool+" maps "+name+" to "+label+", not to its registered private origin "+match.Origin, ExitBlock)
 				}
 				continue
 			default:

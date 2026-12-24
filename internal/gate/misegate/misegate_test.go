@@ -70,6 +70,9 @@ func (g *fakeGate) Mise(args ...string) ([]byte, error) {
 		if rest[1] == "npm.package_manager" {
 			return []byte("auto\n"), nil
 		}
+		if rest[1] == "not_found_auto_install_registry" {
+			return []byte("false\n"), nil
+		}
 		return []byte("true\n"), nil
 	case "registry":
 		if g.registry != "" {
@@ -288,6 +291,7 @@ func TestWhatACommandAudits(t *testing.T) {
 		{"test-tool --all", "test-tool --all", fakeGate{}, 100, "", "every tool of the registry"},
 		{"the command-not-found hook", "hook-not-found x", fakeGate{ls: ls("npm:blockme 1.0.0")}, 104, "npm:blockme@1.0.0", ""},
 		{"and its setting", "hook-not-found x", fakeGate{ls: ls("npm:blockme 1.0.0"), settings: off("not_found_auto_install")}, 0, "", ""},
+		{"and its setting for the registry", "hook-not-found x", fakeGate{settings: map[string]string{"not_found_auto_install_registry": "true"}}, 100, "", "not_found_auto_install_registry"},
 		{"asdf install", "asdf install npm:blockme 1.0.0", fakeGate{}, 104, "npm:blockme@1.0.0", ""},
 		{"asdf install of the configuration", "asdf install", fakeGate{ls: ls("npm:blockme 1.0.0")}, 104, "npm:blockme@1.0.0", ""},
 		{"a command that installs nothing", "ls --current", fakeGate{ls: ls("npm:blockme 1.0.0")}, 0, "", ""},
