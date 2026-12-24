@@ -9,7 +9,7 @@ import (
 
 // PrivateProject checks where a command that names no package takes the
 // project's private packages from. kind is the auditor's question
-// ("npm-project", "go", "composer-lock"), label the command for a refusal, and
+// ("npm-project", "python-project", "go"), label the command for a refusal, and
 // args the auditor's words after the question. Without a registered or
 // followed private registry there is nothing to check.
 func (g *Gate) PrivateProject(kind, ecosystem, label string, args ...string) int {

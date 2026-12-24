@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -77,12 +78,8 @@ func CheckBindable(graph Graph, registryHosts []string) Bindability {
 }
 
 func checkBindable(graph Graph, registryHosts []string, overriddenPrivate, confirmedConflict map[Identity]bool) Bindability {
-	expected := map[string]struct{}{DefaultRegistryHost: {}}
-	for _, host := range registryHosts {
-		if host = strings.ToLower(strings.TrimSpace(host)); host != "" {
-			expected[host] = struct{}{}
-		}
-	}
+	eco := graph.ecosystem()
+	expected := hostSet(eco.Registry, registryHosts)
 
 	byPath := indexByPath(graph)
 
@@ -125,7 +122,12 @@ func checkBindable(graph Graph, registryHosts []string, overriddenPrivate, confi
 		default:
 			// Everything else, a bundled entry that names a location of its own
 			// included, is bound on its own evidence.
-			result = bindReasons(occurrence, expected, overriddenPrivate, confirmedConflict)
+			result = bindReasons(eco, occurrence, expected, overriddenPrivate, confirmedConflict)
+			for _, why := range occurrence.refused {
+				if !slices.Contains(result, why) {
+					result = append(result, why)
+				}
+			}
 		}
 		memo[occurrence.Path] = result
 		return result
@@ -156,7 +158,7 @@ func indexByPath(graph Graph) map[string]int {
 // bindReasons is EVERY reason an occurrence cannot be bound, in a stable order: what makes one
 // unsafe to read (an identity that cannot stand in a URL, a link that leaves the project) is
 // never hidden by a reason that only makes it unsupported.
-func bindReasons(occurrence Occurrence, expected map[string]struct{}, overriddenPrivate, confirmedConflict map[Identity]bool) []string {
+func bindReasons(eco Ecosystem, occurrence Occurrence, expected map[string]struct{}, overriddenPrivate, confirmedConflict map[Identity]bool) []string {
 	var out []string
 	switch occurrence.Kind {
 	case KindLink, KindLocal:
@@ -171,7 +173,8 @@ func bindReasons(occurrence Occurrence, expected map[string]struct{}, overridden
 	if occurrence.PrivateLane == PrivateLaneCaseMismatch {
 		out = append(out, ReasonPrivateCaseMismatch)
 	}
-	if !validPackageName(occurrence.Name) || !validVersion(occurrence.Version) {
+	validID := eco.ValidName(occurrence.Name) && eco.ValidVersion(occurrence.Version)
+	if !validID {
 		out = append(out, ReasonIdentityInvalid)
 	}
 	if occurrence.Shrinkwrap {
@@ -179,19 +182,25 @@ func bindReasons(occurrence Occurrence, expected map[string]struct{}, overridden
 	}
 	if occurrence.Integrity == "" {
 		out = append(out, ReasonIntegrityMissing)
-	} else if !validIntegrity(occurrence.Integrity) {
+	} else if !eco.hash(occurrence.Integrity) {
 		out = append(out, ReasonIntegrityMalformed)
 	}
 	if occurrence.descriptor == "" {
 		out = append(out, ReasonOriginMissing)
 		return out
 	}
-	validID := validPackageName(occurrence.Name) && validVersion(occurrence.Version)
+	fromRegistry := func() bool {
+		if eco.canonical != nil {
+			return eco.canonical(occurrence.descriptor, occurrence.Name, occurrence.Version, expected)
+		}
+		_, known := expected[occurrence.Host]
+		return known
+	}
 	privID := Identity{Name: occurrence.privateIdentityName(), Version: occurrence.Version}
 	switch occurrence.PrivateLane {
 	case PrivateLaneTrusted:
 		if !privateTarball(occurrence.descriptor, occurrence.PrivateOrigin) {
-			if !(overriddenPrivate[privID] && validID && canonicalTarball(occurrence.descriptor, occurrence.Name, occurrence.Version, expected)) {
+			if !(overriddenPrivate[privID] && validID && fromRegistry()) {
 				out = append(out, ReasonPrivateOriginMismatch)
 			}
 		}
@@ -200,13 +209,13 @@ func bindReasons(occurrence Occurrence, expected map[string]struct{}, overridden
 			if !confirmedConflict[privID] {
 				out = append(out, ReasonPrivateOriginConflict)
 			}
-		} else if !(overriddenPrivate[privID] && validID && canonicalTarball(occurrence.descriptor, occurrence.Name, occurrence.Version, expected)) {
+		} else if !(overriddenPrivate[privID] && validID && fromRegistry()) {
 			out = append(out, ReasonPrivateOriginMismatch)
 		}
 	case PrivateLaneCaseMismatch:
 		// Already recorded ReasonPrivateCaseMismatch above; never bind.
 	default:
-		if validID && !canonicalTarball(occurrence.descriptor, occurrence.Name, occurrence.Version, expected) {
+		if validID && !fromRegistry() {
 			out = append(out, ReasonOriginNotCanonical)
 		}
 	}

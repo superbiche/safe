@@ -117,7 +117,13 @@ type LaneResult struct {
 
 // New starts a gate with the tools of this package.
 func New(h *host.Host) *Gate {
-	return &Gate{Host: h, Session: &Session{}, Tools: map[string]Tool{}}
+	g := &Gate{Host: h, Session: &Session{}, Tools: map[string]Tool{
+		"pnpx": pnpx, "pip": pip, "pip3": pip, "uv": uv, "cargo": cargo, "go": golang, "composer": composer,
+	}}
+	for name, tool := range jsTools {
+		g.Tools[name] = tool.gate
+	}
+	return g
 }
 
 // In is a gate for a command that something else starts in dir (empty: here)
