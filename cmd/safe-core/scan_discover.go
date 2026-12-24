@@ -14,11 +14,11 @@ func scanDiscover(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	switch args[2] {
-	case "deps", "source", "full":
+	case "deps", "source", "full", "first-party":
 	default:
 		return 2
 	}
-	inv, err := discovery.Discover(args[0], discovery.Options{Home: args[1], Source: args[2] == "source", Fallback: args[3] == "1"})
+	inv, err := discovery.Discover(args[0], discovery.Options{Home: args[1], Source: args[2] == "source", FirstParty: args[2] == "first-party", Fallback: args[3] == "1"})
 	if err != nil {
 		fmt.Fprintf(stderr, "safe-core: project discovery failed: %q\n", err.Error())
 		return 3

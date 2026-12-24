@@ -248,6 +248,13 @@ Scan modes:
 | `deps` | `--deps-only` | Dependency manifests and lockfiles only. | Fast dependency check when source-risk scanning is not needed. |
 | `full` | `--full` | Full target tree, including installed deps such as `node_modules/` and `vendor/`. | Deep investigation when speed is secondary. |
 
+`--full` decides what the SBOM and the vulnerability scanners cover. The
+source-risk checks of a local `--full` scan read the whole tree, nested
+repositories included. When a
+remote `--full` scan builds its SBOM over the SSH tunnel, they read first-party
+files only: every file of the target except installed and generated trees,
+nested repositories and paths a `.safe-audit` ignores.
+
 `--verbose` prints the resolved target, scan mode, project roots, lockfiles,
 manifests, staged source files, skipped nested repositories, and scanner inputs.
 Use it when confirming that a scan is constrained to the intended project or
@@ -308,6 +315,10 @@ recognized first-party files under the discovered roots, even if a file
 appeared before its project's manifest. A target with no project markers
 can supply its own fallback root for an explicit scan. The default machine
 scan keeps unrelated files outside its scope.
+
+The source-risk checks of a tunneled remote scan take a wider list from the
+same walk (`first-party`): every regular file it reaches, without the rules on
+file names and project roots, so a script with no extension is still read.
 
 The auditor accepts the inventory only after the core finishes successfully
 and sends its final record. An incomplete inventory stops the scan before
@@ -407,9 +418,17 @@ directory) are second copies of a codebase, and auditing them as part of the
 target reports the same findings once per copy. A project with 11 worktrees
 under `.task/` produced 4356 packages and 72 CVE criticals where 6 were real.
 
-Git **submodules are kept**. Their `.git` file points into
-`<repo>/.git/modules/`, their lockfiles are the parent project's dependencies,
-and they are part of what the parent builds.
+Git **submodules are kept**. Their lockfiles are the parent project's
+dependencies, and they are part of what the parent builds. A submodule has its
+gitdir in `modules/` of the parent's own gitdir: `<repo>/.git/modules/` for a
+main checkout, `<repo>/.git/worktrees/<name>/modules/` for a linked worktree,
+and one more `modules/` for a submodule of a submodule. The rule resolves the
+two `.git` entries and requires the gitdir to name the directory back, as Git
+records it in `core.worktree`. What a nested repository writes in its own
+`.git` file is not enough, and a linked worktree of a submodule is skipped like
+any other. When the parent's gitdir is not there, or belongs to another
+checkout, the target is a copy (a staged worktree, a container mount): the
+rule then compares only the paths in the two `.git` files.
 
 The rule is ancestry, not "carries a `.git`": a directory is skipped only when
 another directory at or below the scan target — the target itself included —

@@ -94,13 +94,37 @@ func TestSourceScopeAndFallback(t *testing.T) {
 	check(t, other, v.Sources, "npm-shrinkwrap.json")
 }
 
+// The first-party inventory applies the prunes and ignores of a source scan
+// and none of its name or project rules.
+func TestFirstPartyFiles(t *testing.T) {
+	base := t.TempDir()
+	for _, file := range []string{".git/HEAD", "deploy", "bin/run", "blob.bin", "app/package.json", "app/a.ts", "app/skip/x", "skip/x", "vendor/v/a.sh", "app/node_modules/n/a.js", "clone/.git/HEAD", "clone/a.sh", "wt/a.sh", "sub/a.sh"} {
+		put(t, base, file, "")
+	}
+	put(t, base, ".safe-audit", "ignore:\n- skip")
+	put(t, base, "wt/.git", "gitdir: /some/.git/worktrees/wt\n")
+	put(t, base, "sub/.git", "gitdir: ../.git/modules/sub\n")
+	put(t, base, ".git/modules/sub/config", "[core]\n\tworktree = ../../../sub\n")
+	if err := os.Symlink("deploy", filepath.Join(base, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	v := inventory(t, base, Options{FirstParty: true})
+	check(t, base, v.Sources, ".safe-audit", "deploy", "bin/run", "blob.bin", "app/package.json", "app/a.ts", "sub/a.sh")
+	check(t, base, v.Nested, "clone", "wt")
+	plain := inventory(t, base, Options{})
+	if !slices.Equal(v.Roots, plain.Roots) || !slices.Equal(v.Manifests, plain.Manifests) || !slices.Equal(v.Excludes, plain.Excludes) {
+		t.Fatal("the file list changed the rest of the inventory")
+	}
+}
+
 func TestAncestryAcrossMachineAndProject(t *testing.T) {
 	base := t.TempDir()
 	for _, repo := range []string{"a", "b", "a/clone[1]", "a/brace{a,b}", "a/linked", "a/sub", "a/sub/nested", "a/vendor/installed", "a/ignored/clone"} {
 		put(t, base, repo+"/package-lock.json", "")
 		switch repo {
 		case "a/sub":
-			put(t, base, repo+"/.git", "gitdir: ../../.git/modules/sub\n")
+			put(t, base, repo+"/.git", "gitdir: ../.git/modules/sub\n")
+			put(t, base, "a/.git/modules/sub/config", "[core]\n\tworktree = ../../../sub\n")
 		case "a/linked":
 			put(t, base, repo+"/.git", "gitdir: /some/.git/worktrees/fix\n")
 		default:
