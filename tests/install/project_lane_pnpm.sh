@@ -210,6 +210,11 @@ case_frozen() {
   lane install
   expect "a second install has nothing to put down" 0 "nothing was installed"
   holds "the tree was not touched" diff -r --no-dereference "${CASE}/before" "${PROJ}/node_modules"
+  local kept; kept="$(cat "${PROJ}/package.json")"
+  jq '.dependencies |= del(.stays)' <<<"${kept}" > "${PROJ}/package.json"
+  lane install --frozen-lockfile
+  expect "a manifest the lockfile does not fit is refused by a frozen install" 1 "frozen"
+  printf '%s\n' "${kept}" > "${PROJ}/package.json"
   mv "${PROJ}/node_modules/.pnpm/stays@2.0.0" "${CASE}/gone"
   lane install
   expect "a tree that lost a package is installed again" 0

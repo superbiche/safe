@@ -103,6 +103,9 @@ func (c *command) resolution(r *lane.Run) *lane.Stop {
 			return c.keep(r)
 		}
 		if hasLock && !c.line.resolve {
+			if c.nothingToDo(r) {
+				return nil
+			}
 			if _, code := c.rt.run(c.projection, c.ages(false), c.check()...); code == 0 && c.untouched(r) {
 				return nil
 			}
@@ -123,6 +126,9 @@ func (c *command) check() []string {
 // keep makes the lockfile on disk the plan, byte for byte, once pnpm's own
 // frozen check accepts it.
 func (c *command) keep(r *lane.Run) *lane.Stop {
+	if c.nothingToDo(r) {
+		return nil
+	}
 	if said, code := c.rt.run(c.projection, c.ages(false), c.check()...); code != 0 {
 		return failed(r, "pnpm's own frozen check failed", said, code, "run pnpm install first, so that the lockfile fits the manifests, then retry")
 	}

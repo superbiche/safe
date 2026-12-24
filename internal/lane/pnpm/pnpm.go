@@ -77,10 +77,13 @@ type command struct {
 	age      map[string]json.RawMessage
 	linker   string
 	noBuilds bool // the settings in effect keep scripts off
+	ownStore bool // a setting of the user or the project chooses the store
 	from     registries
 
 	plan    *lockfile
 	changed []string
+	// inPlace: pnpm finds nothing to install for this command.
+	inPlace bool
 	// at is where each package of the plan is in the installed tree.
 	at map[string][]string
 	// rebuilds are the names of the packages the scripts report lists.

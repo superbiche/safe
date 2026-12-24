@@ -1643,6 +1643,8 @@ change what is installed with nothing to judge it by. At their terminal the oper
 
 **How.** pnpm resolves in a copy of the manifests with `--lockfile-only`, with scripts and hooks off and an environment built from nothing.
 The judged lockfile is then installed with `--frozen-lockfile` in a staging directory. A lockfile that fits the manifests keeps its bytes.
+An `install` whose tree is already in place installs nothing: the lockfile is judged as always, pnpm's own check says that the tree is up to
+date with the manifests, the lockfile and the settings, and the lane looks every package up. The report's `end` is then `unchanged`.
 
 **What the installed tree is held to.** pnpm takes a file of its store by its date, not by its content, so the lane has a store that only it writes to
 and copies out of it; an archive enters it against the hash of the judged lockfile. Before the tree is published, every package is looked up

@@ -476,10 +476,12 @@ func (c *command) settings(r *lane.Run) *lane.Stop {
 	if c.line.alone {
 		c.rt.env = append(c.rt.env, settingPrefix+"ignore_workspace=true")
 	}
-	effective, ok := c.rt.effective(c.projection)
+	user := c.user(r)
+	effective, ok := user.effective(c.projection)
 	if !ok {
 		return lane.Broken("pnpm's settings in effect cannot be read", breakageAbove)
 	}
+	c.ownStore = effective["storeDir"] != nil
 	text := func(key string) string {
 		var value any
 		if json.Unmarshal(effective[key], &value) != nil || value == nil {
