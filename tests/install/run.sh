@@ -9620,7 +9620,7 @@ case_doctor_and_status_report_runner_resolution() {
 case_doctor_and_status_keep_every_byte_of_a_runner_path() {
   # The state and the path were one line split by `read`: a path was cut at its
   # first newline (ticket 1497). A space, two spaces and a newline all stay.
-  local dir="${TEST_ROOT}/${FUNCNAME}" home bin odd out
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin odd out shown
   home="${dir}/home"; bin="${home}/.local/bin"
   safe_test_install "${ROOT_DIR}" "${INSTALLER}" "${home}" --wrappers >/dev/null 2>&1 \
     || { fail "$FUNCNAME: install failed"; return; }
@@ -9632,7 +9632,9 @@ case_doctor_and_status_keep_every_byte_of_a_runner_path() {
         | .bunx == {state: "ungated", resolved: $p} and .npx.state == "gated"' <<<"${out}" >/dev/null \
       || { fail "$FUNCNAME: doctor: ${odd@Q}: $(jq -c '.environment.install_wrappers.runner_links' <<<"${out}")"; return; }
     out="$(PATH="${odd}:${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe" status 2>/dev/null)"
-    [[ "${out}" == *"(2/3 resolve to the gate) — bunx:ungated (${odd}/bunx)"* ]] \
+    # a line break is shown as the shell writes it: a file name does not act on the terminal
+    shown="${odd}/bunx"; [[ "${odd}" != *$'\n'* ]] || shown="\$'${shown//$'\n'/\\n}'"
+    [[ "${out}" == *"(2/3 resolve to the gate) — bunx:ungated (${shown})"* ]] \
       || { fail "$FUNCNAME: status: ${odd@Q}: ${out}"; return; }
   done
   # A runner that is not there has a state and no path.
