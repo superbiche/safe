@@ -32,7 +32,7 @@ source "${ROOT}/tests/lib/safe-core.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-lane-closure-hermetic.XXXXXX")" || exit 1
 closure_suite_cleanup() {
   # the chain case's throwaway key has an agent of its own, under the suite's scratch: it ends with the suite
-  [[ ! -d "${WORK}/chain/gnupg" ]] || gpgconf --homedir "${WORK}/chain/gnupg" --kill gpg-agent >/dev/null 2>&1 || true
+  [[ ! -d "${WORK}/chain/gnupg" ]] || gpgconf --homedir "${WORK}/chain/gnupg" --kill all >/dev/null 2>&1 || true
   rm -rf -- "${WORK}"
 }
 safe_test_compose_exit_trap closure_suite_cleanup

@@ -22,7 +22,7 @@ cleanup() {
   [[ -z "$follow_pid" ]] || kill "$follow_pid" 2>/dev/null || true
   [[ -z "$locker_pid" ]] || kill "$locker_pid" 2>/dev/null || true
   [[ -z "$remove_pid" ]] || kill "$remove_pid" 2>/dev/null || true
-  gpgconf --homedir "$tmp/gnupg" --kill gpg-agent >/dev/null 2>&1 || true
+  gpgconf --homedir "$tmp/gnupg" --kill all >/dev/null 2>&1 || true
   rm -rf -- "$tmp"
 }
 safe_test_compose_exit_trap cleanup

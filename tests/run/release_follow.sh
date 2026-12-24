@@ -19,8 +19,9 @@ done
 
 tmp="$SAFE_TEST_ROOT/release-follow"
 mkdir -p "$tmp"
-# the operator's keyring is the record's home's .gnupg (ticket 1682, B3: no GNUPGHOME names it for the programs of this release)
-export HOME="$tmp/home" GNUPGHOME="$tmp/home/.gnupg"
+# the operator's keyring is the record's home's .gnupg (ticket 1682, B3: no GNUPGHOME names it for the programs of this release). It is a link: the suite's own gpg names
+# the directory itself, which is not the default homedir of any HOME, so its daemons get sockets of their own (ticket 2064).
+export HOME="$tmp/home" GNUPGHOME="$tmp/gnupg"
 # The roots of this suite's installation are plain shell variables here, never exported: nothing of the environment names a root (ticket 1682, B2). The installer is given them as arguments,
 # the programs read the record the installer wrote, and `safe release follow` hands that record's roots to the installer of each release.
 unset SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_BIN_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR SAFE_RUN_TRUST_OVERRIDE SAFE_AUDIT_CONFIG_DIR SAFE_AUDIT_DATA_DIR SAFE_ZSH_COMPLETION_DIR SAFE_ZSHRC
@@ -30,6 +31,7 @@ SAFE_RUN_DATA_DIR="$SAFE_DATA_DIR/run"
 ROOT_ARGS=(--home-dir "$HOME" --bin-dir "$SAFE_BIN_DIR" --config-dir "$SAFE_CONFIG_DIR" --data-dir "$SAFE_DATA_DIR")
 mkdir -p "$HOME" "$GNUPGHOME" "$SAFE_CONFIG_DIR/run" "$SAFE_DATA_DIR" "$SAFE_BIN_DIR"
 chmod 700 "$GNUPGHOME"
+ln -s "$GNUPGHOME" "$HOME/.gnupg" || exit 1
 
 gpg --no-options --batch --pinentry-mode loopback --passphrase '' \
   --quick-generate-key 'L7 signer <l7@example.invalid>' ed25519 sign 0 \
