@@ -128,7 +128,7 @@ func (r *Run) compare(d *decision) *Stop {
 	}
 	d.difference = projectlane.Diff(d.baseline, d.target)
 	d.candidates = projectlane.CooldownCandidates(d.difference, d.target)
-	d.asked = append(d.baseline.Identities(), d.target.Identities()...)
+	d.asked = slices.Concat(d.baseline.Identities(), d.target.Identities(), d.target.Branches())
 	slices.SortFunc(d.asked, func(a, b identity) int { return strings.Compare(a.Name+"\x00"+a.Version, b.Name+"\x00"+b.Version) })
 	d.asked = slices.Compact(d.asked)
 	for _, id := range d.asked {

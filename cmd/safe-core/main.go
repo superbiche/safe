@@ -17,6 +17,7 @@ import (
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lockdiff"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/setup"
 	"github.com/superbiche/safe/internal/strictjson"
 	"github.com/superbiche/safe/internal/treescan"
 	"github.com/superbiche/safe/internal/verdict"
@@ -82,6 +83,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "report-fp" {
 		return runProgram("safe", func(h *host.Host, _ string, args []string) int { return dispatch.ReportFP(h, args) }, args)
+	}
+	if len(args) > 0 && args[0] == "self-install" {
+		return setup.Install(release(), args[1:])
+	}
+	if len(args) > 0 && args[0] == "self-uninstall" {
+		return setup.Uninstall(release(), args[1:])
 	}
 	if len(args) > 0 && args[0] == "explain" {
 		return explain(args[1:], stdin, stdout)

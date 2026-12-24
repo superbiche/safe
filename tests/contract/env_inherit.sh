@@ -516,6 +516,8 @@ if [[ -n "$LW" ]]; then
   mt_check "safe's wrapper first on PATH, every plain tool there: it is skipped and the manager behind it is asked" '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
   [[ ! -e "$D/wrap/wrapper.log" ]] && mt_started_ok "$D" 8 && pass "doctor, version manager trust: the wrapper was not started, the manager behind it was asked" || fail "doctor, version manager trust: wrapper first: wrapper=[$(cat "$D/wrap/wrapper.log" 2>/dev/null)] starts=[$(head -c 300 "$D/bin/started.log" 2>/dev/null)]"
   for tool in head tr sed grep; do
+    # The compiled dispatcher bounds what it reads itself, without head.
+    [[ "$tool" != head || "$(head -c 2 "$LW/safe")" == '#!' ]] || continue
     rm -f "$MT_FARM/$tool"
     D="$(mt_row_dir "wrapper_no_${tool}")"; mkdir -p "$D/wrap"; cp "$MT/wrapper-mise" "$D/wrap/mise"; mt_doctor "$LW" "$D" "$D/wrap:$D/bin"
     if [[ "$tool" == head ]]; then

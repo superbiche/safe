@@ -189,6 +189,11 @@ func bindReasons(eco Ecosystem, validHash func(string) bool, occurrence Occurren
 		out = append(out, ReasonOriginMissing)
 		return out
 	}
+	if occurrence.Unattested != "" {
+		// It comes from no registry a name could be held to: its hash says what
+		// it is, and judgeUnattested whether the command may bring it.
+		return out
+	}
 	fromRegistry := func() bool {
 		if eco.canonical != nil {
 			return eco.canonical(occurrence.descriptor, occurrence.Name, occurrence.Version, expected)
@@ -199,13 +204,13 @@ func bindReasons(eco Ecosystem, validHash func(string) bool, occurrence Occurren
 	privID := Identity{Name: occurrence.privateIdentityName(), Version: occurrence.Version}
 	switch occurrence.PrivateLane {
 	case PrivateLaneTrusted:
-		if !privateTarball(occurrence.descriptor, occurrence.PrivateOrigin) {
+		if !eco.underOrigin(occurrence.descriptor, occurrence.PrivateOrigin) {
 			if !(overriddenPrivate[privID] && validID && fromRegistry()) {
 				out = append(out, ReasonPrivateOriginMismatch)
 			}
 		}
 	case PrivateLaneConflict:
-		if privateTarballAny(occurrence.descriptor, occurrence.PrivateOrigins) {
+		if eco.underAny(occurrence.descriptor, occurrence.PrivateOrigins) {
 			if !confirmedConflict[privID] {
 				out = append(out, ReasonPrivateOriginConflict)
 			}

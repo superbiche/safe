@@ -372,11 +372,17 @@ func (r *Run) askGap(d *decision) bool {
 		}
 		h.Printf("%s\n", laneredact.Text(line+gap.Gap+r.extraneousNote(d.report, gap.Name, gap.Version)))
 	}
-	got := r.ask("safe: what this command introduces cannot be fully judged — audit-infrastructure breakage, NOT a package finding.\n" +
-		"safe: proceeding installs what could not be judged WITHOUT that judgement, for this command only; nothing is recorded, and the lockfile is not recorded as judged.\n" +
-		"safe: proceed with missing evidence? [y/N] ")
+	why := "audit-infrastructure breakage, NOT a package finding"
+	missing, todo := "evidence is missing (audit-infrastructure breakage, not a package finding)", "fix connectivity or run safe doctor, then retry"
+	if !slices.ContainsFunc(d.report.Coverage, func(gap projectlane.CoverageGap) bool { return gap.Cause != projectlane.GapUnattested }) {
+		why = "no public record speaks for the packages above, so nothing was read about them"
+		missing, todo = "no public record speaks for what the command brings", "take it from a release of the public registry, or run the command again and accept it"
+	}
+	got := r.ask("safe: what this command introduces cannot be fully judged — %s.\n"+
+		"safe: proceeding installs what could not be judged WITHOUT that judgement, for this command only; nothing is recorded, and the lockfile is not recorded as judged.\n"+
+		"safe: proceed with missing evidence? [y/N] ", why)
 	if got != yes {
-		return d.decline(got, "evidence is missing (audit-infrastructure breakage, not a package finding) and you declined to proceed without it", "fix connectivity or run safe doctor, then retry")
+		return d.decline(got, missing+" and you declined to proceed without it", todo)
 	}
 	d.answers.gap = true
 	return true
