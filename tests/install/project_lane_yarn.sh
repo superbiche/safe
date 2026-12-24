@@ -510,6 +510,11 @@ case_routes() {
   lane install
   expect "from a committed manifest" "${LEFT}" "portal:./sub"
   manifest '{"name":"app","dependencies":{"left":"1.0.0"}}'
+  commit_all
+  printf '{"install":{"project_lane":false}}\n' > "${CONFIG}"
+  lane install
+  expect "the operator's switch turns the lane off" "${LEFT}" "yarn install [lane: one-shot, the operator turned the project lane off"
+  printf '{}\n' > "${CONFIG}"
   printf '# yarn lockfile v1\n\n\nleft@1.0.0:\n  version "1.0.0"\n' > "${PROJ}/yarn.lock"
   commit_all
   lane install
