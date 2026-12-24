@@ -190,7 +190,7 @@ func (r *Run) storeReport(status int) string {
 	}
 	graph, _ := json.Marshal(map[string]any{"graph": d.target})
 	doc, err := projectlane.BuildReportDocument(projectlane.ReportInputs{
-		Now: time.Now().UTC(), SafeVersion: r.Gate.Host.Version, Verb: r.Verb, DryRun: r.Plan.DryRun, PackageLockOnly: r.Plan.LockOnly,
+		Now: time.Now().UTC(), SafeVersion: r.Gate.Host.Version, Ecosystem: r.Manager.Ecosystem(), Verb: r.Verb, DryRun: r.Plan.DryRun, PackageLockOnly: r.Plan.LockOnly,
 		Status: status, Published: r.facts.published, Report: report, Bind: r.facts.bind, Prompts: []byte(r.facts.prompts.String()),
 		Scripts: r.facts.scripts, Scan: r.facts.scan, Graph: graph, Judged: r.judgedDigests(), Expected: []byte(strings.Join(r.facts.expected, "\n")),
 	})

@@ -74,7 +74,7 @@ setup_case() {
   printf '{"install":{"cooldown_days":0}}\n' > "${RUN_CFG}/config.json"
 
   LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${EMPTY_OP_HOME}" --roots-under "${ROOTS}" --tools-dir "${SCAN_BIN}" --probe-dir "${SCAN_BIN}")" || return 1
-  mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
+  safe_test_set_aside "${LAYOUT}" safe-audit
 
   # Stand-in scanners for real safe-audit repo-audit (quoted here-docs, builtins + abs paths)
   cat > "${SCAN_BIN}/osv-scanner" <<'STUB'

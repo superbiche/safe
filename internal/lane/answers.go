@@ -481,7 +481,10 @@ func (r *Run) pinned(id identity) bool {
 	return gate.Text(gate.Member(r.store("host-allow.json"), "packages", id.Name, "version")) == id.Version
 }
 
-func (r *Run) key(name string) string { return r.Manager.Ecosystem() + ":" + name }
+func (r *Run) key(name string) string {
+	eco, _ := projectlane.EcosystemOf(r.Manager.Ecosystem())
+	return eco.Receipts + ":" + name
+}
 
 // store reads one of the operator's stores. One that cannot be read holds
 // nothing.

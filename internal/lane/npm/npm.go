@@ -35,6 +35,7 @@ import (
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/releases"
 )
 
 // command is one npm command in the lane.
@@ -104,8 +105,28 @@ func (*command) CoveredProject() string {
 	return "registry dependencies, a version 2 or 3 lockfile, an npm the lane supports"
 }
 
-func (*command) Exact(version string) bool { return projectlane.ExactVersion(version) }
-func (*command) TreeRecord() string        { return "node_modules/.package-lock.json" }
+func (*command) Exact(version string) bool   { return projectlane.ExactVersion(version) }
+func (*command) Releases() releases.Registry { return releases.NPM }
+func (*command) TreeDir() string             { return "node_modules" }
+func (*command) TreeRecord() string          { return "node_modules/.package-lock.json" }
+
+// Graph marks, in the plan alone, the entries npm will not install.
+func (*command) Graph(r *lane.Run, lockfile string, hosts projectlane.Hosts) (projectlane.Graph, error) {
+	graph, err := projectlane.LoadGraph(lockfile, hosts)
+	if err != nil || lockfile != r.Plan.Lockfile {
+		return graph, err
+	}
+	raw, err := lane.ReadFile(lockfile)
+	if err != nil {
+		return graph, err
+	}
+	graph.MarkExtraneous(raw)
+	return graph, nil
+}
+
+func (*command) Scripts(r *lane.Run, manifest string, request projectlane.ScriptsRequest) (projectlane.ScriptsReport, error) {
+	return projectlane.ReadScriptsFiles(r.Plan.Lockfile, "", manifest, request)
+}
 
 func (*command) RunScripts(paths []string, truncated bool) string {
 	line := "npm rebuild " + strings.Join(paths, " ")
