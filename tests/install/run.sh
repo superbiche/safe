@@ -11281,12 +11281,16 @@ case_pip_option_abbreviations() {
   for script in 'pip install --req deps/prod.txt' 'pip install --requ=deps/prod.txt' 'pip install --requirem deps/prod.txt' \
     'pip install --requiremen=deps/prod.txt' 'pip3 install --req deps/prod.txt' 'pip install okpkg --requirem=deps/prod.txt' \
     'pip install -q --requirem deps/prod.txt okpkg' 'pip install --e .' 'pip --quiet install --requirem=deps/prod.txt' \
-    'pip install --requirements deps/prod.txt' 'pip install --requirements-from-script=tool.py' \
-    'pip install --requirements-from tool.py' 'uv pip install --requir deps/prod.txt' 'uv pip install --requir=deps/prod.txt'; do
+    'uv pip install --requir deps/prod.txt' 'uv pip install --requir=deps/prod.txt'; do
     py_refused "${script}" "$FUNCNAME" || return
   done
   py_refused 'pip install --requirem=deps/prod.txt' "$FUNCNAME" || return
   assert_err_contains_fragment '--requirement' "$FUNCNAME names the full option" || return
+  # From --requirements on, only --requirements-from-script is left: the gate audits what the script declares. The Bash gate refuses it.
+  printf '# /// script\n# dependencies = ["blockme"]\n# ///\n' > "${WORK_DIR}/tool.py"
+  for script in 'pip install --requirements tool.py' 'pip install --requirements-from-script=tool.py' 'pip install --requirements-from tool.py'; do
+    if bash_only; then py_refused "${script}" "$FUNCNAME" || return; else py_blocks "${script}" "$FUNCNAME" || return; fi
+  done
   # Exactly one option can be meant: its value is not a package, and the package beside it is audited.
   for script in 'pip install --cons deps/prod.txt blockme' 'pip install --cons=deps/prod.txt blockme' \
     'pip install --upgrade-s eager blockme' 'pip install --no-bin :all: blockme'; do
