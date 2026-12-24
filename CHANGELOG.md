@@ -8,6 +8,8 @@
 
 - Tests: the acceptance script of the npm project lane (`tests/live/lane_acceptance.sh`) reports a refusal in a way the operator can act on. A failed story carries the gate's final line whole, in its own line and in the summary: it was cut at 200 characters, before the part that says what to do. A gate that cannot run the lane on the machine (an npm configuration it does not carry, for example) is found by one `npm ci` in a project that installs nothing and said once, and no story starts; every story used to fail with errors about files that were never built. The summary and the plan name what story 4 or 5 leaves only when the run has that story.
 
+- The report document of the npm project lane says when a named package has no Socket result because your settings leave it out of scope: its `unscored` member names the setting (a release older than the fresh window, `install.socket.mode` set to `never`, or an ecosystem that is not listed). Such a package was recorded as `clear`, like one Socket had looked at.
+
 - `safe install --reuse` copies `vendor/pestphp/pest/.temp` as an empty directory. It left the directory out with the files a test run writes in it, and Pest, which expects it, then passed an empty cache directory to PHPUnit.
 
 - Security: `safe install --reuse` no longer lets a checkout choose a program for its git questions. A checkout whose own `.git/config` names a file monitor (`core.fsmonitor`) or a hooks directory had it run by the gate's git.
