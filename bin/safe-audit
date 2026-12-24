@@ -8722,7 +8722,9 @@ private_lane_audit() {
 private_npm_lock_sweep() {
   local core="$1" lockfile="$2" only="${3:-}" manifest="${4:-}" rows names matches manifest_json='{}'
   [[ -n "$manifest" && -f "$manifest" ]] && manifest_json=$(jq -c '.' "$manifest" 2>/dev/null || printf '{}')
-  rows=$(jq -r --argjson m "$manifest_json" '
+  # The manifest goes in as a file, never as an argument: the kernel refuses one argument over 128 KiB (E2BIG), and jq then never runs.
+  rows=$(jq -r --slurpfile manifest <(printf '%s' "$manifest_json") '
+    (if ($manifest | length) == 1 then $manifest[0] else error("not one manifest") end) as $m |
     # Alias targets by dependency key: `"<key>": "npm:<target>@<range>"` in
     # the manifest or in any lockfile entry, bound to the entries installed
     # under that key (a v3 alias entry may declare any `name`).

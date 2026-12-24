@@ -145,10 +145,7 @@ func current(raw []byte) bool {
 // Fetch asks npm for the archive of one package of the plan. Its version is
 // the lockfile's, whatever its age.
 func (c *command) Fetch(r *lane.Run, name, version, dir string) {
-	l := c.lines(r)
-	args := slices.Concat([]string{"pack", name + "@" + version, "--ignore-scripts"}, l.places(),
-		[]string{"--pack-destination=" + dir, "--dry-run=false", "--min-release-age=0"}, l.tarballs())
-	c.rt.run(c.projection, npmLimit, args...)
+	c.rt.run(c.projection, npmLimit, c.lines(r).archive(name+"@"+version, dir)...)
 }
 
 // Admit holds the sources that npm resolved to the rules, by safe's reading

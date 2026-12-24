@@ -24,6 +24,8 @@ export SAFE_TEST_DRIFT_BIN
 safe_test_setup_isolation aggregate || exit 1
 # the aggregate owns the check of the checkout's .safe-dev-roots (once, below); the suites do not repeat it
 export SAFE_TEST_AGGREGATE=1
+# one Go build cache for all of them: each suite builds safe-core from the same tree
+export SAFE_TEST_GO_CACHE="${SAFE_TEST_GO_CACHE:-$SAFE_TEST_ROOT/go-cache}"
 
 SUITES=(
   tests/go/run.sh
@@ -148,6 +150,7 @@ EXCLUDED=(
   tests/live/project_lane_binding.sh # opt-in live npm registry probe (SAFE_LIVE_NETWORK=1), excluded per its own header
   tests/live/lane_acceptance.sh     # opt-in live acceptance of the npm project lane: runs the INSTALLED gate on this machine (SAFE_LIVE_NETWORK=1 and --installed-gate), excluded per its own header
   tests/live/lane_timings.sh        # opt-in live timing measurement of the npm project lane (SAFE_LIVE_NETWORK=1), excluded per its own header
+  tests/live/lane_sweep.sh          # opt-in live sweep of real dependency graphs through the npm project lane (SAFE_LIVE_NETWORK=1), excluded per its own header
   tests/live/lane_manager_answer.sh # opt-in live probe of the real mise binary (ticket 2883, a84), excluded per its own header
   tests/live/mise_shims.sh # opt-in Linux shim probe with a real mise binary, including 2026.12.10+
   tests/live/socket_envelope.sh     # opt-in live network probe, excluded per its own header
@@ -162,7 +165,8 @@ EXCLUDED=(
   tests/lib/real-tool.sh            # shared helper (real-toolchain resolver), not a suite
   tests/lib/node-by-npm-version.sh  # shared helper (resolve mise Node dir by npm version), not a suite
   tests/lib/live-request-log.sh     # the live suites' request log: a "no request" row names what arrived, sourced by them, not a suite
-  tests/lib/lane-npm-args.sh        # the live suites' source of the lane's remote-source argument (asks lib/gate-lib.sh), sourced by them and held by tests/install/run.sh, not a suite
+  tests/lib/lane-npm-args.sh        # the live suites' source of the lane's remote-source argument (asks the lane under test), sourced by them and held by tests/install/run.sh, not a suite
+  tests/lib/lane-calls.sh           # one step of the npm project lane by itself, of the Bash lane or of the compiled one, sourced by suites, not a suite
   tests/lib/lane-config-stub.sh     # configuration replies shared by the install suites' npm and Node stand-ins, not a suite
   tests/lib/hex.sh                  # bytes from hexadecimal digits and a lockfile's integrity, in bash alone, sourced by the suites, not a suite
   tests/lib/npm-bundles.sh          # tarballs of the packages that bundle others, and the npm stand-ins' `pack`, sourced by the install suites, not a suite
