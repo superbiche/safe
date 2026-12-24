@@ -23,12 +23,12 @@ import (
 func (r *Run) finish(stop *Stop, ended syscall.Signal) gate.LaneResult {
 	r.unlock()
 	r.deferred = true // nothing below unwinds
-	if ended == 0 && stop == nil && r.facts.published != "" {
-		r.scan()
-		ended = r.signalled()
-	}
 	if r.scanning != nil {
-		<-r.scanning // a signal ended it; nothing of the command outlives the command
+		// A signal ends the scan too, and the report says so.
+		r.scan()
+		if ended == 0 {
+			ended = r.signalled()
+		}
 	}
 	if stop == nil || stop.Route == Refused {
 		status := 0

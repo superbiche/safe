@@ -39,7 +39,8 @@ func (r *Run) step(name string, given ...string) {
 		n, _ := strconv.Atoi(with)
 		time.Sleep(time.Duration(n) * time.Second)
 	case "signal":
-		syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		// "signal", or "signal:INT".
+		syscall.Kill(os.Getpid(), map[string]syscall.Signal{"INT": syscall.SIGINT, "HUP": syscall.SIGHUP, "": syscall.SIGTERM, "TERM": syscall.SIGTERM}[with])
 		<-r.ctx.Done()
 	case "run":
 		if err := exec.Command(with).Run(); err != nil {

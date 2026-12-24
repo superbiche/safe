@@ -11863,7 +11863,8 @@ case_project_lane_off_says_so_once_on_stderr_and_never_as_the_final_line() {
   [[ "$(grep -Fc '[lane: one-shot, the operator turned the project lane off in the configuration' "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: mise exec -- npm install: not said exactly once: $(cat "${ERR_FILE}")"; return; }
   [[ ! -s "${OUT_FILE}" ]] || { fail "$FUNCNAME: mise exec: something on stdout"; return; }
   assert_log_contains $'REAL\tmise\texec\t--\tnpm\tinstall\tokpkg' "$FUNCNAME: mise exec" || return
-  assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME: mise exec" || return
+  # the compiled gate asks npm for its configuration first
+  assert_log_not_contains_fragment $'REAL\tnpm\tinstall' "$FUNCNAME: mise exec" || return
   # a mise that manages no npm of its own runs the first npm of its PATH, the gate's wrapper: the gate then passes a SECOND time, as for any command, and that
   # pass says its line too. One line per pass of the gate, two here, each before anything else of its pass. Kept on purpose: telling the second pass about the
   # first would take a signal the caller could set as well, and a caller must not be able to silence the line.
@@ -12795,9 +12796,9 @@ lane_instrument() {
   rm -f -- "${BIN_DIR}/safe-gate-lib.sh" && ln -s "${lib}/gate-lib.sh" "${BIN_DIR}/safe-gate-lib.sh" || return 1
 }
 # The lane gets a TERM at one of its steps: while its baseline is recorded, at its first graph, or at the reading of the scripts.
-lane_signal_at() { # <baseline|compare|scripts>
+lane_signal_at() { # <baseline|compare|scripts> [<another signal, compiled lane only>]
   local at
-  if ! bash_only; then sed -i "1i lane_at.$1=signal" "${BIN_DIR}/safe-test-seams"; return; fi
+  if ! bash_only; then sed -i "1i lane_at.$1=signal${2:+:$2}" "${BIN_DIR}/safe-test-seams"; return; fi
   case "$1" in
     baseline) at='if [[ "$sub" == project-baseline \&\& "$2" == record ]]; then kill -TERM "$PPID"; fi' ;;
     # project-graph runs inside a command substitution: the lane shell is its grandparent
@@ -13315,6 +13316,13 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
       code="${codes[${sig}]}"
       scan_prepare "lane-sig-${phase}-${sig}"
       lane_instrument || return
+      if ! bash_only; then
+        case "${phase}" in
+          decision) lane_signal_at compare "${sig}" ;;
+          baseline|scripts) lane_signal_at "${phase}" "${sig}" ;;
+          writer) lane_signal_at report "${sig}" ;;
+        esac
+      fi
       case "${phase}" in
         decision) sed -i '/^sub="\${1:-}"/a\if [[ "$sub" == project-graph ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-core" ;;
         revoke|dry) sed -i '2i\if [[ $1 == lane-revoke ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-audit" ;;
@@ -13327,6 +13335,8 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
         dry) SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_CRITICAL}}" NPM_LOCK_MUTATION_JSON="${SCAN_LOCK}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0 --dry-run' ;;
         scan) SAFE_AUDIT_SCAN_SIGNAL_LANE="${sig}" SAFE_AUDIT_SCAN_SLEEP=3 scan_run ;;
         revoke) SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_CRITICAL}}" scan_run ;;
+        # the compiled lane scans beside its last records: that scan is still running when the signal comes
+        scripts|deferred) if bash_only; then scan_run; else SAFE_AUDIT_SCAN_SLEEP=3 scan_run; fi ;;
         *) scan_run ;;
       esac
       docs="$(report_count)"
@@ -13343,8 +13353,12 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
       [[ "$(report_jq '[.end, .status] | join(" ")')" == "${want_end} ${doc_status}" ]] || { fail "$FUNCNAME: ${phase}/${sig}: $(jq -c '[.end,.status,.passed]' "$(report_one)")"; return; }
       case "${phase}" in
         revoke|baseline|dry) [[ "$(report_jq '[.binder, .scan, .passed] | join(" ")')" == "  false" ]] || { fail "$FUNCNAME: ${phase}/${sig}: a binder or a scan in the document"; return; } ;;
-        scripts|deferred) [[ "$(report_jq '[.binder.outcome, .scan, .passed] | join(" ")')" == "published  false" ]] || { fail "$FUNCNAME: ${phase}/${sig}: $(jq -c '[.binder,.scan]' "$(report_one)")"; return; }
-          [[ "$(grep -c $'^AUDIT\trepo-audit\t' "${LOG_FILE}")" == 0 ]] || { fail "$FUNCNAME: ${phase}/${sig}: a scan ran after a signal"; return; } ;;
+        scripts|deferred) if ! bash_only; then
+            [[ "$(report_jq '[.scan.status, .scan.reason, .binder.outcome] | join(" ")')" == "not_completed interrupted published" ]] || { fail "$FUNCNAME: ${phase}/${sig}: $(jq -c '[.binder,.scan]' "$(report_one)")"; return; }
+          else
+            [[ "$(report_jq '[.binder.outcome, .scan, .passed] | join(" ")')" == "published  false" ]] || { fail "$FUNCNAME: ${phase}/${sig}: $(jq -c '[.binder,.scan]' "$(report_one)")"; return; }
+            [[ "$(grep -c $'^AUDIT\trepo-audit\t' "${LOG_FILE}")" == 0 ]] || { fail "$FUNCNAME: ${phase}/${sig}: a scan ran after a signal"; return; }
+          fi ;;
         scan) [[ "$(report_jq '[.scan.status, .scan.reason, .binder.outcome] | join(" ")')" == "not_completed interrupted published" ]] || { fail "$FUNCNAME: scan/${sig}: $(jq -c .scan "$(report_one)")"; return; } ;;
         writer) [[ "$(report_jq '.passed')" == true ]] || { fail "$FUNCNAME: writer/${sig}: not a pass"; return; } ;;
       esac
