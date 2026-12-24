@@ -64,6 +64,8 @@
 
 - npm project lane: a workspace root that appears above your project while a command runs no longer changes that command (2134).
 
+- npm project lane: a named package that Socket was not asked about is no longer counted as scored in the lane's Socket line. The line says why it was left out (2323).
+
 - npm project lane: the command after one that was killed while it published says so, and says what to run (2281).
 
 - npm project lane: a dependency whose only accepted versions are inside the cooldown no longer ends as a failed projection. The refusal names the version and the date from which it installs, and your terminal can accept it (2297).
