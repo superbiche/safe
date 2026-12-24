@@ -126,6 +126,7 @@ type Run struct {
 	cancel   context.CancelCauseFunc
 	signals  chan os.Signal
 	deferred bool // a signal waits until what runs has ended
+	scanning chan scanned
 }
 
 // facts are what the report document says about the end of the command.

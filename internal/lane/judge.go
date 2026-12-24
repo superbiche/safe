@@ -220,10 +220,16 @@ const advisoryLimit = 30 * time.Minute
 // readLate reads what a block would have made useless: the publish times, the
 // Socket results of the named packages and the archives of the bundles.
 func (r *Run) readLate(d *decision) *Stop {
-	d.releases = r.readReleases(d)
-	r.checkpoint()
+	if r.Policy.CooldownDays != 0 && len(d.candidates) > 0 {
+		r.step("releases")
+	}
+	// The registry and the auditor are asked side by side.
+	published := make(chan projectlane.Releases, 1)
+	go func() { published <- r.readReleases(d) }()
 	tied, untied := Tie(d.target, r.Plan.Roots, r.Plan.Targets)
 	roots, err := r.readSocketRoots(tied, false)
+	d.releases = <-published
+	r.checkpoint()
 	if err != nil {
 		return Broken("the Socket evidence cannot be assembled", "rerun install.sh and retry")
 	}
@@ -284,7 +290,6 @@ func (r *Run) readReleases(d *decision) projectlane.Releases {
 	if len(doc.Identities) == 0 {
 		return doc
 	}
-	r.step("releases")
 	ctx, cancel := context.WithTimeout(r.ctx, releasesLimit)
 	defer cancel()
 	reader := &releases.Reader{Parallel: 8, Cache: projectlane.PublishCache{StateDir: r.Storage.Dir("state")}}

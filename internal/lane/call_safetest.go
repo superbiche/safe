@@ -232,8 +232,10 @@ var calls = map[string]struct {
 	}},
 	// <auditor> <core> <scratch> <name@version> <diagnostic>
 	"audit_identity": {5, 0, func(r *Run, a []string) (int, error) {
-		said, code := r.auditInstalled(a[3])
-		return code, os.WriteFile(a[4], said, 0o600)
+		name, version, _ := cutVersion(a[3])
+		audits := []installed{{identity: identity{Name: name, Version: version}}}
+		r.auditInstalled(audits)
+		return audits[0].code, os.WriteFile(a[4], audits[0].diagnostic, 0o600)
 	}},
 	// <name> <version>: prints the record
 	"receipt": {2, -1, func(r *Run, a []string) (int, error) {
@@ -303,6 +305,7 @@ var calls = map[string]struct {
 	"scan_report": {2, 0, func(r *Run, a []string) (int, error) {
 		r.Project = a[1]
 		r.Plan.Lockfile = filepath.Join(r.Project, r.Manager.Lockfile())
+		r.startScan()
 		r.scan()
 		return 0, nil
 	}},
