@@ -151,7 +151,11 @@ func (c *command) locate(r *lane.Run) *lane.Stop {
 		if !filepath.IsAbs(named) {
 			named = filepath.Join(dir, named)
 		}
-		dir, err = filepath.EvalSymlinks(named)
+		if dir, err = filepath.EvalSymlinks(named); os.IsNotExist(err) {
+			// There is no project to judge. The ordinary gate holds the command, and
+			// Yarn says what it makes of the directory.
+			return &lane.Stop{Route: lane.HandOver}
+		}
 	}
 	if err != nil || !filepath.IsAbs(dir) {
 		return lane.Refuse(host.Policy, "the project directory cannot be read", "retry from the project root")

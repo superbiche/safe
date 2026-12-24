@@ -292,6 +292,8 @@ case_commands() {
   same "in its group" "$(jq -r '.devDependencies["a-one"]' "${PROJ}/package.json")" 1.0.0
   lane --cwd "${PROJ}" install
   expect "--cwd" 0
+  lane --cwd nowhere add dep@1.5.0
+  expect "a directory that is not there holds no project" "${LEFT}"
   lane add ./local
   expect "a folder is no package of a registry" 100 "names no registry package" "[lane: project]"
   lane install --check-cachee
