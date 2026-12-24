@@ -22482,6 +22482,7 @@ AUDIT
   put_runner "$CASE_DIR/runner"
   safe_test_set_system_path "$dir:/usr/bin:/bin" "$CASE_DIR/runner/safe-run"
   cp "$dir/safe-audit" "$CASE_DIR/runner/safe-audit"
+  ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "$CASE_DIR/runner/safe-gate-lib.sh"
   layout_roots "$CASE_DIR/runner"
   ln -sfT "$CASE_DIR/runner/safe-run" "$BIN_DIR/safe-run"
 }
