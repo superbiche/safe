@@ -176,6 +176,13 @@ func (l lines) check() []string {
 	return slices.Concat([]string{"ci", "--dry-run"}, l.common(), readable, l.pin(), l.carried)
 }
 
+// archive downloads one package. The project's own workspaces are nothing to
+// it, so every project gets the pin.
+func (l lines) archive(spec, dir string) []string {
+	return slices.Concat([]string{"pack", spec, "--ignore-scripts"}, l.places(),
+		[]string{"--no-workspaces", "--pack-destination=" + dir, "--dry-run=false", "--min-release-age=0"}, l.tarballs())
+}
+
 // --- the configuration in effect -------------------------------------------------
 
 // finding is a setting the lane cannot follow, by name and never by value.

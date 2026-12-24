@@ -119,13 +119,46 @@ func TestEveryNpmLineHoldsTheLanesSettings(t *testing.T) {
 			t.Errorf("the %s line: a carried option %v", what, omit)
 		}
 	}
+	if args := l.archive("a@1.0.0", "/d"); !slices.Contains(args, "--no-workspaces") || !slices.Contains(args, "--ignore-scripts") || !slices.Contains(args, "--cache=/c") {
+		t.Errorf("the archive line: %v", args)
+	}
 	if args := l.projection(); args[0] != "--package-lock-only" || l.install()[0] != "ci" || l.check()[1] != "--dry-run" {
 		t.Errorf("%v", args)
 	}
 	l.excludes, l.alone, l.allowRemote = []string{"b", "a"}, false, false
 	args := strings.Join(l.projection(), " ")
+	if !slices.Contains(l.archive("a@1.0.0", "/d"), "--no-workspaces") {
+		t.Error("the archive of a workspace root's package is asked for without the pin")
+	}
 	if !strings.Contains(args, "--min-release-age-exclude=b --min-release-age-exclude=a") || strings.Contains(args, "exclude= ") || strings.Contains(args, "--no-workspaces") || strings.Contains(args, "remote=") {
 		t.Errorf("%s", args)
+	}
+}
+
+// A package.json that appears above the project after the check must not reach
+// npm, so the pin does not wait for one to be there.
+func TestAProjectWithoutWorkspacesIsPinnedWhateverIsAbove(t *testing.T) {
+	for _, c := range []struct {
+		own, above string
+		pinned     bool
+	}{
+		{`{"name":"p"}`, "", true},
+		{`{"name":"p"}`, `{"name":"above"}`, true},
+		{`{"name":"p","workspaces":null}`, "", true},
+		{`{"name":"p","workspaces":["a"]}`, "", false},
+		{`{"name":"p","workspaces":["a"]}`, `{"name":"above"}`, false},
+	} {
+		cmd, r, _ := newCommand(t, "ci")
+		write(t, r.Project+"/package.json", c.own)
+		if c.above != "" {
+			write(t, filepath.Dir(r.Project)+"/package.json", c.above)
+		}
+		if stop := cmd.above(r); stop != nil {
+			t.Fatalf("%s under %q: %v", c.own, c.above, stop)
+		}
+		if cmd.alone != c.pinned {
+			t.Errorf("%s under %q: pinned %v", c.own, c.above, cmd.alone)
+		}
 	}
 }
 

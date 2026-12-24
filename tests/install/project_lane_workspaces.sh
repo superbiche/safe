@@ -1557,7 +1557,8 @@ case_section_g_h_i_j() {
     fail "G3 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null)"
   fi
 
-  # G4: standalone project in a git repo with NO workspace ancestor -> unchanged (passes ci, NO --no-workspaces pin)
+  # G4: standalone project in a git repo with NO workspace ancestor -> served. The compiled lane pins it like any project without workspaces, since a manifest can appear above it after
+  # the reading; the Bash pins only under an ancestor manifest.
   local solo="${WORK}/solo-git"
   rm -rf "${solo}"; mkdir -p "${solo}"
   printf '{"name":"solo","version":"1.0.0"}\n' > "${solo}/package.json"
@@ -1565,7 +1566,11 @@ case_section_g_h_i_j() {
   ( cd "${solo}" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m init )
   reset_stub_state
   run_gate_npm "${solo}" ci
-  if (( GATE_RC == 0 )) && ! grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null && ! grep -q -- '--no-workspaces' "${STUB_STATE}/npm.log" 2>/dev/null; then
+  local g4_pinned=0
+  ! grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null || g4_pinned=1
+  if [[ -n "${SAFE_TEST_PORT:-}" ]] && (( GATE_RC == 0 && g4_pinned == 1 )); then
+    pass "G4: standalone project in a git repo with no workspace ancestor is served, pinned to itself"
+  elif [[ -z "${SAFE_TEST_PORT:-}" ]] && (( GATE_RC == 0 && g4_pinned == 0 )) && ! grep -q -- '--no-workspaces' "${STUB_STATE}/npm.log" 2>/dev/null; then
     pass "G4: standalone project in a git repo with no workspace ancestor is unchanged (no pin added)"
   else
     fail "G4 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
