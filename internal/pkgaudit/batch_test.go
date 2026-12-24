@@ -3,6 +3,7 @@ package pkgaudit
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -191,5 +192,29 @@ func TestALargeBatchKeepsItsOrder(t *testing.T) {
 	}
 	if len(d.asked) != 2 {
 		t.Errorf("%d requests", len(d.asked))
+	}
+}
+
+// The blocklist is read once, before anything is asked: the list that was
+// checked is the one that answers, whatever happens to its file meanwhile.
+func TestABlocklistTornMeanwhileStillBlocks(t *testing.T) {
+	d := newDesk(t)
+	d.answers["querybatch"] = `{"results":[{}]}`
+	d.request = func(errOut io.Writer, args ...string) ([]byte, error) {
+		d.write("config/run/blocked.json", `{ torn`)
+		return d.answer(errOut, args...)
+	}
+	for name, ask := range map[string]func() (int, string){
+		"verdict": func() (int, string) { d.give(packages("evil")); code, out, _ := d.run(d.Batch); return code, out },
+		"evidence": func() (int, string) {
+			d.give(packages("evil"))
+			code, out, _ := d.run(d.Batch, "--evidence")
+			return code, out
+		},
+	} {
+		d.write("config/run/blocked.json", `{"packages":{"evil":{"reason":"op"}}}`)
+		if code, said := ask(); code != exitGO || !strings.Contains(said, "op") || d.read("config/run/blocked.json") != `{ torn` {
+			t.Errorf("%s: exit %d, %s", name, code, said)
+		}
 	}
 }
