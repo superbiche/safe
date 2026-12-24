@@ -135,7 +135,7 @@ func nativeLinks(r roots.Roots, verb string, public bool, stderr io.Writer) int 
 	defer stopTerm()
 	ctx, stop := signal.NotifyContext(term, os.Interrupt, syscall.SIGPIPE)
 	defer stop()
-	err := runconfig.ChangeLinks(ctx, r.Config+"/run/config.json", r.Bin, os.Getenv("PATH"), verb, stderr)
+	err := runconfig.ChangeLinks(ctx, r.Config+"/run/config.json", r.Bin, callerValue("PATH"), verb, stderr)
 	switch {
 	case err == nil:
 		return 0

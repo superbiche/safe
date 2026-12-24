@@ -134,14 +134,14 @@ func prepareSandbox(r roots.Roots, s runcli.Sandbox, secrets bool, engine string
 		fmt.Fprintln(stderr, runError+"cannot prepare the sandbox temporary directory")
 		return sandboxLaunch{}, 1
 	}
-	env := runprobe.PodmanEnvironment(r, cfg, s.Network && s.Proxy)
+	env := runprobe.PodmanEnvironment(r, cfg, sandboxProxies(s.Network, s.Proxy))
 	check := exec.Command(engine, "image", "exists", image)
 	check.Env = env
 	if check.Run() != nil {
 		fmt.Fprintf(stderr, runError+"container image not pulled: %s\n  fix: podman pull %s\n", image, image)
 		return sandboxLaunch{}, 1
 	}
-	return sandboxLaunch{s, cwd, image, engine, env, runprobe.PodmanEnvironment(r, cfg, false)}, 0
+	return sandboxLaunch{s, cwd, image, engine, env, runprobe.PodmanEnvironment(r, cfg, nil)}, 0
 }
 
 func installSandbox(r roots.Roots, p runcli.InstallPlan, words []string, engine string, stdin io.Reader, out, stderr io.Writer) int {

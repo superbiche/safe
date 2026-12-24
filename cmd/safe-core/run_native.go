@@ -55,7 +55,9 @@ func reportError(err error) string {
 	return strings.NewReplacer("\x00", "\\u0000", "\n", "\\n", "\r", "\\r").Replace(err.Error())
 }
 
-var collectRunProbes = runprobe.Collect
+var collectRunProbes = func(r roots.Roots) (runhistory.Probes, error) {
+	return runprobe.CollectFrom(r, callerValue("PATH"))
+}
 
 // Reject shim selectors, extra list operands and unsupported operations
 // before opening any root.

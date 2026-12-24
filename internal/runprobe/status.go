@@ -63,8 +63,9 @@ func PodmanPath() string {
 }
 
 // PodmanEnvironment keeps configured network settings. Only an explicit
-// network + proxy request can override proxies with the caller's values.
-func PodmanEnvironment(r roots.Roots, cfg runconfig.Config, proxy bool) []string {
+// network + proxy request can override proxies with the caller's values,
+// which the runner passes as NAME=value.
+func PodmanEnvironment(r roots.Roots, cfg runconfig.Config, proxies []string) []string {
 	env := environment(r)
 	for _, pair := range registryEnv(cfg) {
 		key, value, _ := strings.Cut(pair, "=")
@@ -73,11 +74,10 @@ func PodmanEnvironment(r roots.Roots, cfg runconfig.Config, proxy bool) []string
 			env = append(env, strings.ToUpper(key)+"="+value)
 		}
 	}
-	if proxy {
-		for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
-			if value := strings.TrimRight(os.Getenv(name), "\n"); value != "" {
-				env = append(env, name+"="+value)
-			}
+	for _, pair := range proxies {
+		name, value, _ := strings.Cut(pair, "=")
+		if value = strings.TrimRight(value, "\n"); value != "" {
+			env = append(env, name+"="+value)
 		}
 	}
 	return env
@@ -205,6 +205,12 @@ func probe(env []string, path string, args ...string) (string, bool) {
 
 func Collect(r roots.Roots) (runhistory.Probes, error) {
 	return collect(r, systemPath, os.Getenv("PATH"))
+}
+
+// CollectFrom locates mise through the caller's PATH, which the runner keeps
+// aside from its own environment.
+func CollectFrom(r roots.Roots, callerPath string) (runhistory.Probes, error) {
+	return collect(r, systemPath, callerPath)
 }
 
 func collect(r roots.Roots, system, caller string) (runhistory.Probes, error) {

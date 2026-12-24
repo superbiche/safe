@@ -162,7 +162,7 @@ func TestInstallPodmanEnvironment(t *testing.T) {
 	t.Setenv("SSL_CERT_FILE", "unused")
 	t.Setenv("HTTP_PROXY", "http://fixture.invalid")
 	for _, proxy := range []bool{false, true} {
-		env := strings.Join(runprobe.PodmanEnvironment(roots.Roots{Home: t.TempDir()}, nil, proxy), "\n")
+		env := strings.Join(runprobe.PodmanEnvironment(roots.Roots{Home: t.TempDir()}, nil, sandboxProxies(true, proxy)), "\n")
 		if strings.Contains(env, "unused") || strings.Contains(env, "HTTP_PROXY=http://fixture.invalid") != proxy {
 			t.Fatal("unexpected proxy or container environment")
 		}
