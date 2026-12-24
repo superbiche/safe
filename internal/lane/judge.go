@@ -128,7 +128,7 @@ func (r *Run) compare(d *decision) *Stop {
 	}
 	d.difference = projectlane.Diff(d.baseline, d.target)
 	d.candidates = projectlane.CooldownCandidates(d.difference, d.target)
-	d.asked = append(d.baseline.Identities(), d.target.Identities()...)
+	d.asked = slices.Concat(d.baseline.Identities(), d.target.Identities(), d.target.Branches())
 	slices.SortFunc(d.asked, func(a, b identity) int { return strings.Compare(a.Name+"\x00"+a.Version, b.Name+"\x00"+b.Version) })
 	d.asked = slices.Compact(d.asked)
 	for _, id := range d.asked {
@@ -221,10 +221,16 @@ const advisoryLimit = 30 * time.Minute
 // readLate reads what a block would have made useless: the publish times, the
 // Socket results of the named packages and the archives of the bundles.
 func (r *Run) readLate(d *decision) *Stop {
-	d.releases = r.readReleases(d)
-	r.checkpoint()
+	if r.Policy.CooldownDays != 0 && len(d.candidates) > 0 {
+		r.step("releases")
+	}
+	// The registry and the auditor are asked side by side.
+	published := make(chan projectlane.Releases, 1)
+	go func() { published <- r.readReleases(d) }()
 	tied, untied := Tie(d.target, r.Plan.Roots, r.Plan.Targets)
 	roots, err := r.readSocketRoots(tied, false)
+	d.releases = <-published
+	r.checkpoint()
 	if err != nil {
 		return Broken("the Socket evidence cannot be assembled", "rerun install.sh and retry")
 	}
@@ -295,7 +301,6 @@ func (r *Run) readReleases(d *decision) projectlane.Releases {
 	if len(doc.Identities) == 0 {
 		return doc
 	}
-	r.step("releases")
 	ctx, cancel := context.WithTimeout(r.ctx, releasesLimit)
 	defer cancel()
 	reader := r.RegistryReader()
@@ -348,23 +353,28 @@ func (r *Run) readBundles(target projectlane.Graph) (projectlane.Bundles, error)
 	return projectlane.ReadBundles(target, dir), nil
 }
 
-// decide makes the decision with the evidence and the answers so far, then
-// again with the operator's standing acceptances for what it left at stake.
+// decide makes the decision with the evidence and the answers so far.
 func (r *Run) decide(d *decision) {
 	in := projectlane.Input{Baseline: d.baseline, HasBaseline: r.base.File != "", Target: d.target, Evidence: d.evidence,
 		Releases: &d.releases, Socket: &d.socket, Bundles: &d.bundles, Confirmations: d.answers.confirmations()}
 	in.Evidence.Answered = in.Confirmations.Answered
-	d.report = projectlane.Decide(in)
-	if len(d.report.Wanted) == 0 {
-		return
+	d.report = r.accepted(in)
+}
+
+// accepted decides, then decides again with the operator's standing
+// acceptances for what the first decision left at stake.
+func (r *Run) accepted(in projectlane.Input) projectlane.Report {
+	report := projectlane.Decide(in)
+	if len(report.Wanted) == 0 {
+		return report
 	}
-	acceptances, why := r.acceptances(d.report.Wanted)
+	acceptances, why := r.acceptances(report.Wanted)
 	if why != "" {
 		r.Say("the standing acceptances could not be read (%s); none applies", why)
-		return
+		return report
 	}
 	in.Evidence.Acceptances = acceptances
-	d.report = projectlane.Decide(in)
+	return projectlane.Decide(in)
 }
 
 // acceptances reads what the operator already accepted of the artifacts at

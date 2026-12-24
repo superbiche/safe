@@ -226,8 +226,9 @@ func (d *dirHandle) createExclusive(name string, content []byte, perm os.FileMod
 	return idOf(info), file.Close()
 }
 
-// createExclusiveScratch writes an ephemeral scratch file (O_EXCL|O_NOFOLLOW)
-// without calling fsync; never used for durable state or published project files.
+// createExclusiveScratch writes a file (O_EXCL|O_NOFOLLOW) without calling
+// fsync: scratch, or a cache whose reader ignores what is not whole. Never
+// durable state or published project files.
 func (d *dirHandle) createExclusiveScratch(name string, content []byte, perm os.FileMode) error {
 	if !validName(name) {
 		return fmt.Errorf("%q is not a plain name", name)

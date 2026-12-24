@@ -3,6 +3,7 @@
 package npm
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -25,16 +26,16 @@ const (
 )
 
 // Ready reads whether the lane can serve this machine and this session.
-func Ready(g *gate.Gate) Readiness {
+func Ready(ctx context.Context, g *gate.Gate) Readiness {
 	d := Readiness{State: "ready", Ready: true, Causes: []Cause{}}
-	read(g, &d)
+	read(ctx, g, &d)
 	if len(d.Causes) > 0 {
 		d.State, d.Ready = "not_ready", false
 	}
 	return d
 }
 
-func read(g *gate.Gate, d *Readiness) {
+func read(ctx context.Context, g *gate.Gate, d *Readiness) {
 	dir, err := filepath.EvalSymlinks(g.Path("."))
 	if err == nil {
 		dir, err = filepath.Abs(dir)
@@ -49,7 +50,7 @@ func read(g *gate.Gate, d *Readiness) {
 			"ensure safe's data directory and project-lane subdirectories are writable, user-owned directories (not symlinks)")
 	}
 	otherFiles := d.environment(g)
-	rt := &runtime{gate: g, child: lane.Limited}
+	rt := &runtime{gate: g, child: lane.Limited(ctx)}
 	found := d.runtime(rt, dir)
 	if _, dropped := gate.NodeOptions(g.Host.Caller.Get("NODE_OPTIONS")); dropped {
 		d.add("env_node_options", "NODE_OPTIONS", "env", optionNotCarried,

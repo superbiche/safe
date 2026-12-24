@@ -372,11 +372,17 @@ func (r *Run) askGap(d *decision) bool {
 		}
 		h.Printf("%s\n", laneredact.Text(line+gap.Gap+r.extraneousNote(d.report, gap.Name, gap.Version)))
 	}
-	got := r.ask("safe: what this command introduces cannot be fully judged — audit-infrastructure breakage, NOT a package finding.\n" +
-		"safe: proceeding installs what could not be judged WITHOUT that judgement, for this command only; nothing is recorded, and the lockfile is not recorded as judged.\n" +
-		"safe: proceed with missing evidence? [y/N] ")
+	why := "audit-infrastructure breakage, NOT a package finding"
+	missing, todo := "evidence is missing (audit-infrastructure breakage, not a package finding)", "fix connectivity or run safe doctor, then retry"
+	if !slices.ContainsFunc(d.report.Coverage, func(gap projectlane.CoverageGap) bool { return gap.Cause != projectlane.GapUnattested }) {
+		why = "no public record speaks for the packages above, so nothing was read about them"
+		missing, todo = "no public record speaks for what the command brings", "take it from a release of the public registry, or run the command again and accept it"
+	}
+	got := r.ask("safe: what this command introduces cannot be fully judged — %s.\n"+
+		"safe: proceeding installs what could not be judged WITHOUT that judgement, for this command only; nothing is recorded, and the lockfile is not recorded as judged.\n"+
+		"safe: proceed with missing evidence? [y/N] ", why)
 	if got != yes {
-		return d.decline(got, "evidence is missing (audit-infrastructure breakage, not a package finding) and you declined to proceed without it", "fix connectivity or run safe doctor, then retry")
+		return d.decline(got, missing+" and you declined to proceed without it", todo)
 	}
 	d.answers.gap = true
 	return true
@@ -462,14 +468,23 @@ func (r *Run) record(a approval) {
 // holds it.
 func (r *Run) approve(a approval) bool {
 	r.record(a)
-	approvals, _ := gate.Member(r.store("install-known.json"), "approvals", r.key(a.item.Name)).([]any)
-	for _, entry := range approvals {
-		if gate.Text(gate.Member(entry, "version")) == a.item.Version && gate.Text(gate.Member(entry, "source")) == ordinarySource {
-			return true
-		}
+	if r.approved(a.item) {
+		return true
 	}
 	r.Say("the acceptance of %s could not be recorded (the writer reported no approval)", named(a.item.Name, a.item.Version))
 	return false
+}
+
+func (r *Run) approved(id identity) bool {
+	approvals, _ := gate.Member(r.store("install-known.json"), "approvals", r.key(id.Name)).([]any)
+	return slices.ContainsFunc(approvals, func(entry any) bool {
+		return gate.Text(gate.Member(entry, "version")) == id.Version && gate.Text(gate.Member(entry, "source")) == ordinarySource
+	})
+}
+
+// pinned: the operator let this version run on the host.
+func (r *Run) pinned(id identity) bool {
+	return gate.Text(gate.Member(r.store("host-allow.json"), "packages", id.Name, "version")) == id.Version
 }
 
 func (r *Run) key(name string) string {
@@ -507,8 +522,7 @@ func (r *Run) grant(id identity, what string, options ...string) {
 	cmd.Cancel = func() error { return killTree(cmd.Process.Pid) }
 	err := cmd.Run()
 	r.checkpoint()
-	held := gate.Text(gate.Member(r.store("host-allow.json"), "packages", id.Name, "version")) == id.Version
-	if err == nil && held {
+	if err == nil && r.pinned(id) {
 		r.Say("the %s of %s was recorded", what, laneredact.Text(spec))
 	} else {
 		r.Say("the %s of %s was NOT recorded", what, laneredact.Text(spec))

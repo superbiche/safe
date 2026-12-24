@@ -194,6 +194,7 @@ func Bounded(cmd *exec.Cmd, limit time.Duration) int {
 
 // The outcomes of the install gate, as the auditor's exit status.
 const (
+	NotAudited      = -1
 	Clean           = 0
 	Blocked         = 2
 	Warned          = 10 // a finding about the package

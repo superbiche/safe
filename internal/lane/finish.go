@@ -8,13 +8,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/superbiche/safe/internal/discovery"
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/staging"
 )
 
 // finish is the one end of every command. The lock is released first, so that
@@ -23,9 +26,12 @@ import (
 func (r *Run) finish(stop *Stop, ended syscall.Signal) gate.LaneResult {
 	r.unlock()
 	r.deferred = true // nothing below unwinds
-	if ended == 0 && stop == nil && r.facts.published != "" {
+	if r.scanning != nil {
+		// A signal ends the scan too, and the report says so.
 		r.scan()
-		ended = r.signalled()
+		if ended == 0 {
+			ended = r.signalled()
+		}
 	}
 	if stop == nil || stop.Route == Refused {
 		status := 0
@@ -73,15 +79,32 @@ func (r *Run) finish(stop *Stop, ended syscall.Signal) gate.LaneResult {
 
 const scanLimit = 60 // seconds
 
-// scan runs the whole-project scan as a report: it decides nothing, asks
-// nothing and leaves the command's status alone.
-func (r *Run) scan() {
+// startScan starts the whole-project scan as soon as the project is what the
+// command makes of it, beside the audits that record what was installed: both
+// take seconds.
+func (r *Run) startScan() {
 	r.facts.expected = append(r.facts.expected, "scan")
-	result := filepath.Join(r.Scratch, "scan-result.json")
-	lockfile := filepath.Join(r.Project, r.Manager.Lockfile())
-	before, reason := digestOf(lockfile), r.runScan(result)
-	raw, _ := ReadFile(result)
-	doc, err := projectlane.AssembleReportScan(raw, reason, projectlane.LockfilePublished(r.judgedDigests(), before, digestOf(lockfile)))
+	r.scanning = make(chan scanned, 1)
+	go func(done chan<- scanned) {
+		defer close(done)
+		lockfile := filepath.Join(r.Project, r.Manager.Lockfile())
+		before := digestOf(lockfile)
+		reason := r.runScan(r.scanResult())
+		done <- scanned{reason, before, digestOf(lockfile)}
+	}(r.scanning)
+}
+
+// scanned is how the scan ended, and the lockfile before and after it.
+type scanned struct{ reason, before, after string }
+
+func (r *Run) scanResult() string { return filepath.Join(r.Scratch, "scan-result.json") }
+
+// scan waits for the scan and says what it found, as a report: it decides
+// nothing, asks nothing and leaves the command's status alone.
+func (r *Run) scan() {
+	end := <-r.scanning
+	raw, _ := ReadFile(r.scanResult())
+	doc, err := projectlane.AssembleReportScan(raw, end.reason, projectlane.LockfilePublished(r.judgedDigests(), end.before, end.after))
 	var lines []string
 	if err == nil {
 		lines, err = projectlane.RenderReportScan(doc)
@@ -103,8 +126,12 @@ func (r *Run) runScan(result string) (reason string) {
 	if !host.Executable(r.Gate.Host.Dir + "/safe-audit") {
 		return "no_audit"
 	}
+	dir, reason := r.scanned()
+	if reason != "" {
+		return reason
+	}
 	cmd := r.Gate.Auditor(context.Background(), "repo-audit", ".", "--deps-only", "--allow-missing-tools", "--filter-private-npm", "--grype-local-db", "--result-out", result)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = r.Project, io.Discard, io.Discard
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, io.Discard, io.Discard
 	code := runLimited(cmd, r.Gate.AtLeast(scanLimit), r.ctx.Done())
 	switch {
 	case r.signalled() != 0:
@@ -115,6 +142,58 @@ func (r *Run) runScan(result string) (reason string) {
 		return "failed"
 	}
 	return ""
+}
+
+// scanFilter is a manager whose lockfile can name packages that no public
+// service may hear of. ForScan gives the scan a lockfile without them, and how
+// many it left out; nil: it could make none.
+type scanFilter interface {
+	ForScan(r *Run, name string, lockfile []byte) (filtered []byte, hidden int)
+}
+
+// scanned is the directory the scan reads: the project, or a copy of its
+// lockfiles and manifests with fewer names in it. The scanners send what they
+// read to public services.
+func (r *Run) scanned() (dir, reason string) {
+	filter, ok := r.Manager.(scanFilter)
+	if !ok {
+		return r.Project, ""
+	}
+	inventory, err := discovery.Discover(r.Project, discovery.Options{Home: r.Gate.Host.Roots.Home, Fallback: true})
+	if err != nil {
+		return "", "failed"
+	}
+	replaced, hidden := map[string][]byte{}, 0
+	for _, file := range inventory.Lockfiles {
+		raw, err := ReadFile(file)
+		if err != nil {
+			return "", "failed"
+		}
+		filtered, left := filter.ForScan(r, filepath.Base(file), raw)
+		if left > 0 && filtered == nil {
+			return "", "failed"
+		}
+		if left > 0 {
+			replaced[file], hidden = filtered, hidden+left
+		}
+	}
+	if hidden == 0 {
+		return r.Project, ""
+	}
+	dir = filepath.Join(r.Scratch, "scan")
+	files := slices.DeleteFunc(slices.Concat(inventory.Lockfiles, inventory.Manifests), func(file string) bool { return replaced[file] != nil })
+	slices.Sort(files)
+	if staging.Local(r.Project, dir, slices.Compact(files), nil) != nil {
+		return "", "failed"
+	}
+	for file, raw := range replaced {
+		at := filepath.Join(dir, strings.TrimPrefix(file, r.Project))
+		if os.MkdirAll(filepath.Dir(at), 0o700) != nil || WriteFile(at, raw) != nil {
+			return "", "failed"
+		}
+	}
+	r.Say("project scan: %d package(s) are left out of it, so that no scanner sends their names to a public service", hidden)
+	return dir, ""
 }
 
 func digestOf(path string) string {

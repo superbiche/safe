@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -43,7 +44,7 @@ var (
 	classNames   = map[string]bool{ClassMalice: true, ClassBlockingAdvisory: true, ClassAdverseAdvisory: true, ClassPrivateReview: true, ClassMissingEvidence: true, "wait": true, ClassSocketRoot: true}
 	unscoredWhy  = map[string]bool{"": true, UnscoredAge: true, UnscoredMode: true, UnscoredEcosystem: true}
 	socketOut    = map[string]bool{SocketClear: true, SocketAdverse: true, SocketUnavailable: true, SocketRateLimited: true, SocketConsentRequired: true, SocketPending: true, SocketBlocked: true}
-	gapCauses    = map[string]bool{GapAdvisoryReading: true, GapPublishTime: true, GapSocketUntied: true, GapSocketCache: true, GapBaselineUnreadable: true, GapBundle: true}
+	gapCauses    = map[string]bool{GapAdvisoryReading: true, GapPublishTime: true, GapSocketUntied: true, GapSocketCache: true, GapBaselineUnreadable: true, GapBundle: true, GapUnattested: true}
 	gapSides     = map[string]bool{"baseline": true, "target": true}
 	introReasons = map[string]bool{IntroducedNew: true, IntroducedOrigin: true, IntroducedIntegrity: true, IntroducedBoth: true, IntroducedCovering: true}
 	fixPolicies  = map[string]bool{SecurityFixExempt: true, SecurityFixEnforce: true, "": true}
@@ -67,6 +68,15 @@ var (
 // The lane's own grammars for what it admits to a project: an identity the lane installed is an identity the report keeps.
 func goodStamp(s string) bool { return stampGrammar.MatchString(s) }
 
+// goodHost is a host name, or an IPv6 address in its brackets.
+func goodHost(s string) bool {
+	if inner, ok := strings.CutPrefix(s, "["); ok {
+		addr, err := netip.ParseAddr(strings.TrimSuffix(inner, "]"))
+		return err == nil && addr.Is6() && addr.Zone() == "" && strings.HasSuffix(inner, "]")
+	}
+	return hostGrammar.MatchString(s)
+}
+
 // reportHostOf is the host of a resolved location, from its parts and nothing else: userinfo, port, path, query and fragment are not kept.
 func reportHostOf(origin string) string {
 	if hostOf(origin) == "" {
@@ -80,7 +90,10 @@ func reportHostOf(origin string) string {
 		return ""
 	}
 	host := strings.ToLower(u.Hostname())
-	if !hostGrammar.MatchString(host) {
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if !goodHost(host) {
 		return ""
 	}
 	return host
@@ -146,6 +159,8 @@ type ReportDecision struct {
 	GapConfirmed     bool                    `json:"gap_confirmed"`
 	PrivateArtifacts []ReportPrivateArtifact `json:"private_artifacts,omitempty"`
 	PrivateOther     int                     `json:"private_other,omitempty"`
+	Unattested       []ReportUnattested      `json:"unattested,omitempty"`
+	UnattestedOther  int                     `json:"unattested_other,omitempty"`
 }
 
 // ReportPrivateArtifact is a trusted private artifact bound to a registered
@@ -155,6 +170,16 @@ type ReportPrivateArtifact struct {
 	Version    string   `json:"version"`
 	Host       string   `json:"host"`
 	Registries []string `json:"registries"`
+}
+
+// ReportUnattested is an artifact no public record speaks for: a branch, a package of another repository (with its host) or a
+// directory of the project.
+type ReportUnattested struct {
+	Name       string `json:"name"`
+	Version    string `json:"version"`
+	Host       string `json:"host"`
+	Why        string `json:"why"`
+	Introduced bool   `json:"introduced"`
 }
 
 // ReportOutcome is where the decision stood.
@@ -661,7 +686,7 @@ func (e Ecosystem) decisionOf(r Report, countsOnly bool) ReportDecision {
 		}
 	}
 	for _, a := range r.Adverse {
-		if e.ValidName(a.Name) && e.ValidVersion(a.Version) && hostGrammar.MatchString(a.Host) {
+		if e.ValidName(a.Name) && e.ValidVersion(a.Version) && goodHost(a.Host) {
 			d.Adverse = append(d.Adverse, ReportAdverse{Name: a.Name, Version: a.Version, Host: strings.ToLower(a.Host)})
 		} else {
 			d.AdverseOther++
@@ -682,6 +707,17 @@ func (e Ecosystem) decisionOf(r Report, countsOnly bool) ReportDecision {
 			})
 		} else {
 			d.PrivateOther++
+		}
+	}
+	for _, u := range r.Unattested {
+		item := ReportUnattested{Name: u.Name, Version: u.Version, Why: u.Why, Introduced: u.Introduced}
+		if u.Why != UnattestedLocal {
+			item.Host = reportHostOf(u.Origin)
+		}
+		if e.unattestedOK(item) {
+			d.Unattested = append(d.Unattested, item)
+		} else {
+			d.UnattestedOther++
 		}
 	}
 	return d
@@ -799,6 +835,11 @@ func (e Ecosystem) coverageOf(gaps []CoverageGap) ReportCoverage {
 		out.Causes = append(out.Causes, *byCause[cause])
 	}
 	return out
+}
+
+func (e Ecosystem) unattestedOK(u ReportUnattested) bool {
+	known := u.Why == UnattestedLocal && u.Host == "" || (u.Why == UnattestedBranch || u.Why == UnattestedSource) && hostGrammar.MatchString(u.Host)
+	return known && e.ValidName(u.Name) && e.ValidVersion(u.Version)
 }
 
 func severityOf(s string) string {
@@ -976,7 +1017,7 @@ func ValidateReportDocument(d ReportDocument) error {
 		return bad("the entries")
 	}
 	for _, n := range []int{df.DroppedCount, dec.Cooldown.Skipped, df.AddedCount, df.RemovedCount, df.ChangedCount, df.IntroducedCount, df.Other, dec.AdvisoriesOther, dec.MaliceOther, dec.Coverage.Gaps,
-		dec.Coverage.Other, dec.Cooldown.Days, dec.Cooldown.Checked, dec.Cooldown.Other, dec.Cooldown.Missing, dec.SocketOther, dec.AdverseOther, dec.PrivateOther} {
+		dec.Coverage.Other, dec.Cooldown.Days, dec.Cooldown.Checked, dec.Cooldown.Other, dec.Cooldown.Missing, dec.SocketOther, dec.AdverseOther, dec.PrivateOther, dec.UnattestedOther} {
 		if n < 0 {
 			return bad("a count")
 		}
@@ -990,7 +1031,7 @@ func ValidateReportDocument(d ReportDocument) error {
 		}
 	}
 	for _, i := range df.Introduced {
-		if !e.ValidName(i.Name) || !e.ValidVersion(i.Version) || !introReasons[i.Reason] || (i.Host != "" && !hostGrammar.MatchString(i.Host)) || !e.hostPackageOK(i.CoveredBy) {
+		if !e.ValidName(i.Name) || !e.ValidVersion(i.Version) || !introReasons[i.Reason] || (i.Host != "" && !goodHost(i.Host)) || !e.hostPackageOK(i.CoveredBy) {
 			return bad("an introduced artifact")
 		}
 	}
@@ -1059,18 +1100,23 @@ func ValidateReportDocument(d ReportDocument) error {
 		}
 	}
 	for _, a := range dec.Adverse {
-		if !e.ValidName(a.Name) || !e.ValidVersion(a.Version) || !hostGrammar.MatchString(a.Host) {
+		if !e.ValidName(a.Name) || !e.ValidVersion(a.Version) || !goodHost(a.Host) {
 			return bad("an adverse artifact")
 		}
 	}
 	for _, p := range dec.PrivateArtifacts {
-		if !e.ValidName(p.Name) || !e.ValidVersion(p.Version) || !hostGrammar.MatchString(p.Host) || len(p.Registries) == 0 {
+		if !e.ValidName(p.Name) || !e.ValidVersion(p.Version) || !goodHost(p.Host) || len(p.Registries) == 0 {
 			return bad("a private artifact")
 		}
 		for _, id := range p.Registries {
 			if !privtrust.ValidRegistryID(id) {
 				return bad("a private artifact registry")
 			}
+		}
+	}
+	for _, u := range dec.Unattested {
+		if !e.unattestedOK(u) {
+			return bad("an artifact without a public record")
 		}
 	}
 	for _, p := range d.Prompts {

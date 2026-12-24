@@ -1,0 +1,28 @@
+usage:
+  safe install [--project] [--yes]
+  safe install [-g|--global] [--yes] <pkg> [...]
+  safe install --manager npm|pnpm|yarn|bun|composer -g [--yes] [--trust-host] <pkg> [...]
+  safe install --host [--yes] [package-manager flags...] <pkg> [...]
+  safe install --sandbox [safe run install flags...] <pkg> [...]
+  safe install --reuse [--reuse-from <checkout>] [--dry-run]
+
+With no package and a manifest in the current directory (or with `--project`),
+safe bulk-audits the project's dependency evidence and reports; it audits only
+and never runs a package manager, so it takes no package arguments and no
+install flags. Critical findings refuse with exit 104 even under `--yes`; a
+WARN verdict needs `--yes` or an interactive accept (exit 102 in a
+non-interactive shell); a scanner that ran and failed refuses with exit 100.
+
+Host installs are audited with `safe audit package-audit` before the package manager runs.
+`--yes` skips the final confirmation prompt after a successful audit.
+`--trust-host` adds exact npm versions to safe run host-allow after install.
+
+`--reuse` fills this project's missing `vendor/` (Composer) and `node_modules/`
+(npm, Yarn, pnpm, bun) from another checkout of the same git repository on this
+machine (the main checkout or a sibling worktree) whose lockfiles are
+byte-identical. It copies already-resident files only: no audit, no php, no
+node, no package manager, no network. A tree changed since its first reuse,
+incomplete, or no longer matching its lockfile is the operator's decision at a
+terminal. The status is `reused-existing-vendor` or
+`reused-existing-node-modules`, never an audit result. Unattended use needs
+`install.reuse.enabled: true` in the run config of this host.

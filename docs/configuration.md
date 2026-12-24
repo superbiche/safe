@@ -1689,6 +1689,43 @@ the lane cannot carry (`--prefer-source`, `--repository`), which never chooses t
 
 **Credentials.** `auth.json` of the project and of the operator, and `COMPOSER_AUTH`, are carried to Composer and never printed.
 
+### The pnpm project lane
+
+`internal/lane/pnpm` is the project lane for pnpm 11 and 12, on the same engine and the same rules as npm's: a command is judged on what it
+introduces, an advisory already there is reported, malice gates wherever it is. **No installed command reaches it yet**: the lane is in front of
+the compiled pnpm gate, under the same `install.project_lane` switch, and `safe gate pnpm` keeps today's gate until a release installs that one. The suite is
+`tests/install/project_lane_pnpm.sh`, which runs the real pnpm 11 and 12 of the machine.
+
+**What it judges.** `install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci`, with their aliases, in a project or a workspace, with
+`--filter`, `-r`, `-w` and `-C`. An `install` or `ci` of a selection installs the whole workspace and says so. A range or a tag is accepted: the
+version it resolves to is judged, and that one is installed. `pnpm import` and a global command are not the lane's,
+and `pnpm install-test` takes the one-shot route.
+
+**How.** pnpm resolves in a copy of the manifests with `--lockfile-only`, with scripts and hooks off and an environment built from nothing.
+The judged lockfile is then installed with `--frozen-lockfile` in a staging directory. A lockfile that fits the manifests keeps its bytes.
+
+**What the installed tree is held to.** pnpm takes a file of its store by its date, not by its content, so the lane has a store that only it writes to
+and copies out of it; an archive enters it against the hash of the judged lockfile. Before the tree is published, every package is looked up
+as Node would, and its name and version compared with the lockfile. Not proved: the bytes of each file after the copy, the commands in
+`.bin`, and the packages that another one bundles in its archive (their number is said). The version of pnpm that a lockfile records for itself is
+not judged either: the lane never fetches a pnpm, and runs the one at hand, or the pinned one when pnpm fetched it before.
+
+**Scripts** never run. The report names the packages that have some, and the command that runs them (`pnpm rebuild <name>`; pnpm runs only the ones
+`allowBuilds` has as true).
+
+**What leaves the lane.** These take the one-shot route from a committed state, and are refused from an uncommitted one: a `.pnpmfile.cjs` or
+`.pnpmfile.mjs`, `configDependencies`, injected workspaces, a dependency installed as a tool, a runtime that pnpm installs, approved agent skills,
+Python or Cargo projects, a source that is no registry package, a lockfile that is not of version 9, another package manager or major
+version, a workspace with an `.npmrc` of its own, and any setting of `pnpm-workspace.yaml` the lane does not know. The first two are code
+that pnpm loads to resolve: with one of them, no pnpm of the lane runs. A setting the lane does not know in the environment or in the user's
+configuration is refused, with the operator's confirmation as the way out.
+
+**Release age.** The project's own `minimumReleaseAge` is pnpm's to enforce and stays in force. `install.cooldown_days` is judged by safe on what
+the command introduces.
+
+**Credentials.** A `${NAME}` reaches pnpm when the user's own `~/.npmrc`, `pnpm/auth.ini` or `pnpm/rc` takes a registry credential from it, through
+the environment of pnpm alone. A project file never makes a variable carried.
+
 ### The Yarn Berry project lane
 
 `internal/lane/yarn` is the project lane for Yarn 3.3 to 4, on the same engine, rules and exits as npm's. **No installed command reaches it
@@ -1792,7 +1829,7 @@ Every program of safe (the dispatcher, `safe-run` under any runner name, `safe-a
 its own `PATH`, `HOME=/dev/null` (a home that holds nothing, so no `.jq`, `.curlrc` or git configuration is found), its own scratch directory `<cache root>/tmp`, and the C locale.
 The tools of the probed class (the scanners, the Socket tool, the credential helper) run under the operator's own home, the record's, because a version manager behind a scanner's shim keeps its trust state there; the remote audit's `ssh` and `scp` run under it too (for the programs `ssh` starts, a `ProxyCommand` for one: `ssh` itself reads its configuration and the known hosts the remote host is checked against from the account's home, whatever `HOME` says), and the sandbox's `podman` and `gpg`. Every other tool of safe's keeps the home that holds nothing.
 The caller's environment goes back to the package manager the command asked for, to a project's already-installed `node_modules/.bin` binary started by `safe run`, and to the programs of safe it starts (those programs do the same entry); safe changes in it only what it sets on purpose (the install-script policy and the package-manager settings it pins, its scanner adapter, the isolation of a package manager's configuration where a lane needs it, the variables a version manager computes for the project), and does not hand back the names of its own state (`SAFE_GATE_*`, `SAFE_INSTALL_*`, `SAFE_REUSE_*`). The names safe takes
-from the caller are the ones of `share/env.list` (installed as `safe-env.list` beside the dispatcher); `safe doctor` shows which of them are set in the session and which names were ignored:
+from the caller are the ones of `share/env.list` (installed as `safe-env.list` beside the dispatcher; its rows with the holder `ignored` are the names safe takes nothing from and says so about); `safe doctor` shows which of them are set in the session and which names were ignored:
 
 ```text
 SAFE_AUDIT_VERBOSE                      output only

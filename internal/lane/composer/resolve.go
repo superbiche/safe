@@ -37,6 +37,7 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 	if stop := c.planShape(r); stop != nil {
 		return stop
 	}
+	c.watch(r, c.plan)
 	c.roots(r)
 	c.after(r)
 	return c.vouch(r)
@@ -139,16 +140,12 @@ func (c *command) restore() *lane.Stop {
 func (c *command) planShape(r *lane.Run) *lane.Stop {
 	odd := c.shape(r, c.plan)
 	for _, root := range c.line.named() {
-		if c.line.verb != "require" || !slices.Contains(odd, root.Name) {
+		why, ok := odd[root.Name]
+		if c.line.verb != "require" || !ok {
 			continue
 		}
-		text, _ := (&lockfile{packages: slices.DeleteFunc(slices.Clone(c.plan.packages), func(p pkg) bool { return p.name != root.Name })}).outside()
-		if text == "" {
-			text = root.Name + " is an active Composer plugin that can change what is resolved or installed"
-		}
-		return r.Unsupported(text + ", which").As(lane.CommandForm)
+		return r.Unsupported(why + ", which").As(lane.CommandForm)
 	}
-	c.settings.plugins, _ = c.settings.sortPlugins(c.plan)
 	if slices.Contains(c.settings.plugins, discovery) && !r.Plan.Frozen {
 		m, err := readManifest(r.Plan.Manifest)
 		if err != nil {
@@ -166,7 +163,7 @@ func (c *command) planShape(r *lane.Run) *lane.Stop {
 func (c *command) roots(r *lane.Run) {
 	for _, root := range c.line.named() {
 		p, ok := c.plan.find(root.Name)
-		if ok && c.Exact(root.Version) && strings.TrimPrefix(root.Version, "v") == strings.TrimPrefix(p.version, "v") {
+		if ok && p.unattested() == "" && c.Exact(root.Version) && strings.TrimPrefix(root.Version, "v") == strings.TrimPrefix(p.version, "v") {
 			r.Plan.Roots = append(r.Plan.Roots, projectlane.NamedRoot{Name: p.name, Version: p.version})
 		}
 	}
@@ -186,10 +183,16 @@ func eventsOf(frozen bool) []string {
 func (c *command) after(r *lane.Run) {
 	var wanted []string
 	if own, err := readManifest(r.Plan.Manifest); err == nil && !c.line.noScripts {
-		wanted = own.scripts()
+		wanted = own.scripts(!c.line.noDev && slices.Contains(c.settings.plugins, scriptsdev))
 	}
 	for _, name := range c.settings.plugins {
-		wanted = append(wanted, quiet[name]...)
+		wanted = append(wanted, quiet[name].events...)
+	}
+	for name, all := range c.patches {
+		// The class map is written before the patches are in.
+		if _, ok := c.plan.find(name); ok && slices.ContainsFunc(all, patch.moves) && !c.line.noAutoloader {
+			wanted = append(wanted, "post-autoload-dump")
+		}
 	}
 	for _, event := range eventsOf(r.Plan.Frozen) {
 		if slices.Contains(wanted, event) {
@@ -207,18 +210,17 @@ const recordsLimit = 5 * time.Minute
 // composer.lock is a file of the project, and could name another archive under
 // a trusted name.
 func (c *command) vouch(r *lane.Run) *lane.Stop {
-	known := &lockfile{}
-	if file := r.Baseline().File; file != "" {
-		if raw, err := lane.ReadFile(file); err == nil {
-			known, err = readLock(raw)
-			if err != nil {
-				known = &lockfile{}
-			}
-		}
+	known := c.states(r).before
+	view, stop := r.Private()
+	if stop != nil {
+		return stop
 	}
 	var asked []pkg
 	var queries []releases.Query
 	for _, p := range c.plan.packages {
+		if !p.packagist || p.local() || registered(view, p.name) {
+			continue // no record of Packagist speaks for it
+		}
 		if before, ok := known.find(p.name); !ok || !p.same(before) {
 			asked = append(asked, p)
 			queries = append(queries, releases.Query{Name: p.name, Version: p.version, Host: registryHost})
