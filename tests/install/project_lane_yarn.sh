@@ -90,14 +90,8 @@ launcher() {
   chmod +x "$1/yarn"
 }
 
-# setup <case>: a layout, a registry and an empty project. Sets CASE, LAYOUT, PROJ, USER_HOME, CONFIG and AUDIT.
-setup() {
-  CASE="${WORK}/$1" PROJ="${WORK}/$1/project" USER_HOME="${WORK}/$1/home" CONFIG="${WORK}/$1/roots/config/run/config.json" AUDIT="${WORK}/$1/audit.json"
-  MORE_ENV=()
-  mkdir -p "${PROJ}" "${USER_HOME}" "${CONFIG%/*}"
-  printf '{"install":{"cooldown_days":3}}\n' > "${CONFIG}"
-  launcher "${CASE}/bin" "${YARN}"
-  LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
+# lane_alone: the Bash gate of the layout hands yarn to the lane, and nothing takes what the lane leaves.
+lane_alone() {
   install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-yarn-lane"
   : > "${LAYOUT}/safe-yarn-lane.bash"
   rm -f "${LAYOUT}/safe-gate-lib.sh"
@@ -109,6 +103,17 @@ safe_gate_yarn() {
   exit "${status}"
 }
 LANE
+}
+
+# setup <case>: a layout, a registry and an empty project. Sets CASE, LAYOUT, PROJ, USER_HOME, CONFIG and AUDIT.
+setup() {
+  CASE="${WORK}/$1" PROJ="${WORK}/$1/project" USER_HOME="${WORK}/$1/home" CONFIG="${WORK}/$1/roots/config/run/config.json" AUDIT="${WORK}/$1/audit.json"
+  MORE_ENV=()
+  mkdir -p "${PROJ}" "${USER_HOME}" "${CONFIG%/*}"
+  printf '{"install":{"cooldown_days":3}}\n' > "${CONFIG}"
+  launcher "${CASE}/bin" "${YARN}"
+  LAYOUT="$(SAFE_TEST_PORT="${PORT:-}" safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
+  if [[ -z "${PORT:-}" ]]; then lane_alone; fi
   printf '{}' > "${CASE}/packages.json"
   printf '{"advisories":{},"blocklist":[],"socket":{},"gaps":[]}' > "${AUDIT}"
   {
@@ -527,6 +532,23 @@ case_routes() {
   printf 'a: [\n' > "${USER_HOME}/.yarnrc.yml"
   lane add left@1.0.0
   expect "even where a file it does not read is damaged" "${LEFT}"
+}
+
+# The compiled gate, with the lane in front of its ordinary gate for yarn.
+case_gate() {
+  PORT=safe setup gate && repair_project
+  lane add fixme@1.0.1 left@1.0.0
+  expect "the gate judges an update by what it introduces" 0 "safe: project lane: advisories: 1 fixed, 1 already present (highest: critical), 0 introduced"
+  same "and installs it" "$(version_of node_modules/fixme)" 1.0.1
+  MORE_ENV=(CLAUDECODE=1)
+  lane
+  expect "yarn alone" 0 "safe: project lane: yarn install"
+  audit '.advisories["right@3.0.0"] = '"${HIGH}"
+  lane add right@3.0.0
+  expect "an introduced high is refused" 100 "right" "GHSA-high" "[lane: project]"
+  MORE_ENV=()
+  lane --version
+  expect "what installs nothing goes to Yarn" 0 "${VERSION}"
 }
 
 case_after() {

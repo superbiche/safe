@@ -314,6 +314,9 @@ func (c *command) start(r *lane.Run) *lane.Stop {
 		return r.Unsupported(err.Error())
 	}
 	if err := c.rt.readVersion(); err != nil {
+		if !c.berry(r.Project) {
+			return &lane.Stop{Route: lane.HandOver}
+		}
 		return r.Unsupported(err.Error()).As(lane.ManagerCapability)
 	}
 	if c.rt.classic() {
