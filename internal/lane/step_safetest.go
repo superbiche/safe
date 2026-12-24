@@ -49,7 +49,7 @@ func bindWords(request projectlane.BindRequest, lockOnly bool) (words []string) 
 	if lockOnly {
 		return []string{"--files-only"}
 	}
-	words = append(words, "--os", request.Selection.OS, "--cpu", request.Selection.CPU, "--libc", request.Selection.Libc)
+	words = append(words, "--project", request.Project, "--os", request.Selection.OS, "--cpu", request.Selection.CPU, "--libc", request.Selection.Libc)
 	return append(append(words, "--"), request.Argv...)
 }
 

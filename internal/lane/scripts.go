@@ -81,11 +81,11 @@ func (r *Run) readScripts(tree bool, previous *previousTree, own bool) (projectl
 	}
 	switch {
 	case request.PreviousUnreadable:
-		r.step("scripts", "--previous-unreadable")
+		r.step("scripts", "--tree", request.TreeRoot, "--previous-unreadable")
 	case previous != nil:
-		r.step("scripts", "--previous")
+		r.step("scripts", "--tree", request.TreeRoot, "--previous")
 	default:
-		r.step("scripts")
+		r.step("scripts", "--tree", request.TreeRoot)
 	}
 	manifest := ""
 	if own {
