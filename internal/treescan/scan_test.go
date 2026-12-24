@@ -1,0 +1,163 @@
+package treescan
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/superbiche/safe/internal/scanreport"
+)
+
+// scanners installs scanners that find nothing.
+func (m *machine) scanners(t *testing.T) {
+	t.Helper()
+	m.stub(t, "osv-scanner", `[ "$1" != --version ] || { echo osv 2.0.0; exit; }`+"\n"+readsLocks)
+	m.stub(t, "syft", `[ "$1" != --version ] || { echo syft 1.0.0; exit; }
+printf '{"components":[]}'`)
+	m.stub(t, "grype", `case "$*" in --version) echo grype 1.0.0 ;;
+*"db status"*) printf '{"valid":true,"built":"`+time.Now().UTC().Format(time.RFC3339)+`"}' ;; *) printf '{"matches":[]}' ;; esac`)
+	m.stub(t, "npm", noAdvisories)
+}
+
+func (m *machine) project(t *testing.T) string {
+	t.Helper()
+	dir := m.dir + "/project"
+	write(t, dir+"/package.json", `{"name":"app","dependencies":{"left-pad":"1.3.0"}}`)
+	write(t, dir+"/package-lock.json", npmLock)
+	return dir
+}
+
+func files(t *testing.T, dir string) (list []string) {
+	t.Helper()
+	_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err == nil && entry.Type().IsRegular() {
+			rel, _ := filepath.Rel(dir, path)
+			list = append(list, rel)
+		}
+		return nil
+	})
+	return list
+}
+
+// A gate or a script that scans a project names its own file. What the
+// operator keeps of the day must not become that project's.
+func TestAReportWithAFileOfItsOwnIsKeptNowhereElse(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	project := m.project(t)
+	before := files(t, m.data)
+	out := m.dir + "/result.json"
+	if code := Scan(m.h, "repo-audit", []string{project, "--deps-only", "--no-cache", "--result-out", out}); code != 0 {
+		t.Fatalf("exit %d: %s", code, m.stderr(t))
+	}
+	if after := files(t, m.data); !slices.Equal(after, before) {
+		t.Errorf("the stores changed: %q", after)
+	}
+	var report scanreport.Report
+	if err := json.Unmarshal([]byte(read(t, out)), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Verdict != "GO" || report.SBOM != "" || report.Target != project || len(report.Lockfiles) != 1 || report.Lockfiles[0].Path != "package-lock.json" {
+		t.Errorf("%+v", report)
+	}
+	hasAll(t, "the summary", m.stdout(t), out)
+	hasNone(t, "the summary", m.stdout(t), m.data)
+
+	if code := Scan(m.h, "repo-audit", []string{project, "--deps-only", "--no-cache"}); code != 0 {
+		t.Fatal(m.stderr(t))
+	}
+	day := time.Now().Format(time.DateOnly)
+	for _, name := range []string{"results/local/" + day + scanreport.ReportSuffix, "sbom/local/" + day + scanreport.SBOMSuffix} {
+		if !regular(m.data + "/" + name) {
+			t.Errorf("no %s in %q", name, files(t, m.data))
+		}
+	}
+}
+
+func TestAStoredResultIsReplayedOnlyForTheSameEvidence(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	project := m.project(t)
+	scans := func() int {
+		if code := Scan(m.h, "repo-audit", []string{project, "--deps-only", "--result-out", m.dir + "/result.json"}); code != 0 {
+			t.Fatal(m.stderr(t))
+		}
+		return strings.Count(m.seen(t, "npm.args"), "audit")
+	}
+	if n := scans(); n != 1 {
+		t.Fatal(n)
+	}
+	if n := scans(); n != 1 {
+		t.Errorf("the same project was scanned again: %d", n)
+	}
+	// A name registered since then changes what a scanner may be shown.
+	write(t, m.h.Roots.Config+"/run/private-registries.json",
+		`{"schema":"safe-private-registries/2","registries":{"corp":{"ecosystem":"npm","origin":"https://npm.corp.example/","namespace":["@acme/*"]}}}`)
+	if n := scans(); n != 2 {
+		t.Errorf("a result made before a name was registered was replayed: %d", n)
+	}
+	write(t, project+"/package-lock.json", strings.ReplaceAll(npmLock, "1.3.0", "1.2.0"))
+	if n := scans(); n != 3 {
+		t.Errorf("a result of another lockfile was replayed: %d", n)
+	}
+}
+
+func TestANestedProjectOutsideTheWorkspaceIsLeftOutOfADependencyScan(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	project := m.project(t)
+	write(t, project+"/examples/demo/package.json", `{"name":"demo"}`)
+	write(t, project+"/examples/demo/package-lock.json", strings.ReplaceAll(npmLock, "left-pad", "right-pad"))
+	write(t, project+"/package.json", `{"name":"app","workspaces":["packages/*"],"dependencies":{"left-pad":"1.3.0"}}`)
+	args := []string{project, "--deps-only", "--no-cache", "--result-out", m.dir + "/result.json"}
+	if code := Scan(m.h, "repo-audit", args); code != 0 {
+		t.Fatal(m.stderr(t))
+	}
+	hasNone(t, "osv-scanner", m.seen(t, "osv-scanner.input"), "right-pad")
+	hasAll(t, "stderr", m.stderr(t), "examples/demo", "safe audit repo-audit")
+	if n := strings.Count(m.seen(t, "npm.args"), "audit"); n != 1 {
+		t.Errorf("npm audit ran %d times", n)
+	}
+	// A scan of the whole project keeps it.
+	if code := Scan(m.h, "repo-audit", []string{project, "--result-out", m.dir + "/result.json"}); code != 0 {
+		t.Fatal(m.stderr(t))
+	}
+	hasAll(t, "osv-scanner", m.seen(t, "osv-scanner.input"), "right-pad")
+}
+
+func TestAMissingScannerStopsAScanNobodyWatches(t *testing.T) {
+	m := newMachine(t)
+	m.stub(t, "syft", "true")
+	if code := Scan(m.h, "repo-audit", []string{m.project(t)}); code != 2 {
+		t.Errorf("exit %d: %s", code, m.stderr(t))
+	}
+	hasAll(t, "the guidance", m.stdout(t)+m.stderr(t), "osv-scanner", "grype", "safe audit setup")
+}
+
+func TestTheRequestsThatAreRefused(t *testing.T) {
+	m := newMachine(t)
+	machines := map[string]string{
+		"dash": `{"machines":{"dash":{"type":"ssh","host":"-oProxyCommand=x"}}}`,
+		"two":  `{"machines":{"local":{"type":"local"},"other":{"type":"local"}}}`,
+	}
+	for _, tc := range []struct {
+		machines, command string
+		args              []string
+		want              string
+	}{
+		{"two", "repo-audit", []string{m.dir + "/gone"}, "is not a directory"},
+		{"dash", "machine-audit", []string{"--machine", "dash"}, "starts with a dash"},
+		{"two", "machine-audit", []string{"--all", "--result-out", m.dir + "/x"}, "one result document"},
+	} {
+		write(t, m.machinesFile(), machines[tc.machines])
+		code := Scan(m.h, tc.command, tc.args)
+		if code == 0 || !strings.Contains(m.stderr(t), tc.want) {
+			t.Errorf("%s %q: exit %d, %s", tc.command, tc.args, code, m.stderr(t))
+		}
+		_ = m.h.Stderr.Truncate(0)
+	}
+}
