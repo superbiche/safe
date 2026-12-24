@@ -142,6 +142,7 @@ EXCLUDED=(
   tests/live/project_lane_binding.sh # opt-in live npm registry probe (SAFE_LIVE_NETWORK=1), excluded per its own header
   tests/live/lane_acceptance.sh     # opt-in live acceptance of the npm project lane: runs the INSTALLED gate on this machine (SAFE_LIVE_NETWORK=1 and --installed-gate), excluded per its own header
   tests/live/lane_timings.sh        # opt-in live timing measurement of the npm project lane (SAFE_LIVE_NETWORK=1), excluded per its own header
+  tests/live/lane_sweep.sh          # opt-in live sweep of real dependency graphs through the npm project lane (SAFE_LIVE_NETWORK=1), excluded per its own header
   tests/live/lane_manager_answer.sh # opt-in live probe of the real mise binary (ticket 2883, a84), excluded per its own header
   tests/live/mise_shims.sh # opt-in Linux shim probe with a real mise binary, including 2026.12.10+
   tests/live/socket_envelope.sh     # opt-in live network probe, excluded per its own header
