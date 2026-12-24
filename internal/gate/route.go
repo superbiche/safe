@@ -19,8 +19,11 @@ type Flags struct {
 
 var globalFlags = map[string]Flags{
 	"pnpm": {
-		Value:  words("--filter -F --dir -C --reporter --workspace-concurrency"),
-		Switch: words("--version -v --help -h -w --workspace-root -r --recursive --stream --silent --no-color --global -g --aggregate-output --config"),
+		Value: words(`--filter -F --filter-prod --dir -C --prefix --reporter --workspace-concurrency --loglevel --registry --store-dir --state-dir
+			--npmrc-auth-file --userconfig --workspace-packages --test-pattern --changed-files-ignore-pattern`),
+		Switch: words(`--version -v --help -h -w --workspace-root -r --recursive --stream --silent --no-color --global -g --aggregate-output --config
+			--ignore-workspace --use-stderr --fail-if-no-match --no-fail-if-no-match --include-workspace-root --no-include-workspace-root
+			--sort --no-sort --reverse --parallel --no-progress -y --yes`),
 	},
 	// bun takes the value of --cwd and --config after "=" only, and the code
 	// of -e and -p in either form.
@@ -29,9 +32,11 @@ var globalFlags = map[string]Flags{
 		Switch: words("--version -v --help -h --silent --global -g --no-cache --no-progress"),
 	},
 	"yarn": {
-		Value:  words("--cwd --registry --modules-folder --cache-folder --mutex --network-timeout --network-concurrency --proxy --https-proxy"),
-		Switch: words("--version -v --help -h --verbose --silent -s --offline --prefer-offline --no-progress --json --flat --force --ignore-scripts --non-interactive --no-lockfile --frozen-lockfile"),
+		Value: words("--cwd --registry --modules-folder --cache-folder --mutex --network-timeout --network-concurrency --proxy --https-proxy"),
+		Switch: words(`--version -v --help -h --verbose --silent -s --offline --prefer-offline --no-progress --json --flat --force --ignore-scripts --non-interactive --no-lockfile --frozen-lockfile
+			--pure-lockfile --immutable --immutable-cache --check-cache --check-files --ignore-engines --ignore-optional --ignore-platform`),
 	},
+	"vp":  {Switch: words("--version -V --help -h")},
 	"pip": pipFlags, "pip3": pipFlags,
 	"uv": {
 		Value:  words("--cache-dir --config-file --directory --project --color"),
