@@ -126,8 +126,12 @@ safe_test_layout() {
   # SAFE_TEST_PORT names the programs being ported ("safe-audit", or several with
   # spaces): the layout then starts the built core, which runs the commands its
   # port covers and hands the others to the Bash (cmd/safe-core/programs_safetest.go).
+  # A suite that built no core gets one of its own layout, beside it.
   local -a shell_programs=()
   for prog in safe safe-run safe-audit; do
+    if [[ -z "${SAFE_TEST_CORE:-}" && ( ! -f "$root/bin/$prog" || " ${SAFE_TEST_PORT:-} " == *" $prog "* ) ]]; then
+      safe_core_test_prepare "$root" "${dir%/}.core" || return 1
+    fi
     if [[ -f "$root/bin/$prog" && " ${SAFE_TEST_PORT:-} " == *" $prog "* ]]; then
       install -m 0755 "$root/bin/$prog" "$dir/$prog.bash" || return 1
       install -m 0755 "${SAFE_TEST_CORE:?build the core first (safe_core_test_prepare)}" "$dir/$prog" || return 1
