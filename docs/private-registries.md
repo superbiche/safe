@@ -42,7 +42,9 @@ The trust label holds only because three guardrails stay in force:
      install path, declared `name` or alias target (`npm:@scope/x@v`) is in a
      namespace must have its `resolved` URL under the origin, because npm
      fetches lockfile entries from `resolved`. This holds for v1, v2 and v3
-     lockfiles.
+     lockfiles. npm does not print a registry whose URL holds a credential.
+     Safe then asks npm's own configuration loader, and the credential never
+     leaves that process.
    - **Go.** One `go env` in the command's context (`go -C` followed, the go
      env file included) must route each registered namespace to its origin.
      Local `file://` GOPROXY entries may come first: they are local

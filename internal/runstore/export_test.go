@@ -49,7 +49,7 @@ func TestHostExportInstalls(t *testing.T) {
 	if string(doc.Installs[1].Allowed) != `""` || string(doc.Installs[3].Allowed) != `"first"` || string(doc.Installs[4].Allowed) != `"second"` {
 		t.Fatalf("defaults or ties: %s", got)
 	}
-	for _, v := range []string{"", "dev", "1.x", "v1.X.3-rc", "^1.0", "1 2", "x", "1.*", "vX"} {
+	for _, v := range []string{"", "dev", "1.x", "v1.X.3-rc", "^1.0", "1 2", "x", "1.*", "vX", "1.0\n"} {
 		if exactAllowance(v) {
 			t.Errorf("accepted %q", v)
 		}
