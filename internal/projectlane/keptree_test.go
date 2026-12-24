@@ -257,3 +257,27 @@ func TestAnAnswerIsForOneQuestion(t *testing.T) {
 		}
 	}
 }
+
+func TestAFailedInstallationIsRepairedOnce(t *testing.T) {
+	for _, known := range []bool{true, false} {
+		for _, helps := range []bool{true, false} {
+			f := keptFx(t)
+			if f.req.Layout.Key = "next"; !known {
+				f.req.Layout.Mark = "another"
+			}
+			broken := evalDir(t) + "/broken"
+			put(t, broken, "x", 0o644)
+			f.req.Argv[2] = "test ! -e " + broken + " || exit 3; " + f.req.Argv[2]
+			tries := 0
+			f.req.Layout.Repair = func() bool {
+				tries++
+				return helps && os.Remove(broken) == nil
+			}
+			report := f.bind()
+			if want := map[bool]string{true: OutcomePublished, false: OutcomeInstallFailed}[helps]; report.Outcome != want || tries != 1 {
+				t.Errorf("known tree %v, repaired %v: %s after %d tries: %s", known, helps, report.Outcome, tries, report.Detail)
+			}
+			noStaging(t, f.project)
+		}
+	}
+}

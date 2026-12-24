@@ -31,6 +31,11 @@ import (
 //   - The tree is then walked as Node reads it, and each folder held to the
 //     package that Yarn's own resolution puts there.
 //
+// A tree the lane installed before for the same lockfile, manifests and
+// settings is not installed again (projectlane/keptree.go), and another
+// installation starts from a copy of it. Its packages are then those an earlier
+// install unpacked from archives held the same way.
+//
 // What stays unproved: the checksum says nothing of the registry's integrity
 // hash. The first archive of a version is what the registry served over TLS.
 // Yarn writes no checksum for a package of another platform, and none at all is
@@ -46,6 +51,7 @@ var assumptions = []string{
 var limits = []string{
 	"attests which package Node reaches under each name, and its name and version, not the bytes of its files",
 	"a package for one platform can have no checksum in the lockfile: its bytes rest on TLS and on the registry",
+	"a file edited in place since the lane installed it is not seen when the tree is kept or built upon; removing node_modules has everything installed anew",
 	"the commands in .bin, " + stateFile + " and " + packageMap + " are as Yarn wrote them",
 }
 
@@ -431,7 +437,7 @@ func (c *command) Publication(r *lane.Run) (request projectlane.BindRequest, sto
 	request.Live[c.rt.rc] = "absent"
 	request.Layout.Members, request.Layout.Check, request.Layout.Assumptions = c.dirs(), c.verify, assumptions
 	request.Layout.Key, request.Layout.Mark = c.treeKey(), stateFile
-	request.Layout.Repair = func() bool { return c.dropOthers(r) }
+	request.Layout.Repair = func() bool { return c.plan.lock.dropOthers(r.Storage.Dir("yarn") + "/cache") }
 	request.Layout.Artifacts = map[string]string{}
 	for _, e := range c.plan.lock.entries {
 		request.Layout.Artifacts[e.locator] = e.checksum

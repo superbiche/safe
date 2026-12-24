@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-
-	"github.com/superbiche/safe/internal/lane"
 )
 
 // Yarn names an archive of its cache by package and version, so two artifacts
@@ -41,8 +39,7 @@ func (e *entry) archives() (start string, rest *regexp.Regexp) {
 
 // dropOthers removes from the lane's cache the archives that stand where one of
 // the judged lockfile belongs, and reports whether there were any.
-func (c *command) dropOthers(r *lane.Run) bool {
-	cache := r.Storage.Dir("yarn") + "/cache"
+func (lock *lockfile) dropOthers(cache string) bool {
 	found, err := os.ReadDir(cache)
 	if err != nil {
 		return false
@@ -56,7 +53,7 @@ func (c *command) dropOthers(r *lane.Run) bool {
 	var dropped atomic.Bool
 	var all sync.WaitGroup
 	slots := make(chan struct{}, 8)
-	for _, e := range c.plan.lock.entries {
+	for _, e := range lock.entries {
 		key, sum, whole := strings.Cut(e.checksum, "/")
 		start, rest := e.archives()
 		if !whole || start == "" {
