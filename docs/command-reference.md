@@ -80,7 +80,7 @@ safe run host-allow list
 safe run host-allow review [--json] [--digest] [--no-audit]
 safe run host-allow export [--json]
 safe run host-allow import <file> [--dry-run]
-safe run private-registry add <id> --ecosystem npm|go|python --origin <url> --namespace <ns>...
+safe run private-registry add <id> --ecosystem npm|go|python|composer --origin <url> --namespace <ns>...
 safe run private-registry remove <id>
 safe run private-registry list [--json]
 safe run private-registry export [--sign [--out <dir>]]

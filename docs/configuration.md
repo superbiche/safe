@@ -1633,7 +1633,8 @@ plan with them, it tries again without, says so, and judges the result.
 
 **What holds `vendor/` to the plan.** A `composer.lock` names a commit, and almost never a digest. So before the tree is published:
 
-- every entry that is not in the baseline is compared with Packagist's own record of that release: address, commit and digest if there is one;
+- every entry of Packagist that is not in the baseline is compared with Packagist's own record: address, commit and digest for a release, the
+  repository for a branch;
 - `vendor/composer/installed.json` must list exactly the packages of the plan, each with its version, address and commit, and `vendor/` must have
   no other package;
 - every file of a package must be the one in the archive Composer fetched;
@@ -1643,19 +1644,80 @@ plan with them, it tries again without, says so, and judges the result.
 Not proved: that the archive the forge served the first time holds that commit, since that rests on TLS and on the forge; and the files Composer
 generates (the autoloader, `vendor/bin`).
 
-**Scripts and plugins.** No script and no plugin runs during the command. The report ends with what to run for them (`composer dump-autoload`,
-`composer run-script post-update-cmd`). A project whose active plugins are all on this list stays on the lane: `pestphp/pest-plugin`,
-`phpstan/extension-installer`, `dealerdirect/phpcodesniffer-composer-installer`, `composer/package-versions-deprecated`, `tbachert/spi`,
-`symfony/runtime`, `ergebnis/composer-normalize`, and `php-http/discovery` when it has nothing to add to the plan. Their sources were read: none
-changes which packages are resolved or where they are installed.
+**Packages without a public record.** No advisory and no publish time speaks for a package that is not a release of Packagist. The lane names each
+one in its report (`not judged: ...`) and holds it to its source:
 
-**Not covered.** A project with another active plugin, a repository other than Packagist (`path`, `vcs`, a private one), a development branch, a
-version alias, another `vendor-dir`, or a setting the lane does not know takes today's gate when that shape is committed. When only an uncommitted
-change brings it, the command is refused, and the operator can confirm that one command at their terminal. So can they for an option the lane cannot carry
-(`--prefer-source`, `--repository`). `composer global`, `create-project` and `bump` are not project installs of the lane. Composer 2.2 is the
-oldest release it follows.
+| The package | What the lane does |
+| --- | --- |
+| a branch on Packagist (`dev-main`, `1.x-dev`) | The commit is the version. Only records of malware are asked for: advisories name releases. |
+| from another repository (`composer`, `vcs`, `package`) | Its name goes to no public service, neither for evidence nor in the project scan. Its archive is held to the content recorded the first time. |
+| cloned, because it has no archive | The clone must be at the commit of `composer.lock`, with no other and no changed file. |
+| from a directory of the project (`path`) | It is the project's own code and is not judged. What it requires is. |
+
+What the project already takes from the same repository, at any commit, does not gate, and neither does a package of a repository that the
+committed `composer.json` declares. A package from a new source is missing evidence: 102 in a session without an operator, one question at the
+operator's terminal. So is an entry that only an uncommitted `composer.lock` has: a forge serves the commits of any fork under the address of the
+repository. An origin registered with `safe run private-registry add <id> --ecosystem composer` is trusted like a private npm registry, and a registered name from
+another origin is blocked ([private registries](private-registries.md)).
+
+**Scripts and plugins.** No script and no plugin runs during the command. The report ends with what to run for them (`composer dump-autoload`,
+`composer run-script post-update-cmd`). A project whose active plugins are all on this list stays on the lane. Their sources were read:
+
+| Plugin | Condition |
+| --- | --- |
+| `pestphp/pest-plugin`, `phpstan/extension-installer`, `dealerdirect/phpcodesniffer-composer-installer`, `composer/package-versions-deprecated`, `tbachert/spi`, `symfony/runtime`, `ergebnis/composer-normalize` | none |
+| `neronmoon/scriptsdev` | none; the scripts of its section are named with the others |
+| `php-http/discovery` | it has nothing to add to the plan |
+| `composer/installers` | no package has a type that it installs outside `vendor/` |
+| `wikimedia/composer-merge-plugin` | it has no configuration, or the command installs the lockfile there is |
+| `bamarni/composer-bin-plugin` | it does not forward the command |
+| `cweagans/composer-patches` | it has no patch, or it is 2.0 and every patch of `patches.lock.json` is a file of the project |
+
+The lane puts such patches in itself, as the plugin does. The package is compared with its archive before, and what the patches make of it is
+recorded and must be the same every time. When a patch adds, removes or renames a file, the report names `composer dump-autoload`.
+
+**Not covered.** These take today's gate when the shape is committed, after one line that says why:
+
+- another active plugin, or one of the list whose condition does not hold;
+- a repository of another type, without TLS or SSH, or a `path` repository outside the project;
+- another `vendor-dir`, or a setting the lane does not know;
+- a `composer` that is not a PHP file (a shell wrapper), a Composer before 2.2, or a `vendor` that is a link.
+
+When only an uncommitted change brings the shape, the command is refused, and the operator can confirm that one command at their terminal. So can they for an option
+the lane cannot carry (`--prefer-source`, `--repository`), which never chooses the weaker route by itself. `composer global`, `create-project` and
+`bump` are not project installs of the lane.
 
 **Credentials.** `auth.json` of the project and of the operator, and `COMPOSER_AUTH`, are carried to Composer and never printed.
+
+### The Yarn Berry project lane
+
+`internal/lane/yarn` is the project lane for Yarn 3.3 to 4, on the same engine, rules and exits as npm's. **No installed command reaches it
+yet**: `safe gate yarn` keeps today's gate until a release runs the compiled gate, where the lane is on under the same
+`install.project_lane` switch. It covers `yarn` alone, `install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus`. Yarn Classic
+writes no lockfile without installing, so it keeps the ordinary gate. The suite is `tests/install/project_lane_yarn.sh`, with the real Yarn
+of the machine.
+
+- **What is judged.** Yarn resolves in a private copy of the project's manifests, lockfile, patches and settings, with
+  `--mode=update-lockfile`. The lane judges the difference between the two lockfiles, and then installs with the judged lockfile
+  and `--immutable` in a staged tree, which it checks package by package before it replaces `node_modules`.
+- **Code of the project.** A `yarnPath` runs only when its file is the one in the head commit; another one is refused.
+  Constraints, scripts and build steps do not run in the lane, and of the plugins only Yarn 3's `workspace-tools`, committed, for the
+  install of `workspaces focus`. A plugin that can change what is resolved puts the project
+  on the one-shot route when it is committed, and is refused when it is not. The report names the commands for the scripts
+  that were left out (`yarn rebuild <package>`, `yarn run <script>`).
+- **Checksums.** The checksum in a `yarn.lock` is of the archive Yarn makes, not the registry's integrity hash. The lane installs
+  from a cache that only it writes to, with `checksumBehavior: throw`, so the installed archive is the one of the judged
+  lockfile. That the first archive of a version is the one the registry published rests on TLS. A package for one platform
+  can have no checksum.
+- **A lockfile of an older Yarn.** Yarn 4 moves the lockfile of Yarn 3 to its own format, and `yarn install` then adds settings to
+  `.yarnrc.yml` that keep the old behaviour (`enableScripts: true` among them). The lane judges that new lockfile and publishes both files,
+  without touching the lines that were there; the output names the formats and the settings. `--immutable` refuses, as in Yarn.
+- **Registries and tokens.** `npmScopes` and `npmRegistryServer` follow [private registries](private-registries.md). A `${NAME}` is
+  read in the operator's own `~/.yarnrc.yml` only; a committed project file that takes a value from the environment is on the
+  one-shot route.
+- **Cooldown.** The longer of `install.cooldown_days` and the project's `npmMinimalAgeGate` applies.
+- **The one-shot route.** From a committed shape: `nodeLinker` `pnp` or `pnpm`, `portal:`, `link:`, `file:`, git and
+  tarball sources, a lockfile of a newer Yarn than the one that runs, a committed `.yarn/cache` when the plan changes.
 
 ### The npm project lane: machine readiness (`safe doctor`)
 

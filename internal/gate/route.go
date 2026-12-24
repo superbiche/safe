@@ -19,8 +19,11 @@ type Flags struct {
 
 var globalFlags = map[string]Flags{
 	"pnpm": {
-		Value:  words("--filter -F --dir -C --reporter --workspace-concurrency"),
-		Switch: words("--version -v --help -h -w --workspace-root -r --recursive --stream --silent --no-color --global -g --aggregate-output --config"),
+		Value: words(`--filter -F --filter-prod --dir -C --prefix --reporter --workspace-concurrency --loglevel --registry --store-dir --state-dir
+			--npmrc-auth-file --userconfig --workspace-packages --test-pattern --changed-files-ignore-pattern`),
+		Switch: words(`--version -v --help -h -w --workspace-root -r --recursive --stream --silent --no-color --global -g --aggregate-output --config
+			--ignore-workspace --use-stderr --fail-if-no-match --no-fail-if-no-match --include-workspace-root --no-include-workspace-root
+			--sort --no-sort --reverse --parallel --no-progress -y --yes`),
 	},
 	// bun takes the value of --cwd and --config after "=" only, and the code
 	// of -e and -p in either form.
@@ -29,13 +32,16 @@ var globalFlags = map[string]Flags{
 		Switch: words("--version -v --help -h --silent --global -g --no-cache --no-progress"),
 	},
 	"yarn": {
-		Value:  words("--cwd --registry --modules-folder --cache-folder --mutex --network-timeout --network-concurrency --proxy --https-proxy"),
-		Switch: words("--version -v --help -h --verbose --silent -s --offline --prefer-offline --no-progress --json --flat --force --ignore-scripts --non-interactive --no-lockfile --frozen-lockfile"),
+		Value: words("--cwd --registry --modules-folder --cache-folder --mutex --network-timeout --network-concurrency --proxy --https-proxy"),
+		Switch: words(`--version -v --help -h --verbose --silent -s --offline --prefer-offline --no-progress --json --flat --force --ignore-scripts --non-interactive --no-lockfile --frozen-lockfile
+			--pure-lockfile --immutable --immutable-cache --check-cache --check-files --ignore-engines --ignore-optional --ignore-platform`),
 	},
+	"vp":  {Switch: words("--version -V --help -h")},
 	"pip": pipFlags, "pip3": pipFlags,
 	"uv": {
-		Value:  words("--cache-dir --config-file --directory --project --color"),
-		Switch: words("--version -V --help -h --offline -q --quiet -v --verbose --native-tls --no-cache -n --no-progress --no-config"),
+		Value: words("--cache-dir --config-file --directory --project --color --allow-insecure-host"),
+		Switch: words(`--version -V --help -h --offline -q -qq --quiet -v -vv -vvv --verbose --native-tls --system-certs --no-cache -n --no-progress
+			--no-config --managed-python --no-managed-python --no-python-downloads`),
 	},
 	"cargo": {
 		Value:  words("--color --config -Z -C"),
@@ -114,9 +120,15 @@ type ExecGate struct {
 	// LocalBin: a bare name runs the project's own program when it has one,
 	// and nothing is fetched.
 	LocalBin bool
+	// OwnCommand: the command is a program of the project. Only the options
+	// name packages (uv run).
+	OwnCommand bool
 	// AfterCommand: the tool reads its long options after the command too, up
 	// to "--" (npm).
 	AfterCommand bool
+	// Package is the package a command word stands for, nil for the word
+	// itself. An empty one is on this machine.
+	Package func(command string) string
 	// From options name the package that holds the command, Extra ones a
 	// further package. Value options take a word, Switch ones do not. A Refuse
 	// option names packages the gate cannot see.
@@ -134,6 +146,7 @@ func (g *Gate) ExecGate(e ExecGate, args []string) int {
 	}
 	var from, extra []string
 	command, found := "", false
+	own := args
 	take := func(i int, into *[]string) (int, int) {
 		if i+1 >= len(args) {
 			return i, 0
@@ -154,12 +167,16 @@ read:
 			if !found && i+1 < len(args) {
 				command, found = args[i+1], true
 			}
+			if !e.AfterCommand {
+				own = args[:i]
+			}
 			break
 		}
 		if len(word) == 0 || word[0] != '-' {
 			if !found {
 				command, found = word, true
 				if !e.AfterCommand {
+					own = args[:i]
 					break read
 				}
 			}
@@ -178,7 +195,7 @@ read:
 		code := 0
 		switch {
 		case slices.Contains(e.Refuse, option):
-			return blocked("cannot vet the packages named by a requirements file inline; to allow: ask the operator to review them (safe audit package-audit <pkg> --ecosystem %s), then retry", e.Ecosystem)
+			return blocked("cannot vet the packages named by %s inline; to allow: ask the operator to review them (safe audit package-audit <pkg> --ecosystem %s), then retry", option, e.Ecosystem)
 		case slices.Contains(e.From, option) && attached:
 			from = append(from, value)
 		case slices.Contains(e.Extra, option) && attached:
@@ -212,8 +229,21 @@ read:
 		}
 	}
 	specs := append(extra, from...)
-	if len(from) == 0 && command != "" && !(e.LocalBin && BareName(command) && g.LocalBin(command)) {
-		specs = append(specs, command)
+	if e.Ecosystem == "python" {
+		// The other words are the program's.
+		g.Selectors.read("python", own)
+		specs = nil
+		for _, list := range append(extra, from...) {
+			specs = append(specs, splitRequirements(list)...)
+		}
+	}
+	if len(from) == 0 && command != "" && !e.OwnCommand && !(e.LocalBin && BareName(command) && g.LocalBin(command)) {
+		if e.Package != nil {
+			command = e.Package(command)
+		}
+		if command != "" {
+			specs = append(specs, command)
+		}
 	}
 	read := NpmSpec
 	if e.Ecosystem == "python" {
@@ -242,6 +272,11 @@ func OptionName(word string) string {
 // is how the tool spells them: npm, python, cargo or composer.
 func ReadSelectors(family string, args []string) Selectors {
 	var s Selectors
+	s.read(family, args)
+	return s
+}
+
+func (s *Selectors) read(family string, args []string) {
 	set := func(option, value string) {
 		switch family {
 		case "npm":
@@ -268,6 +303,8 @@ func ReadSelectors(family string, args []string) Selectors {
 			case "--find-links", "-f":
 				s.AddRegistry(value)
 				s.FindLinks = true
+			case "--config-file":
+				s.UVConfigFile = true
 			}
 		case "cargo":
 			if option == "--registry" || option == "--index" {
@@ -294,5 +331,4 @@ func ReadSelectors(family string, args []string) Selectors {
 			set(args[i-1], word)
 		}
 	}
-	return s
 }

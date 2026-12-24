@@ -692,13 +692,20 @@ case_final_answer_against_rows() {
 
 # ---- the shapes: computed from the real answers above, held byte for byte to the generated file ---------------------------------------------------
 case_shapes_are_the_real_ones() {
-  local entry generated="$TEST_ROOT/shapes.json" files
+  local entry generated="$TEST_ROOT/shapes.json" held files
   { printf '{"generated_by":"tests/contract/lane_auditor.sh from the answers of the real entries (LANE_SHAPES_UPDATE=1 rewrites this file; an edit by hand fails the suite)"'
     for entry in $(ls "$REAL_DIR" | LC_ALL=C sort); do
       files=("$REAL_DIR/$entry"/*.json)
       printf ',"%s":%s' "$entry" "$(lane_shape_derive "${files[@]}")"
     done
     printf '}\n'; } | jq -S . > "$generated"
+  # The report of the Go counts the packages of each lockfile (ticket 2840), which no consumer here reads. The Bash is what a release has: the file gets these members with the slice that
+  # deletes it.
+  held="$generated"
+  if [[ -f "$ROOT/bin/safe-audit" ]] && safe_test_ported safe-audit; then
+    held="$TEST_ROOT/shapes.held.json"
+    jq -S 'walk(if type == "object" then with_entries(select(.key | startswith(".lockfiles") | not)) else . end)' "$generated" > "$held"
+  fi
   if [[ -n "${LANE_SHAPES_UPDATE:-}" ]]; then
     # Regeneration never blesses: it shows what changed, writes only when every case before it passed, and the run is RED whatever happens, so that
     # the file a change leaves behind is confirmed by a run without the variable and read as a diff, never taken for granted.
@@ -707,29 +714,29 @@ case_shapes_are_the_real_ones() {
       fail "shapes: LANE_SHAPES_UPDATE=1 wrote nothing: $FAIL_COUNT case(s) failed before it (a real answer that broke a consumer is not a new shape to record)"
       return
     fi
-    diff <(jq -S . "$LANE_SHAPES_FILE") "$generated" >&2 || true
-    if cmp -s "$generated" "$LANE_SHAPES_FILE"; then
+    diff <(jq -S . "$LANE_SHAPES_FILE") "$held" >&2 || true
+    if cmp -s "$held" "$LANE_SHAPES_FILE"; then
       fail "shapes: LANE_SHAPES_UPDATE=1 was given and nothing changed: run without it"
     else
-      cp -- "$generated" "$LANE_SHAPES_FILE"
+      cp -- "$held" "$LANE_SHAPES_FILE"
       fail "shapes: LANE_SHAPES_UPDATE=1 rewrote $LANE_SHAPES_FILE (the changes are shown above); this run is red by design: read them, then run without the variable"
     fi
     return
   fi
   if [[ -z "${LANE_AUDITOR_CASES:-}" ]]; then
-    if cmp -s "$generated" "$LANE_SHAPES_FILE"; then
+    if cmp -s "$held" "$LANE_SHAPES_FILE"; then
       pass "shapes: the generated file is exactly what the real answers give"
     else
-      diff <(jq -S . "$LANE_SHAPES_FILE") "$generated" >&2 || true
+      diff <(jq -S . "$LANE_SHAPES_FILE") "$held" >&2 || true
       fail "shapes: tests/lib/lane_auditor_shapes.json is not what the real entries answer (regenerate it with LANE_SHAPES_UPDATE=1, never by hand)"
     fi
   else
     # a partial run: each entry it ran is compared with the file's
     for entry in $(ls "$REAL_DIR" | LC_ALL=C sort); do
-      if [[ "$(jq -S --arg e "$entry" '.[$e]' "$generated")" == "$(jq -S --arg e "$entry" '.[$e]' "$LANE_SHAPES_FILE")" ]]; then
+      if [[ "$(jq -S --arg e "$entry" '.[$e]' "$held")" == "$(jq -S --arg e "$entry" '.[$e]' "$LANE_SHAPES_FILE")" ]]; then
         pass "shapes: the entry $entry is exactly what its real answers give"
       else
-        diff <(jq -S --arg e "$entry" '.[$e]' "$LANE_SHAPES_FILE") <(jq -S --arg e "$entry" '.[$e]' "$generated") >&2 || true
+        diff <(jq -S --arg e "$entry" '.[$e]' "$LANE_SHAPES_FILE") <(jq -S --arg e "$entry" '.[$e]' "$held") >&2 || true
         fail "shapes: the entry $entry of tests/lib/lane_auditor_shapes.json is not what the real entry answers (regenerate it with LANE_SHAPES_UPDATE=1, never by hand)"
       fi
     done
