@@ -65,7 +65,7 @@ type Host struct {
 // process and loads the roots record. On failure it has printed the refusal
 // and code is the exit status.
 func Start(name, version string) (h *Host, code int) {
-	h, code = capture(name, version)
+	h, code = beside(name, version)
 	if h == nil {
 		return nil, code
 	}
@@ -80,25 +80,23 @@ func Start(name, version string) (h *Host, code int) {
 	}
 	h.Roots = record
 	h.readNetwork()
-	h.leaveEnvironment()
+	h.enterToolEnv()
 	return h, 0
 }
 
 // StartInstaller is Start for the installer: it runs where there is no record
 // yet, or one that cannot be read, and chooses the roots itself.
 func StartInstaller(name, version string) (h *Host, code int) {
-	h, code = capture(name, version)
+	h, code = beside(name, version)
 	if h != nil {
-		h.leaveEnvironment()
+		h.enterToolEnv()
 	}
 	return h, code
 }
 
-func capture(name, version string) (*Host, int) {
-	h := &Host{
-		Name: name, Version: version, Caller: callerenv.Capture(os.Environ()),
-		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
-	}
+// beside is begin for a program that has its siblings beside it.
+func beside(name, version string) (*Host, int) {
+	h := begin(name, version)
 	exe, err := os.Executable()
 	if err == nil {
 		exe, err = filepath.EvalSymlinks(exe)
@@ -110,15 +108,40 @@ func capture(name, version string) (*Host, int) {
 	return h, 0
 }
 
-// leaveEnvironment makes sure that nothing inherits the caller's environment
-// by omission: a command started without one of the functions of this package
-// gets the tools' environment.
-func (h *Host) leaveEnvironment() {
+func begin(name, version string) *Host {
+	return &Host{
+		Name: name, Version: version, Caller: callerenv.Capture(os.Environ()),
+		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+	}
+}
+
+// Nothing inherits the caller's environment by omission: a command started
+// without one of the functions of this package gets the tools' environment.
+func (h *Host) enterToolEnv() {
 	os.Clearenv()
 	for _, entry := range h.ToolEnv() {
 		key, value, _ := strings.Cut(entry, "=")
 		os.Setenv(key, value)
 	}
+}
+
+// Visit is Start for a copy of the program on a machine that has no
+// installation of safe, or whose installation is not asked: the scan of
+// another machine of the operator. There is no roots record and no store.
+// The home, the proxy and the certificates are those of the account's login
+// session, which is the operator's own. dir is private to this run and holds
+// all it writes.
+func Visit(name, version, dir string) *Host {
+	h := begin(name, version)
+	h.Dir, h.Exe = dir, dir+"/"+name
+	h.Roots = roots.Roots{Home: h.Caller.Get("HOME"), Config: dir + "/config", Data: dir + "/data", Cache: dir + "/cache"}
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "CURL_CA_BUNDLE"} {
+		if value := h.Caller.Get(name); value != "" {
+			h.network = append(h.network, name+"="+value)
+		}
+	}
+	h.enterToolEnv()
+	return h
 }
 
 // Refuse prints one line on stderr and returns the exit code.

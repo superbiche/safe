@@ -1168,6 +1168,17 @@ case "$sub" in
     esac
     exit 0
     ;;
+  config)
+    log_line MISEQ "$@"
+    # No configuration file: nothing names a plugin or a [deps].
+    printf '[]\n'
+    exit 0
+    ;;
+  plugins)
+    log_line MISEQ "$@"
+    printf '%s\n' "${MISE_PLUGINS_OUT:-}"
+    exit 0
+    ;;
   tool)
     log_line MISEQ "$@"
     [[ "${MISE_TOOL_STATUS:-0}" != 0 ]] && exit "${MISE_TOOL_STATUS}"
@@ -8510,7 +8521,7 @@ case_mise_release_backends_share_one_notice() {
 
   # A plugin backend keeps its per-tool notice next to the summary.
   : > "${LOG_FILE}"
-  SAFE_INSTALL_TEST_SCRIPT='mise install aqua:minio/mc@1.0.0 vfox:owner/plugin@1.0.0' run_zsh
+  MISE_PLUGINS_OUT=vfox-owner-plugin SAFE_INSTALL_TEST_SCRIPT='mise install aqua:minio/mc@1.0.0 vfox:owner/plugin@1.0.0' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_err_contains_fragment 'safe: mise: 1 release binary not advisory-audited (mise checksum/signature checks only): minio/mc@1.0.0' "$FUNCNAME" || return
   assert_err_contains_fragment "'vfox' backend has no registry advisory source" "$FUNCNAME" || return
