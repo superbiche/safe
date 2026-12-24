@@ -12,11 +12,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/superbiche/safe/internal/auditremote"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lockdiff"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/setup"
 	"github.com/superbiche/safe/internal/strictjson"
+	"github.com/superbiche/safe/internal/treescan"
 	"github.com/superbiche/safe/internal/verdict"
 )
 
@@ -101,6 +103,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "reify-candidates" {
 		return reifyCandidates(args[1:], stdout, stderr)
+	}
+	if len(args) == 1 && args[0] == auditremote.AgentCommand {
+		return treescan.Agent(version)
 	}
 	if len(args) > 0 && args[0] == "tools-scan" {
 		return toolsScan(args[1:], stdout, stderr)

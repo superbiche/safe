@@ -817,6 +817,7 @@ case_project_lane_switch_has_one_reading() {
 case_doctor_says_the_state_of_the_project_lane_in_one_line() {
   local w="$TEST_ROOT/doctor-lane" layout cfg value got line bad="" n=0 rh
   rh="$w/record-home"; mkdir -p "$rh"
+  [[ -n "${SAFE_TEST_CORE:-}" ]] || safe_core_test_prepare "$ROOT" "$TEST_ROOT/doctor-core" || { fail "$FUNCNAME (core)"; return; }
   layout="$(safe_test_layout "$ROOT" "$w/layout" --roots-under "$w/roots" --operator-home "$rh")" || { fail "$FUNCNAME (layout)"; return; }
   cfg="$(safe_test_root "$layout" config)"; mkdir -p "$cfg/run"
   for value in NOFILE '{"install":{}}' '{"install":{"project_lane":"false"}}' '{"install":{"project_lane":false}}{}' '{"install":{"project_lane":false}}'; do
