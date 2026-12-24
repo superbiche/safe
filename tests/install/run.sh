@@ -23,7 +23,6 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 # The repo VERSION, read once. Fixtures that need the CURRENT version must
 # derive it here: hard-coding it makes every release bump a false failure.
 SAFE_REPO_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
-ZSH_BIN="$(command -v zsh)"
 TEST_ROOT="$(mktemp -d)"
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -1576,15 +1575,13 @@ write_stub_env0() {
   } > "${stub_home}/.stub-env0"
 }
 
-# The gate can mirror stderr through a separate tee process. Waiting for
-# zsh alone can close its terminal before tee has written the refusal line.
+# The gate can mirror stderr through a separate tee process. Waiting for the
+# command alone can close its terminal before tee has written the refusal line.
 # Drain stderr through a foreground pipeline and return the command status.
-# With MULTIOS off the stdout redirection replaces the pipe rather than
-# copying normal terminal output into the log as well.
-capture_zsh_stderr() {
+capture_stderr() {
   local quoted_log
   printf -v quoted_log '%q' "$2"
-  printf '%s' 'exec 3>&1; unsetopt MULTIOS; { setopt MULTIOS; '"$1"'; } 2>&1 >&3 3>&- | /usr/bin/cat >> '"$quoted_log"'; exit ${pipestatus[1]}'
+  printf '%s' 'exec 3>&1; { '"$1"'; } 2>&1 >&3 3>&- | /usr/bin/cat >> '"$quoted_log"'; exit ${PIPESTATUS[0]}'
 }
 
 # A signal that is ignored when the suite starts (nohup, a timer, a harness; SIGINT in a background run) is not ignored by the command a case runs, or a case that signals it would
@@ -1608,10 +1605,10 @@ case_harness_starts_the_command_with_default_signals_whatever_the_suite_ignores(
   pass "$FUNCNAME"
 }
 
-case_zsh_capture_drains_a_late_writer_and_preserves_status() {
+case_stderr_capture_drains_a_late_writer_and_preserves_status() {
   local log="$TEST_ROOT/late-err" out="$TEST_ROOT/late-out" script rc=0
-  script="$(capture_zsh_stderr 'print -r terminal; (sleep 0.1; print -ru2 final) & exit 102' "$log")"
-  "$ZSH_BIN" -fc "$script" >"$out" || rc=$?
+  script="$(capture_stderr 'echo terminal; (sleep 0.1; echo final >&2) & exit 102' "$log")"
+  "${CASE_SHELL[@]}" -c "$script" >"$out" || rc=$?
   [[ "$rc" == 102 && "$(<"$out")" == terminal && "$(<"$log")" == final ]] ||
     { fail "$FUNCNAME: lost output or status from a delayed stderr writer"; return; }
   pass "$FUNCNAME"
@@ -1619,31 +1616,31 @@ case_zsh_capture_drains_a_late_writer_and_preserves_status() {
 
 # Gate mode: the wrappers sit ahead of the tool stubs on PATH, so a command
 # resolves to the wrapper executable, which execs `safe gate <tool>`. Nothing
-# is sourced into the shell — that is the point of the port, and running the
-# script under `zsh -fc` proves the gate no longer depends on shell state.
+# is sourced into the shell. The name is of the shell the cases once ran in.
+CASE_SHELL=(/usr/bin/bash --norc --noprofile)
 run_zsh() {
   lane_state_guard || { STATUS=99; return 1; }
   # LANE_PTY=1 runs the command at an operator's terminal, as the repository's terminal cases do (a pty fed with the
   # operator's answers, one per line, in LANE_PTY_ANSWERS): stdin and /dev/tty are the pty, the prompts appear in OUT_FILE, and
   # stderr stays in ERR_FILE. LANE_AGENT_MARKER=1 sets a recognized agent marker in that same terminal.
-  local -a runner=("${ZSH_BIN}")
+  local -a runner=("${CASE_SHELL[@]}")
   local command_text='/usr/bin/rm -f "${HOME}/.agreement-count"; [[ "${SAFE_INSTALL_COMPOSER_HOME_UNSET:-0}" == 1 ]] && unset COMPOSER_HOME; eval "${SAFE_INSTALL_TEST_SCRIPT}"'
   [[ -z "${SAFE_TEST_PATH_MID:-}" ]] || harness_tools_dir "${SAFE_TEST_PATH_MID}" "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
   local answers_file="${CASE_DIR:-${TMPDIR:-/tmp}}/lane-pty-answers"
   if [[ "${LANE_PTY:-0}" == 1 ]]; then
     printf '%s' "${LANE_PTY_ANSWERS:-}" > "${answers_file}"
     runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE ${LANE_AGENT_MARKER:+CLAUDECODE=1}
-      bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${answers_file}"'"' bash "${ZSH_BIN}")
-    command_text="$(capture_zsh_stderr "$command_text" "$ERR_FILE")"
+      bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${answers_file}"'"' bash "${CASE_SHELL[@]}")
+    command_text="$(capture_stderr "$command_text" "$ERR_FILE")"
     if [[ -n "${LANE_PTY_DELAY:-}" ]]; then
       # the operator answers late: the answers arrive after LANE_PTY_DELAY seconds
       runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE
-        bash -c '(sleep "$1"; cat "$2") | python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:3}"' bash "${LANE_PTY_DELAY}" "${answers_file}" "${ZSH_BIN}")
+        bash -c '(sleep "$1"; cat "$2") | python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:3}"' bash "${LANE_PTY_DELAY}" "${answers_file}" "${CASE_SHELL[@]}")
     fi
     if [[ "${LANE_PTY_HOLD:-0}" == 1 ]]; then
       # the terminal stays open and gives no answer (no end of input): a prompt waits until it is cancelled
       runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE
-        bash -c '(cat "$1"; sleep 40) | python3 -c "import os,pty,sys,signal; signal.signal(signal.SIGINT, signal.SIG_DFL); sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:2}"' bash "${answers_file}" "${ZSH_BIN}")
+        bash -c '(cat "$1"; sleep 40) | python3 -c "import os,pty,sys,signal; signal.signal(signal.SIGINT, signal.SIG_DFL); sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:2}"' bash "${answers_file}" "${CASE_SHELL[@]}")
     fi
   fi
   # The one-shot cases ask about eligible refusals: an environment that names a configuration file is a start-up input and makes a
@@ -1794,7 +1791,7 @@ run_zsh() {
     NPM_LOCKDIFF_REGISTRY_CONFIG_JSON="${NPM_LOCKDIFF_REGISTRY_CONFIG_JSON:-}" \
     NPM_LOCKDIFF_CONFIG_STATUS="${NPM_LOCKDIFF_CONFIG_STATUS:-}" \
     MISE_LS_JSON="${MISE_LS_JSON:-}" \
-    "${SAFE_TEST_DEFAULT_SIGNALS[@]}" ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${command_text}"
+    "${SAFE_TEST_DEFAULT_SIGNALS[@]}" ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -c "${command_text}"
   ) >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
 }
@@ -2136,8 +2133,8 @@ case_npm_exec_parent_walk_resists_shadowing() {
   chmod +x "${WORK_DIR}/attacker/node_modules/.bin/blockme"
   SAFE_INSTALL_TEST_SCRIPT='
     cd victim
-    pwd() { print -r -- "'"${WORK_DIR}"'/attacker"; }
-    dirname() { print -r -- "'"${WORK_DIR}"'/attacker"; }
+    pwd() { echo "'"${WORK_DIR}"'/attacker"; }
+    dirname() { echo "'"${WORK_DIR}"'/attacker"; }
     npm exec blockme
   ' run_zsh
   assert_status 104 "$FUNCNAME" || return
@@ -8402,14 +8399,14 @@ case_gate_never_leaks_sources_to_the_real_tool() {
   assert_log_not_contains_fragment 'ENVLEAK' "$FUNCNAME" || return
 
   # And the credential must not reach the calling shell either.
-  SAFE_INSTALL_TEST_SCRIPT='npm install --registry https://alice:sekret@mirror.example okpkg@1.0.0; print -r -u2 -- "POST=[${SAFE_GATE_REGISTRY:-}][${SAFE_INSTALL_REGISTRY:-}]"' run_zsh
+  SAFE_INSTALL_TEST_SCRIPT='npm install --registry https://alice:sekret@mirror.example okpkg@1.0.0; echo "POST=[${SAFE_GATE_REGISTRY:-}][${SAFE_INSTALL_REGISTRY:-}]" >&2' run_zsh
   assert_err_contains_fragment 'POST=[][]' "$FUNCNAME" || return
 
   # Bash assignment preserves a pre-existing EXPORT attribute: a caller that
   # exported a scanner name must not turn the gate's overwrite into an
   # inherited credential in the delegate (delta-2 finding P2). Both routes;
   # the calling shell keeps only its original sentinel.
-  SAFE_INSTALL_TEST_SCRIPT='export SAFE_GATE_REGISTRY=sentinel SAFE_GATE_DIST_TAG=sentinel SAFE_GATE_PROJECT_DIR=sentinel SAFE_GATE_NPM_USERCONFIG=sentinel SAFE_GATE_NPM_GLOBALCONFIG=sentinel; npm install --registry https://alice:sekret@mirror.example okpkg@1.0.0; print -r -u2 -- "POSTX=[${SAFE_GATE_REGISTRY:-}]"' run_zsh
+  SAFE_INSTALL_TEST_SCRIPT='export SAFE_GATE_REGISTRY=sentinel SAFE_GATE_DIST_TAG=sentinel SAFE_GATE_PROJECT_DIR=sentinel SAFE_GATE_NPM_USERCONFIG=sentinel SAFE_GATE_NPM_GLOBALCONFIG=sentinel; npm install --registry https://alice:sekret@mirror.example okpkg@1.0.0; echo "POSTX=[${SAFE_GATE_REGISTRY:-}]" >&2' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDIT\tpackage-audit\tokpkg@1.0.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall\t--registry\thttps://alice:sekret@mirror.example' "$FUNCNAME" || return
   assert_log_not_contains_fragment 'ENVLEAK' "$FUNCNAME" || return
@@ -9893,6 +9890,7 @@ case_mise_entry_schema_is_strict() {
 }
 
 case_zsh_stub_warns_on_missing_mise_wrapper() {
+  command -v zsh >/dev/null || { pass "$FUNCNAME (skipped: no zsh, which only this file is for)"; return; }
   prepare_case "zsh-stub-warns-mise"
   # The zsh stub's full-set probe includes mise: an interactive shell with
   # every wrapper present EXCEPT mise must warn for mise by name.
@@ -10196,6 +10194,17 @@ STUB
   unlink "${bin}/safe-run"
   out="$(PATH="/usr/bin:/bin" "${shims}/bunx" pkg 2>&1)" || rc=$?
   [[ "${rc}" -eq 100 && "${out}" == *'BLOCKED bunx'* ]] || { fail "$FUNCNAME: no safe-run -> rc=${rc} ${out}"; return; }
+  # ... and a safe-run found on PATH is somebody else's: it is never started in
+  # place of the missing sibling (ticket 1497).
+  mkdir -p "${dir}/foreign"
+  printf '#!/usr/bin/env bash\necho FOREIGN-SAFE-RUN\n: > %q\n' "${dir}/foreign-ran" > "${dir}/foreign/safe-run"
+  chmod +x "${dir}/foreign/safe-run"
+  for runner in npx bunx uvx; do
+    rc=0
+    out="$(PATH="${dir}/foreign:/usr/bin:/bin" "${shims}/${runner}" pkg 2>&1)" || rc=$?
+    [[ "${rc}" -eq 100 && "${out}" == *"BLOCKED ${runner}"* && ! -e "${dir}/foreign-ran" ]] \
+      || { fail "$FUNCNAME: foreign safe-run on PATH, ${runner} -> rc=${rc} ${out}"; return; }
+  done
   pass "$FUNCNAME"
 }
 
@@ -10263,6 +10272,139 @@ case_doctor_and_status_report_runner_resolution() {
   pass "$FUNCNAME"
 }
 
+case_doctor_and_status_keep_every_byte_of_a_runner_path() {
+  # The state and the path were one line split by `read`: a path was cut at its
+  # first newline (ticket 1497). A space, two spaces and a newline all stay.
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin odd out
+  home="${dir}/home"; bin="${home}/.local/bin"
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1 \
+    || { fail "$FUNCNAME: install failed"; return; }
+  for odd in "${dir}/with a space" "${dir}/two  spaces at the end " "${dir}/a new"$'\n'"line"; do
+    mkdir -p "${odd}"
+    printf '#!/usr/bin/env bash\n' > "${odd}/bunx"; chmod +x "${odd}/bunx"
+    out="$(PATH="${odd}:${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe" doctor --json 2>/dev/null)"
+    jq -e --arg p "${odd}/bunx" '.environment.install_wrappers.runner_links
+        | .bunx == {state: "ungated", resolved: $p} and .npx.state == "gated"' <<<"${out}" >/dev/null \
+      || { fail "$FUNCNAME: doctor: ${odd@Q}: $(jq -c '.environment.install_wrappers.runner_links' <<<"${out}")"; return; }
+    out="$(PATH="${odd}:${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe" status 2>/dev/null)"
+    [[ "${out}" == *"(2/3 resolve to the gate) — bunx:ungated (${odd}/bunx)"* ]] \
+      || { fail "$FUNCNAME: status: ${odd@Q}: ${out}"; return; }
+  done
+  # A runner that is not there has a state and no path.
+  unlink "${bin}/bunx"
+  out="$(PATH="${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe" doctor --json 2>/dev/null)"
+  jq -e '.environment.install_wrappers.runner_links.bunx == {state: "missing", resolved: null}' <<<"${out}" >/dev/null \
+    || { fail "$FUNCNAME: missing runner: $(jq -c '.environment.install_wrappers.runner_links' <<<"${out}")"; return; }
+  pass "$FUNCNAME"
+}
+
+case_install_runner_record_failure_puts_the_runner_back() {
+  # A displaced uvx whose path could not be recorded was reported as linked, or
+  # ended the install halfway (ticket 1497). It goes back, and the run fails.
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin cfg variant rc
+  local -a variants=(corrupt empty)
+  [[ "${EUID}" -eq 0 ]] || variants+=(unwritable)
+  for variant in "${variants[@]}"; do
+    home="${dir}/${variant}/home"; bin="${home}/.local/bin"; cfg="${home}/.config/safe/run/config.json"
+    mkdir -p "${bin}" "${cfg%/*}"
+    printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
+    case "${variant}" in
+      corrupt) printf 'not json\n' > "${cfg}" ;;
+      empty) : > "${cfg}" ;;
+      unwritable) printf '{"kept":true}\n' > "${cfg}"; chmod 0555 "${cfg%/*}" ;;
+    esac
+    cp "${cfg}" "${dir}/${variant}/before"
+    rc=0
+    HOME="${home}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --zshrc "${dir}/${variant}/zshrc" --wrappers \
+      >"${dir}/${variant}/out" 2>"${dir}/${variant}/err" || rc=$?
+    chmod 0755 "${cfg%/*}"
+    [[ "${rc}" -eq 1 ]] && grep -Fq 'gate wrappers could not be installed for: uvx' "${dir}/${variant}/err" \
+      || { fail "$FUNCNAME: ${variant}: rc=${rc} $(tail -n 5 "${dir}/${variant}/err")"; return; }
+    [[ ! -L "${bin}/uvx" && ! -e "${bin}/uvx.original" ]] && grep -Fqx '# real uvx' "${bin}/uvx" \
+      || { fail "$FUNCNAME: ${variant}: uvx not put back"; return; }
+    grep -Fq "could not record the real uvx in ${cfg}" "${dir}/${variant}/err" \
+      && grep -Fq 'could not link runners: uvx — nothing was left half-installed' "${dir}/${variant}/err" \
+      && ! grep -Fq 'moved real runners aside' "${dir}/${variant}/err" \
+      || { fail "$FUNCNAME: ${variant}: report: $(cat "${dir}/${variant}/err")"; return; }
+    [[ "$(cat "${home}/.config/safe/runner-links")" == $'npx\nbunx' ]] || { fail "$FUNCNAME: ${variant}: manifest"; return; }
+    cmp -s "${cfg}" "${dir}/${variant}/before" && [[ "$(find "${cfg%/*}" -name 'config.json.*' | wc -l)" -eq 0 ]] \
+      || { fail "$FUNCNAME: ${variant}: the configuration changed or a scratch file was left"; return; }
+  done
+  # The configuration repaired, the next run links and records it.
+  home="${dir}/corrupt/home"; bin="${home}/.local/bin"; cfg="${home}/.config/safe/run/config.json"
+  printf '{"kept":true}\n' > "${cfg}"
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --zshrc "${dir}/corrupt/zshrc" --wrappers >/dev/null 2>"${dir}/err2" \
+    || { fail "$FUNCNAME: rerun failed: $(tail -n 5 "${dir}/err2")"; return; }
+  [[ -L "${bin}/uvx" ]] && jq -e --arg p "${bin}/uvx.original" '. == {kept: true, runners: {uvx_real: $p}}' "${cfg}" >/dev/null \
+    || { fail "$FUNCNAME: rerun did not record: $(cat "${cfg}")"; return; }
+  pass "$FUNCNAME"
+}
+
+case_install_records_the_runner_where_safe_run_reads_it() {
+  # The run configuration is <config root>/run for the installer and for safe-run
+  # (ticket 1682, B2); SAFE_RUN_CONFIG_DIR names no root, and one that differs is
+  # refused before anything moves.
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin rc=0 out
+  home="${dir}/home"; bin="${home}/.local/bin"
+  mkdir -p "${bin}"
+  printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
+  HOME="${home}" SAFE_RUN_CONFIG_DIR="${dir}/variable" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --config-dir "${dir}/cfg" \
+    --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>"${dir}/err" || rc=$?
+  [[ "${rc}" -ne 0 && ! -L "${bin}/uvx" && ! -e "${bin}/uvx.original" && ! -e "${dir}/variable" ]] \
+    && grep -Fq "SAFE_RUN_CONFIG_DIR=${dir}/variable is set and differs" "${dir}/err" \
+    || { fail "$FUNCNAME: a differing variable: rc=${rc} $(cat "${dir}/err")"; return; }
+  HOME="${home}" SAFE_RUN_CONFIG_DIR="${dir}/cfg/run" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --config-dir "${dir}/cfg" \
+    --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>"${dir}/err" || { fail "$FUNCNAME: install failed: $(tail -n 5 "${dir}/err")"; return; }
+  [[ "$(jq -r '.runners.uvx_real' "${dir}/cfg/run/config.json")" == "${bin}/uvx.original" && ! -e "${home}/.config/safe/run/config.json" ]] \
+    || { fail "$FUNCNAME: not recorded in the chosen root"; return; }
+  out="$(PATH="${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe-run" status 2>&1)"
+  grep -Fq "${bin}/uvx.original" <<<"${out}" || { fail "$FUNCNAME: safe-run does not read the record: ${out}"; return; }
+  pass "$FUNCNAME"
+}
+
+case_install_next_steps_name_run_link_only_without_wrappers() {
+  local dir="${TEST_ROOT}/${FUNCNAME}" flag
+  for flag in --wrappers --run; do
+    mkdir -p "${dir}/${flag}"
+    HOME="${dir}/${flag}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${dir}/${flag}" "${flag}" >/dev/null 2>"${dir}/err${flag}" \
+      || { fail "$FUNCNAME: install ${flag} failed"; return; }
+    grep -Fq 'Verify: safe status' "${dir}/err${flag}" || { fail "$FUNCNAME: ${flag}: no next steps"; return; }
+  done
+  # install.sh made the runner links itself: the step has nothing left to do.
+  ! grep -Fq 'safe run link' "${dir}/err--wrappers" || { fail "$FUNCNAME: the step is still named with the wrappers"; return; }
+  grep -Fq 'Run: safe run link' "${dir}/err--run" || { fail "$FUNCNAME: the step is not named without the wrappers"; return; }
+  pass "$FUNCNAME"
+}
+
+case_uninstall_names_a_stranded_runner_original() {
+  # The operator took uvx back after the install: their file stays, and the
+  # original that install.sh moved aside was left without a word (ticket 1497).
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin variant
+  for variant in repointed replaced removed; do
+    home="${dir}/${variant}/home"; bin="${home}/.local/bin"
+    mkdir -p "${bin}"
+    printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
+    HOME="${home}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --zshrc "${dir}/${variant}/zshrc" --wrappers >/dev/null 2>&1 \
+      || { fail "$FUNCNAME: ${variant}: install failed"; return; }
+    unlink "${bin}/uvx"
+    case "${variant}" in
+      repointed) ln -s /usr/bin/true "${bin}/uvx" ;;
+      replaced) printf '#!/usr/bin/env bash\n# newer uvx\n' > "${bin}/uvx" ;;
+    esac
+    HOME="${home}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${home}" --zshrc "${dir}/${variant}/zshrc" >/dev/null 2>"${dir}/${variant}/uerr" \
+      || { fail "$FUNCNAME: ${variant}: uninstall failed"; return; }
+    case "${variant}" in
+      repointed) [[ "$(readlink "${bin}/uvx")" == /usr/bin/true ]] ;;
+      replaced) grep -Fqx '# newer uvx' "${bin}/uvx" ;;
+      removed) [[ ! -e "${bin}/uvx" && ! -L "${bin}/uvx" ]] ;;
+    esac || { fail "$FUNCNAME: ${variant}: the operator's uvx was touched"; return; }
+    grep -Fqx '# real uvx' "${bin}/uvx.original" || { fail "$FUNCNAME: ${variant}: the original is gone"; return; }
+    [[ "$(grep -Fc "left ${bin}/uvx.original in place: ${bin}/uvx no longer links to safe-run" "${dir}/${variant}/uerr")" -eq 1 ]] \
+      || { fail "$FUNCNAME: ${variant}: not named: $(cat "${dir}/${variant}/uerr")"; return; }
+  done
+  pass "$FUNCNAME"
+}
+
 case_uninstall_removes_only_runner_links_safe_made() {
   local dir="${TEST_ROOT}/${FUNCNAME}" home bin
   home="${dir}/home"; bin="${home}/.local/bin"
@@ -10279,6 +10421,8 @@ case_uninstall_removes_only_runner_links_safe_made() {
   grep -Fqx '# real uvx' "${bin}/uvx" && [[ ! -L "${bin}/uvx" ]] || { fail "$FUNCNAME: uvx not restored"; return; }
   [[ -L "${bin}/extra-link" ]] || { fail "$FUNCNAME: unrelated link removed"; return; }
   [[ ! -e "${home}/.config/safe/runner-links" ]] || { fail "$FUNCNAME: manifest left"; return; }
+  # npx (not listed, no original) and uvx (put back) leave nothing to name.
+  ! grep -Fq '.original in place' "${dir}/uerr" || { fail "$FUNCNAME: a stranded original named: $(cat "${dir}/uerr")"; return; }
   pass "$FUNCNAME"
 }
 
@@ -26263,6 +26407,11 @@ main() {
     case_mise_wrapper_routes_runner_argv0_to_safe_run \
     case_install_runner_links_adopt_keep_and_never_clobber \
     case_doctor_and_status_report_runner_resolution \
+    case_doctor_and_status_keep_every_byte_of_a_runner_path \
+    case_install_runner_record_failure_puts_the_runner_back \
+    case_install_records_the_runner_where_safe_run_reads_it \
+    case_install_next_steps_name_run_link_only_without_wrappers \
+    case_uninstall_names_a_stranded_runner_original \
     case_uninstall_removes_only_runner_links_safe_made \
     case_uninstall_restores_mise_shims \
     case_uninstall_mise_shims_refuses_relative_path_entry \
@@ -26289,7 +26438,7 @@ main() {
     case_gate_manager_lookup_reads_every_path_entry_as_a_shell_does \
     case_doctor_project_lane_manager_found_through_relative_path_entry \
     case_test_harness_stub_env0_and_logs_capture_only_synthetic_inputs \
-    case_zsh_capture_drains_a_late_writer_and_preserves_status \
+    case_stderr_capture_drains_a_late_writer_and_preserves_status \
     case_harness_starts_the_command_with_default_signals_whatever_the_suite_ignores
   do
     [[ -z "${registered[$case]:-}" ]] || { fail "duplicate registration: $case"; continue; }
