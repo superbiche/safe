@@ -715,10 +715,9 @@ case_terminal() {
   asks "missing evidence" 102 $'y\n' "proceed with missing evidence?" add q4@1.0.0
   asks "a version inside the cooldown" 100 $'y\n' "a version inside the cooldown" add fresh@1.0.0
   audit '.scores = {"q5":["pending",14,"pending"],"q6":["rate_limited",12,"rate limited",["socket_rate_limited"]],"q7":["unavailable",11,"unreachable"],"q8":["adverse",10,"WARN (score=20)",["socket_low_score"]]}'
-  asks "a pending score" 102 $'y\n' "score is still pending" add q5@1.0.0
-  asks "a rate limit" 102 $'y\n' "Socket is rate-limited" add q6@1.0.0
-  asks "no Socket" 102 $'y\n' "proceed without the behavioral signal?" add q7@1.0.0
-  asks "a low score" 100 $'y\n' "WARN (score=20)" add q8@1.0.0
+  lane add q5@1.0.0 q6@1.0.0 q7@1.0.0 q8@1.0.0
+  expect "what Socket says or leaves out is no question" 0 "1 of the 4 package(s)" "which holds nothing back" "for information: q8@1.0.0: WARN (score=20)"
+  git -C "${PROJ}" checkout -q -- . && rm -rf "${PROJ}/node_modules"
   jq -c '.dependencies.sub = "portal:./sub"' "${PROJ}/package.json" > "${CASE}/x" && mv "${CASE}/x" "${PROJ}/package.json"
   mkdir -p "${PROJ}/sub" && printf '{"name":"sub","version":"1.0.0"}\n' > "${PROJ}/sub/package.json"
   before="$(state)"
