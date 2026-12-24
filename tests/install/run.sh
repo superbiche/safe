@@ -1495,6 +1495,27 @@ capture_zsh_stderr() {
   printf '%s' 'exec 3>&1; unsetopt MULTIOS; { setopt MULTIOS; '"$1"'; } 2>&1 >&3 3>&- | /usr/bin/cat >> '"$quoted_log"'; exit ${pipestatus[1]}'
 }
 
+# A signal that is ignored when the suite starts (nohup, a timer, a harness; SIGINT in a background run) is not ignored by the command a case runs, or a case that signals it would
+# measure the harness (ticket 2114). The two ways to reset are held: env's, and python3's for an env without --default-signal.
+case_harness_starts_the_command_with_default_signals_whatever_the_suite_ignores() {
+  local sig want how
+  for how in env python3; do
+    for sig in HUP:129 INT:130 TERM:143 PIPE:141; do
+      want="${sig#*:}"; sig="${sig%:*}"
+      prepare_case "default-signals-${how}-${sig}"
+      (
+        trap '' HUP INT TERM PIPE
+        [[ "${how}" == env ]] || safe_test_set_default_signals /usr/bin/false
+        SAFE_INSTALL_TEST_SCRIPT="/usr/bin/bash -c 'kill -${sig} \$\$; exit 0'; exit \$?" run_zsh
+        exit "${STATUS}"
+      )
+      STATUS=$?
+      assert_status "${want}" "$FUNCNAME: ${sig}, reset by ${how}" || return
+    done
+  done
+  pass "$FUNCNAME"
+}
+
 case_zsh_capture_drains_a_late_writer_and_preserves_status() {
   local log="$TEST_ROOT/late-err" out="$TEST_ROOT/late-out" script rc=0
   script="$(capture_zsh_stderr 'print -r terminal; (sleep 0.1; print -ru2 final) & exit 102' "$log")"
@@ -1679,7 +1700,7 @@ run_zsh() {
     NPM_LOCKDIFF_REGISTRY_CONFIG_JSON="${NPM_LOCKDIFF_REGISTRY_CONFIG_JSON:-}" \
     NPM_LOCKDIFF_CONFIG_STATUS="${NPM_LOCKDIFF_CONFIG_STATUS:-}" \
     MISE_LS_JSON="${MISE_LS_JSON:-}" \
-    ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${command_text}"
+    "${SAFE_TEST_DEFAULT_SIGNALS[@]}" ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${command_text}"
   ) >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
 }
@@ -12765,11 +12786,6 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
   local phase sig code want_end doc_status docs said
   local -A codes=([INT]=130 [TERM]=143 [HUP]=129)
   local -a sigs=(INT TERM HUP)
-  # a command started in the background ignores SIGINT from its start and cannot trap it: INT is then not tried (it is, in a foreground run)
-  if (( 0x$(awk '/^SigIgn/{print $2}' /proc/$$/status) & 2 )); then
-    printf '# %s: SIGINT is ignored in this run (a background job): INT is not tried here\n' "$FUNCNAME"
-    sigs=(TERM HUP)
-  fi
   for phase in decision revoke baseline dry scripts deferred scan writer; do
     for sig in "${sigs[@]}"; do
       code="${codes[${sig}]}"
@@ -24521,7 +24537,7 @@ case_doctor_project_lane_interrupt_cleans_scratch() {
   rm -f "${rh}/.stub-paused"
   (
     cd -- "${cwd}" || exit 125
-    exec setsid env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json
+    exec "${SAFE_TEST_DEFAULT_SIGNALS[@]}" setsid env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json
   ) >"${OUT_FILE}" 2>"${ERR_FILE}" </dev/null &
   doc_pid=$!
   for (( i = 0; i < 100; i++ )); do
@@ -24571,7 +24587,7 @@ case_doctor_project_lane_interrupt_cleans_scratch() {
   rm -f "${rh}/.stub-pause-ignores-term" "${rh}/.stub-paused"
   (
     cd -- "${cwd}" || exit 125
-    exec setsid env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" SAFE_DOCTOR_LANE_READINESS_TIMEOUT=3 "${layout_k}/safe" doctor --json
+    exec "${SAFE_TEST_DEFAULT_SIGNALS[@]}" setsid env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" SAFE_DOCTOR_LANE_READINESS_TIMEOUT=3 "${layout_k}/safe" doctor --json
   ) >"${OUT_FILE}" 2>"${ERR_FILE}" </dev/null &
   doc_pid=$!
   for (( i = 0; i < 100; i++ )); do
@@ -25578,7 +25594,8 @@ main() {
     case_gate_manager_lookup_reads_every_path_entry_as_a_shell_does \
     case_doctor_project_lane_manager_found_through_relative_path_entry \
     case_test_harness_stub_env0_and_logs_capture_only_synthetic_inputs \
-    case_zsh_capture_drains_a_late_writer_and_preserves_status
+    case_zsh_capture_drains_a_late_writer_and_preserves_status \
+    case_harness_starts_the_command_with_default_signals_whatever_the_suite_ignores
   do
     [[ -z "${registered[$case]:-}" ]] || { fail "duplicate registration: $case"; continue; }
     registered["$case"]=1
