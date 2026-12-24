@@ -19900,7 +19900,7 @@ case_project_lane_standing_a_store_that_cannot_be_trusted_pins_nothing() {
   pass "$FUNCNAME"
 }
 
-# 11. dedupe and prune go to the older differential path for a pinned project, and the line says so; mise exec hands over once.
+# 11. dedupe and prune take today's gate for a pinned project; mise exec hands over once.
 case_project_lane_standing_dedupe_prune_and_mise_exec_follow_the_pin() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-standing-verbs" kept@1.0.0
