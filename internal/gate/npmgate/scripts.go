@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/superbiche/safe/internal/callerenv"
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/laneredact"
@@ -32,8 +33,10 @@ var narrowing = map[string]string{"ignore-scripts": "true", "strict-allow-script
 // which npm reads above every configuration file. What narrows the policy
 // stays, under one spelling, and wins over another spelling that widens it. It
 // returns the names whose value widened the policy.
-func (c *command) dropWideningEnv() (widened []string) {
-	env := c.Host.Caller
+func (c *command) dropWideningEnv() (widened []string) { return DropWideningEnv(c.Host.Caller) }
+
+// DropWideningEnv is dropWideningEnv for a tool that starts npm itself.
+func DropWideningEnv(env *callerenv.Env) (widened []string) {
 	keep := map[string]bool{}
 	for _, name := range env.Names() {
 		key := configKey(name)
@@ -99,9 +102,11 @@ func (c *command) policyCanChange() bool {
 
 // holdScripts puts the operator's own ignore-scripts in the environment of the
 // command, where it stands above the project's .npmrc, above another user
-// file and above --prefix. An answer that cannot be had holds the scripts.
+// file and above --prefix. An answer that cannot be had holds the scripts. An
+// audit of a command that another tool starts sets it too: that tool hands it
+// over.
 func (c *command) holdScripts() {
-	if c.AuditOnly || c.IgnoreScripts == "1" || c.Host.Caller.Get(ignoreScripts) == "true" {
+	if c.IgnoreScripts == "1" || c.Host.Caller.Get(ignoreScripts) == "true" {
 		return
 	}
 	answer := c.operatorIgnoresScripts()

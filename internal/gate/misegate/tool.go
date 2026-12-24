@@ -1,0 +1,86 @@
+package misegate
+
+import (
+	"context"
+	"errors"
+
+	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/gate/npmgate"
+)
+
+// Tool is the gate of mise for gate.Gate's Tools.
+func Tool(g *gate.Gate, args []string) int {
+	c := &command{gate: g}
+	out := Run(c, args)
+	if out.Code != 0 {
+		return out.Code
+	}
+	if out.Gated {
+		// What mise installs, and the command it starts, must not get a
+		// script policy the caller widened.
+		npmgate.DropWideningEnv(g.Host.Caller)
+		for name, value := range c.carried {
+			g.Host.Caller.Set(name, value)
+		}
+	}
+	return g.Exec("mise", args...)
+}
+
+// command is Gate over the shared gate.
+type command struct {
+	gate    *gate.Gate
+	carried map[string]string
+}
+
+func (c *command) Caller() *callerenv.Env { return c.gate.Host.Caller }
+
+// Say prints a line. It can hold a name from a project's configuration, so
+// nothing in it may act on the terminal, and no credential is shown.
+func (c *command) Say(line string) { c.gate.Host.Errorf("%s", npmgate.Clean(line)) }
+
+// Mise asks the mise the command will run. Its standard error is dropped,
+// because a refusal is one line, and it gets no standard input: a question
+// it asked would not be seen.
+func (c *command) Mise(args ...string) ([]byte, error) {
+	d, refusal := c.gate.FindDelegate("mise")
+	if refusal != nil {
+		return nil, errors.New(refusal.Line("mise"))
+	}
+	cmd, finish := c.gate.DelegateCommand(context.Background(), d, args...)
+	defer finish()
+	return cmd.Output()
+}
+
+func (c *command) Check(check Check) int {
+	g := c.gate.In(check.Dir, check.Env)
+	g.Via = "mise"
+	g.Selectors.Installer = check.Installer
+	g.Selectors.AddRegistry(check.Registry)
+	return g.Check(check.Package, check.Ecosystem)
+}
+
+// carry are the variables a gate sets for a tool it lets through. mise
+// starts that tool, so mise must hand them over.
+var carry = []string{
+	"npm_config_ignore_scripts",
+	"pnpm_config_verify_deps_before_run", "PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN",
+}
+
+func (c *command) Inner(inner Inner) int {
+	before := inner.Env.Clone()
+	g := c.gate.In(inner.Dir, inner.Env)
+	if code := g.Dispatch(inner.Args[0], inner.Args[1:]); code != 0 {
+		return code
+	}
+	for _, name := range carry {
+		value, set := g.Host.Caller.Lookup(name)
+		if was, had := before.Lookup(name); set && (!had || was != value) {
+			if c.carried == nil {
+				c.carried = map[string]string{}
+			}
+			c.carried[name] = value
+		}
+	}
+	return 0
+}
