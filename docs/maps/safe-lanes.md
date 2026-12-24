@@ -142,7 +142,7 @@ The Yarn Berry lane (`internal/lane/yarn`) is in front of the compiled gate and
 serves no installed command yet. Its acceptance is
 `tests/install/project_lane_yarn.sh`.
 
-### pnpm acceptance tests for slice 1 (planned)
+### pnpm acceptance tests for slice 1
 
 In pnpm 12.18.0 an existing critical advisory stopped an unattended,
 exactly pinned repair before the resolver could produce a candidate. The
@@ -150,6 +150,11 @@ same preflight stopped a frozen install. Both cases belong to the
 [projection milestone](https://superbiche.fibery.io/Superbiche/Tasks/1499)
 under the [differential rule](https://superbiche.fibery.io/Superbiche/Tasks/1500).
 The npm configuration work does not change pnpm routing.
+
+The pnpm lane (`internal/lane/pnpm`) passes them in
+`tests/install/project_lane_pnpm.sh` (cases `repair`, `frozen`, `introduced`,
+`malware`, `gaps` and `private`). It is in front of the compiled pnpm gate,
+which no release installs yet.
 
 Use a synthetic registry fixture with complete evidence and no prior grants.
 Exercise the real wrapper without an operator terminal.
