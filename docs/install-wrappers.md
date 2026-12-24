@@ -387,6 +387,8 @@ pip install black==24.4.0
 pip3 install pytest==8.3.0
 cargo install example-package --version 1.2.3
 go install golang.org/x/tools/cmd/stringer@v0.24.0
+go get example.com/module@v1.2.3
+go mod download example.com/module@v1.2.3
 composer require vendor/package:1.2.3
 ```
 
@@ -411,6 +413,16 @@ go test ./...
 composer install
 composer update
 ```
+
+The scan reads the project the command works on: `pnpm --dir`, `yarn --cwd`,
+`bun --cwd`, `uv --directory`/`--project`, `cargo --manifest-path` and `go build -C`
+are followed.
+
+`go build` and `go test` install nothing when every module that `go.sum` has
+code for is in the module cache, or when the project is vendored, as long as go
+may not change `go.mod` (no `-mod=mod`, no `-modfile`, no workspace). The scan
+is then a report: it names its critical findings and does not gate the command.
+A malware record still gates it, and so does a scan without a result.
 
 Non-install and non-exec commands pass through unchanged. A bare `yarn`
 installs, but `yarn --version`, `yarn -v`, `yarn --help` and `yarn -h` only
@@ -482,7 +494,8 @@ Rename the file, or pass one value per argument.
 One value can name several files. `--with-requirements` is split on commas,
 and empty members are ignored. uv up to 0.12 also splits `--constraints`,
 `--overrides` and `--build-constraints` on spaces, and later releases do
-not, so the scan takes the files of both readings.
+not: when such a value holds a space, the gate asks uv for its version. The
+scan takes the files of both readings only when uv does not tell.
 
 A package named beside a requirements file, an editable or a local path is
 audited like any other: `pip install -r base.txt example-package==1.2.3`
@@ -766,7 +779,13 @@ bun x cowsay@1.6.0
 uv run --with example-package==1.2.3 script.py   # audits the --with / -w packages only
 uv tool run example-package==1.2.3
 go run example.com/cmd/tool@v1.2.3
+pnpm create example@1.2.3     # audits create-example, the package that runs
 ```
+
+`npm create`, `pnpm create`, `yarn create` and `bun create` (`bun c`) run the
+package `create-<name>`, and that is the package audited. A template of Bun
+that is already on this machine (`.bun-create/<name>`, a `.tsx` file) is not a
+package.
 
 The package is identified as the value of `--package`/`--from` (or the first
 positional); `uv --with`/`-w` extras are audited too. An **unknown** bare
