@@ -89,7 +89,11 @@ func (s *session) install() error {
 		return fail("gate wrappers could not be installed for: %s — these tools are NOT gated", strings.Join(ungated, " "))
 	}
 	s.info("installed safe %s", s.h.Version)
-	s.info("next: put %s first in PATH, review %s/audit/machines.json, run: safe audit setup, then verify with: safe status", r.Bin, r.Config)
+	link := ""
+	if !s.opt.wrappers {
+		link = "safe run link (this run linked no runners), then: "
+	}
+	s.info("next: put %s first in PATH, review %s/audit/machines.json, run: %ssafe audit setup, then verify with: safe status", r.Bin, r.Config, link)
 	return nil
 }
 

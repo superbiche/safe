@@ -4,7 +4,7 @@
 # The standing decision is honoured only when `npm prefix` and `npm root` (the command's own arguments, the housekeeping on the command line) both exit 0 and print
 # one line, the root being exactly <prefix>/node_modules and the prefix a stored pin by identity. This suite holds what the real npm prints (the table of the design
 # note lives HERE, not in a note) on every npm build installed under ~/.local/share/mise/installs/node: 8.1.0, 10.9.2, 11.20.0 and
-# 12.2.1 (a missing build is skipped, said). It is read-only: `npm root` in scratch directories with an isolated home; the store is
+# 12.2.1 (in whatever Node installation holds them; a missing one is a failure under SAFE_TEST_STRICT=1 and a said skip elsewhere). It is read-only: `npm root` in scratch directories with an isolated home; the store is
 # written by the core's own writer at a pty, in that isolated home. The verdict is the core's (`one-shot-store verify <prefix> <root>`).
 set -uo pipefail
 
@@ -27,8 +27,21 @@ safe_core_test_prepare "${ROOT}" "${WORK}/safe-core" || { printf 'SKIP: safe-cor
 CORE="${WORK}/safe-core"
 MISE="${HOME_MISE_ROOT:-$(getent passwd "$(id -u)" | cut -d: -f6)/.local/share/mise/installs/node}"
 
-# version -> the node installation that carries it
-declare -A NODE_OF=([8.1.0]=16.13.0 [10.9.2]=22.14.0 [11.20.0]=26.13.1 [12.2.1]=24.22.1)
+# version -> the node installation that carries it, by the npm it holds: an owner who upgrades npm in place moves it (ticket 2122)
+# shellcheck source=tests/lib/node-by-npm-version.sh
+source "${ROOT}/tests/lib/node-by-npm-version.sh"
+declare -A NODE_OF=()
+VERSIONS=()
+for version in 8.1.0 10.9.2 11.20.0 12.2.1; do
+  if NODE_DIR="$(safe_test_find_node_by_npm_version "${version}" "${MISE}")"; then
+    NODE_OF[${version}]="$(basename -- "${NODE_DIR}")"
+    VERSIONS+=("${version}")
+  elif [[ "${SAFE_TEST_STRICT:-}" == "1" ]]; then
+    fail "npm ${version} is required under SAFE_TEST_STRICT=1 but no Node installation under ${MISE} holds it"
+  else
+    printf 'SKIP: npm %s is not installed under %s\n' "${version}" "${MISE}"
+  fi
+done
 
 # the project layout: R is a workspaces root, R/pkg a member that is its own git repository, P a plain project
 mkdir -p "${WORK}/R/pkg" "${WORK}/P" "${WORK}/other" "${WORK}/home"
@@ -126,12 +139,8 @@ expect_paths() {
 }
 
 ran=0
-for version in 8.1.0 10.9.2 11.20.0 12.2.1; do
+for version in ${VERSIONS[@]+"${VERSIONS[@]}"}; do
   node="${MISE}/${NODE_OF[${version}]}"
-  if [[ ! -x "${node}/bin/npm" ]] || [[ "$(PATH="${node}/bin:/usr/bin:/bin" npm --version 2>/dev/null)" != "${version}" ]]; then
-    printf "SKIP: npm %s is not installed under %s (%s; found %s)\n" "${version}" "${MISE}" "${NODE_OF[${version}]}" "$(PATH="${node}/bin:/usr/bin:/bin" npm --version 2>&1 | head -1)"
-    continue
-  fi
   ran=$((ran + 1))
   printf '# npm %s\n' "${version}"
   R="${WORK}/R" M="${WORK}/R/pkg" P="${WORK}/P"

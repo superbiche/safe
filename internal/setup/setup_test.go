@@ -335,8 +335,74 @@ func TestDisplacedToolComesBack(t *testing.T) {
 	}
 }
 
-// An update of the tool wrote over the link: the uninstaller cannot tell which
-// of the two is the one to keep, and says that both are there.
+// safe-run finds a runner that was moved aside only through its configuration.
+func TestUnrecordedRunnerGoesBack(t *testing.T) {
+	name := displaced[1]
+	for _, config := range []string{"not json", ""} {
+		m := newMachine(t)
+		m.write(m.bin(name), "real")
+		m.write(m.config("run/config.json"), config)
+		err := m.run(true)
+		if f, _ := errors.AsType[*failure](err); f == nil || f.code != 1 || !strings.Contains(f.text, "could not be installed for: "+name) {
+			t.Errorf("%q: got %v", config, err)
+		}
+		if m.read(m.bin(name)) != "real" || isLink(m.bin(name)) || exists(m.bin(name)+".original") {
+			t.Errorf("%q: %s is not back where it was", config, name)
+		}
+		linked := slices.DeleteFunc(slices.Clone(wrapper.Runners), func(runner string) bool { return runner == name })
+		if got := m.read(m.config("runner-links")); got != strings.Join(linked, "\n")+"\n" {
+			t.Errorf("%q: runner-links: %q", config, got)
+		}
+		if m.read(m.config("run/config.json")) != config {
+			t.Errorf("%q: the configuration changed", config)
+		}
+		if !strings.Contains(m.stderr, "could not record the real "+name+" in "+m.config("run/config.json")) || strings.Contains(m.stderr, "moved real runners aside") {
+			t.Errorf("%q: the report:\n%s", config, m.stderr)
+		}
+		m.write(m.config("run/config.json"), `{"kept":true}`)
+		m.install()
+		if got := m.read(m.config("run/config.json")); !isLink(m.bin(name)) || !strings.Contains(got, `"kept"`) || !strings.Contains(got, m.bin(name)+".original") {
+			t.Errorf("%q: the next run did not link %s: %s", config, name, got)
+		}
+	}
+}
+
+// The stores cannot be written: the run stops before it moves a tool.
+func TestUnwritableStoresMoveNothing(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	m := newMachine(t)
+	m.write(m.bin(displaced[1]), "real")
+	m.write(m.config("run/config.json"), "{}")
+	if err := os.Chmod(m.config("run"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(m.config("run"), 0o700) })
+	err := m.run(true)
+	if f, _ := errors.AsType[*failure](err); f == nil || f.code != 1 || !strings.Contains(f.text, m.config("run")) {
+		t.Errorf("got %v", err)
+	}
+	if m.read(m.bin(displaced[1])) != "real" || exists(m.bin(displaced[1])+".original") {
+		t.Error("the tool was moved")
+	}
+}
+
+func TestRunLinkIsNamedWhereItIsNeeded(t *testing.T) {
+	m := newMachine(t)
+	m.install()
+	if strings.Contains(m.stderr, "safe run link") {
+		t.Errorf("the runners are linked, and the next step is to link them:\n%s", m.stderr)
+	}
+	m = newMachine(t)
+	m.install("--run")
+	if !strings.Contains(m.stderr, "safe run link") {
+		t.Errorf("no runner is linked, and nothing says how:\n%s", m.stderr)
+	}
+}
+
+// What safe had put in the tool's place is gone. The uninstaller cannot tell
+// which file is the one to keep, and says where the other one is.
 func TestStrandedOriginalIsNamed(t *testing.T) {
 	m := newMachine(t)
 	for _, name := range displaced {
@@ -356,8 +422,26 @@ func TestStrandedOriginalIsNamed(t *testing.T) {
 		if m.read(m.bin(name)) != "new" || m.read(m.bin(name)+".original") != "old" {
 			t.Errorf("one of the two files of %s is gone", name)
 		}
-		if !strings.Contains(m.stderr, m.bin(name)+".original is beside it") {
+		if !strings.Contains(m.stderr, "left "+m.bin(name)+".original in place") {
 			t.Errorf("nothing names %s.original:\n%s", name, m.stderr)
+		}
+	}
+
+	runner := displaced[1]
+	for _, elsewhere := range []string{"", "/usr/bin/true"} {
+		m = newMachine(t)
+		m.write(m.bin(runner), "old")
+		m.install()
+		os.Remove(m.bin(runner))
+		if elsewhere != "" {
+			m.link(elsewhere, m.bin(runner))
+		}
+		m.uninstall()
+		if now, _ := os.Readlink(m.bin(runner)); now != elsewhere || exists(m.bin(runner)) != (elsewhere != "") {
+			t.Errorf("the operator's change of %s was undone: now %q", runner, now)
+		}
+		if m.read(m.bin(runner)+".original") != "old" || !strings.Contains(m.stderr, "left "+m.bin(runner)+".original in place") {
+			t.Errorf("the original is gone, or nothing names it:\n%s", m.stderr)
 		}
 	}
 }

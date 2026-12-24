@@ -41,11 +41,17 @@ func wrapperText(bash, dispatcher, tool string) string {
 		"@GATED@", strings.Join(gated, " "), "@RUNNERS@", strings.Join(wrapper.Runners, " ")).Replace(miseWrapper)
 }
 
-// outcome sorts names by what became of them.
-type outcome struct{ done, moved, kept, foreign, taken, failed []string }
+// outcome sorts names by what became of them. record, when it is set, notes
+// where the tool that made room is.
+type outcome struct {
+	record                                           func(name, original string) error
+	done, moved, kept, foreign, taken, failed, stuck []string
+}
 
 // place puts something of safe's at path. ours says that what is there is
-// safe's already. put replaces the file at path whole or changes nothing.
+// safe's already. put replaces the file at path whole or changes nothing. A
+// tool that was moved aside and could not be recorded goes back: nothing would
+// find it.
 func (o *outcome) place(path string, ours bool, put func() error) {
 	name := filepath.Base(path)
 	aside := false
@@ -69,6 +75,11 @@ func (o *outcome) place(path string, ours bool, put func() error) {
 	case err != nil:
 		if aside {
 			os.Remove(path + ".original")
+		}
+		o.failed = append(o.failed, name)
+	case aside && o.record != nil && o.record(name, path+".original") != nil:
+		if os.Rename(path+".original", path) != nil {
+			o.stuck = append(o.stuck, name)
 		}
 		o.failed = append(o.failed, name)
 	case aside:
@@ -99,7 +110,7 @@ func (s *session) installWrappers(bash string) (failed []string) {
 // the links made here and no other.
 func (s *session) installRunners() (failed []string) {
 	r := s.roots
-	var o outcome
+	o := outcome{record: s.recordRunner}
 	program, _ := filepath.EvalSymlinks(r.Bin + "/safe-run")
 	for _, name := range wrapper.Runners {
 		path := r.Bin + "/" + name
@@ -108,11 +119,6 @@ func (s *session) installRunners() (failed []string) {
 			continue
 		}
 		o.place(path, false, func() error { return replaceLink(path, r.Bin+"/safe-run") })
-	}
-	for _, name := range o.moved {
-		if err := s.recordRunner(name, r.Bin+"/"+name+".original"); err != nil {
-			s.warn("could not record that the real %s is %s/%s.original: %v", name, r.Bin, name, err)
-		}
 	}
 	manifest := r.Config + "/runner-links"
 	owned := slices.DeleteFunc(slices.Clone(wrapper.Runners), func(name string) bool {
@@ -126,6 +132,7 @@ func (s *session) installRunners() (failed []string) {
 	s.list("linked runners to safe-run in "+r.Bin, append(o.done, o.moved...))
 	s.list("moved real runners aside to <runner>.original", o.moved)
 	s.warnList("found an existing <runner>.original, left it and the current runner untouched, so these stay ungated", o.taken)
+	s.warnList("could not put the real runner back, it is at <runner>.original", o.stuck)
 	s.warnList("kept existing files that are not safe's, runner gating NOT active for (remove them and rerun; safe doctor reports what resolves)", o.foreign)
 	return o.failed
 }
@@ -133,11 +140,15 @@ func (s *session) installRunners() (failed []string) {
 // recordRunner writes the real runner where "safe run link" does.
 func (s *session) recordRunner(name, path string) error {
 	config := s.roots.Config + "/run"
-	if err := runconfig.Init(config, s.roots.Data+"/run"); err != nil {
-		return err
-	}
 	file := config + "/config.json"
-	return jsonfile.WithRegularLock(file, func() error { return runconfig.EditRunner(file, "save", name, path) })
+	err := runconfig.Init(config, s.roots.Data+"/run")
+	if err == nil {
+		err = jsonfile.WithRegularLock(file, func() error { return runconfig.EditRunner(file, "save", name, path) })
+	}
+	if err != nil {
+		s.warn("could not record the real %s in %s (%v), so safe run would not find it: %s is not linked and stays ungated", name, file, err, name)
+	}
+	return err
 }
 
 // bindShims points the shims of mise at its wrapper. A shim that leads to the
