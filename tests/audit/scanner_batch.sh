@@ -420,6 +420,61 @@ case_unreadable_blocklist_fails_closed() {
   fi
 }
 
+# A jq in front of the real one, for the blocklist cases of ticket 1885: `tear N` lets the N first readings of blocked.json through and tears the file right
+# after the Nth (a store replaced between its validation and its search), `lookup NAME` fails every lookup of NAME in it. blocklist_jq_off removes it.
+blocklist_jq() {
+  printf '%s' "${2:-}" > "$TEST_ROOT/blocklist-jq.arg"
+  printf '#!/usr/bin/bash\nhow=%q state=%q\n' "$1" "$TEST_ROOT/blocklist-jq.arg" > "$MOCKBIN/jq"
+  cat >> "$MOCKBIN/jq" <<'JQ'
+arg="$(<"$state")"
+[[ "$how" != lookup || " $* " != *" --arg p $arg "*packages* ]] || exit 5
+rc=0; /usr/bin/jq "$@" || rc=$?
+[[ "$how" == tear && "$arg" -gt 0 ]] || exit "$rc"
+for a in "$@"; do
+  [[ "$a" == */blocked.json ]] || continue
+  printf '%s' "$((arg - 1))" > "$state"
+  (( arg > 1 )) || printf '{ torn' > "$a"
+done
+exit "$rc"
+JQ
+  chmod +x "$MOCKBIN/jq"
+}
+blocklist_jq_off() { rm -f -- "$MOCKBIN/jq" "$TEST_ROOT/blocklist-jq.arg"; }
+
+case_blocklist_is_read_once_and_a_failed_lookup_is_breakage() {
+  setup_case blocklist-once
+  MOCK_BATCH_FIXTURE="$FIXDIR/batch-blocklist-once.json"
+  printf '{"results": [{}]}\n' > "$MOCK_BATCH_FIXTURE"
+  local modes=batch mode when rc out err="$TEST_ROOT/blocklist-once.err" hit
+  (( ! SC_OK )) || modes='batch evidence'
+  for mode in $modes; do
+    [[ "$mode" == batch ]] && hit='.[0].level == "fatal" and .[0].package == "evil"' || hit='.blocklist == [{name: "evil", reason: "op-1885"}]'
+    # torn after its first reading, or after its second: what was validated is what is searched
+    for when in 1 2; do
+      printf '{"packages": {"evil": {"reason": "op-1885"}}}\n' > "$RUN_DIR/blocked.json"
+      blocklist_jq tear "$when"
+      rc=0; out=$(printf '{"packages":[{"name":"evil","version":"1.0.0"}]}' | "run_$mode" 2>"$err") || rc=$?
+      blocklist_jq_off
+      if [[ "$rc" == 0 ]] && jq -e "$hit" <<<"$out" >/dev/null 2>&1; then
+        pass "$mode: a blocklist torn after reading $when still blocks what it named"
+      else
+        printf 'rc=%s out=%s err=%s\n' "$rc" "$out" "$(cat "$err")" >&2
+        fail "$mode: a blocklist torn after reading $when still blocks what it named"
+      fi
+    done
+    printf '{"packages": {"evil": {"reason": "op-1885"}}}\n' > "$RUN_DIR/blocked.json"
+    blocklist_jq lookup evil
+    rc=0; out=$(printf '{"packages":[{"name":"evil","version":"1.0.0"}]}' | "run_$mode" 2>"$err") || rc=$?
+    blocklist_jq_off
+    if [[ "$rc" == 4 && -z "$out" ]] && grep -q "blocklist file unreadable" "$err"; then
+      pass "$mode: a blocklist lookup that fails ends the run (exit 4, nothing on stdout)"
+    else
+      printf 'rc=%s out=%s err=%s\n' "$rc" "$out" "$(cat "$err")" >&2
+      fail "$mode: a blocklist lookup that fails ends the run (exit 4, nothing on stdout)"
+    fi
+  done
+}
+
 case_hostile_advisory_ids_fail_closed() {
   # PR#64 review F7: dot-only sentinels and malformed MAL ids must be
   # rejected before URL or output construction.
@@ -2089,6 +2144,7 @@ case_paginated_requery_enforces_id_schema
 case_severity_scoped_to_queried_package
 case_numeric_detail_id_fails_closed
 case_blocklist_entry_schema_fails_closed
+case_blocklist_is_read_once_and_a_failed_lookup_is_breakage
 case_same_name_different_versions_stay_distinct
 case_multidoc_raw_page_fails_closed
 case_shared_advisory_scopes_per_package

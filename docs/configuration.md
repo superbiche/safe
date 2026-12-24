@@ -125,6 +125,9 @@ operator terminal. Signed follow checks the pinned signer. See
 [private registries](private-registries.md).
 
 `blocked.json` stores package names or patterns that should never run.
+Each check reads it once and answers from what it read. A file that is there and cannot be read as one
+blocklist (malformed, not a regular file, a link that leads nowhere) is reported
+as breakage and never taken for "not blocked".
 
 `sandbox-known.json` stores packages accepted for future sandbox execution.
 

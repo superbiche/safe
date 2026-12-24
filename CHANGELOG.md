@@ -6,6 +6,8 @@
 
 - On the npm project lane, `"workspaces": false`, `""` and `0` now declare no workspaces, as `null` and an absent field already did, so a workspace root below such a `package.json` installs instead of being refused as malformed. A value npm takes for a declaration but cannot read (`true`, a non-zero number, a bare string) is still refused. In a project's own manifest npm itself stops on a falsy value (`EWORKSPACESCONFIG`); you now see npm's error instead of the lane's refusal.
 
+- Each check of the local blocklist now reads it once, and a lookup in it that fails is reported as breakage. Before, a `blocked.json` replaced or damaged between its check and its search read as "not blocked", in `safe audit`, in both `scanner-batch` modes and in the standalone runner. An entry whose reason is empty now blocks too, and a dangling link at that path counts as unreadable instead of absent. For a name declared private, an unreadable blocklist used to be ignored: the install now needs an operator decision (exit 19, 102 for an agent) until the file is repaired or removed.
+
 - Removed the development-only `run-config limits` and `run-config-check limits` requests. Installed sandbox launches already validate resource limits in Go. Standalone checkouts keep their Bash checks. Update older development copies together with `install.sh`.
 
 - Removed the development-only `run-dispatch --install` and `run-dispatch --sandbox` requests. Public `safe install --sandbox`, `safe run install` and standalone package runs keep their existing behavior. Update older development copies of `safe-run` and `safe-core` together with `install.sh`.
