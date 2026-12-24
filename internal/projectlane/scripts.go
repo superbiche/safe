@@ -338,6 +338,10 @@ func manifestNameOrBase(manifest []byte, rel string) string {
 	return path.Base(rel)
 }
 
+// InstallScripts reads the facts above from the folder of one installed
+// package, for a manager whose tree this reader does not know.
+func InstallScripts(dir string) (events []string, gyp bool, err error) { return packageFacts(dir) }
+
 // packageFacts reads a package directory: which of preinstall, install and postinstall its package.json holds (a non-empty string), and
 // whether a binding.gyp file is there. No more: what npm makes of them is not decided here.
 func packageFacts(dir string) (events []string, gyp bool, err error) {

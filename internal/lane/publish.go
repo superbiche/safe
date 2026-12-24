@@ -216,7 +216,7 @@ func present(graph projectlane.Graph, report projectlane.BindReport, targets []s
 	for _, dir := range targets {
 		var entries []projectlane.TreePresent
 		for _, place := range graph.Places(dir, name) {
-			if entries = at(place); len(entries) > 0 {
+			if entries = append(entries, at(place)...); len(entries) > 0 && graph.Nearest() {
 				break
 			}
 		}

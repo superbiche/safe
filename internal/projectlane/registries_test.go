@@ -32,6 +32,12 @@ func TestTheRegistriesOfAnotherManagerFollowTheSameRules(t *testing.T) {
 			}
 		}
 	}
+	for scoped, want := range map[string]int{"": 0, "https://evil.example/": 1} {
+		registries := Registries{Default: CanonicalRegistry, Scoped: map[string]string{"@acme": scoped}}
+		if refusals := CheckRegistries("yarn", registries, []string{"left"}, view); len(refusals) != want {
+			t.Errorf("@acme at %q, used by no package: %+v", scoped, refusals)
+		}
+	}
 	registries := Registries{Default: CanonicalRegistry, Scoped: map[string]string{"@acme": "https://npm.acme.example"}}
 	if got := registries.Of("@acme/x"); got != "https://npm.acme.example" {
 		t.Errorf("@acme/x comes from %s", got)
