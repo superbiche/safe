@@ -40,7 +40,7 @@ fi
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=safe-test-ca -keyout "${WORK}/ca.key" -out "${WORK}/ca.pem" -addext "basicConstraints=critical,CA:TRUE" &&
     openssl req -newkey rsa:2048 -nodes -subj /CN=safe-test -keyout "${WORK}/key.pem" -out "${WORK}/leaf.csr" &&
     openssl x509 -req -in "${WORK}/leaf.csr" -CA "${WORK}/ca.pem" -CAkey "${WORK}/ca.key" -days 2 -out "${WORK}/cert.pem" \
-      -extfile <(printf 'basicConstraints=CA:FALSE\nsubjectAltName=DNS:index.crates.io,DNS:static.crates.io,DNS:crates.io\n')
+      -extfile <(printf 'basicConstraints=CA:FALSE\nsubjectAltName=DNS:index.crates.io,DNS:static.crates.io,DNS:crates.io,DNS:alt.acme.test\n')
 } >/dev/null 2>&1 || { fail "no certificate"; exit 1; }
 TLS="${WORK}"
 
@@ -325,6 +325,38 @@ case_other_sources() {
   silent
   lane build
   expect "and built" 0 && holds "with nothing asked" asked_nothing
+}
+
+case_another_registry() {
+  setup "${FUNCNAME[0]}" && project acme-small 0.1.0 'acme_small::V' || return
+  mkdir -p "${PROJ}/.cargo"
+  printf '[registries.acme]\nindex = "sparse+https://alt.acme.test/"\n' > "${PROJ}/.cargo/config.toml"
+  local before; before="$(files_hash)"
+  lane add --registry acme acme-base
+  expect "a registry that only the project names is refused with a way out" 100 "acme-base@1.1.0" "one-shot route"
+  holds "the project is as before" test "${before}" == "$(files_hash)"
+  mv "${PROJ}/.cargo/config.toml" "${USER_HOME}/.cargo/config.toml"
+  lane add --registry acme acme-base
+  expect "one of the operator's own configuration is taken" 0 "no public advisory: acme-base@1.1.0" && holds "Cargo.lock has it" locked acme-base 1.1.0
+  silent
+  lane build
+  expect "the build passes" 0 && holds "no public service is asked about it" bash -c "! grep -q acme-base '${CASE}/audit.log'"
+}
+
+case_offline() {
+  setup "${FUNCNAME[0]}" && project acme-app 1.0.0 'acme_app::v()' || return
+  silent
+  lane run --offline
+  expect "a first build without the network is judged and runs" 0 "ran app 1.1.0" "project lane"
+  holds "no crate is asked for" bash -c "! grep -q download '${REG}/log'"
+  silent
+  lane run --frozen
+  expect "the next one too" 0 "ran app 1.1.0" && holds "with nothing asked" asked_nothing
+  printf 'acme-small = "0.1"\n' >> "${PROJ}/Cargo.toml"
+  lane build --offline
+  expect "cargo says what it cannot find without the network" 101 "acme-small"
+  lane build --locked
+  [[ "${RC}" != 0 ]] && pass "a Cargo.lock that does not fit stops --locked" || fail "--locked changed Cargo.lock: ${OUT}"
 }
 
 case_no_lockfile_yet() {
