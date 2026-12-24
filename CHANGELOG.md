@@ -3,6 +3,7 @@
 ## Unreleased
 
 - On the project lane, Socket informs and no longer stops an install. A low score, a high or critical alert, a missing score, a rate limit or an outage is a line of the report, with the page of the package on socket.dev. The questions about them are gone from the lane, at the terminal too. Only a package Socket knows as malware blocks (104). The lane now scores every public package the command introduces, not only the ones it names, in one call of 100 quota units for up to 1,024 packages; before, each named package cost 100 units. `safe gate` commands outside the lane keep their questions and exits 12, 13 and 14, and find these scores in the cache.
+
 - npm: a command whose directory is written in one of npm's rarer ways (`npm install -C=dir <package>`, `--prefi dir`, `-EC dir`) is judged on the project of that directory. The gate scanned the project of the current one.
 
 - Security: commands that fetched packages with no audit are now gated: `pip download`, `pip wheel` and `pip lock`, `uv tool upgrade`, the dependencies that a Python script declares in its own text (`uv run`, `uv sync --script`, pip's `--requirements-from-script`, which was refused), and the files and packages that the environment names for pip and uv (`PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `UV_CONSTRAINT`...). `uv run -` works again: the gate refused it.
