@@ -141,6 +141,8 @@ type Run struct {
 	cancel   context.CancelCauseFunc
 	signals  chan os.Signal
 	deferred bool // a signal waits until what runs has ended
+
+	concealed []string
 }
 
 // facts are what the report document says about the end of the command.
@@ -255,9 +257,18 @@ func (r *Run) Say(format string, args ...any) {
 	r.Gate.Host.Errorf("safe: project lane: "+format, args...)
 }
 
+// Conceal keeps values out of every text SayText prints: the credentials a
+// manager hands to its install command.
+func (r *Run) Conceal(values ...string) { r.concealed = append(r.concealed, values...) }
+
 // SayText prints text safe did not write, line by line, as something a
 // terminal cannot act on and without credentials.
 func (r *Run) SayText(text string) {
+	for _, value := range r.concealed {
+		if value != "" {
+			text = strings.ReplaceAll(text, value, "[credential]")
+		}
+	}
 	for line := range strings.Lines(text) {
 		if line = laneredact.Text(strings.TrimRight(line, "\n")); strings.TrimSpace(line) != "" {
 			r.Gate.Host.Errorf("%s", line)
