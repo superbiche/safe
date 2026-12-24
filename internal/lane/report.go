@@ -92,7 +92,10 @@ func (r *Run) cooldownLines(c projectlane.CooldownReport) []string {
 	case c.Skipped > 0:
 		line = fmt.Sprintf("cooldown: not judged for %d introduced version(s): an established block ended the command before their publish times were read", c.Skipped)
 	default:
-		line = fmt.Sprintf("cooldown: %d introduced version(s) judged against the %d-day window (%s's release-age filter is set to the same window on the projection)", c.Checked, c.Days, r.Manager.Tool())
+		line = fmt.Sprintf("cooldown: %d introduced version(s) judged against the %d-day window", c.Checked, c.Days)
+		if r.Plan.AgeFilter {
+			line += fmt.Sprintf(" (%s's release-age filter is set to the same window on the projection)", r.Manager.Tool())
+		}
 		var waived []string
 		for _, w := range c.Waived {
 			waived = append(waived, fmt.Sprintf("%s@%s (fixes %s)", w.Name, w.Version, strings.Join(w.Remediates, ", ")))
@@ -235,7 +238,7 @@ func (r *Run) sayDisk(d *decision) *Stop {
 	if stop != nil {
 		return stop
 	}
-	disk, err := projectlane.LoadGraph(r.Plan.Before, hosts)
+	disk, err := r.Manager.Graph(r, r.Plan.Before, hosts)
 	if err != nil {
 		return Missing("the lockfile on disk could not be compared with the baseline", "rerun install.sh and retry")
 	}

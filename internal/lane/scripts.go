@@ -57,7 +57,7 @@ func (r *Run) sayScripts(tree bool, previous *previousTree, own bool) {
 	report, err := r.readScripts(tree, previous, own)
 	if err == nil {
 		r.facts.scripts, _ = json.Marshal(report)
-		err = printable(report)
+		err = r.printable(report)
 	}
 	if err != nil {
 		r.Say("install scripts did not run (the lane installs with scripts off); the report of which packages have them could not be read: %v", err)
@@ -70,8 +70,8 @@ func (r *Run) sayScripts(tree bool, previous *previousTree, own bool) {
 
 func (r *Run) readScripts(tree bool, previous *previousTree, own bool) (projectlane.ScriptsReport, error) {
 	request := projectlane.ScriptsRequest{Members: r.Plan.Members, Limit: 100000}
-	if tree {
-		request.TreeRoot = filepath.Join(r.Project, "node_modules")
+	if tree && r.Manager.TreeDir() != "" {
+		request.TreeRoot = filepath.Join(r.Project, r.Manager.TreeDir())
 	}
 	if previous != nil {
 		request.Previous, request.PreviousUnreadable = previous.raw, previous.unreadable
@@ -92,51 +92,37 @@ func (r *Run) readScripts(tree bool, previous *previousTree, own bool) (projectl
 		manifest = r.Plan.Manifest
 		request.MemberManifests = slices.Clone(r.Plan.MemberManifests)
 	}
-	return projectlane.ReadScriptsFiles(r.Plan.Lockfile, "", manifest, request)
+	return r.Manager.Scripts(r, manifest, request)
 }
 
-const (
-	nameChars     = `[A-Za-z0-9~][A-Za-z0-9._~-]*`
-	plainName     = `(@` + nameChars + `/)?` + nameChars
-	installedPath = `node_modules/` + plainName + `(/node_modules/` + plainName + `)*`
-)
-
-var (
-	plainNameForm   = regexp.MustCompile(`\A` + plainName + `\z`)
-	installPathForm = regexp.MustCompile(`\A` + installedPath + `\z`)
-)
+// plainPath is a path below the project that a shell takes as one word.
+var plainPath = regexp.MustCompile(`\A[A-Za-z0-9~@._+][A-Za-z0-9~@._+-]*(/[A-Za-z0-9~@._+][A-Za-z0-9~@._+-]*)*\z`)
 
 // printable holds every word of the report that becomes part of a command the
 // operator may paste into a shell to a plain grammar.
-func printable(report projectlane.ScriptsReport) error {
+func (r *Run) printable(report projectlane.ScriptsReport) error {
+	eco, _ := projectlane.EcosystemOf(r.Manager.Ecosystem())
 	bad := errors.New("a token outside its grammar")
 	for _, pkg := range slices.Concat(report.Packages, report.Unread) {
-		if !plainNameForm.MatchString(pkg.Name) || !plainPath(pkg.Path) || !plainPath(pkg.RebuildPath) {
+		if !eco.ValidName(pkg.Name) || !inside(pkg.Path) || !inside(pkg.RebuildPath) {
 			return bad
 		}
 		if pkg.Host != "" {
-			if name, _, _ := cutVersion(pkg.Host); !plainNameForm.MatchString(name) {
+			if name, _, _ := cutVersion(pkg.Host); !eco.ValidName(name) {
 				return bad
 			}
 		}
 	}
 	for _, member := range report.MemberRoots {
-		if !projectlane.ValidWorkspaceRel(member.Rel) || !plainNameForm.MatchString(member.Name) {
+		if !projectlane.ValidWorkspaceRel(member.Rel) || !eco.ValidName(member.Name) {
 			return bad
 		}
 	}
 	return nil
 }
 
-func plainPath(path string) bool {
-	if !strings.HasPrefix(path, "node_modules/") {
-		member, rest, ok := strings.Cut(path, "/node_modules/")
-		if !ok || !projectlane.ValidWorkspaceRel(member) {
-			return false
-		}
-		path = "node_modules/" + rest
-	}
-	return installPathForm.MatchString(path)
+func inside(path string) bool {
+	return plainPath.MatchString(path) && !slices.ContainsFunc(strings.Split(path, "/"), func(part string) bool { return part == "." || part == ".." })
 }
 
 func cutVersion(spec string) (name, version string, ok bool) {

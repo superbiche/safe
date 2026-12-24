@@ -472,7 +472,10 @@ func (r *Run) approve(a approval) bool {
 	return false
 }
 
-func (r *Run) key(name string) string { return r.Manager.Ecosystem() + ":" + name }
+func (r *Run) key(name string) string {
+	eco, _ := projectlane.EcosystemOf(r.Manager.Ecosystem())
+	return eco.Receipts + ":" + name
+}
 
 // store reads one of the operator's stores. One that cannot be read holds
 // nothing.
