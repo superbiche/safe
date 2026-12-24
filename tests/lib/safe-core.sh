@@ -301,9 +301,25 @@ printf 'curl: (7) no network in this suite\n' >&2
 exit 7
 CURL
   chmod +x "$deny/curl" || return 1
-  for prog in safe safe-audit safe-run; do
-    sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${deny}:/usr/bin:/bin#" "$bin/$prog" || return 1
-    grep -q "^SAFE_SYSTEM_PATH=${deny}:" "$bin/$prog" || return 1
+  safe_test_set_system_path "${deny}:/usr/bin:/bin" "$bin"/safe "$bin"/safe-audit "$bin"/safe-run
+}
+
+# safe_test_set_seam <program> <key> <value>: a test parameter of a compiled program, in the file its test build reads beside it.
+safe_test_set_seam() {
+  local file; file="$(dirname -- "$1")/safe-test-seams"
+  { grep -v "^$2=" "$file" 2>/dev/null; printf '%s=%s\n' "$2" "$3"; } > "$file.new" && mv -f "$file.new" "$file"
+}
+
+# safe_test_set_system_path <path> <program>...: the PATH the copies of the programs use for the system tools they start, a Bash file's line or a compiled program's parameter.
+safe_test_set_system_path() {
+  local value="$1" prog; shift
+  for prog in "$@"; do
+    if [[ "$(head -c 2 -- "$prog")" == '#!' ]]; then
+      sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${value}#" "$prog" || return 1
+      grep -qxF "SAFE_SYSTEM_PATH=${value}" "$prog" || return 1
+    else
+      safe_test_set_seam "$prog" system_path "$value" || return 1
+    fi
   done
 }
 

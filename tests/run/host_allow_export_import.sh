@@ -30,7 +30,6 @@ export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) a
 export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_RUN="$ROOT/bin/safe-run"
 . "$ROOT/tests/lib/safe-core.sh"
 
 pass() { printf 'ok - %s\n' "$*"; }
@@ -40,9 +39,6 @@ require() { command -v "$1" >/dev/null 2>&1 || fail "missing required command: $
 
 require bash
 require jq
-
-bash -n "$SAFE_RUN"
-pass "bash syntax"
 
 tmp="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""

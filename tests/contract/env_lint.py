@@ -20,7 +20,7 @@ import os
 import re
 import sys
 
-BASH_PROGRAMS = ["bin/safe", "bin/safe-run", "bin/safe-audit"]
+BASH_PROGRAMS = ["bin/safe", "bin/safe-audit"]
 LIBRARY = "lib/gate-lib.sh"
 LIST = "share/env.list"
 ALLOW = "tests/contract/env_lint.allow"
@@ -166,7 +166,7 @@ def check(root, files, findings):
     for f in files:
         with open(os.path.join(root, f)) as fh:
             texts[f] = fh.read()
-    groups = {"bin/safe": ["bin/safe", LIBRARY], "bin/safe-run": ["bin/safe-run"], "bin/safe-audit": ["bin/safe-audit"], LIBRARY: ["bin/safe", LIBRARY]}
+    groups = {"bin/safe": ["bin/safe", LIBRARY], "bin/safe-audit": ["bin/safe-audit"], LIBRARY: ["bin/safe", LIBRARY]}
     for f in files:
         if f not in groups and not f.endswith(".go"):
             groups[f] = [f]
@@ -205,7 +205,7 @@ def check(root, files, findings):
                 if m.group(1) not in listed and not m.group(1).startswith("SAFE_GATE_"):
                     findings.append("%s:%d: channel: %s is put in front of a program of safe and is not on share/env.list" % (f, lineno, m.group(1)))
         # start
-        if f in ("bin/safe", "bin/safe-run", "bin/safe-audit", LIBRARY):
+        if f in ("bin/safe", "bin/safe-audit", LIBRARY):
             for lineno, line in logical_lines(text):
                 if not (PROGRAM_WORD.search(line) or CMD_POSITION.search(line)) or NOT_A_START.search(line):
                     continue

@@ -19,7 +19,7 @@ safe explain --json   # the contract as data
 >
 > That suite also cross-checks the contract against the code, but only
 > partially: it compares documented exit codes against the `refuse` calls in
-> `bin/safe` (not `bin/safe-run` or `lib/gate-lib.sh`) and checks that every
+> `bin/safe` (not the runner or `lib/gate-lib.sh`) and checks that every
 > wrapped tool is documented (not that every documented tool is wrapped). A
 > claim can still drift in the directions it does not cover.
 

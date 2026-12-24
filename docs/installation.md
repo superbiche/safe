@@ -180,7 +180,7 @@ one a feature needs (`podman`, `gpg`, `systemctl`, `ps`, `ssh` ...) is a warning
 
 ## The interpreter
 
-`install.sh` writes the first line of `safe`, `safe-run`, `safe-audit` and every wrapper as `#!/usr/bin/bash -p` (or
+`install.sh` writes the first line of `safe`, `safe-audit` and every wrapper as `#!/usr/bin/bash -p` (or
 `#!/bin/bash -p`): the absolute path of the first bash found in `/usr/bin`, then `/bin`. It refuses, and installs
 nothing, when neither exists (install the distribution's bash package). A shell that starts with `-p` imports no
 exported function, ignores `SHELLOPTS` and does not read the file `BASH_ENV` names, and an absolute path is not

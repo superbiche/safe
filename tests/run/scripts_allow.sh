@@ -17,7 +17,6 @@ export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) a
 export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_RUN="$ROOT/bin/safe-run"
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
 GATE_LIB="$ROOT/tests/lib/gate-lib-under-test.sh"
@@ -32,7 +31,6 @@ require() {
 require bash
 require jq
 
-bash -n "$SAFE_RUN"
 bash -n "$GATE_LIB"
 pass "bash syntax"
 
@@ -181,11 +179,11 @@ SH
 chmod +x "$tmp/bin/safe-audit"
 # the gate library and safe-run find the auditor beside the dispatcher (SAFE_DIR, which the dispatcher assigns from its own resolved location,
 # is what the sourced library reads; safe-run resolves its own sibling): $tmp/bin is that directory, holding the stub auditor and a copy of safe-run
-install -m 0755 "$ROOT/bin/safe-run" "$tmp/bin/safe-run"
+install -m 0755 "$SAFE_TEST_CORE" "$tmp/bin/safe-run"
 install -m 0755 "$SAFE_TEST_CORE" "$tmp/bin/safe-core"   # ... and the core, as in every layout of this suite
 safe_test_write_roots "$tmp/bin" "$tmp/bin.roots" || exit 1   # this directory is a layout of its own: it has its record
 # its own PATH looks in $tmp/bin first (the stub curl): the programs read no PATH of the caller's
-sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=$tmp/bin:/usr/bin:/bin#" "$tmp/bin/safe-run"
+printf 'system_path=%s:/usr/bin:/bin\nenv_passthrough=fixture\n' "$tmp/bin" > "$tmp/bin/safe-test-seams"
 SAFE_RUN="$(safe_test_front "$tmp/bin")/safe-run"
 
 # this suite holds what today's gate does with script policy (the lane judges and installs with --ignore-scripts and has its own suites), so the lane is off here

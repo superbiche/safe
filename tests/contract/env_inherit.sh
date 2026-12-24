@@ -260,8 +260,8 @@ rm -f "$RH/.local/bin/socket"
 
 # --- 14. the strict layout starts its programs as an installation does ----------------------------------------------------------------------------------------------------------------
 want="$(safe_test_installed_interpreter_line "$ROOT")"
-if [[ "$(head -n 1 "$L/safe")" == "$want" && "$(head -n 1 "$L/safe-run")" == "$want" && "$(head -n 1 "$L/safe-audit")" == "$want" ]] && grep -qF "printf '#!%s -p\\n' \"\$SAFE_BASH\"" "$ROOT/install.sh"; then
-  pass "strict layout: the three programs start with the interpreter line the installer writes ($want), read out of install.sh"
+if [[ "$(head -n 1 "$L/safe")" == "$want" && "$(head -n 1 "$L/safe-audit")" == "$want" ]] && grep -qF "printf '#!%s -p\\n' \"\$SAFE_BASH\"" "$ROOT/install.sh"; then
+  pass "strict layout: the Bash programs start with the interpreter line the installer writes ($want), read out of install.sh"
 else fail "strict layout interpreter line: $(head -n 1 "$L/safe")"; fi
 printf 'printf "BASH_ENV-RAN\\n" > %q\nexit 0\n' "$W/bashenv-ran" > "$W/bashenv"
 rm -f "$W/bashenv-ran"

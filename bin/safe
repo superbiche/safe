@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# --- The environment entry (ticket 1682, B3). The same text in safe, safe-run and safe-audit (tests/contract/drift.sh holds the copies identical). ---
+# --- The environment entry (ticket 1682, B3). The same text in safe and safe-audit (tests/contract/drift.sh holds the copies identical). ---
 # The gate's own PATH (ticket 1682, B1) first: the system directories and nothing the caller holds; the caller's PATH is kept aside and read only by safe_caller_path and the delegate lookups.
 SAFE_CALLER_PATH="${PATH-}"
 SAFE_SYSTEM_PATH=/usr/bin:/bin
@@ -374,7 +374,7 @@ esac
 safe_caller_path() { printf -v "$1" '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
 safe_caller_command_v() { local _cp=""; safe_caller_path _cp; PATH="$_cp" command -v "$1" 2>/dev/null || true; }
 # The roots record (ticket 1682, B2): where safe reads and writes its configuration, stores, receipts, logs, caches and state is named by ONE file beside the dispatcher, `safe-roots`,
-# written by install.sh: `key=value` lines read by this loop and never sourced. No environment variable, no HOME and no XDG variable names a root. The reader is the same text in safe, safe-run
+# written by install.sh: `key=value` lines read by this loop and never sourced. No environment variable, no HOME and no XDG variable names a root. The reader is the same text in safe
 # and safe-audit (tests/contract/drift.sh holds the copies byte-identical); each reads the record beside ITS OWN resolved directory ($1). An unreadable, malformed, linked or relative record is a
 # refusal (exit 100, one line), never a fallback. An installed layout (the library beside the dispatcher) with no record is breakage. A development checkout (the library in ../lib) with no record
 # uses the git-ignored directory .safe-dev-roots inside the checkout, unless a git-ignored bin/safe-roots says otherwise: never the passwd home.
@@ -525,7 +525,7 @@ safe_gate_mirror_stderr() {
       own="$(readlink -f -- "$0" 2>/dev/null)" || own=""
       parent_script="$(readlink -f -- "${parent_script}" 2>/dev/null)" || parent_script=""
       if [[ -n "${own}" && -n "${parent_script}" && "${parent_script%/*}" == "${own%/*}" ]]; then
-        case "${parent_script##*/}" in safe|safe-run|safe-audit) return 0 ;; esac
+        case "${parent_script##*/}" in safe|safe-audit) return 0 ;; esac
       fi
     fi
   fi
@@ -2039,7 +2039,7 @@ doctor_feature_json() {
 }
 
 # The state of the npm project lane, for doctor: the SAME rule as safe_gate_project_lane_switched_off (lib/gate-lib.sh) and as
-# host_export_closure_keys (bin/safe-run): on unless the run configuration is exactly one JSON object whose
+# runner's export (cmd/safe-core/run_export_local.go): on unless the run configuration is exactly one JSON object whose
 # install.project_lane is the boolean false. A third reading of one text: this program does not load the gate library to say a state
 # (tests/contract/drift.sh holds the three to one text and one behaviour). When the state is "on", doctor_project_lane_readiness_json
 # runs the lane's own early readiness reading (safe_gate_lane_readiness in lib/gate-lib.sh).

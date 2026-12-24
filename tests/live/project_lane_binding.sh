@@ -122,14 +122,13 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-lane.XXXXXX")" || exit 1
 safe_test_compose_exit_trap "rm -rf -- \"\${WORK}\""
 mkdir -p "${WORK}/safe/bin" "${WORK}/control" "${WORK}/independent" "${WORK}/installs/node/delegate"
 cp "${ROOT}/bin/safe" "${WORK}/safe/bin/safe"
-cp "${ROOT}/bin/safe-run" "${WORK}/safe/bin/safe-run"
 ln -s "${ROOT}/lib/gate-lib.sh" "${WORK}/safe/bin/safe-gate-lib.sh"   # beside the programs: an installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots
 # shellcheck source=tests/lib/safe-core.sh
 . "${ROOT}/tests/lib/safe-core.sh"
 safe_test_write_roots "${WORK}/safe/bin" "${WORK}/safe/roots" "home=${HOME}" "config=${HOME}/.config/safe" "data=${HOME}/.local/share/safe" "cache=${HOME}/.cache/safe" \
   "completions=${HOME}/.local/share/zsh/site-functions" || exit 1
 if ! ( cd "${ROOT}" && "${GO_BIN}" build -trimpath -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" \
-    -o "${WORK}/safe/bin/safe-core" ./cmd/safe-core ); then
+    -o "${WORK}/safe/bin/safe-core" ./cmd/safe-core && ln -s safe-core "${WORK}/safe/bin/safe-run" ); then
   fail "safe-core builds"
   exit 1
 fi
@@ -894,7 +893,7 @@ fi
 mkdir -p "${WORK}/rbin"
 # the programs of a case: a directory of its own (r_case), with a record naming the case's home
 r_install() { # <dir>: the real programs, installed beside their library and their core
-  mkdir -p "$1" && cp "${ROOT}/bin/safe" "${ROOT}/bin/safe-audit" "${ROOT}/bin/safe-run" "${WORK}/safe/bin/safe-core" "$1/" && ln -sf "${ROOT}/lib/gate-lib.sh" "$1/safe-gate-lib.sh"
+  mkdir -p "$1" && cp "${ROOT}/bin/safe" "${ROOT}/bin/safe-audit" "${WORK}/safe/bin/safe-core" "$1/" && ln -sf safe-core "$1/safe-run" && ln -sf "${ROOT}/lib/gate-lib.sh" "$1/safe-gate-lib.sh"
 }
 # the PATH of the scenario, built from the tools the commands need and nothing else: the Node and the npm the suite found (npm's own CLI file, linked
 # beside a link to the Node, the form the lane follows), then a directory of its own that links the tools of /usr/bin and /bin with no program

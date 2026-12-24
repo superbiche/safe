@@ -119,8 +119,7 @@ Unreadable private policy or malformed signer settings stop the lookup.
 `private-registries.json` and `private-follow-state.json` hold the
 operator-managed trust for owner-controlled private registries (trusted
 origins): the local registry policy and the statements followed from fleet
-origins. Both `safe run private-registry` and `safe-core run private-registry`
-use the recorded roots. Local edits and forgetting an origin require an
+origins. `safe run private-registry` uses the recorded roots. Local edits and forgetting an origin require an
 operator terminal. Signed follow checks the pinned signer. See
 [private registries](private-registries.md).
 
@@ -316,7 +315,7 @@ pass and warnings under `environment.release_follow`.
   `install.project_lane` is the boolean `false`.** No file, no key, a file that does not parse, several documents,
   `"false"`, `0` or `null` leave it on: only the plain `false` of one object turns it off, and only that file counts (no
   variable names another and the caller's home is not read; a link at that path is followed, as for every other key of the
-  file: whoever can write the configuration root can write the switch). `bin/safe-run` and `safe doctor` read the same rule; `safe doctor`
+  file: whoever can write the configuration root can write the switch). `safe-run` and `safe doctor` read the same rule; `safe doctor`
   says the state and, when the lane is on, runs its offline readiness reading for this machine and this session (see
   [The npm project lane: machine readiness](#the-npm-project-lane-machine-readiness-safe-doctor)). With the lane off, an npm project command takes today's gate and says so on stderr, once for each pass of the gate. A command
   passes the gate once; under `mise exec -- npm …` the pass is the gate's audit of the inner command, and where mise manages no npm of its own and
@@ -545,10 +544,9 @@ pass and warnings under `environment.release_follow`.
   project, so a command npm will run on it goes to today's gate before the lane looks at anything, with the one-shot line (the
   closure is not judged on that route; `dedupe` and `prune` go to the older differential path). It is for what the lane cannot drive
   (an npm older than 11.17.0, an environment it refuses, a graph it cannot bind), worked on by agents who cannot confirm anything.
-  It gives no approval, no receipt and no baseline. The Go writer shared by `safe run one-shot-project`,
-  `safe-core run one-shot-project` and `safe-core one-shot-store` checks terminal stdin and the four agent markers
+  It gives no approval, no receipt and no baseline. The writer shared by `safe run one-shot-project` and `safe-core one-shot-store` checks terminal stdin and the four agent markers
   before touching the store. A failed check exits 102. The writer resolves and shows the identities, asks on the
-  terminal and commits under a lock in one invocation. Both runner entries append audit records after commit. The store,
+  terminal and commits under a lock in one invocation. The runner appends audit records after commit. The store,
   `one-shot-projects.json` under the run store of the roots record (`<config root>/run`, `~/.config/safe/run` by default; never a directory the environment names), is one strict,
   bounded (64 KiB) document read and written only by the core, through verified directories and one descriptor (no link, each
   directory the user's and closed to group and others, a file of mode 0600 with one link, a lock file checked the same way); the

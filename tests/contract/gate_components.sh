@@ -29,7 +29,7 @@ TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 
 SIX='SAFE_AUDIT_BIN|SAFE_AUDIT_PATH|SAFE_GATE_AUDIT_BIN|SAFE_GATE_LIB|SAFE_CORE_BIN|SAFE_RUN_PATH'
-PROGRAMS=(bin/safe lib/gate-lib.sh bin/safe-audit bin/safe-run)
+PROGRAMS=(bin/safe lib/gate-lib.sh bin/safe-audit)
 LINTED=("${PROGRAMS[@]}" share/scanner.mjs)   # the adapter is code the host runs: it names its auditor by the path install.sh rendered into it
 
 # ---- 1. the lint ----------------------------------------------------------------------------------------------------------------------------
@@ -152,7 +152,7 @@ for f in "${PROGRAMS[@]}"; do
   mutant="$TEST_ROOT/own-mutant"; { cat "$ROOT/$f"; printf '\n: "${SAFE_AGENT_CONTRACT:-}"\n'; } > "$mutant"
   grep -q 'SAFE_AGENT_CONTRACT' "$mutant" || fail "lint mutation: SAFE_AGENT_CONTRACT"
 done
-pass "lint: a file of safe's own located through a configuration/data root or a variable, put in each of the four programs, is seen"
+pass "lint: a file of safe's own located through a configuration/data root or a variable, put in each of the programs, is seen"
 
 # the two resolvers are held by their bodies (as gate_lib_path is): the sibling of the dispatcher, and no environment variable, no HOME or configuration
 # directory and no PATH lookup (`command -v`, a PATH walk). A behavioural case for the route that calls the runner is in

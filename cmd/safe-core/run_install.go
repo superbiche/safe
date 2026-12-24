@@ -80,7 +80,7 @@ func prepareSandbox(r roots.Roots, s runcli.Sandbox, secrets bool, engine string
 	warn, settingErr := cfg.Setting("warn-env")
 	limits, limitErr := cfg.Limits(runtime.NumCPU())
 	if err != nil || settingErr != nil || limitErr != nil {
-		fmt.Fprintln(stderr, runError+"BLOCKED — cannot read runner configuration; check "+file+" and rerun install.sh if safe-core is out of date; details: safe explain")
+		fmt.Fprintln(stderr, runError+"BLOCKED — cannot read runner configuration; check "+file+"; details: safe explain")
 		return sandboxLaunch{}, 100
 	}
 	interactive := terminalFile(stdin) && terminalFile(out)

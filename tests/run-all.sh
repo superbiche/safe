@@ -87,32 +87,12 @@ SUITES=(
   tests/contract/stale_root_cleanup.sh
   tests/contract/wrapper_detect_parity.sh
   tests/contract/report_fp.sh
-  tests/run/cli_args.sh
-  tests/run/config.sh
-  tests/run/history.sh
-  tests/run/lists.sh
-  tests/run/writes.sh
   tests/run/block.sh
-  tests/run/sandbox_known.sh
-  tests/run/sandbox_args.sh
-  tests/run/sandbox_install.sh
   tests/run/sandbox_exec.sh
-  tests/run/sandbox_entry.sh
   tests/run/decision.sh
   tests/run/host_allow_review.sh
-  tests/run/host_store.sh
   tests/run/host_revoke.sh
-  tests/run/host_update.sh
-  tests/run/host_integrity.sh
   tests/run/host_allow_export_import.sh
-  tests/run/host_export.sh
-  tests/run/signed_export.sh
-  tests/run/host_import.sh
-  tests/run/host_statement.sh
-  tests/run/host_ledger.sh
-  tests/run/follow_signers.sh
-  tests/run/gpg_status.sh
-  tests/run/signer_write.sh
   tests/run/host_allow_follow.sh
   tests/run/private_local.sh
   tests/run/private_registry_follow.sh

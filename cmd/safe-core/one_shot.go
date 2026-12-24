@@ -26,7 +26,7 @@ import (
 // terminal read, 2 usage.
 
 // operatorMarkers are the recognized agent sessions: byte-for-byte the markers of safe_gate_operator_terminal in lib/gate-lib.sh
-// and bin/safe-run (tests/contract/drift.sh keeps the three lists together).
+// and the runner (tests/contract/drift.sh keeps the three lists together).
 var operatorMarkers = []string{"CODEX_THREAD_ID", "CODEX_CI", "CLAUDECODE", "OPENCODE"}
 
 // operatorTerminal: stdin is a terminal and no recognized agent marker is set (the 2026-11-02 predicate).

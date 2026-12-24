@@ -25,9 +25,9 @@ finish() { printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$F
 
 TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
-PROGRAMS=(bin/safe bin/safe-audit bin/safe-run)
+PROGRAMS=(bin/safe bin/safe-audit)
 SCRIPTS=(install.sh uninstall.sh)   # the installer and the uninstaller run under the system directories too
-ALL_CODE=(bin/safe bin/safe-audit bin/safe-run lib/gate-lib.sh install.sh uninstall.sh)
+ALL_CODE=(bin/safe bin/safe-audit lib/gate-lib.sh install.sh uninstall.sh)
 
 # ---- 1. the lint --------------------------------------------------------------------------------------------------------------------------------
 # lint_path_first <file>: the line of `PATH="$SAFE_SYSTEM_PATH"` must come before the first line that runs anything (a command substitution, a backtick, a pipe to a tool)
@@ -257,7 +257,6 @@ lint_caller_path_sites() {
 declare -A CALLER_PATH_SITES=(
   [bin/safe]='safe_caller_command_v:_cp'
   [bin/safe-audit]='resolve_local_tool:caller_path safe_tool_exec:caller_path missing_project_audit_tools_for_current_projects:caller_path private_real_tool:rest tools_report_command:caller_path'
-  [bin/safe-run]='safe_run_first_path_candidate:rest exec_run_launch:caller_path safe_run_real_manager:rest dispatch_run:caller_path run_native_report:caller_path _link_collect_targets:caller_path run_native_link:caller_path'
   [lib/gate-lib.sh]='safe_gate_resolve_real_into:_rr_rest safe_gate_exec_real:caller_path safe_gate_npm_delegate_run:caller_path'
   [install.sh]='resolve_real_go:rest -:_caller_path -:_lane_caller_path'
   [uninstall.sh]='resolve_real_mise:_rm_rest'
@@ -268,10 +267,10 @@ for f in "${CALLER_PATH_CODE[@]}"; do
   if [[ "$out" == "${CALLER_PATH_SITES[$f]}" ]]; then pass "lint: $f calls the accessor exactly where the inventory says"
   else fail "lint: the calls of safe_caller_path in $f are not the inventory's: got '$out', the list holds '${CALLER_PATH_SITES[$f]}' (a new reader needs its case in section 4)"; fi
 done
-sites_mutant() { # $1 what the mutant is; the mutant's text on stdin, put after bin/safe-run
+sites_mutant() { # $1 what the mutant is; the mutant's text on stdin, put after bin/safe-audit
   local mutant="$TEST_ROOT/caller-sites-mutant"
-  { cat "$ROOT/bin/safe-run"; printf '\n'; cat; } > "$mutant"
-  [[ "$(caller_path_sites_of "$mutant")" != "${CALLER_PATH_SITES[bin/safe-run]}" ]] && pass "lint mutation: $1 is seen by the inventory" || fail "lint mutation: $1 is not seen by the inventory"
+  { cat "$ROOT/bin/safe-audit"; printf '\n'; cat; } > "$mutant"
+  [[ "$(caller_path_sites_of "$mutant")" != "${CALLER_PATH_SITES[bin/safe-audit]}" ]] && pass "lint mutation: $1 is seen by the inventory" || fail "lint mutation: $1 is not seen by the inventory"
 }
 sites_mutant 'a new reader inside a substitution whose first line holds a quoted parenthesis (review G1)' <<'MUTANT'
 sites_mutant_reader() {
@@ -304,10 +303,10 @@ sites_mutant 'a new reader written on one line with other commands' <<'MUTANT'
 sites_mutant_reader() { local p=""; safe_caller_path p; printf '%s' "$p"; }
 MUTANT
 mutant="$TEST_ROOT/caller-sites-mutant"
-grep -vE '^[[:space:]]*safe_caller_path caller_path$' "$ROOT/bin/safe-run" > "$mutant"
-[[ "$(caller_path_sites_of "$mutant")" != "${CALLER_PATH_SITES[bin/safe-run]}" ]] && pass "lint mutation: a reader taken away is seen by the inventory" || fail "lint mutation: a reader taken away is not seen by the inventory"
-sed -E 's/^([[:space:]]*)safe_caller_path rest$/\1safe_caller_path other/' "$ROOT/bin/safe-run" > "$mutant"
-[[ "$(caller_path_sites_of "$mutant")" != "${CALLER_PATH_SITES[bin/safe-run]}" ]] && pass "lint mutation: a reader that fills another variable is seen by the inventory" || fail "lint mutation: a reader that fills another variable is not seen by the inventory"
+grep -vE '^[[:space:]]*safe_caller_path caller_path$' "$ROOT/bin/safe-audit" > "$mutant"
+[[ "$(caller_path_sites_of "$mutant")" != "${CALLER_PATH_SITES[bin/safe-audit]}" ]] && pass "lint mutation: a reader taken away is seen by the inventory" || fail "lint mutation: a reader taken away is not seen by the inventory"
+sed -E 's/^([[:space:]]*)safe_caller_path rest$/\1safe_caller_path other/' "$ROOT/bin/safe-audit" > "$mutant"
+[[ "$(caller_path_sites_of "$mutant")" != "${CALLER_PATH_SITES[bin/safe-audit]}" ]] && pass "lint mutation: a reader that fills another variable is seen by the inventory" || fail "lint mutation: a reader that fills another variable is not seen by the inventory"
 
 # lint_path_reads <file>: no program reads the PATH it was started with as a lookup path: `$PATH` / `${PATH` appears only where it names the caller's PATH (the accessor,
 # the assignment), in text sent to a remote or login shell (a script, a ssh string, a jq program), in the text of the generated mise wrapper (it runs as the
@@ -373,12 +372,15 @@ fi
 RUN_CONFIG="$INST/.config/safe/run"; mkdir -p "$RUN_CONFIG"
 printf '{"packages":{"blockme":{"reason":"harness blocklist"}}}\n' > "$RUN_CONFIG/blocked.json"
 [[ -f "$BIN/safe-tools.list" ]] && cmp -s "$BIN/safe-tools.list" "$ROOT/share/tools.list" && pass "install: the tools list is installed beside the dispatcher as safe-tools.list" || fail "install: safe-tools.list"
-for prog in safe safe-audit safe-run; do
+for prog in safe safe-audit; do
   [[ "$(grep -c '^SAFE_SYSTEM_PATH=/usr/bin:/bin$' "$BIN/$prog")" == 1 ]] || fail "install: $prog does not hold the production PATH"
 done
+[[ "$(readlink -f "$BIN/safe-run")" == "$BIN/safe-core" ]] || fail "install: safe-run is not the installed binary"
 pass "install: the installed programs hold exactly the production PATH /usr/bin:/bin"
 # from here the installed copies are the suite's own: the refusing curl stands in front of the system directories (no network in this suite)
 . "$ROOT/tests/lib/safe-core.sh"
+# The installed binary reads no test parameter, so the layouts below that run something use the test build.
+safe_core_test_prepare "$ROOT" "$TEST_ROOT/test-core" || { fail "the test build of safe-core could not be made"; finish; exit 1; }
 safe_test_deny_network "$BIN" "$TEST_ROOT/netdeny" || { fail "the installed copies could not be given the refusing curl"; finish; exit 1; }
 
 # a recording shim for EVERY plain name, first on the caller's PATH
@@ -650,7 +652,7 @@ printf '#!/usr/bin/bash -p\nprintf "PLANTED-MISE as %%s\\n" "${0##*/}" >> %q\n' 
 mkdir -p "$TEST_ROOT/scanproj"; printf '{"name":"scan-project","version":"1.0.0","lockfileVersion":3}\n' > "$TEST_ROOT/scanproj/package.json"
 for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do ln -sf "$BIN/mise" "$MLINKS/$t"; done
 # Discovery runs before the first scanner in the repo-audit probe.
-ML="$(SAFE_TEST_CORE="$BIN/safe-core" safe_test_layout "$ROOT" "$TEST_ROOT/layout-mise" --tools-dir "$MSTUB" --probe-dir "$MLINKS" --operator-home "$TEST_ROOT/ophome-empty")"
+ML="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-mise" --tools-dir "$MSTUB" --probe-dir "$MLINKS" --operator-home "$TEST_ROOT/ophome-empty")"
 for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do
   : > "$MARK/mise"
   ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_TEST_AUDIT="$ML.front/safe-audit" SAFE_TEST_TOOL="$t" /usr/bin/bash --norc --noprofile -p -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; "$SAFE_TEST_TOOL" --version' </dev/null >/dev/null 2>&1 ) || true
@@ -662,30 +664,20 @@ done
 if grep -q 'STUB-MISE' "$MARK/mise" && ! grep -q PLANTED "$MARK/mise"; then pass "safe audit repo-audit with the scanners behind safe's mise wrapper: the stub answered, the planted mise never ran"
 else fail "repo-audit: mise that ran: $(sort -u "$MARK/mise" | paste -sd' '); $(tail -n 4 "$TEST_ROOT/mise-ra.out" | cut -c1-200)"; fi
 
-# safe-run's own scanner lookup (it cannot be sourced: its probe-directory block and its function are evaluated as laid out in the copy): a scanner under a HOME the caller names, one in the
-# directory the old variable named and one under the operator's home: the operator's is the answer, whatever HOME and the environment hold.
-SRHOME="$TEST_ROOT/sr-op"; SRCALLER="$TEST_ROOT/sr-caller"; SRVAR="$TEST_ROOT/sr-var"; mkdir -p "$SRHOME/.local/bin" "$SRCALLER/.local/bin" "$SRVAR" "$TEST_ROOT/sr-cfg"
-for d in "$SRHOME/.local/bin" "$SRCALLER/.local/bin" "$SRVAR"; do printf '#!/usr/bin/bash -p\nexit 0\n' > "$d/syft"; chmod +x "$d/syft"; done
-SRL="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-srun" --operator-home "$SRHOME")"
-sr_found="$(env -i HOME="$SRCALLER" PATH=/usr/bin:/bin SAFE_AUDIT_SCANNER_DIR="$SRVAR" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/sr-cfg" /usr/bin/bash -c '
-  SAFE_ROOT_HOME="$2"
-  eval "$(sed -n "/^SAFE_OPERATOR_HOME=/p; /^TOOL_PROBE_DIRS=(/,/^)/p; /^safe_run_scanner() {/,/^}/p" "$1")"
-  safe_run_scanner syft' _ "$SRL/safe-run" "$(safe_test_root "$SRL" home)" 2>&1)" || true
-[[ "$sr_found" == "$SRHOME/.local/bin/syft" ]] && pass "safe-run's scanner lookup: the operator's own directory answers, not a HOME the caller names and not a directory the environment names" || fail "safe-run's scanner lookup answered '$sr_found'"
-
-# and through the runner itself: `run_sandbox` (a fake podman in the layout's tools directory), whose post-sandbox audit executes the scanner it resolves. A scanner under the HOME the caller names, one in the
+# A sandboxed run, whose audit after the container executes the scanner it resolves (a fake podman stands in the runner's system directory). A scanner under the HOME the caller names, one in the
 # old variable's directory and the operator's own, each recording its run: only the operator's runs.
-SRPOD="$TEST_ROOT/sr-podman"; mkdir -p "$SRPOD" "$TEST_ROOT/sr-cfg2"; : > "$MARK/srun"
-printf '#!/usr/bin/bash -p\ncase "$1" in image|rm|start) exit 0 ;; create) printf "container1234567890\\n" ;; esac\n' > "$SRPOD/podman"; chmod +x "$SRPOD/podman"
+SRHOME="$TEST_ROOT/sr-op"; SRCALLER="$TEST_ROOT/sr-caller"; SRVAR="$TEST_ROOT/sr-var"; mkdir -p "$SRHOME/.local/bin" "$SRCALLER/.local/bin" "$SRVAR"
+SRPOD="$TEST_ROOT/sr-podman"; mkdir -p "$SRPOD"; : > "$MARK/srun"
+printf '#!/usr/bin/bash -p\ncase "$1" in image|rm|start) exit 0 ;; create) printf "%%064x\\n" 1 ;; esac\n' > "$SRPOD/podman"; chmod +x "$SRPOD/podman"
 for t in syft grype; do
   for d in "$SRCALLER/.local/bin" "$SRVAR"; do printf '#!/usr/bin/bash -p\nprintf "PLANTED-%s\\n" >> %q\nprintf "{\\"matches\\":[]}\\n"\n' "$t" "$MARK/srun" > "$d/$t"; chmod +x "$d/$t"; done
   printf '#!/usr/bin/bash -p\nprintf "OPERATOR-%s\\n" >> %q\nprintf "{\\"matches\\":[]}\\n"\n' "$t" "$MARK/srun" > "$SRHOME/.local/bin/$t"; chmod +x "$SRHOME/.local/bin/$t"
 done
 SRL2="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-srun2" --tools-dir "$SRPOD" --operator-home "$SRHOME")"
-( cd "$TEST_ROOT" && env -i HOME="$SRCALLER" PATH=/usr/bin:/bin SAFE_AUDIT_SCANNER_DIR="$SRVAR" SAFE_RUN_CONFIG_DIR="$TEST_ROOT/sr-cfg2/run" SAFE_RUN_DATA_DIR="$TEST_ROOT/sr-cfg2/data" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/sr-cfg2/audit" SAFE_TEST_RUN="$SRL2/safe-run" /usr/bin/bash -c '
-  set -- version; source "$SAFE_TEST_RUN" >/dev/null; ensure_dirs; RUNNER_KIND=npm; PKG_NAME=podpkg; PKG_VERSION=1.0.0; run_sandbox podpkg 1.0.0' safe-run </dev/null >"$TEST_ROOT/srun.out" 2>&1 ) || true
-if grep -q 'OPERATOR-syft' "$MARK/srun" && ! grep -q PLANTED "$MARK/srun"; then pass "a sandboxed run (run_sandbox): the post-sandbox audit ran the operator's scanner and none of a caller-named HOME's or of the old variable's directory"
-else fail "run_sandbox: scanners that ran: $(sort -u "$MARK/srun" | paste -sd' '); $(tail -n 3 "$TEST_ROOT/srun.out")"; fi
+SRCFG="$(safe_test_root "$SRL2" config)/run"; mkdir -p "$SRCFG"; printf '{"packages":{"podpkg":{}}}\n' > "$SRCFG/sandbox-known.json"
+( cd "$TEST_ROOT" && env -i HOME="$SRCALLER" PATH=/usr/bin:/bin SAFE_AUDIT_SCANNER_DIR="$SRVAR" "$SRL2/safe-run" podpkg@1.0.0 </dev/null >"$TEST_ROOT/srun.out" 2>&1 ) || true
+if grep -q 'OPERATOR-syft' "$MARK/srun" && ! grep -q PLANTED "$MARK/srun"; then pass "a sandboxed run: the audit after the container ran the operator's scanner and none of a caller-named HOME's or of the old variable's directory"
+else fail "sandboxed run: scanners that ran: $(sort -u "$MARK/srun" | paste -sd' '); $(tail -n 3 "$TEST_ROOT/srun.out")"; fi
 
 # SAFE_AUDIT_SCANNER_DIR selected nothing from the environment any more (ticket 1682, B1): a directory of fake scanners (grype, osv-scanner, syft, socket) and fake plain tools
 # (timeout, jq, sed, curl), each recording its run, named by the variable, over a project install, a package install, `safe audit repo-audit` and a run. The result is the same
@@ -711,7 +703,7 @@ gated() { # as above, with the environment of the caller carried through env -i 
 GATED_CWD="$TEST_ROOT/scanproj"
 # An installed program reads the passwd entry's home for its scanner directories, which on this machine is the operator's real home: every route here that can reach a scan, a detection or `socket`
 # run on the installed files laid out beside an empty operator's home (safe_test_layout, with the refusing curl): the machine's own scanners and `socket` are never reached.
-ELAY="$(SAFE_TEST_CORE="$BIN/safe-core" safe_test_layout "$ROOT" "$TEST_ROOT/layout-envdir" --tools-dir "$TEST_ROOT/netdeny" --operator-home "$TEST_ROOT/ophome-empty")"
+ELAY="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-envdir" --tools-dir "$TEST_ROOT/netdeny" --operator-home "$TEST_ROOT/ophome-empty")"
 envdir_case "a project install (npm install of a project with no dependency)" "$ELAY.front/safe" gate npm -- install
 envdir_case "a package install (npm install -g of a package the blocklist does not hold)" "$ELAY.front/safe" gate npm -- install -g cleanpkg@1.0.0
 envdir_case "safe audit repo-audit" "$ELAY.front/safe" audit repo-audit "$TEST_ROOT/scanproj"
@@ -724,7 +716,7 @@ mkdir -p "$TEST_ROOT/onpath"
 printf '#!/usr/bin/env bash\nprintf "scanner-ran\\n" >> %q\nprintf "{\\"results\\":[]}\\n"\n' "$MARK/scanner" > "$TEST_ROOT/onpath/osv-scanner"; chmod +x "$TEST_ROOT/onpath/osv-scanner"
 # (a layout whose operator's home is an empty directory: an installed program reads the passwd entry, which on a machine of the fleet holds scanners of its own)
 . "$ROOT/tests/lib/safe-core.sh"; mkdir -p "$TEST_ROOT/ophome-empty"
-UNREC="$(SAFE_TEST_CORE="$BIN/safe-core" safe_test_layout "$ROOT" "$TEST_ROOT/layout-unrec" --operator-home "$TEST_ROOT/ophome-empty")"
+UNREC="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-unrec" --operator-home "$TEST_ROOT/ophome-empty")"
 doc="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC.front/safe" doctor --json)"
 jq -e '(.tools.unrecorded_on_caller_path | index("osv-scanner")) and ([.tools.tools[] | select(.name == "osv-scanner")][0] | .present == false)' <<<"$doc" >/dev/null && pass "a scanner only on the caller's PATH is not found, and doctor names it" || fail "unrecorded scanner: $(jq -c '.tools.unrecorded_on_caller_path' <<<"$doc")"
 status_out="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC.front/safe" status 2>&1)"
@@ -737,14 +729,14 @@ NOTIME="$TEST_ROOT/notimeout-sys"; mkdir -p "$NOTIME"
 for b in /usr/bin/*; do ln -s "$b" "$NOTIME/$(basename "$b")" 2>/dev/null || true; done
 rm -f "$NOTIME/timeout"
 COPY="$TEST_ROOT/copy"; mkdir -p "$COPY"; cp "$BIN"/safe "$BIN"/safe-audit "$BIN"/safe-run "$BIN"/safe-core "$BIN"/safe-gate-lib.sh "$BIN"/safe-agent-contract.json "$BIN"/safe-tools.list "$COPY/"; cp "$BIN/safe-roots" "$COPY/safe-roots"; sed -i "s#^bin=.*#bin=$COPY#" "$COPY/safe-roots"
-for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$NOTIME#" "$COPY/$prog"; done
+safe_test_set_system_path "$NOTIME" "$COPY/safe" "$COPY/safe-audit"
 rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
 last="$(tail -n 1 "$TEST_ROOT/err")"
 if [[ "$rc" == 100 && "$last" == "safe: BLOCKED — timeout is missing: safe looks for its tools only in $NOTIME; install coreutils, then retry; details: safe doctor" ]]; then pass "a missing plain tool refuses 100 as the last stderr line: the tool, the directories, the package"; else fail "missing timeout: exit $rc; last line: $last"; fi
 [[ ! -s "$TEST_ROOT/delegated" ]] && pass "and nothing was delegated" || fail "a delegate ran after the refusal"
 # the same on a tool of the 'use' rows: the refusal comes where it is first needed (curl is not checked at start)
 NOCURL="$TEST_ROOT/nocurl-sys"; mkdir -p "$NOCURL"; for b in /usr/bin/*; do ln -s "$b" "$NOCURL/$(basename "$b")" 2>/dev/null || true; done; rm -f "$NOCURL/curl"
-for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$NOCURL#" "$COPY/$prog"; done
+safe_test_set_system_path "$NOCURL" "$COPY/safe" "$COPY/safe-audit"
 rc=0; out="$(env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" bash_probe 2>&1)" || rc=$?
 rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" tools-report --json </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ); 
 jq -e '[.tools[] | select(.name == "curl")][0] | .present == false and .package == "curl"' "$TEST_ROOT/out" >/dev/null && pass "the report of a layout without curl says curl is missing and names its package, without refusing" || fail "tools-report without curl: $(head -c 200 "$TEST_ROOT/out")"
@@ -761,7 +753,7 @@ if jq -e '.environment.install_wrappers.gate_wrappers_healthy == true and ([.env
 report_missing_case() { # <tool> <works|refuses> <package text>
   local tool="$1" expect="$2" pkg="$3" sys="$TEST_ROOT/report-$1-sys" cmd out_rc nerr
   mkdir -p "$sys"; for b in /usr/bin/*; do ln -s "$b" "$sys/$(basename "$b")" 2>/dev/null || true; done; rm -f "$sys/$tool"
-  for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$sys#" "$COPY/$prog"; done
+  safe_test_set_system_path "$sys" "$COPY/safe" "$COPY/safe-audit"
   for cmd in "--version" "status" "doctor" "doctor --json" "audit tools-report" "audit tools-report --json"; do
     out_rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" $cmd </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || out_rc=$?
     nerr="$(grep -c . "$TEST_ROOT/err" || true)"
@@ -792,7 +784,7 @@ report_missing_case jq refuses jq
 # (the `report` column); `readlink`, which locates the program's own siblings, is refused by the hard-wired line.
 SWEEP="$TEST_ROOT/sweep"; mkdir -p "$SWEEP/farm" "$SWEEP/ophome"
 for b in /usr/bin/*; do ln -s "$b" "$SWEEP/farm/${b##*/}" 2>/dev/null || true; done
-SWL="$(SAFE_TEST_CORE="$BIN/safe-core" safe_test_layout "$ROOT" "$SWEEP/lay" --system-path "$SWEEP/farm" --operator-home "$SWEEP/ophome")"
+SWL="$(safe_test_layout "$ROOT" "$SWEEP/lay" --system-path "$SWEEP/farm" --operator-home "$SWEEP/ophome")"
 sweep_bad=""; sweep_n=0
 while IFS=$'\t' read -r n c p pd w nb rep; do
   [[ "$c" == plain && "$w" == start ]] || continue
@@ -804,7 +796,8 @@ while IFS=$'\t' read -r n c p pd w nb rep; do
     refusal=0; [[ "$out_rc" == 100 && ! -s "$SWEEP/out" && "${#errlines[@]}" == 1 && "$last" == "safe: BLOCKED — $n is missing: "* ]] && refusal=1
     report=0; [[ "$out_rc" == 0 && -s "$SWEEP/out" ]] && report=1
     sweep_n=$((sweep_n + 1))
-    if [[ "$prog" == safe-run || "$prog" == safe-audit || "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then
+    if [[ "$prog" == safe-run ]]; then (( report )) || sweep_bad+=" [$n: $cmd: the runner starts none of these tools to say its version: exit $out_rc]"
+    elif [[ "$prog" == safe-audit || "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then
       # a program run on its own has no note to print, and a gated install, a row the reports need and readlink refuse
       if [[ "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then (( refusal )) || sweep_bad+=" [$n: $cmd: not the refusal: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
       else (( report )) || sweep_bad+=" [$n: $cmd: not a full report although the list does not say it needs $n: exit $out_rc]"; fi
@@ -819,12 +812,12 @@ done < "$ROOT/share/tools.list"
 # a missing tool in the EXIT trap of a run that succeeded does not replace its result with a refusal (ps and sleep serve the cleanup only)
 for t in ps sleep; do
   sys="$TEST_ROOT/exit-$t-sys"; mkdir -p "$sys"; for b in /usr/bin/*; do ln -s "$b" "$sys/$(basename "$b")" 2>/dev/null || true; done; rm -f "$sys/$t"
-  for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$sys#" "$COPY/$prog"; done
+  safe_test_set_system_path "$sys" "$COPY/safe" "$COPY/safe-audit"
   rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" status </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
   [[ "$rc" == 0 && -s "$TEST_ROOT/out" ]] && ! grep -q BLOCKED "$TEST_ROOT/err" && pass "safe-audit status without $t: the run's own result stands (the exit cleanup is best effort)" || fail "safe-audit status without $t: exit $rc: $(head -c 300 "$TEST_ROOT/err")"
 done
 # the state that decides this is the gate's own: a caller's value of the old name or of the new one changes nothing
-for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$NOTIME#" "$COPY/$prog"; done
+safe_test_set_system_path "$NOTIME" "$COPY/safe" "$COPY/safe-audit"
 rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C SAFE_TOOLS_SOFT=1 SAFE_TOOLS_REPORT=1 "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
 [[ "$rc" == 100 ]] && grep -q 'timeout is missing' "$TEST_ROOT/err" && pass "SAFE_TOOLS_SOFT and SAFE_TOOLS_REPORT in the caller's environment change nothing: the gated command still refuses 100 for the missing tool" || fail "SAFE_TOOLS_*: exit $rc: $(tail -n 2 "$TEST_ROOT/err")"
 
@@ -1002,8 +995,7 @@ FAKE
 chmod +x "$NL_PROBE/osv-scanner" "$NL_PROBE/syft" "$NL_PROBE/grype" "$NL_PROBE/govulncheck" "$NL_OTHER/npm"
 
 # The real repo-audit below normalizes npm output before starting govulncheck.
-# Use the core built by this suite's isolated install for both steps.
-NL_LAY="$(SAFE_TEST_CORE="$BIN/safe-core" safe_test_layout "$ROOT" "$NL_ROOT/layout" --strict-env --probe-dir "$NL_PROBE" --roots-under "$NL_ROOT/roots" --operator-home "$NL_OPHOME")"
+NL_LAY="$(safe_test_layout "$ROOT" "$NL_ROOT/layout" --strict-env --probe-dir "$NL_PROBE" --roots-under "$NL_ROOT/roots" --operator-home "$NL_OPHOME")"
 
 # 4a. Built PATH for a started program: exec_run_launch and dispatch_run
 NL_RUNPROJ="$NL_ROOT/runproj"
@@ -1036,7 +1028,7 @@ for _cc in "" "CLAUDECODE=1"; do
       || fail "safe-run local_bin PATH ($_lbl, ${#_tail} trailing LF): got '$_got' want '$_want'"
   done
 done
-# Controls for bin/safe-run:1961 (trailing colon, empty PATH, unset PATH)
+# Controls (trailing colon, empty PATH, unset PATH)
 _got_c="$(cd "$NL_RUNPROJ" && env -i HOME="$NL_OPHOME" PATH="$NL_OTHER:" "$NL_ROOT/npx" mytool 2>/dev/null)"
 _got_e="$(cd "$NL_RUNPROJ" && env -i HOME="$NL_OPHOME" PATH="" "$NL_ROOT/npx" mytool 2>/dev/null)"
 _got_u="$(cd "$NL_RUNPROJ" && env -i HOME="$NL_OPHOME" "$NL_ROOT/npx" mytool 2>/dev/null)"
@@ -1234,30 +1226,23 @@ else
   fail "safe-audit missing project tools misread caller PATH or started npm"
 fi
 
-# 4e-3: bin/safe-run:800 (safe_run_first_path_candidate), :1328 (safe_run_real_manager), :4851 (_link_collect_targets)
+# 4e-3: the runner's lookups of a gate, of a manager and of the runners to link
 rm -f "$NL_CWD/cwd-ran.log" "$NL_ROOT/absnl/decoy-ran.log"
-_run_lkp="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="/usr/bin:/bin" LRUN="$NL_LAY/safe-run" OTHER="$NL_EMPTY" ABSNL="$NL_ABSNL" /usr/bin/bash --norc --noprofile -p -c '
-  set -- version; source "$LRUN" >/dev/null
-  SAFE_CALLER_PATH="$OTHER:"$'\''\n'\''
-  rc1=0; r1="$(safe_run_first_path_candidate npm)" || rc1=$?
-  rc2=0; r2="$(safe_run_real_manager)" || rc2=$?
-  _link_collect_targets 2>/dev/null; r3="${LINK_TARGET_PATHS[*]-}"
-  SAFE_CALLER_PATH="$ABSNL"
-  rc4=0; r4="$(safe_run_first_path_candidate npm)" || rc4=$?
-  rc5=0; r5="$(safe_run_real_manager)" || rc5=$?
-  SAFE_CALLER_PATH="$OTHER:"
-  rc6=0; r6="$(safe_run_first_path_candidate npm)" || rc6=$?
-  SAFE_CALLER_PATH=""
-  rc7=0; r7="$(safe_run_first_path_candidate npm)" || rc7=$?
-  rc8=0; safe_run_real_manager >/dev/null || rc8=$?
-  unset SAFE_CALLER_PATH PATH
-  rc9=0; r9="$(safe_run_first_path_candidate npm)" || rc9=$?
-  printf "%d:%q|%d:%q|%q|%d:%q|%d:%q|%d:%q|%d:%q|%d|%d:%q" "$rc1" "$r1" "$rc2" "$r2" "$r3" "$rc4" "$r4" "$rc5" "$r5" "$rc6" "$r6" "$rc7" "$r7" "$rc8" "$rc9" "$r9"
-' safe-run 2>/dev/null)"
-_run_want="$(printf "%d:%q|%d:%q|%q|%d:%q|%d:%q|%d:%q|%d:%q|%d|%d:%q" 1 "" 1 "" "" 0 "$NL_ABSNL/npm" 0 "$NL_ABSNL/mise" 0 "./npm" 1 "" 2 1 "")"
-[[ "$_run_lkp" == "$_run_want" && ! -e "$NL_CWD/cwd-ran.log" && ! -e "$NL_ROOT/absnl/decoy-ran.log" ]] \
-  && pass "safe-run lookups (:800, :1328, :4851) + controls: CWD fakes & decoy never found/started, controls match base" \
-  || fail "safe-run lookups: got '$_run_lkp' want '$_run_want'"
+_nl_run() { # <PATH> <command...>: its exit status; its output in $NL_ROOT/lookup.out
+  local rc=0 path="$1"; shift
+  ( cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="$path" "$NL_LAY/safe-run" --no-init "$@" </dev/null ) >"$NL_ROOT/lookup.out" 2>&1 || rc=$?
+  printf '%s' "$rc"
+}
+_bad=""
+for _p in "$NL_EMPTY:"$'\n' "$NL_ABSNL" ""; do
+  _rc="$(_nl_run "$_p" npm --version)"
+  [[ "$_rc" != 0 ]] || _bad+=" npm:$(printf %q "$_p"):$_rc"
+  _rc="$(_nl_run "$_p" status)"
+  [[ "$_rc" == 0 ]] || _bad+=" status:$(printf %q "$_p"):$_rc"
+done
+[[ -z "$_bad" && ! -e "$NL_CWD/cwd-ran.log" && ! -e "$NL_ROOT/absnl/decoy-ran.log" ]] \
+  && pass "safe-run lookups: the programs of the current directory and the decoy beside a trailing-LF directory are never started" \
+  || fail "safe-run lookups:$_bad; ran: $(cat "$NL_CWD/cwd-ran.log" "$NL_ROOT/absnl/decoy-ran.log" 2>/dev/null | paste -sd' ')"
 
 # Exercise the installed link writer with only the synthetic directory on PATH.
 link_dir="$NL_ROOT/link/"$'\n'

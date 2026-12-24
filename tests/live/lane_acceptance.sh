@@ -310,7 +310,7 @@ note_valid() { # <path>
 }
 note_refusal() { printf 'lane_acceptance: the note %q is not what this script wrote (a regular file of yours, mode 600, holding exactly the line %s): look at it and remove it yourself; the blocklist was not touched\n' "$1" "${S5_NAME}" >&2; }
 note_present() { [[ -e "$1" || -L "$1" ]]; }
-# block_listed <name>: 0 listed, 1 not listed, 2 the list cannot be read. FAIL-CLOSED: the output is accepted only as the gate prints it (bin/safe-run, cmd_block_list): the header line `PACKAGE ADDED`,
+# block_listed <name>: 0 listed, 1 not listed, 2 the list cannot be read. FAIL-CLOSED: the output is accepted only as the gate prints it (safe run block list): the header line `PACKAGE ADDED`,
 # then one line per entry of exactly two fields, a package name and a date. Anything else is "cannot be read", never "not listed".
 block_listed() {
   local listing line first=1 found=1 name date extra

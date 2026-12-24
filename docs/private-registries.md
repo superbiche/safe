@@ -290,8 +290,7 @@ The lane runs before the package manager is delegated to:
 
 ## Commands
 
-These commands also run through `safe-core run private-registry`. Both
-entry points use the recorded roots. Adding or removing a registry,
+These commands use the recorded roots. Adding or removing a registry,
 forgetting an origin and signing an export require terminal stdin and
 no recognized agent marker. A parent can capture stdout and stderr.
 An unattended edit exits 102 before reading options or initializing stores.
@@ -358,11 +357,9 @@ Private-registry trust uses the same signed channel as the host-allow grants:
 the `~/Sync/state/safe/` directory, the same `follow.signing_key`, the same
 `follow.signers` pins, and the same isolated-keyring verifier.
 
-- **Exporting.** `safe run private-registry export` and `safe-core run private-registry export`
-  print the same v2 JSON for the local policy. An absent policy exports an empty
-  set. Before printing an unsigned export, the installed runner checks the
-  complete reply, including the four v2 fields, hostname and timestamp.
-  Discard the output if the runner reports an unconfirmed export.
+- **Exporting.** `safe run private-registry export`
+  prints the v2 JSON of the local policy. An absent policy exports an empty
+  set.
   An existing file must contain the `safe-private-registries/2` schema and
   a `registries` object. To publish an intentional withdrawal of every registry,
   remove the final entry with `safe run private-registry remove <id>`. An empty
@@ -370,25 +367,22 @@ the `~/Sync/state/safe/` directory, the same `follow.signing_key`, the same
 - **Publishing.** An origin, meaning a host that already publishes a signed
   export, republishes `private-registries.<host>.json` (schema
   `safe-private-registries-export/2`) and its `.asc` signature with every
-  confirmed local add or removal (`follow.auto_export`). Go checks for
-  either kind of existing export for this host. A lost refresh reply
-  leaves the edit in place. Check the statement, signature and audit log
-  before retrying. The statement carries the host's
+  local add or removal (`follow.auto_export`). Either kind of existing export
+  for this host makes it an origin. The statement carries the host's
   **own** registries and nothing followed from elsewhere. It never carries a
   credential. Publication shares the host export directory lock. Both
   destinations must be absent or regular files. Each rename is atomic,
   signature first, with mode `0600`. If the pair is incomplete, check both
   paths and rerun `safe run private-registry export --sign`.
-  Both entry points accept `--sign [--out <dir>]`. Signing requires an
+  `export` accepts `--sign [--out <dir>]`. Signing requires an
   operator terminal and uses `/usr/bin/gpg` with the recorded home's keyring.
   The runner checks both files before recording `PRIVATE_STATEMENT_PUBLISHED`.
   If logging fails, the files remain published and the command reports the
-  failure. If the shell cannot confirm the receipt it exits 100 without
-  retrying. Inspect both files before repeating the command.
+  failure.
 - **Following.** `safe run host-allow follow` also follows private statements,
   so the existing follow timer and path units need no change.
-  Run `safe run private-registry follow` or `safe-core run private-registry follow`
-  to process only private statements. Both support `--from <dir>` and `--dry-run`.
+  Run `safe run private-registry follow`
+  to process only private statements. It supports `--from <dir>` and `--dry-run`.
   The verifier checks the primary against the initial signer list and the
   current configuration, including after it acquires the private ledger lock.
   - Each verified statement **replaces** that origin's previous one in the

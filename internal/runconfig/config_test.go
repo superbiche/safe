@@ -58,11 +58,6 @@ func TestConfigConcurrentInit(t *testing.T) {
 	if _, err := Read(cfg + "/config.json"); err != nil {
 		t.Fatal(err)
 	}
-	// The standalone heredoc must seed exactly the same document.
-	b, err := os.ReadFile("../../bin/safe-run")
-	if err != nil || !strings.Contains(string(b), "default_config_json() {\n  cat <<'JSON'\n"+defaults+"JSON\n}") {
-		t.Fatal("standalone config differs from the embedded seed")
-	}
 }
 
 func TestConfigPreservesState(t *testing.T) {

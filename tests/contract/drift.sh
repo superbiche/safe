@@ -345,19 +345,18 @@ case_gated_tools_match_the_installed_wrapper_set() {
 }
 
 case_gated_tool_lists_stay_in_sync() {
-  # The install list is the deployable wrapper set. The dispatcher and safe-run
-  # keep explicit copies so each executable can work without sourcing an
+  # The install list is the deployable wrapper set. The dispatcher and the
+  # runner keep explicit copies so each program can work without sourcing an
   # installer; drift would otherwise turn `safe run <tool>` into a bypass or a
   # surprising package fetch.
-  local installed dispatcher runner native
+  local installed dispatcher runner
   installed="$(sed -n 's/^GATE_TOOLS=(\(.*\))$/\1/p' "$ROOT/install.sh")"
   dispatcher="$(sed -n 's/^SAFE_GATE_TOOL_LIST=(\(.*\))$/\1/p' "$ROOT/bin/safe")"
-  runner="$(sed -n 's/^SAFE_RUN_GATED_TOOLS=(\(.*\))$/\1/p' "$ROOT/bin/safe-run")"
-  native="$(sed -n 's/^const GateTools = "\(.*\)"$/\1/p' "$ROOT/internal/runcli/dispatch.go")"
-  if [[ -n "$installed" && "$installed" == "$dispatcher" && "$installed" == "$runner" && "$installed" == "$native" ]]; then
+  runner="$(sed -n 's/^const GateTools = "\(.*\)"$/\1/p' "$ROOT/internal/runcli/dispatch.go")"
+  if [[ -n "$installed" && "$installed" == "$dispatcher" && "$installed" == "$runner" ]]; then
     pass "$FUNCNAME"
   else
-    fail "$FUNCNAME (install='$installed' dispatcher='$dispatcher' safe-run='$runner' native='$native')"
+    fail "$FUNCNAME (install='$installed' dispatcher='$dispatcher' runner='$runner')"
   fi
 }
 
@@ -414,34 +413,27 @@ case_npm_literal_sites_consult_the_classifier() {
 
 case_infra_cause_sets_match_between_gates() {
   # safe-audit routes an infra-only WARN to the TTY-override exit (11) using
-  # GATE_INFRA_WARN_CAUSES; safe-run classifies the same causes for host-allow
-  # review with HOST_ALLOW_REVIEW_INFRA_CAUSES. If the two sets drift, the two
+  # GATE_INFRA_WARN_CAUSES; the runner classifies the same causes for host-allow
+  # review (infrastructure in internal/runprobe/review.go). If the two sets drift, the two
   # gates disagree on what counts as an audit-infrastructure outage — one would
   # offer the honest override where the other treats the WARN as a finding.
-  # They must be byte-identical.
+  # They must hold the same names in the same order.
   local audit_set run_set
   audit_set="$(sed -n "s/^GATE_INFRA_WARN_CAUSES='\(.*\)'$/\1/p" "$ROOT/bin/safe-audit" | head -n1)"
-  run_set="$(sed -n "s/^HOST_ALLOW_REVIEW_INFRA_CAUSES='\(.*\)'$/\1/p" "$ROOT/bin/safe-run" | head -n1)"
+  run_set="$(sed -n 's/^var infrastructure = \[\]string{\(.*\)}$/[\1]/p' "$ROOT/internal/runprobe/review.go" | jq -c . 2>/dev/null)" || run_set=""
   if [[ -n "$audit_set" && "$audit_set" == "$run_set" ]] && jq -e . >/dev/null 2>&1 <<<"$audit_set"; then
     pass "$FUNCNAME"
   else
-    fail "$FUNCNAME (safe-audit '$audit_set' vs safe-run '$run_set')"
+    fail "$FUNCNAME (safe-audit '$audit_set' vs the runner '$run_set')"
   fi
 }
 
-case_closure_record_definition_is_identical_and_agrees_with_the_name_table() {
-  # ticket 1711 (F1/F2/G1): `record-installed` (bin/safe-audit) writes a closure record and `export --sign` (bin/safe-run) exports one only
-  # when it is of that shape. The jq definition of the shape is ONE text in both programs; if the two drift, an entry one writes and the
-  # other refuses (or the reverse) reaches a follower. The name grammar is also held to tests/lib/closure_names.jsonl, which the Go
-  # test of the lane reads too, so that a name cannot pass one reading and not another.
-  local audit_def run_def defs row rc=0 want got n=0 bad=""
-  audit_def="$(sed -n '/^# closure-record-jq begin/,/^# closure-record-jq end/p' "$ROOT/bin/safe-audit")"
-  run_def="$(sed -n '/^# closure-record-jq begin/,/^# closure-record-jq end/p' "$ROOT/bin/safe-run")"
-  if [[ -z "$audit_def" || "$audit_def" != "$run_def" ]]; then
-    fail "$FUNCNAME (the definition differs between bin/safe-audit and bin/safe-run, or is missing)"
-    return
-  fi
-  defs="$(sed -n "/^CLOSURE_RECORD_JQ_DEFS='\$/,/^'\$/p" "$ROOT/bin/safe-run" | sed '1d;$d')"
+case_closure_record_definition_agrees_with_the_name_table() {
+  # ticket 1711 (F1/F2/G1): `record-installed` (bin/safe-audit) writes a closure record and `export --sign` (the runner) exports one only
+  # when it is of that shape. The name grammar of the jq definition is held to tests/lib/closure_names.jsonl, which the Go test of the
+  # lane reads too, so that a name cannot pass one reading and not another.
+  local defs row rc=0 want got n=0 bad=""
+  defs="$(sed -n "/^CLOSURE_RECORD_JQ_DEFS='\$/,/^'\$/p" "$ROOT/bin/safe-audit" | sed '1d;$d')"
   [[ -n "$defs" ]] || { fail "$FUNCNAME (no definition text)"; return; }
   while IFS= read -r row; do
     [[ -n "$row" ]] || continue
@@ -470,88 +462,6 @@ case_operator_terminal_helpers_match_between_gates() {
       return
     fi
   done
-  for fn in safe_gate_operator_terminal safe_gate_tty_printf safe_gate_mirror_stderr; do
-    lib_def="$(sed -n "/^${fn}() {$/,/^}$/p" "$ROOT/lib/gate-lib.sh")"
-    safe_def="$(sed -n "/^${fn}() {$/,/^}$/p" "$ROOT/bin/safe-run")"
-    if [[ -z "$lib_def" || "$lib_def" != "$safe_def" ]]; then
-      fail "$FUNCNAME ($fn differs between lib/gate-lib.sh and bin/safe-run)"
-      return
-    fi
-  done
-  # Capturing stdout must never suppress a trust question. Check that the
-  # handlers actually use the shared predicate and terminal I/O helpers.
-  safe_def="$(sed -n '/^require_operator_tty() {$/,/^}$/p' "$ROOT/bin/safe-run")"
-  if [[ $safe_def != *'safe_gate_operator_terminal && return 0'*'native_refusal "operator:$family:$action" 102 "$spec"'* ]]; then
-    fail "$FUNCNAME (check the operator before reporting a refusal)"
-    return
-  fi
-  # Script review moved to the shared native writer, including the direct CLI.
-  safe_def="$(sed -n '/^cmd_scripts_allow_add() {$/,/^}$/p' "$ROOT/bin/safe-run")"
-  local scripts_core
-  scripts_core="$(sed -n '/^func changeScripts(/,/^}/p' "$ROOT/cmd/safe-core/run_scripts_change.go")"
-  if [[ $safe_def != *'require_operator_tty add "$1" scripts-allow'* || $safe_def != *'run_grant_change scripts-allow add'* ||
-        $scripts_core != *'operatorTerminal(stdin, os.Getenv)'* || $scripts_core != *'os.OpenFile("/dev/tty"'* ||
-        $scripts_core != *'io.MultiWriter(tty, stderr)'* || $scripts_core != *'reviewScripts(r, args, tty, display,'* ]]; then
-    fail "$FUNCNAME (scripts-allow add must verify the terminal and show the review there)"
-    return
-  fi
-  safe_def="$(sed -n '/^cmd_host_allow_update() {$/,/^}$/p' "$ROOT/bin/safe-run")"
-  local update_core add_def
-  add_def="$(sed -n '/^cmd_host_allow_add() {$/,/^}$/p' "$ROOT/bin/safe-run")"
-  update_core="$(sed -n '/^func changeHost(/,/^}/p' "$ROOT/cmd/safe-core/run_update.go")"
-  if [[ $add_def != *'require_operator_tty add'* || $add_def != *'run_grant_change host-allow add'* ||
-        $safe_def != *'require_operator_tty update'* || $safe_def != *'run_grant_change host-allow update'* ||
-        $update_core != *'operatorTerminal(stdin, os.Getenv)'* || $update_core != *'os.OpenFile("/dev/tty"'* ||
-        $update_core != *'io.MultiWriter(tty, stderr)'* || $update_core != *'reviewHostGrant(r, verb, args, tty, tty, display,'* ]]; then
-    fail "$FUNCNAME (host-allow add and update must verify the terminal and show the review there)"
-    return
-  fi
-  safe_def="$(sed -n '/^standalone_host_import() {$/,/^}$/p' "$ROOT/bin/safe-run")"
-  local import_core
-  import_core="$(sed -n '/^func nativeHostImport(/,/^}/p' "$ROOT/cmd/safe-core/run_import_local.go")"
-  if [[ $safe_def != *safe_gate_operator_terminal* || $safe_def == *is_tty* ||
-        $import_core != *'if !dryRun && !operatorTerminal(stdin, os.Getenv)'* ]]; then
-    fail "$FUNCNAME (host-allow import must require an operator terminal for writes)"
-    return
-  fi
-  local private_change
-  safe_def="$(sed -n '/^cmd_private_registry_change() {$/,/^}$/p' "$ROOT/bin/safe-run")"
-  private_change="$(sed -n '/^func changePrivate(/,/^}/p' "$ROOT/cmd/safe-core/run_private.go")"
-  if [[ $safe_def != *'require_operator_tty "$verb" "$id" private-registry'*'bind_trust_options private-registry:add'* ||
-        $safe_def != *'run_grant_change private-registry'* ||
-        $private_change != *'if !operatorTerminal(stdin, os.Getenv)'* ]]; then
-    fail "$FUNCNAME (private registry edits must require an operator terminal in both runners)"
-    return
-  fi
-  local private_export
-  safe_def="$(sed -n '/^cmd_private_registry_export() ($/,/^)$/p' "$ROOT/bin/safe-run")"
-  private_export="$(sed -n '/^func nativePrivateExport(/,/^}/p' "$ROOT/cmd/safe-core/run_private_export.go")"
-  if [[ $safe_def != *'require_operator_tty "export --sign" "" private-registry'* ||
-        $safe_def != *'run_host_transfer private-sign'* ||
-        $private_export != *'if sign && !operatorTerminal(stdin, os.Getenv)'* ]]; then
-    fail "$FUNCNAME (signing a private registry export must require an operator terminal in both runners)"
-    return
-  fi
-  local signer_core
-  safe_def="$(sed -n '/^cmd_host_allow_follow_signer() ($/,/^)$/p' "$ROOT/bin/safe-run")"
-  signer_core="$(sed -n '/^func nativeSigner(/,/^}/p' "$ROOT/cmd/safe-core/run_signer.go")"
-  if [[ $safe_def != *'require_operator_tty "follow-signer $action"'* ||
-        $safe_def != *'run_host_transfer "signer-$action"'* ||
-        $signer_core != *'if !operatorTerminal(stdin, os.Getenv)'* ]]; then
-    fail "$FUNCNAME (signer changes must require an operator terminal in both runners)"
-    return
-  fi
-  local entry_core
-  safe_def="$(sed -n '/^dispatch_run() {$/,/^}$/p' "$ROOT/bin/safe-run")"
-  entry_core="$(sed -n '/^func runPackage(/,/^}/p' "$ROOT/cmd/safe-core/run_preflight.go")"
-  if [[ $safe_def != *'if [[ $tier == unknown ]] && ! sandbox_operator'* ||
-        $safe_def != *'run_container package'* ||
-        $entry_core != *'!operatorTerminal(stdin, os.Getenv) || !terminalFile(out)'* ||
-        $entry_core != *'os.OpenFile("/dev/tty"'* ]] ||
-     ! grep -Fxq 'sandbox_operator() { is_tty && safe_gate_operator_terminal; }' "$ROOT/bin/safe-run"; then
-    fail "$FUNCNAME (unknown sandbox requests require operator presence before preflight)"
-    return
-  fi
   # the core's writer of the standing decision (cmd/safe-core/one_shot.go) checks the same predicate itself: its marker list is the
   # shells' list, name for name, so a fifth marker cannot be added to one and not the other
   local shell_markers core_markers
@@ -564,20 +474,19 @@ case_operator_terminal_helpers_match_between_gates() {
   pass "$FUNCNAME"
 }
 
-case_roots_reader_is_identical_in_the_three_programs() {
-  # The roots record is read by one function text in safe, safe-run and safe-audit (ticket 1682, B2): a copy that drifts is a program that reads another file.
-  local fn def_safe def_run def_audit
+case_roots_reader_is_identical_in_the_shell_programs() {
+  # The roots record is read by one function text in safe and safe-audit (ticket 1682, B2): a copy that drifts is a program that reads another file.
+  local fn def_safe def_audit
   for fn in safe_roots_refuse safe_roots_derive safe_roots_load; do
     def_safe="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe")"
-    def_run="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-run")"
     def_audit="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-audit")"
-    if [[ -z "$def_safe" || "$def_safe" != "$def_run" || "$def_safe" != "$def_audit" ]]; then
-      fail "$FUNCNAME ($fn differs between bin/safe, bin/safe-run and bin/safe-audit)"
+    if [[ -z "$def_safe" || "$def_safe" != "$def_audit" ]]; then
+      fail "$FUNCNAME ($fn differs between bin/safe and bin/safe-audit)"
       return
     fi
   done
   def_safe="$(grep -n '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe" | cut -d: -f2-)"
-  if [[ -n "$def_safe" && "$def_safe" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-run")" && "$def_safe" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-audit")" ]]; then
+  if [[ -n "$def_safe" && "$def_safe" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-audit")" ]]; then
     pass "$FUNCNAME"
   else
     fail "$FUNCNAME (SAFE_ROOT_KEYS differs)"
@@ -610,29 +519,12 @@ case_node_options_filter_is_identical_in_safe_audit_and_gate_lib() {
   done
   if [[ -z "$bad" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (differs between bin/safe-audit and lib/gate-lib.sh: $bad)"; fi
 }
-case_release_signer_filters_match() {
-  local dispatcher runner
-  dispatcher=$(sed -n '/^RELEASE_SIGNERS_JQ=/,/^$/p' "$ROOT/bin/safe" | tail -n +2)
-  runner=$(sed -n '/^FOLLOW_SIGNERS_JQ=/,/^$/p' "$ROOT/bin/safe-run" | tail -n +2)
-  if [[ -n $dispatcher && $dispatcher == "$runner" ]]; then pass "$FUNCNAME"
-  else fail "$FUNCNAME (signer filters differ between dispatcher and runner)"; fi
-}
-
-case_gpg_primary_parsers_match() {
-  local dispatcher runner
-  dispatcher=$(sed -n '/^safe_gpg_primary() {$/,/^}$/p' "$ROOT/bin/safe")
-  runner=$(sed -n '/^safe_gpg_primary() {$/,/^}$/p' "$ROOT/bin/safe-run")
-  if [[ -n $dispatcher && $dispatcher == "$runner" ]]; then pass "$FUNCNAME"
-  else fail "$FUNCNAME (GPG primary parser differs between dispatcher and runner)"; fi
-}
-
-case_environment_entry_is_identical_in_the_three_programs() {
-  # The environment entry (ticket 1682, B3) is one text in safe, safe-run and safe-audit, from its marker to its end marker: a copy that drifts is a program that keeps another environment.
-  local a b c
+case_environment_entry_is_identical_in_the_shell_programs() {
+  # The environment entry (ticket 1682, B3) is one text in safe and safe-audit, from its marker to its end marker: a copy that drifts is a program that keeps another environment.
+  local a c
   a="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe")"
-  b="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe-run")"
   c="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe-audit")"
-  if [[ -n "$a" && "$a" == "$b" && "$a" == "$c" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the entry differs between bin/safe, bin/safe-run and bin/safe-audit)"; fi
+  if [[ -n "$a" && "$a" == "$c" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the entry differs between bin/safe and bin/safe-audit)"; fi
 }
 
 case_deadline_floors_equal_the_defaults_the_gate_computes() {
@@ -976,20 +868,19 @@ PY
 }
 
 
-# The switch of the npm project lane (ticket 1641): ONE rule, three readings (the gate, the signed export of bin/safe-run, `safe doctor`). The
-# lane is on unless the run configuration is exactly one JSON object whose install.project_lane is the boolean false. The three programs do not
-# call each other (the gate library is not loaded to say a state), so the text is held identical here and the gate's own function is run on every
-# spelling; the behaviours of the other two are held by tests/run/host_allow_follow.sh (the export) and the case below (doctor).
+# The switch of the npm project lane (ticket 1641): ONE rule, three readings (the gate, the signed export of the runner, `safe doctor`). The
+# lane is on unless the run configuration is exactly one JSON object whose install.project_lane is the boolean false. The programs do not
+# call each other (the gate library is not loaded to say a state), so the two shell texts are held identical here and the gate's own function is run on every
+# spelling; the behaviours of the other two are held by the Go tests (the export) and the case below (doctor).
 lane_switch_program() { # <file>: the jq program of the switch's reading
   sed -n "s/.*jq -\(e -s\|s -e\) '\(length == 1 and (\.\[0\] | type == \"object\") and (\.\[0\]\.install\.project_lane? == false)\)'.*/\2/p" "$1" | head -n1
 }
 case_project_lane_switch_has_one_reading() {
-  local gate run doctor value dir expect got bad="" n=0
+  local gate doctor value dir expect got bad="" n=0
   gate="$(lane_switch_program "$ROOT/lib/gate-lib.sh")"
-  run="$(lane_switch_program "$ROOT/bin/safe-run")"
   doctor="$(lane_switch_program "$ROOT/bin/safe")"
-  if [[ -z "$gate" || "$gate" != "$run" || "$gate" != "$doctor" ]]; then
-    fail "$FUNCNAME (the program differs between lib/gate-lib.sh, bin/safe-run and bin/safe, or is missing)"
+  if [[ -z "$gate" || "$gate" != "$doctor" ]]; then
+    fail "$FUNCNAME (the program differs between lib/gate-lib.sh and bin/safe, or is missing)"
     return
   fi
   # the gate's own function, on every spelling of the file (no file: the roots of the suite name a directory with none)
@@ -1007,6 +898,7 @@ case_project_lane_switch_has_one_reading() {
 case_doctor_says_the_state_of_the_project_lane_in_one_line() {
   local w="$TEST_ROOT/doctor-lane" layout cfg value got line bad="" n=0 rh
   rh="$w/record-home"; mkdir -p "$rh"
+  safe_core_test_prepare "$ROOT" "$w/core" || { fail "$FUNCNAME (core)"; return; }
   layout="$(safe_test_layout "$ROOT" "$w/layout" --roots-under "$w/roots" --operator-home "$rh")" || { fail "$FUNCNAME (layout)"; return; }
   cfg="$(safe_test_root "$layout" config)"; mkdir -p "$cfg/run"
   for value in NOFILE '{"install":{}}' '{"install":{"project_lane":"false"}}' '{"install":{"project_lane":false}}{}' '{"install":{"project_lane":false}}'; do
@@ -1059,12 +951,10 @@ case_gated_tool_lists_stay_in_sync
 case_npm_classifier_snapshot_routes_every_alias
 case_npm_literal_sites_consult_the_classifier
 case_infra_cause_sets_match_between_gates
-case_closure_record_definition_is_identical_and_agrees_with_the_name_table
+case_closure_record_definition_agrees_with_the_name_table
 case_operator_terminal_helpers_match_between_gates
-case_roots_reader_is_identical_in_the_three_programs
-case_release_signer_filters_match
-case_gpg_primary_parsers_match
-case_environment_entry_is_identical_in_the_three_programs
+case_roots_reader_is_identical_in_the_shell_programs
+case_environment_entry_is_identical_in_the_shell_programs
 case_deadline_floors_equal_the_defaults_the_gate_computes
 case_roots_layout_is_identical_in_installer_and_uninstaller
 case_script_dir_is_identical_in_installer_and_uninstaller

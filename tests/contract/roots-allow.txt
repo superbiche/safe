@@ -11,8 +11,6 @@ bin/safe-audit	ioc_machine_scan	a remote host's own $HOME, expanded by the ssh s
 bin/safe-audit	run_machine_capture	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
 bin/safe-audit	run_machine_stream	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
 bin/safe-audit	verify_installed_scanners_remote	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
-bin/safe-run	shell_install	Podman sets the container home to the literal /root for sandbox installs without reading the caller environment
-bin/safe-run	run_sandbox	the sandbox container's own HOME (/root), a constant handed to podman, not a variable read
 install.sh	define_layout	writes the literal text $HOME into the two lines of the operator's .zshrc (a file that may be shared between machines)
 install.sh	roots_define	reads HOME only to refuse a HOME that is not the passwd home, and names the root variables it refuses as strings
 install.sh	<top>	the Go build runs in a cleared environment whose HOME is the home the installer chose, and the legacy .zshrc line it removes spells $HOME
@@ -25,11 +23,7 @@ install.sh	normalize_mise_shims	MISE_DATA_DIR is the version manager's own data 
 uninstall.sh	restore_mise_shims	MISE_DATA_DIR is the version manager's own data directory (the delegate's environment), whose shims the uninstaller restores
 bin/safe	<top>	the environment entry SETS HOME to /dev/null for the tools of the gate; the caller's HOME is kept aside and read only through safe_caller_home
 bin/safe-audit	<top>	the environment entry SETS HOME to /dev/null for the tools of the gate; the caller's HOME is kept aside and read only through safe_caller_home
-bin/safe-run	<top>	the environment entry SETS HOME to /dev/null for the tools of the gate; the caller's HOME is kept aside and read only through safe_caller_home
 bin/safe-audit	socket_score_json	SETS the Socket tool's HOME to the record's home (its own configuration and credential helper keep their state there), never read from the caller
-bin/safe-run	safe_gpg	SETS the operator's keyring home for gpg to the record's home, never read from the caller
-bin/safe-run	safe_podman	SETS podman's HOME to the record's home and its runtime directory from the user id, never read from the caller
 bin/safe	command_presence_json	probes podman as the runner runs it: HOME is SET to the record's home and the runtime directory built from the user id, never read from the caller
 bin/safe-audit	safe_probed_run	a scanner (the probed class) runs under the record's home: HOME is SET, never read from the caller
-bin/safe-run	safe_run_probed	a scanner of the post-sandbox scan runs under the record's home and the runtime directory built from the user id: both are SET, never read from the caller
 lib/gate-lib.sh	safe_gate_npm_operator_ignore_scripts	SETS HOME to the record's home for npm's own operator-level ignore-scripts query, never read from the caller

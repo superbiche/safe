@@ -48,27 +48,20 @@ pass "host-allow and scripts-allow writers on the record's store reach the opera
 
 # --- 2. a grant in the record's store is honoured (run lane), and no variable changes that ------------------------------------------------------
 printf '{"packages":{"trust-pkg":{"version":"1.0.0","sha":"a","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$STORE/host-allow.json"
-read_fixture='
-  set -- version
-  source "$SAFE_TEST_RUN" >/dev/null
-  PKG_VERSION_USER_SPECIFIED=1
-  if in_host_allow trust-pkg 1.0.0; then echo GRANTED; else echo DECLINED; fi
-'
-read_probe() { SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" "$@" bash -c "$read_fixture" safe-run 2>"$tmp/read.err"; }
-[[ "$(read_probe env)" == "GRANTED" ]] || fail "a host-allow grant in the record's store must be honoured"
-[[ ! -s "$tmp/read.err" ]] || fail "an honoured grant says nothing on stderr (got: $(cat "$tmp/read.err"))"
-[[ "$(read_probe env SAFE_RUN_TRUST_OVERRIDE=1)" == "GRANTED" ]] || fail "SAFE_RUN_TRUST_OVERRIDE changes nothing"
-pass "a host-allow grant in the record's store is honoured, silently, and the old blessing token changes nothing"
+for token in '' 1; do   # another version than the granted one: refused with the name of the grant, and nothing is launched
+  set +e; SAFE_RUN_TRUST_OVERRIDE="$token" "$SAFE_RUN" --no-init trust-pkg@2.0.0 </dev/null >/dev/null 2>"$tmp/read.err"; rc=$?; set -e
+  [[ "$rc" -eq 101 ]] && grep -q 'pinned to trust-pkg@1.0.0' "$tmp/read.err" || fail "a host-allow grant in the record's store must be read (rc=$rc, got: $(cat "$tmp/read.err"))"
+  ! grep -qi 'redirect\|SAFE_RUN_TRUST_OVERRIDE' "$tmp/read.err" || fail "the old blessing token is named: $(cat "$tmp/read.err")"
+done
+pass "a host-allow grant in the record's store is read by the runner, and the old blessing token changes nothing"
 
 # --- 3. the blocklist: a block in the record's store is always consulted ----------------------------------------------------------------------------
 printf '{"packages":{"malice-pkg":{"reason":"known-bad","added":"2026-08-27"},"@evil/*":{"reason":"scope-bad","added":"2026-08-27"}}}\n' > "$STORE/blocked.json"
-blocked_fixture='
-  set -- version
-  source "$SAFE_TEST_RUN" >/dev/null
-  for p in malice-pkg @evil/somepkg fine-pkg; do if in_blocked "$p"; then echo "$p BLOCKED"; else echo "$p CLEAR"; fi; done
-'
-out=$(SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" bash -c "$blocked_fixture" safe-run 2>/dev/null | tr '\n' ';')
-[[ "$out" == "malice-pkg BLOCKED;@evil/somepkg BLOCKED;fine-pkg CLEAR;" ]] || fail "the record's blocklist (a name and an @scope/* wildcard) must be consulted: $out"
+for p in malice-pkg:100 @evil/somepkg:100 fine-pkg:102; do
+  set +e; "$SAFE_RUN" --no-init "${p%:*}" </dev/null >/dev/null 2>"$tmp/block.err"; rc=$?; set -e
+  [[ "$rc" -eq "${p##*:}" ]] || fail "the record's blocklist (a name and an @scope/* wildcard) must be consulted: ${p%:*} gave $rc: $(cat "$tmp/block.err")"
+  [[ "$rc" -ne 100 ]] || grep -q 'operator blocklist' "$tmp/block.err" || fail "${p%:*} is not refused for the blocklist: $(cat "$tmp/block.err")"
+done
 pass "run lane: a block in the record's store (a package and an @scope/* wildcard) is always consulted"
 
 # --- 4. the install gate (lib/gate-lib.sh) and the auditor read the same store ------------------------------------------------------------------------
@@ -91,11 +84,11 @@ printf '{"packages":{"malice-pkg":{"reason":"known-bad"}}}\n' > "$STORE/blocked.
 pass "the install gate, safe-run and the auditor all read the record's stores: grants honoured, blocks consulted, no stderr noise"
 
 # --- 5. N1: a store that is absent is "empty", never a jq abort -------------------------------------------------------------------------------------
-n1="$tmp/n1"; L1="$(safe_test_layout "$ROOT" "$n1/layout" --roots-under "$n1/roots" --seam SAFE_RUN_NO_INIT)" || fail "layout n1"
+n1="$tmp/n1"; L1="$(safe_test_layout "$ROOT" "$n1/layout" --roots-under "$n1/roots")" || fail "layout n1"
 for cmd in "host-allow list" "scripts-allow list" "host-allow remove somepkg" "scripts-allow remove somepkg"; do
   set +e
   # shellcheck disable=SC2086
-  o=$(SAFE_RUN_NO_INIT=1 "$L1/safe-run" $cmd </dev/null 2>&1); r=$?
+  o=$("$L1/safe-run" --no-init $cmd </dev/null 2>&1); r=$?
   set -e
   [[ "$r" -eq 0 ]] || fail "safe run $cmd on a store that does not exist must tolerate it (rc=$r): $o"
 done
@@ -110,13 +103,9 @@ pass "an absent store reads as empty (list/remove, the runners): no abort, nothi
 
 # --- 6. N2: a present-but-malformed, non-regular or unreadable blocklist is breakage, never "not blocked" ------------------------------------------
 printf 'this is not valid json\n' > "$STORE/blocked.json"
-n2_fixture='
-  set -- version
-  source "$SAFE_TEST_RUN" >/dev/null
-  in_blocked anything-pkg; echo "RET=$?"
-'
+n2_run() { "$SAFE_RUN" --no-init anything-pkg </dev/null; }
 set +e
-SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" bash -c "$n2_fixture" safe-run >/dev/null 2>"$tmp/n2.err"; n2_rc=$?
+n2_run >/dev/null 2>"$tmp/n2.err"; n2_rc=$?
 set -e
 [[ "$n2_rc" -eq 100 ]] || fail "a malformed blocklist must refuse (exit 100), not pass as readable (rc=$n2_rc)"
 grep -q "cannot read the blocklist" "$tmp/n2.err" && grep -q "not a package verdict" "$tmp/n2.err" || fail "blocklist breakage must be legible and framed as breakage-to-fix (got: $(cat "$tmp/n2.err"))"
@@ -132,36 +121,27 @@ rm -f "$STORE/blocked.json"; mkdir -p "$STORE/blocked.json"
 rmdir "$STORE/blocked.json"
 if [[ "$EUID" -ne 0 ]]; then
   printf '{"packages":{}}\n' > "$STORE/blocked.json"; chmod 000 "$STORE/blocked.json"
-  set +e; SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" bash -c "$n2_fixture" safe-run >/dev/null 2>"$tmp/n2u.err"; u_rc=$?; set -e
+  set +e; n2_run >/dev/null 2>"$tmp/n2u.err"; u_rc=$?; set -e
   chmod 644 "$STORE/blocked.json"
   [[ "$u_rc" -eq 100 ]] && grep -q "cannot read the blocklist" "$tmp/n2u.err" || fail "an unreadable blocklist must refuse, not be silently skipped (rc=$u_rc)"
 fi
 printf '{"packages":{}}\n' > "$STORE/blocked.json"
 pass "a malformed, non-regular or unreadable blocklist is breakage (exit 100, framed as breakage-to-fix), in both lanes"
 
-# One read validates and answers, in both lanes (ticket 1885): a file torn right after it was validated still blocks, and a lookup that fails is
-# breakage (100 in the runner, status 2 in the auditor), never "not blocked".
-# The tear comes after the jq that is given the file (the runner), or that validates what was read of it (the auditor, since ticket 3599).
+# One read validates and answers (ticket 1885): a file torn right after it was validated still blocks, and a lookup that fails is breakage
+# (status 2), never "not blocked". The tear comes after the jq that validates what was read (ticket 3599). The runner takes one snapshot in Go.
 torn_jq='jq() { local rc=0 a; command jq "$@" || rc=$?; for a in "$@"; do [[ "$a" != */blocked.json && "$a" != *"not a blocklist"* ]] || printf "{ torn" > "'"$STORE"'/blocked.json"; done; return "$rc"; }'
 fail_jq='jq() { [[ " $* " != *" --arg p malice-pkg "* ]] || return 5; command jq "$@"; }'
 printf '{"packages":{"malice-pkg":{"reason":"known-bad"}}}\n' > "$STORE/blocked.json"
-once_fixture='set -- version; source "$SAFE_TEST_RUN" >/dev/null; eval "$JQ_STANDIN"; if in_blocked malice-pkg; then echo BLOCKED; else echo CLEAR; fi'
-set +e
-o=$(SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" JQ_STANDIN="$torn_jq" bash -c "$once_fixture" safe-run 2>/dev/null)
-printf '{"packages":{"malice-pkg":{"reason":"known-bad"}}}\n' > "$STORE/blocked.json"
-o2=$(SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" JQ_STANDIN="$fail_jq" bash -c "$once_fixture" safe-run 2>"$tmp/once.err"); once_rc=$?
-set -e
-[[ "$o" == BLOCKED ]] || fail "run lane: a blocklist torn after its validation must still block what it named (got: $o)"
-[[ -z "$o2" && "$once_rc" -eq 100 ]] && grep -q "cannot read the blocklist" "$tmp/once.err" || fail "run lane: a failed blocklist lookup must refuse (rc=$once_rc, got: $o2)"
 [[ "$(audit_probe "$torn_jq; blocklist_authority_readable; blocked_entry_reason malice-pkg")" == known-bad ]] || fail "the auditor must search the blocklist it validated"
 [[ "$(<"$STORE/blocked.json")" == "{ torn" ]] || fail "the stand-in did not tear the blocklist: the check above proves nothing"
 printf '{"packages":{"malice-pkg":{"reason":"known-bad"}}}\n' > "$STORE/blocked.json"
 [[ "$(audit_probe "$fail_jq; rc=0; blocked_entry_reason malice-pkg || rc=\$?; blocked_entry_reason fine-pkg || echo \"\$rc \$?\"")" == "2 1" ]] || fail "the auditor's lookup must tell a failure (2) from a miss (1)"
 printf '{"packages":{}}\n' > "$STORE/blocked.json"
-pass "the blocklist is read once per question in both lanes: torn after validation it still blocks, and a failed lookup is breakage"
+pass "the auditor reads the blocklist once per question: torn after validation it still blocks, and a failed lookup is breakage"
 
 # --- 7. N3: status marks a malformed store, never a silent 0 ----------------------------------------------------------------------------------------
-n3="$tmp/n3"; L3="$(safe_test_layout "$ROOT" "$n3/layout" --roots-under "$n3/roots" --seam SAFE_RUN_NO_INIT)" || fail "layout n3"
+n3="$tmp/n3"; L3="$(safe_test_layout "$ROOT" "$n3/layout" --roots-under "$n3/roots")" || fail "layout n3"
 mkdir -p "$(safe_test_root "$L3" config)/run"
 printf 'garbage, not json\n' > "$(safe_test_root "$L3" config)/run/host-allow.json"
 set +e; o=$("$L3/safe-run" status </dev/null 2>&1); rc=$?; set -e

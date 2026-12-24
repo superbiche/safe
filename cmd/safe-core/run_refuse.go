@@ -50,7 +50,7 @@ func reportRefusal(r roots.Roots, kind, reason, context string, f []string, stde
 	case "host-error":
 		say("BLOCKED: cannot verify an exact npm host pin in " + dir + "host-allow.json; check the store and the package ecosystem, then retry")
 	case "known-error":
-		say("BLOCKED — cannot use sandbox-known; check " + dir + "sandbox-known.json and retry with matching safe-run and safe-core; details: safe explain")
+		say("BLOCKED — cannot use sandbox-known; check " + dir + "sandbox-known.json and retry; details: safe explain")
 	case "changed":
 		say("BLOCKED: package execution decision changed; check the blocklist, local binary and host pin, then retry")
 	case "invalid-spec":
