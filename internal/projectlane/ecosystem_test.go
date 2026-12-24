@@ -193,3 +193,32 @@ func TestAYarnChecksumTiesOnlyWhatYarnSupplied(t *testing.T) {
 		t.Error("npm's lockfile can say that it has no hash")
 	}
 }
+
+func TestASourceTheOperatorTakesOutOfThePublicRecordIsBoundByItsHash(t *testing.T) {
+	for _, c := range []struct {
+		what, ecosystem, name, version, hash, kind, reason string
+		public                                             bool
+	}{
+		{"a crate", "cargo", "serde_json", "1.0.0", "sha256:" + strings.Repeat("a", 64), "", "", true},
+		{"a crate of a git repository", "cargo", "serde", "1.0.0", commit, KindUnlisted, "", false},
+		{"a crate with no hash", "cargo", "serde", "1.0.0", "", KindUnlisted, ReasonIntegrityMissing, false},
+		{"a crate with a short hash", "cargo", "serde", "1.0.0", "sha256:ab", "", ReasonIntegrityMalformed, true},
+		{"a crate with a path for a name", "cargo", "../serde", "1.0.0", "sha256:" + strings.Repeat("a", 64), "", ReasonIdentityInvalid, true},
+		{"a module", "go", "example.test/m", "v1.0.0", "h1:" + strings.Repeat("A", 43) + "=", "", "", true},
+		{"a private module", "go", "example.test/m", "v1.0.0", "h1:" + strings.Repeat("A", 43) + "=", KindUnlisted, "", false},
+		{"a private module at no version", "go", "example.test/m", "main", "h1:" + strings.Repeat("A", 43) + "=", KindUnlisted, ReasonIdentityInvalid, false},
+	} {
+		eco, _ := EcosystemOf(c.ecosystem)
+		graph, err := NewGraph(c.ecosystem, []Artifact{{Name: c.name, Version: c.version, Hash: c.hash, Kind: c.kind, Registry: eco.Registry, Source: "https://" + eco.Registry + "/x", Path: "x"}}, Hosts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		verdict := CheckBindable(graph, nil)
+		if verdict.Bound != (c.reason == "") || c.reason != "" && verdict.Unbound[0].Reason != c.reason {
+			t.Errorf("%s: %+v, want %q", c.what, verdict.Unbound, c.reason)
+		}
+		if public := len(graph.Identities()) == 1; public != c.public {
+			t.Errorf("%s: public %v", c.what, public)
+		}
+	}
+}

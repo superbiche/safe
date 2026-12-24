@@ -43,6 +43,11 @@ const (
 	KindFile    = "file"
 	KindRemote  = "remote"
 	KindUnknown = "unknown"
+	// KindUnlisted is an artifact of a source that the operator's own settings
+	// take out of the public record (a private module, another registry). Its
+	// hash binds it. No public evidence speaks for it and none is asked, so
+	// the manager says which ones there are.
+	KindUnlisted = "unlisted"
 
 	// Private lanes attached to an occurrence when private origins are active.
 	PrivateLaneTrusted      = "private"
