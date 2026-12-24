@@ -79,6 +79,7 @@ func TestAGoBuildThatFetchesNothingIsNotRefused(t *testing.T) {
 		{"go may add modules", "test -mod=mod", "GO-1", func(m *machine) { m.file("cache/h.example/!mod@v1.0.0/x.go", "") }, "", 102},
 		{"so may the environment", "test", "GO-1", func(m *machine) { m.file("cache/h.example/!mod@v1.0.0/x.go", "") }, `"GOFLAGS":"-mod=mod",`, 102},
 		{"another go.mod", "test -modfile other.mod", "GO-1", func(m *machine) { m.file("cache/h.example/!mod@v1.0.0/x.go", "") }, "", 102},
+		{"files put over others", "test -overlay o.json", "GO-1", func(m *machine) { m.file("cache/h.example/!mod@v1.0.0/x.go", "") }, "", 102},
 		{"workspace", "test", "GO-1", func(m *machine) { m.file("cache/h.example/!mod@v1.0.0/x.go", "") }, `"GOWORK":"/x/go.work",`, 102},
 		{"vendor", "test", "GO-1", func(m *machine) { m.file("work/vendor/modules.txt", "") }, "", 0},
 		{"vendor not used", "test -mod=readonly", "GO-1", func(m *machine) { m.file("work/vendor/modules.txt", "") }, "", 102},

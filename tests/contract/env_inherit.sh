@@ -210,7 +210,8 @@ else fail "socket ignored line: $(grep '^safe: ignoring' "$W/err" | head -c 300)
 if jq -e '.environment.socket.token_env_set == true and .environment.socket.token_env_ignored == true' "$W/out" >/dev/null && ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe" doctor --json | jq -e '.environment.socket.token_env_set == false' >/dev/null ); then
   pass "socket: doctor --json says the session holds a token (token_env_set) and that it is ignored (token_env_ignored); false when it holds none"
 else fail "socket doctor keys: $(jq -c '.environment.socket' "$W/out" | head -c 300)"; fi
-( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SOCKET_SECURITY_API_TOKEN=tok "$L/safe" doctor ) 2>&1 | grep -q 'a token in the environment is ignored' && pass "socket: the wiring verdict of doctor does not count an exported token as wiring" || fail "doctor wiring verdict counts the token"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SOCKET_SECURITY_API_TOKEN=tok "$L/safe" doctor ) >"$W/out" 2>&1   # to a file: grep -q leaves a pipe at its first match, and the program that still writes dies of it
+grep -q 'a token in the environment is ignored' "$W/out" && pass "socket: the wiring verdict of doctor does not count an exported token as wiring" || fail "doctor wiring verdict counts the token"
 rm -f "$RH/.local/bin/socket"
 
 # --- 10. a name on share/env.list is never named as ignored (the adapter inside the delegate takes SAFE_SCANNER_TIMEOUT_MS) -----------------------------------------------------------

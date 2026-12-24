@@ -6779,6 +6779,8 @@ case_scan_scope_reader_failure_keeps_the_total() {
 }
 
 case_scan_verdict_reader_failure_is_not_a_clean_scan() {
+  # The compiled gate reads the result itself: internal/gate's tests give it one that cannot be read.
+  bash_only_case "$FUNCNAME" || return 0
   prepare_case "scan-verdict-reader-failure"
   lane_off
   touch "${WORK_DIR}/package.json"

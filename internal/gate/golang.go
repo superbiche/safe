@@ -204,7 +204,7 @@ func (g *Gate) goResident(args []string) bool {
 		switch name {
 		case "-mod":
 			mode = value
-		case "-modfile":
+		case "-modfile", "-overlay":
 			return false
 		}
 	}

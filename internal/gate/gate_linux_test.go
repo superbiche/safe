@@ -484,6 +484,7 @@ func TestTheProjectScanGatesTheEcosystemOfTheTool(t *testing.T) {
 		{"npm", "0", both, 102, "critical findings"},
 		{"cargo", "0", both, 0, ""},
 		{"npm", "0", "", 100, "produced no readable result"},
+		{"npm", "0", both[:60], 100, "produced no readable result"},
 		{"npm", "3", "", 100, "failed with exit 3"},
 	} {
 		m := newMachine(t)
