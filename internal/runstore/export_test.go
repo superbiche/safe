@@ -127,3 +127,32 @@ func TestLocalHostExport(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The slot of a package holds its last check. An answer of the operator about
+// another version is still stated, while it stands.
+func TestHostExportStatesTheApprovalsThatTravel(t *testing.T) {
+	known := []byte(`{"packages":{"npm:left":{"version":"1.0.1","verdict":"GO","source":"implicit-default","first_allowed":"check"}},"approvals":{
+		"npm:left":[
+			{"version":"1.0.0","source":"implicit-default","decision":"WARN_TTY_OVERRIDE","allowed":"answer"},
+			{"version":"1.0.1","source":"implicit-default","decision":"WARN_TTY_OVERRIDE","allowed":"again"},
+			{"version":"0.0.1","source":"implicit-default","decision":"WARN_TTY_OVERRIDE"},
+			{"version":"0.0.2","source":"explicit:https://npm.example","decision":"WARN_TTY_OVERRIDE","allowed":"a"},
+			{"version":"0.0.3","source":"implicit-default","decision":"WARN_TTY_OVERRIDE","allowed":"a","scope":"closure"},
+			{"version":"0.0.4","source":"implicit-default","decision":"BLOCK_TTY_OVERRIDE","allowed":"a"},
+			{"version":"0.0.5","source":"implicit-default","allowed":"a"},
+			{"version":"0.0.6","source":"implicit-default","decision":"INFRA_TTY_OVERRIDE","allowed":"a"}],
+		"npm:damaged":7,
+		"uv:right":[{"version":"2.0","source":"implicit-default","decision":"TOLERATED_WARN_TTY_OVERRIDE","allowed":"answer"}]}}`)
+	got, _, err := LocalHostExport(exportDay, []byte(emptyStore), known, false)
+	var doc hostExport
+	if err != nil || json.Unmarshal(got, &doc) != nil {
+		t.Fatalf("%v %s", err, got)
+	}
+	var stated []string
+	for _, a := range doc.Installs {
+		stated = append(stated, a.Ecosystem+":"+a.Name+"@"+a.Version+" "+string(a.Allowed))
+	}
+	if want := `npm:left@1.0.0 "answer", npm:left@1.0.1 "check", python:right@2.0 "answer"`; strings.Join(stated, ", ") != want {
+		t.Errorf("stated %s", strings.Join(stated, ", "))
+	}
+}

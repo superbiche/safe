@@ -17,6 +17,7 @@ import (
 	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/releases"
 )
 
 // Manager is what one package manager does in the lane. The engine calls the
@@ -55,11 +56,22 @@ type Manager interface {
 	// Publication is what the project gets: the judged files, the inputs that
 	// must not have changed and the frozen install to run.
 	Publication(*Run) (projectlane.BindRequest, *Stop)
+	// Graph reads a lockfile: the plan (r.Plan.Lockfile), the baseline or the
+	// one on disk.
+	Graph(r *Run, lockfile string, hosts projectlane.Hosts) (projectlane.Graph, error)
+	// Releases is how the manager's registry says when it published a version.
+	Releases() releases.Registry
 	// Exact reports whether a version of the lockfile is one exact version.
 	Exact(version string) bool
+	// TreeDir is the name of the directory the manager installs in, empty for
+	// one that installs nothing in the project.
+	TreeDir() string
 	// TreeRecord is the path in a project of the manager's own record of the
 	// installed tree, empty for a manager that keeps none.
 	TreeRecord() string
+	// Scripts lists what the frozen install left unrun. manifest is the
+	// project's own, empty when its scripts are not asked for.
+	Scripts(r *Run, manifest string, request projectlane.ScriptsRequest) (projectlane.ScriptsReport, error)
 	// RunScripts is the command that runs the scripts of the packages installed
 	// at paths, with what the operator should know about it. truncated: there
 	// are more packages than paths.
@@ -90,6 +102,9 @@ type Plan struct {
 	// copies of their manifests.
 	Members         []string
 	MemberManifests []projectlane.MemberScriptInput
+	// AgeFilter: the manager resolved the plan with a release-age filter of its
+	// own, set to the operator's window.
+	AgeFilter bool
 	// OwnScripts: the manager would run the project's own scripts here.
 	OwnScripts bool
 	// Lockfile is the judged plan and Manifest the manifest that goes with it.

@@ -16,12 +16,12 @@ func auditBatch(dir string, argv []string, out io.Writer) int {
 	if err != nil {
 		return 3
 	}
-	packages, status := auditcli.ParseBatch(raw, mode != "verdict")
+	batch, status := auditcli.ParseBatch(raw, mode != "verdict")
 	if status == "ok" {
 		err = writeReportFile(filepath.Join(dir, "pkgs.json"), func(w io.Writer) error {
 			enc := json.NewEncoder(w)
 			enc.SetEscapeHTML(false)
-			return enc.Encode(packages)
+			return enc.Encode(batch.Packages)
 		})
 		if err != nil {
 			return 3

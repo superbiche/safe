@@ -137,8 +137,16 @@ func (r *Run) bindOutcome(request projectlane.BindRequest, report projectlane.Bi
 		var problems []string
 		if report.Verification != nil {
 			for _, problem := range report.Verification.Problems[:min(3, len(report.Verification.Problems))] {
-				problems = append(problems, problem.Path+": "+problem.Problem)
+				text := problem.Path + ": " + problem.Problem
+				if !r.npm() && problem.Detail != "" {
+					text += ", " + laneredact.Text(problem.Detail)
+				}
+				problems = append(problems, text)
 			}
+		}
+		if !r.npm() {
+			return Refuse(host.Policy, "the installed tree differs from the judged plan ("+strings.Join(problems, "; ")+"); nothing was published: the project is as it was",
+				"look at the difference it names; retry, and report it with safe doctor if it repeats")
 		}
 		return Refuse(host.Policy, "the installed tree differs from the judged lockfile ("+strings.Join(problems, "; ")+"); nothing was published: the project is as it was",
 			"if the lockfile lists entries that no dependency of the manifest needs (a stale or hand-edited one), run "+r.Manager.Tool()+" install first to refresh it and retry; otherwise retry, and report it with safe doctor if it repeats")
@@ -198,7 +206,7 @@ func installStatus(install projectlane.InstallReport, tool string) (status int, 
 
 // present reports whether the verified tree holds a named package where the
 // command puts it. The same name below another workspace is no answer.
-func present(report projectlane.BindReport, targets []string, name, version string) bool {
+func present(graph projectlane.Graph, report projectlane.BindReport, targets []string, name, version string) bool {
 	if report.Verification == nil {
 		return false
 	}
@@ -214,12 +222,11 @@ func present(report projectlane.BindReport, targets []string, name, version stri
 		return found
 	}
 	for _, dir := range targets {
-		entries := []projectlane.TreePresent(nil)
-		if dir != "" {
-			entries = at(dir + "/node_modules/" + name)
-		}
-		if len(entries) == 0 {
-			entries = at("node_modules/" + name)
+		var entries []projectlane.TreePresent
+		for _, place := range graph.Places(dir, name) {
+			if entries = at(place); len(entries) > 0 {
+				break
+			}
 		}
 		if slices.ContainsFunc(entries, func(p projectlane.TreePresent) bool { return p.Name == name && p.Version == version }) {
 			return true
@@ -246,7 +253,7 @@ func (r *Run) receipt(name, version string) string {
 // confirmed. That record is exported to the machines that follow this one.
 func (r *Run) recordConfirmed(report projectlane.BindReport) {
 	for _, item := range r.decision.report.ConfirmedRecords {
-		if !present(report, r.Plan.Targets, item.Name, item.Version) {
+		if !present(r.decision.target, report, r.Plan.Targets, item.Name, item.Version) {
 			continue
 		}
 		r.record(approval{item: identity{Name: item.Name, Version: item.Version}, verdict: item.Token, exit: item.GateExit})
@@ -312,7 +319,7 @@ const auditedRoots = 16
 func (r *Run) auditRoots(report projectlane.BindReport) {
 	audited, absent, skipped := 0, 0, 0
 	for _, item := range r.decision.report.Records {
-		if !present(report, r.Plan.Targets, item.Name, item.Version) {
+		if !present(r.decision.target, report, r.Plan.Targets, item.Name, item.Version) {
 			absent++
 			continue
 		}

@@ -13,6 +13,8 @@ func TestBand3(t *testing.T) {
 		"AV:P/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N": "low",
 		"AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N": "unknown",
 		"AV:N/AC:L/PR:N/UI:N/S:U/C:X/I:H/A:H": "high",
+		"AV:N/AC:L/PR:N/UI:N/C:H/I:H/A:H":     "unknown",
+		"AV:P/AC:H/PR:H/UI:R/S:X/C:L/I:N/A:N": "unknown",
 	} {
 		if got := Band3(vector); got != want {
 			t.Errorf("%s => %s, want %s", vector, got, want)
