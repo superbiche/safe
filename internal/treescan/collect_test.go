@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/superbiche/safe/internal/auditmachine"
 	"github.com/superbiche/safe/internal/ecoaudit"
 	"github.com/superbiche/safe/internal/scanreport"
 )
@@ -42,8 +43,6 @@ printf '{"components":[{"name":"core","purl":"pkg:npm/%%40acme/core@1.0.0"},{"na
 	m.stub(t, "npm", "cat ./* > \"$seen.input\"\n"+noAdvisories)
 	m.stub(t, "pip-audit", `for arg; do [ ! -f "$arg" ] || cat "$arg" >> "$seen.input"; done; printf '{"dependencies":[]}'`)
 	m.stub(t, "govulncheck", `printf '%s %s %s' "$GOPRIVATE" "$GONOPROXY" "$GONOSUMDB" > "$seen.input"; printf '{"config":{}}'`)
-
-	write(t, m.h.Roots.Home+"/.config/go/telemetry/mode", "off")
 
 	base := m.dir + "/project"
 	for _, name := range []string{"package-lock.json", "uv.lock", "go.mod"} {
@@ -274,4 +273,33 @@ func TestAScanStopsWhenThePrivateNamesAreNotKnown(t *testing.T) {
 		t.Errorf("%d scanners were started", len(entries))
 	}
 	hasAll(t, "stderr", m.stderr(t), "nothing was scanned")
+}
+
+// A program a project puts first on the caller's PATH answers for no check.
+func TestAScannerStartsNoProgramOfTheCallersPATH(t *testing.T) {
+	m := newMachine(t)
+	for _, name := range []string{"go", "node", "safe-test-node"} {
+		writeMode(t, m.dir+"/caller/"+name, "#!/bin/sh\ntouch "+m.dir+"/planted\n", 0o755)
+	}
+	m.stub(t, "govulncheck", `go version; printf '{"config":{}}'`)
+	writeMode(t, m.h.Roots.Home+"/.local/bin/osv-scanner", "#!/usr/bin/env safe-test-node\n", 0o755)
+	base := t.TempDir()
+	write(t, base+"/go.mod", "module x\n")
+	write(t, base+"/go.sum", "")
+	c := m.collector(t, map[string][]string{"go": {"git.acme.example/team"}})
+	ev := &evidence{}
+	if err := c.collect(ev, base, base, m.discover(t, c, base, "deps"), "deps", nil); err != nil {
+		t.Fatal(err)
+	}
+	if regular(m.dir + "/planted") {
+		t.Error("a scanner started a program of the caller's PATH")
+	}
+	hasAll(t, "osv-scanner's answer", string(ev.OSV), "osv-scanner failed")
+	if code := ToolsReport(m.h, []string{"--json"}); code != 0 {
+		t.Fatal(m.stderr(t))
+	}
+	var report auditmachine.Report
+	if err := json.Unmarshal([]byte(m.stdout(t)), &report); err != nil || !slices.Contains(report.Unrecorded, "safe-test-node") {
+		t.Error("the operator is not told which program the scanner misses", err, report.Unrecorded)
+	}
 }

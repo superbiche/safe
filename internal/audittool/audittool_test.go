@@ -86,7 +86,7 @@ func TestTheEnvironmentFollowsTheClassOfTheTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := strings.Split(string(out), "\n")
-	path := "PATH=" + strings.Join(f.Dirs, ":") + ":" + f.System + ":/caller"
+	path := "PATH=" + strings.Join(f.Dirs, ":") + ":" + f.System + ":/usr/local/bin:/usr/local/go/bin"
 	if !slices.Contains(env, "HOME="+h.Roots.Home) || !slices.Contains(env, path) ||
 		strings.Contains(string(out), "evil") || strings.Contains(string(out), "npm_config") {
 		t.Errorf("environment of a scanner:\n%s", out)

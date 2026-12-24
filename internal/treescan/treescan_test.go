@@ -83,6 +83,8 @@ func newMachine(t *testing.T, environ ...string) *machine {
 			t.Fatal(err)
 		}
 	}
+	// The real go of this machine can be started: it must leave no process.
+	write(t, h.Roots.Home+"/.config/go/telemetry/mode", "off")
 	if _, err := auditmachine.InitStores(h.Roots.Config+"/audit", h.Roots.Data+"/audit", true); err != nil {
 		t.Fatal(err)
 	}

@@ -159,6 +159,7 @@ func ToolsReport(h *host.Host, args []string) int {
 		if err != nil {
 			return fmt.Errorf("cannot read tool availability: %v", err)
 		}
+		report.Unrecorded = append(report.Unrecorded, r.tools.Unfound()...)
 		if asJSON {
 			return r.printJSON(report)
 		}
