@@ -13,7 +13,7 @@ func packageOption(flag string, sourcesOnly bool) (takesValue, known bool) {
 		return true, true
 	case "--op", "--gate", "--dist-tag", "--evidence-progress":
 		return true, !sourcesOnly
-	case "--json", "--evidence-only", "--find-links-selected", "--python-isolated", "--uv-config-file-selected":
+	case "--json", "--evidence-only", "--batch", "--find-links-selected", "--python-isolated", "--uv-config-file-selected":
 		return false, !sourcesOnly
 	}
 	return false, false
@@ -58,7 +58,7 @@ type PackageArgs struct {
 	Registry                               []string
 	UserConfig, GlobalConfig, ProjectDir   string
 	Op, Gate, DistTag, Progress            string
-	JSON, EvidenceOnly                     bool
+	JSON, EvidenceOnly, Batch              bool
 	FindLinks, PythonIsolated, UVConfigSet bool
 }
 
@@ -108,6 +108,8 @@ func BindPackageArgs(command string, args []string) (PackageArgs, error) {
 			p.JSON = true
 		case "--evidence-only":
 			p.EvidenceOnly = true
+		case "--batch":
+			p.Batch = true
 		case "--find-links-selected":
 			p.FindLinks = true
 		case "--python-isolated":

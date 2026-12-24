@@ -152,10 +152,17 @@ func (a *Auditor) cachedScore(ecosystem, name, version string) (own, foreign soc
 	return own, reading
 }
 
+// keepScore keeps the score an audit read, unless it only reads.
+func (a *Auditor) keepScore(ecosystem, name, version string, result *envelope) {
+	if !a.readOnly {
+		a.storeScore(ecosystem, name, version, result)
+	}
+}
+
 // storeScore keeps a score. A failure only costs another question.
 func (a *Auditor) storeScore(ecosystem, name, version string, result *envelope) {
 	cache := a.scores()
-	if a.readOnly || cache.life <= 0 {
+	if cache.life <= 0 {
 		return
 	}
 	id := cacheIdentity{ecosystem, name, version}

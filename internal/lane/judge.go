@@ -150,7 +150,7 @@ func (r *Run) compare(d *decision) *Stop {
 	d.difference = projectlane.Diff(d.baseline, d.target)
 	d.candidates = projectlane.CooldownCandidates(d.difference, d.target)
 	d.asked = append(d.baseline.Identities(), d.target.Identities()...)
-	slices.SortFunc(d.asked, func(a, b identity) int { return strings.Compare(a.Name+"\x00"+a.Version, b.Name+"\x00"+b.Version) })
+	slices.SortFunc(d.asked, byIdentity)
 	d.asked = slices.Compact(d.asked)
 	for _, id := range d.asked {
 		if !r.Manager.Exact(id.Version) {
@@ -247,7 +247,7 @@ func (r *Run) askAdvisories(ids []identity, names []string, limit time.Duration)
 const advisoryLimit = 30 * time.Minute
 
 // readLate reads what a block would have made useless: the publish times, the
-// Socket results of the named packages and the archives of the bundles.
+// Socket results and the archives of the bundles.
 func (r *Run) readLate(d *decision) *Stop {
 	if r.Policy.CooldownDays != 0 && len(d.candidates) > 0 {
 		r.step("releases")
@@ -256,13 +256,19 @@ func (r *Run) readLate(d *decision) *Stop {
 	published := make(chan projectlane.Releases, 1)
 	go func() { published <- r.readReleases(d) }()
 	tied, untied := Tie(d.target, r.Plan.Roots, r.Plan.Targets)
-	roots, err := r.readSocketRoots(tied, false)
+	asked := append(introducedIdentities(d), tied...)
+	slices.SortFunc(asked, byIdentity)
+	d.socket.Roots, d.socket.Introduced, d.socket.Untied = []projectlane.SocketRoot{}, nil, untied
+	for _, row := range r.readScores(slices.Compact(asked)) {
+		if slices.Contains(tied, identity{Name: row.Name, Version: row.Version}) {
+			d.socket.Roots = append(d.socket.Roots, row)
+		} else {
+			d.socket.Introduced = append(d.socket.Introduced, row)
+		}
+	}
 	d.releases = <-published
 	r.checkpoint()
-	if err != nil {
-		return Broken("the Socket evidence cannot be assembled", "rerun install.sh and retry")
-	}
-	d.socket.Roots, d.socket.Untied = roots, untied
+	var err error
 	if d.bundles, err = r.readBundles(d.target); err != nil {
 		return Broken("what the lockfile says is bundled cannot be compared with the tarballs", "rerun install.sh and retry")
 	}

@@ -31,6 +31,9 @@ func Run(g *gate.Gate, args []string) int {
 	g.Subcommand = word
 	g.Selectors = gate.ReadSelectors("npm", args)
 	c := &command{Gate: g, args: args, word: word, at: at, Reading: Parse(args)}
+	// npm has more spellings of --prefix than the other managers (-C=dir,
+	// --prefi dir, -EC dir), and none of their --dir and --cwd.
+	g.Selectors.ProjectDir = c.Prefix
 
 	class := SubcommandClass(word)
 	switch class {
