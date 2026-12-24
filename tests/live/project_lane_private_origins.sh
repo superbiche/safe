@@ -522,23 +522,26 @@ NPMRC
   printf '{"name":"cred-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
   commit_live
   : > "${MARKS}"; : > "${REQ_LOG}"
-  # Verify the registries probe output directly on real Node + @npmcli/config first
+  # Verify the registries probe output directly on real Node + @npmcli/config first (a mode of the Bash lane's probe; the compiled
+  # lane reads the registries with the rest of the configuration, and the search below covers what it wrote)
   l2_probe_js="${CASE}/probe.cjs"
   ( source "${ROOT}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${l2_probe_js}" )
   l2_npm_dir="$(realpath -- "${node_dir}/lib/node_modules/npm")"
   l2_probe_out="$(cd "${PROJ}" && env -i HOME="${STUB_HOME}" PATH="${node_dir}/bin:/usr/bin:/bin" \
     "${node_dir}/bin/node" "${l2_probe_js}" "${l2_npm_dir}" registries <<<'{"argv":["install","--package-lock-only"]}' 2>/dev/null)" || l2_probe_out=""
   probe_ok=0
-  if jq -e --arg o "${ORIGIN1}/" '.schema_version == 1 and .scoped["@corp:registry"] == $o' <<<"${l2_probe_out}" >/dev/null 2>&1 \
+  l2_cache=(--exclude-dir='npm-cache')
+  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then probe_ok=1 l2_cache=()
+  elif jq -e --arg o "${ORIGIN1}/" '.schema_version == 1 and .scoped["@corp:registry"] == $o' <<<"${l2_probe_out}" >/dev/null 2>&1 \
     && ! grep -qE "${SECRET_PW}|${SECRET_TOK}" <<<"${l2_probe_out}"; then
     probe_ok=1
   fi
   run_live_gate "${l_bin}" install @corp/lib@1.0.0
   # Check every safe-owned file (state, reports, logs, scratch, streams, project, fixture log);
-  # exclude input home/.npmrc and npm's own 0700 _cacache index (npm keys its HTTP cache by raw URL).
+  # exclude input home/.npmrc. The Bash lane keeps npm's own index (npm keys its HTTP cache by raw URL); the compiled lane keeps none here.
   leaked=0
   leaked_files=""
-  if leaked_files="$(grep -rnl --exclude-dir='home' --exclude-dir='npm-cache' -E "${SECRET_PW}|${SECRET_TOK}" "${CASE}" "${REQ_LOG}" 2>/dev/null)"; then
+  if leaked_files="$(grep -rnl --exclude-dir='home' ${l2_cache[@]+"${l2_cache[@]}"} -E "${SECRET_PW}|${SECRET_TOK}" "${CASE}" "${REQ_LOG}" 2>/dev/null)"; then
     leaked=1
   fi
   if (( LAST_RC == 0 && probe_ok == 1 && leaked == 0 )) \

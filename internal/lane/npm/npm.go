@@ -77,6 +77,8 @@ type command struct {
 	// safe's own reading judges their versions.
 	excludes  []string
 	selection projectlane.Selection
+	// ownCache: npm's cache is in the command's scratch directory.
+	ownCache bool
 }
 
 // Run takes an npm project command through the lane.

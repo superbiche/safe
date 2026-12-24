@@ -25,6 +25,18 @@ const registryConfig = (flat) => {
   return { schema_version: 1, registry: strip(flat.registry), scope: typeof flat.scope === 'string' ? flat.scope : '', scoped }
 }
 
+// Whether a registry's own URL carries a name or a password: npm's cache keeps
+// the URL of every request as the name of its entry.
+const credentialsInURL = (flat) => Object.entries(flat).some(([key, value]) => {
+  if (key !== 'registry' && !/^@[^/]+:registry$/.test(key)) return false
+  try {
+    const url = new URL(value)
+    return url.username !== '' || url.password !== ''
+  } catch {
+    return false
+  }
+})
+
 // Filter exact carried values before npm output reaches scratch or stderr.
 // Keep enough of the stream pending to catch a token split between writes.
 const runNpm = async () => {
@@ -495,7 +507,8 @@ if (mode === 'npm-run') {
     if (!equal(files, configFiles(snap.cfg)) || !equal(files, configFiles(frozen.cfg)) || !equal(files, configFiles(frozenCheck.cfg))) {
       return out({ cause: 'changed_config', key: 'userconfig' })
     }
-    out({ registries: registryConfig(readFlat(proj.cfg)), platform, files })
+    const flat = readFlat(proj.cfg)
+    out({ registries: registryConfig(flat), credentialsInURL: credentialsInURL(flat), platform, files })
   })().catch(() => process.exit(3))
 } else {
   process.exit(2)
