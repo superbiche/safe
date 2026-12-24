@@ -56,6 +56,10 @@ const (
 	ClassScriptHold Class = "script-hold"
 	// ClassScriptsPolicy changes which scripts npm approves.
 	ClassScriptsPolicy Class = "scripts-policy"
+	// ClassInit fetches and runs an initializer when it names one.
+	ClassInit Class = "init"
+	// ClassConfig can rewrite the operator's npm configuration.
+	ClassConfig Class = "config"
 )
 
 // TargetClass is the class of a canonical npm command.
@@ -79,6 +83,10 @@ func TargetClass(command string) Class {
 		return ClassScriptHold
 	case "install-scripts", "approve-scripts", "deny-scripts":
 		return ClassScriptsPolicy
+	case "init":
+		return ClassInit
+	case "config", "set":
+		return ClassConfig
 	}
 	return ClassNone
 }
@@ -126,7 +134,7 @@ func deref(target string) (string, bool) {
 // a new collision never becomes a way past the gate.
 var classOrder = []Class{
 	ClassCI, ClassDedupe, ClassInstall, ClassUpdate, ClassInstallTest, ClassInstallCITest,
-	ClassExec, ClassScriptHold, ClassScriptsPolicy,
+	ClassExec, ClassScriptHold, ClassScriptsPolicy, ClassInit, ClassConfig,
 }
 
 // SubcommandClass classifies the command word as npm dispatches it: an exact

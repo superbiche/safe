@@ -195,7 +195,7 @@ func (g *Gate) MarkInstalled(spec, ecosystem string, result *AuditResult, verdic
 	}
 	source := result.Source
 	if source == "" {
-		source = g.effectiveSource(name, receiptEcosystem(ecosystem))
+		source = g.EffectiveSource(name, receiptEcosystem(ecosystem))
 	}
 	if source == "" {
 		g.errorf("safe: could not record the confirmed install of %s for fleet follow (no source identity); the install proceeds", spec)
