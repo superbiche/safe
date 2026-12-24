@@ -69,16 +69,24 @@ func TestExtraneousOracle(t *testing.T) {
 				t.Fatal(err)
 			}
 			expectProblems(t, rt.verify(t, linuxX64Glibc), map[string]string{"node_modules/js-yaml": TreeWrongVersion})
-			// a frozen installation of that lockfile installs neither (the cutover's run: 834 packages for 836)
-			for _, key := range want[size] {
+			// a frozen installation leaves out those two and the optional set, and nothing else: the list is npm 12.2.3's
+			// own plan of it (npm ci --dry-run --json), whose lockfile keys that it does not add are the fixture
+			left := readLines(t, "optionalset-large.frozen-absent.txt")
+			for key := range left {
+				if rt.absent[key] {
+					continue
+				}
+				if !flagged[key] {
+					t.Fatalf("npm's frozen plan leaves out %s, which it neither flagged nor left out of a first installation", key)
+				}
 				if err := os.RemoveAll(filepath.Join(rt.root, filepath.FromSlash(key))); err != nil {
 					t.Fatal(err)
 				}
 			}
 			frozen := rt.verify(t, linuxX64Glibc)
 			expectProblems(t, frozen, nil)
-			if frozen.Absent != base+2 || frozen.Checked != report.Checked-2 {
-				t.Fatalf("absent=%d checked=%d, want %d and %d", frozen.Absent, frozen.Checked, base+2, report.Checked-2)
+			if len(left) != base+2 || frozen.Absent != len(left) || frozen.Checked != report.Checked-2 {
+				t.Fatalf("absent=%d checked=%d, npm leaves out %d; want %d and %d", frozen.Absent, frozen.Checked, len(left), base+2, report.Checked-2)
 			}
 			// the flag is half of the proof: the same lockfile with the flag of one entry taken away requires it
 			for _, key := range want[size] {

@@ -10,6 +10,14 @@
 
 - Security: with pnpm 12, crates and Python packages (`pnpm add crate:<name>`, `pypi:<name>`, `pkg:cargo/...`) are audited as what they are, and `pnpm add -g a,b` as two packages. `--save-types` is refused and the setting `saveTypes` has no effect behind the gate: pnpm added `@types` packages that nobody had audited. `bun add --analyze`, which installs what a file imports, is refused.
 
+- npm project lane, workspaces: with a selection (`-w <member>`), a member inside another member now finds its dependencies in the enclosing member's `node_modules` first, as npm does. The installed tree could be refused, or a missing package accepted, for such a project. A deeply nested lockfile no longer makes the check of a selection slow.
+
+- npm project lane: the first command on a project with many advisories is faster. The caches of advisories and publish times no longer wait for the disk after each entry.
+
+- The reports of the npm project lane keep the host of a private registry on an IPv6 address (`[::1]`); it was left out. The half-written file of a report whose command was killed is removed by a later command.
+- The timers of `install.sh --review-timer` and `--tools-scan-timer` start when safe is installed under a path with a space. The units named the program and its `PATH` without quotes, so systemd cut the path at the space.
+
+- The project lane for pnpm 11 and 12 is in the code, and no installed command uses it yet. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. `safe gate pnpm` keeps today's gate until a release installs the compiled one, which has the lane in front of it.
 - The project lane for Yarn 3.3 to 4 is in the code, and no installed command uses it yet. It judges `yarn install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus` on what they introduce, and installs from the lockfile it judged. `safe gate yarn` keeps today's gate until a release runs the compiled gate. Yarn Classic stays with that gate.
 
 - Security: packages that pnpm, yarn and bun install through a longer spelling of a command are now audited: `pnpm add -w <package>` (the gate took the package for the value of `-w`), `pnpm recursive add` with its aliases, `pnpm with <version> add`, `yarn workspace <name> add`, `yarn workspaces foreach add`, `yarn global` with an option before `add`, and `bun a`. A command inside another one counts too (`pnpm with <version> recursive add`, `yarn workspaces foreach dlx`). `pnpm fetch`, `pnpm deploy`, `yarn workspaces focus` and the other names of `pnpm ci` now take the project scan. pnpm's `--config.registry=` counts as a source, and the project scan follows `--dir` and `--cwd`.

@@ -1,0 +1,83 @@
+# bash completion for safe
+
+_safe_machines() {
+  local file=@CONFIG@/audit/machines.json
+  [[ -r $file ]] && command -v jq >/dev/null && jq -r '.machines | keys_unsorted[]' "$file" 2>/dev/null
+}
+
+_safe() {
+  local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} words="" files=0
+  COMPREPLY=()
+  if (( COMP_CWORD == 1 )); then
+    words="run audit install vendor ref release setup status doctor explain report-fp version help"
+  else
+    case "${COMP_WORDS[1]}" in
+      run)
+        if (( COMP_CWORD == 2 )); then
+          words="host-allow scripts-allow private-registry block link unlink audit status install version help
+            --strict --node22 --py312 --proxy --write --network --allow-secrets --yes"
+        elif (( COMP_CWORD == 3 )); then
+          case "${COMP_WORDS[2]}" in
+            host-allow) words="add update remove list review export import follow" ;;
+            scripts-allow) words="add remove list" ;;
+            private-registry) words="add remove list export follow forget-origin" ;;
+            block) words="add remove list import" ;;
+            link) words="--force" ;;
+            audit) words="--blocked --since" ;;
+          esac
+        fi
+        ;;
+      audit)
+        if (( COMP_CWORD == 2 )); then
+          words="package-audit repo-audit machine-audit tools-scan ioc setup diff status capabilities tools-report lockfile-support help"
+        elif [[ $prev == --machine ]]; then
+          words=$(_safe_machines)
+        else
+          case "${COMP_WORDS[2]}" in
+            machine-audit) words="--all --machine --project --verbose --deps-only --full --no-cache --result-out --allow-missing-tools --pip-requirement" ;;
+            repo-audit) files=1 words="--verbose --deps-only --full --no-cache --result-out --allow-missing-tools --pip-requirement --filter-private-npm --grype-local-db" ;;
+            package-audit) words="--ecosystem --installer --json" ;;
+            capabilities|tools-report|lockfile-support) words="--json" ;;
+            tools-scan) words="--publish --out --host" ;;
+            ioc) words="--all --machine --list --update --since" ;;
+            setup) words="--all --machine --bundle --create-bundle --validate-path $(_safe_machines)" ;;
+            diff) words="--all --machine --since --project" ;;
+          esac
+        fi
+        ;;
+      install)
+        if [[ $prev == --manager ]]; then
+          words="npm pnpm yarn bun composer"
+        elif [[ $prev == --reuse-from ]]; then
+          files=1
+        else
+          words="--global --host --project --manager --yes --trust-host --sandbox --reuse --reuse-from --dry-run --allow-scripts --write --network --allow-secrets"
+        fi
+        ;;
+      setup)
+        if [[ $prev == --machine ]]; then words=$(_safe_machines)
+        else words="--all --machine --bundle --create-bundle --validate-path $(_safe_machines)"; fi
+        ;;
+      vendor)
+        if (( COMP_CWORD == 2 )); then words="update"
+        elif [[ $prev == --path ]]; then files=1
+        else words="--name --path --reason --"; fi
+        ;;
+      ref)
+        if (( COMP_CWORD == 2 )); then words="add list remove"
+        else words="--for --why --at --name"; fi
+        ;;
+      release)
+        if (( COMP_CWORD == 2 )); then words="follow"
+        elif [[ $prev == --checkout ]]; then files=1
+        else words="--dry-run --checkout"; fi
+        ;;
+      doctor|explain) words="--json" ;;
+      report-fp) words="--ecosystem --source --stdout" ;;
+    esac
+  fi
+  [[ -z $words ]] || mapfile -t COMPREPLY < <(compgen -W "$words" -- "$cur")
+  (( ! files )) || mapfile -t -O "${#COMPREPLY[@]}" COMPREPLY < <(compgen -d -- "$cur")
+}
+
+complete -F _safe safe

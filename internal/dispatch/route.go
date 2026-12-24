@@ -26,7 +26,7 @@ func Select(name, first, second string) Route {
 		return Route{"alias", 0}
 	}
 	switch first {
-	case "run", "gate", "install", "vendor", "status", "setup", "doctor", "explain", "report-fp":
+	case "run", "gate", "install", "vendor", "status", "setup", "doctor", "explain", "report-fp", "ref":
 		return Route{first, 1}
 	case "audit":
 		if second == "help" {

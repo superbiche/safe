@@ -6,18 +6,24 @@ usage:
       [--prefix <path-prefix>] [--log <requests.jsonl>]
       [--spec <packages.json>] [--auth-route <decoded path>] [--auth-sha256 <hex>]
       [--second-port] [--second-prefix <path-prefix>] [--second-spec <packages.json>]
+      [--moved <regex>] [--tls-host <host> --tls-cert <pem> --tls-key <pem>]
   fixture_registry.py --format-log <requests.jsonl> [--since <epoch-seconds>]
 
 Without optional flags, serves the 11 no-script fixtures on 127.0.0.1:<port>
 (bound once to port 0) and prints <port> on stdout (line 1). With
 --second-port, also binds a second loopback server once to port 0 on
-127.0.0.1:<port2> and prints <port2> on stdout (line 2). Supports scoped routes
+127.0.0.1:<port2> and prints <port2> on stdout (line 2). --moved: the first
+server redirects each decoded path the regex matches to the second server,
+which serves it under the same path. --tls-host: also binds an HTTP proxy
+(port in <dir>/tls-proxy-port) that answers CONNECT <host>:443 itself with the
+fixtures under the given certificate, so that a client reaches them under the
+real registry's name; any other destination is refused. Supports scoped routes
 (@scope%2fname, @scope%2Fname, @scope/name) and logs every request (timestamp,
 method, path, host, port, peer, server label, client-identifying headers,
 auth_present/scheme — never raw credential strings). Nothing leaves 127.0.0.1;
 nothing is executed.
 """
-import argparse, base64, gzip, hashlib, http.server, io, json, os, re, sys, tarfile, threading, time, unicodedata, urllib.parse
+import argparse, base64, gzip, hashlib, http.server, io, json, os, re, ssl, sys, tarfile, threading, time, unicodedata, urllib.parse
 
 INSTALL = {"preinstall", "install", "postinstall"}
 GYP = '{"targets":[{"target_name":"x","type":"none","actions":[{"action_name":"mark","inputs":[],"outputs":["o"],"action":["node","m.js"]}]}]}'
@@ -242,9 +248,9 @@ class LoopbackHTTPServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
 
-def build_routes(root, port, prefix, fixtures, sub_label):
+def build_routes(root, origin, prefix, fixtures, sub_label):
+    """The routes of one server, and its packuments and index on disk. An https origin publishes each tarball where the public registry does, <name>/-/<name>-<version>.tgz."""
     prefix = prefix.rstrip("/")
-    base = "http://127.0.0.1:%d%s" % (port, prefix)
     pkg_dir = os.path.join(root, "packages" if sub_label == "primary" else "packages-" + sub_label)
     meta_dir = os.path.join(root, "meta" if sub_label == "primary" else "meta-" + sub_label)
     os.makedirs(pkg_dir, exist_ok=True)
@@ -273,10 +279,10 @@ def build_routes(root, port, prefix, fixtures, sub_label):
             if name.startswith("@"):
                 unscoped = name.split("/", 1)[1]
                 tpath = "%s/%s/-/%s-%s.tgz" % (prefix, name, unscoped, ver_str)
-                tarball_url = p["tarball_override"] or ("http://127.0.0.1:%d%s" % (port, tpath))
+                tarball_url = p["tarball_override"] or origin + tpath
             else:
-                tpath = "%s/packages/%s-%s.tgz" % (prefix, name, ver_str)
-                tarball_url = p["tarball_override"] or ("http://127.0.0.1:%d%s" % (port, tpath))
+                tpath = ("%s/%s/-/%s-%s.tgz" % (prefix, name, name, ver_str)) if origin.startswith("https:") else ("%s/packages/%s-%s.tgz" % (prefix, name, ver_str))
+                tarball_url = p["tarball_override"] or origin + tpath
 
             routes[tpath] = ("application/octet-stream", blob)
             if not name.startswith("@"):
@@ -307,7 +313,7 @@ def build_routes(root, port, prefix, fixtures, sub_label):
     return routes
 
 
-def make_server(server_label, log_path, log_lock, auth_route="", auth_sha256=""):
+def make_server(server_label, log_path, log_lock, auth_route="", auth_sha256="", moved=None):
     routes = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -358,6 +364,13 @@ def make_server(server_label, log_path, log_lock, auth_route="", auth_sha256="")
                     self.send_header("WWW-Authenticate", "Bearer")
                     self.end_headers()
                     return
+            if moved and moved["port"] and moved["paths"].search(decoded):
+                self._record(302)
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:%d%s" % (moved["port"], path))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             hit = routes.get(path)
             if hit is None:
                 self._record(404)
@@ -417,6 +430,34 @@ def make_server(server_label, log_path, log_lock, auth_route="", auth_sha256="")
     return srv, routes
 
 
+def make_tls_proxy(host, cert, key, log_path, log_lock):
+    """An HTTP proxy that answers CONNECT <host>:443 itself, with the fixture routes behind the suite's own certificate, and refuses any other destination."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    srv, routes = make_server("tls", log_path, log_lock)
+    plain = srv.RequestHandlerClass
+
+    class Connect(http.server.BaseHTTPRequestHandler):
+        def do_CONNECT(self):
+            if self.path != host + ":443":
+                self.send_error(403)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.flush()
+            try:
+                with context.wrap_socket(self.connection, server_side=True) as tunnel:
+                    plain(tunnel, self.client_address, self.server)
+            except OSError:
+                pass  # the client closed the tunnel
+
+        def log_message(self, *args):
+            pass
+
+    srv.RequestHandlerClass = Connect
+    return srv, routes
+
+
 def main():
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("dir", nargs="?")
@@ -429,6 +470,10 @@ def main():
     ap.add_argument("--second-port", action="store_true")
     ap.add_argument("--second-prefix", default="")
     ap.add_argument("--second-spec", default="")
+    ap.add_argument("--moved", default="")
+    ap.add_argument("--tls-host", default="")
+    ap.add_argument("--tls-cert", default="")
+    ap.add_argument("--tls-key", default="")
     ap.add_argument("--format-log", default="")
     ap.add_argument("--since", default="")
     args = ap.parse_args()
@@ -451,9 +496,10 @@ def main():
     marker_js = make_marker_js(args.marks)
     fixtures = load_spec_fixtures(args.spec, marker_js) if args.spec else default_fixtures(marker_js)
     log_lock = threading.Lock()
-    srv1, routes1 = make_server("primary", args.log, log_lock, args.auth_route, args.auth_sha256)
+    moved = {"paths": re.compile(args.moved), "port": None} if args.moved else None
+    srv1, routes1 = make_server("primary", args.log, log_lock, args.auth_route, args.auth_sha256, moved)
     port1 = srv1.server_address[1]
-    routes1.update(build_routes(args.dir, port1, args.prefix, fixtures, "primary"))
+    routes1.update(build_routes(args.dir, "http://127.0.0.1:%d" % port1, args.prefix, fixtures, "primary"))
 
     srv2 = None
     port2 = None
@@ -461,9 +507,18 @@ def main():
         fixtures2 = load_spec_fixtures(args.second_spec, marker_js) if args.second_spec else fixtures
         srv2, routes2 = make_server("second", args.log, log_lock)
         port2 = srv2.server_address[1]
-        routes2.update(build_routes(args.dir, port2, args.second_prefix or args.prefix, fixtures2, "second"))
+        routes2.update(build_routes(args.dir, "http://127.0.0.1:%d" % port2, args.second_prefix or args.prefix, fixtures2, "second"))
+        if moved:
+            routes2.update({p: hit for p, hit in routes1.items() if moved["paths"].search(urllib.parse.unquote(p))})
+            moved["port"] = port2
         t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
         t2.start()
+
+    if args.tls_host:
+        srv3, routes3 = make_tls_proxy(args.tls_host, args.tls_cert, args.tls_key, args.log, log_lock)
+        routes3.update(build_routes(args.dir, "https://" + args.tls_host, "", fixtures, "tls"))
+        open(os.path.join(args.dir, "tls-proxy-port"), "w").write("%d\n" % srv3.server_address[1])
+        threading.Thread(target=srv3.serve_forever, daemon=True).start()
 
     ports_out = "%d\n" % port1 if port2 is None else "%d\n%d\n" % (port1, port2)
     sys.stdout.write(ports_out)

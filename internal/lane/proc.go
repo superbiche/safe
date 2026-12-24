@@ -2,6 +2,7 @@ package lane
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -51,8 +52,16 @@ func children(parent int) (found []int) {
 	return found
 }
 
-// Limited is Child for a reading outside a command: safe doctor's.
-func Limited(cmd *exec.Cmd, limit time.Duration) int { return runLimited(cmd, limit, nil) }
+// Limited is Child for a reading outside a command: safe doctor's. When ctx
+// ends, what runs is ended and nothing more is started.
+func Limited(ctx context.Context) func(cmd *exec.Cmd, limit time.Duration) int {
+	return func(cmd *exec.Cmd, limit time.Duration) int {
+		if ctx.Err() != nil {
+			return gate.TimedOut
+		}
+		return runLimited(cmd, limit, ctx.Done())
+	}
+}
 
 // runLimited runs a command in a process group of its own until it ends, the
 // limit passes or halt closes. What the command started ends with it, in
