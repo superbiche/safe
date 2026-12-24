@@ -17568,7 +17568,7 @@ case_project_lane_routing_mise_exec_with_an_inner_command_that_is_not_the_lanes_
   lane_prepare "lane-mise-exec-other" kept@1.0.0
   local script
   # byte for byte: the output with the switch on is the output with it off
-  for script in 'mise exec -- npm view kept' 'mise exec -- npm install -g okpkg' 'mise exec -- pnpm add okpkg' 'mise exec -- node script.js' 'mise exec -- npm uninstall kept' 'mise exec -- npm install-test'; do
+  for script in 'mise exec -- npm view kept' 'mise exec -- npm install -g okpkg' 'mise exec -- bun add okpkg' 'mise exec -- node script.js' 'mise exec -- npm uninstall kept' 'mise exec -- npm install-test'; do
     : > "${LOG_FILE}"
     lane_run "${script}"
     local status_on="${STATUS}" err_on real_on
