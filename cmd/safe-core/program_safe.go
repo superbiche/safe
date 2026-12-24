@@ -10,19 +10,20 @@ import (
 // safeCommands are the handlers of the dispatcher's routes, except gate. A
 // route with none is not ported.
 var safeCommands = map[string]command{
-	"audit":         sibling("safe-audit"),
-	"audit-help":    func(h *host.Host, _ []string) int { return h.ExecSibling("safe-audit", "--help") },
-	"doctor":        dispatch.Doctor,
-	"explain":       explainCommand,
-	"help":          dispatch.Help,
-	"implicit":      dispatch.Run,
-	"release-usage": dispatch.ReleaseUsage,
-	"report-fp":     dispatch.ReportFP,
-	"run":           dispatch.Run,
-	"setup":         sibling("safe-audit", "setup"),
-	"status":        dispatch.Status,
-	"vendor":        dispatch.Vendor,
-	"version":       dispatch.Version,
+	"audit":          sibling("safe-audit"),
+	"audit-help":     func(h *host.Host, _ []string) int { return h.ExecSibling("safe-audit", "--help") },
+	"doctor":         dispatch.Doctor,
+	"explain":        explainCommand,
+	"help":           dispatch.Help,
+	"implicit":       dispatch.Run,
+	"release-follow": dispatch.Follow,
+	"release-usage":  dispatch.ReleaseUsage,
+	"report-fp":      dispatch.ReportFP,
+	"run":            dispatch.Run,
+	"setup":          sibling("safe-audit", "setup"),
+	"status":         dispatch.Status,
+	"vendor":         dispatch.Vendor,
+	"version":        dispatch.Version,
 }
 
 // gateTools are the package managers whose gate is ported: "safe gate npm ...".
