@@ -20,6 +20,7 @@ import (
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/seam"
 )
 
 // runtime is the Node and the npm of every run of one command, found once in
@@ -343,7 +344,14 @@ func (rt *runtime) writeProbe() error {
 			return err
 		}
 	}
-	return lane.WriteFile(rt.scratch+"/"+probeName, probeScript)
+	script := probeScript
+	if other, ok := seam.Value("lane_probe"); ok {
+		var err error
+		if script, err = os.ReadFile(other); err != nil {
+			return err
+		}
+	}
+	return lane.WriteFile(rt.scratch+"/"+probeName, script)
 }
 
 func (rt *runtime) command(dir string, argv ...string) *exec.Cmd {

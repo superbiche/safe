@@ -4,6 +4,7 @@ package lane
 
 import (
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
@@ -18,7 +19,8 @@ var kinds = map[string]string{"bind": "CORE_BIND_ARGS", "baseline": "CORE_BASELI
 
 // step writes what a step was given to the file lane_log, and the lane's
 // process to lane_pid, then does what lane_at.<step> says: sleep:<seconds>,
-// signal, or edit-lock.
+// signal, edit-lock, or run:<program> for a change somebody else makes at that
+// moment.
 func (r *Run) step(name string, given ...string) {
 	if path, ok := seam.Value("lane_log"); ok && kinds[name] != "" {
 		for i, value := range given {
@@ -32,13 +34,17 @@ func (r *Run) step(name string, given ...string) {
 		os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
 	}
 	action, _ := seam.Value("lane_at." + name)
-	switch what, seconds, _ := strings.Cut(action, ":"); what {
+	switch what, with, _ := strings.Cut(action, ":"); what {
 	case "sleep":
-		n, _ := strconv.Atoi(seconds)
+		n, _ := strconv.Atoi(with)
 		time.Sleep(time.Duration(n) * time.Second)
 	case "signal":
 		syscall.Kill(os.Getpid(), syscall.SIGTERM)
 		<-r.ctx.Done()
+	case "run":
+		if err := exec.Command(with).Run(); err != nil {
+			panic(err)
+		}
 	case "edit-lock":
 		appendTo(r.Project+"/"+r.Manager.Lockfile(), " ")
 	}
