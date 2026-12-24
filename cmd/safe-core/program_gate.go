@@ -5,16 +5,20 @@ import (
 	"github.com/superbiche/safe/internal/gate/misegate"
 	"github.com/superbiche/safe/internal/gate/npmgate"
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/lane/npm"
+	"github.com/superbiche/safe/internal/lane/uv"
 )
 
 // newGate wires the gate of every tool. The packages that build on
-// internal/gate add theirs here: Tools["npm"], Tools["mise"] and Lane.
+// internal/gate add theirs here: Tools["npm"], Tools["mise"], Lane, and the
+// project lanes that stand before the gate of their tool.
 func newGate(h *host.Host) *gate.Gate {
 	g := gate.New(h)
 	g.Tools["npm"] = npmgate.Run
 	g.Tools["mise"] = misegate.Tool
 	g.Lane = npm.Run
+	g.Tools["uv"] = lane.Before(g.Tools["uv"], uv.Covers, uv.Run)
 	return g
 }
 

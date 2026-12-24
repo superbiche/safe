@@ -132,6 +132,9 @@ changes the command's status.
 Each lane command that reaches its decision also leaves one report document in safe's data directory, written once at
 the end by `safe-core project-report` and never read by the gate (see [configuration](configuration.md)).
 
+`uv sync`, `add`, `remove`, `lock` and `run` in a project take the project lane too: judged on what they introduce, installed from wheels, and
+`.venv` published only when it is the judged plan ([configuration](configuration.md)).
+
 ## Release Binaries
 
 Release binaries (GitHub, GitLab and similar release assets) are installed

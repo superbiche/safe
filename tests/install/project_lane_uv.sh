@@ -478,6 +478,28 @@ case_the_project_chooses_no_program() {
   [[ "${RC}" != 0 && "${OUT}" == *"downloads none"* ]] && pass "an interpreter that is not here is not fetched" || fail "a missing interpreter: ${RC} ${OUT}"
 }
 
+case_the_gate_starts_the_lane() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"
+  base_project '"acme-app"' || return
+  mv "${LAYOUT}/safe" "${LAYOUT}/safe.bash"
+  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe"
+  gate() { OUT="$(cd "${PROJ}" && caller "${LAYOUT}/safe" gate uv "$@" 2>&1 </dev/null)"; RC=$?; }
+  gate sync
+  expect "safe gate uv sync goes through the lane" 0 "safe: project lane: uv sync"
+  holds "what it judged is installed" installed acme_app 2.0.0
+  rm -rf "${PROJ}/.venv"
+  gate run -q python -c 'print("it " + "started")'
+  expect "safe gate uv run installs what is missing, then starts the program" 0 "safe: project lane: uv run" "it started"
+  gate run -q python -c 'print("it " + "started")'
+  expect "and starts it at once the next time" 0 "it started"
+  [[ "${OUT}" != *"project lane"* ]] && pass "without a word of the lane" || fail "the second run: ${OUT}"
+  gate pip list
+  [[ "${OUT}" != *"project lane"* ]] && pass "uv pip is not the lane's" || fail "uv pip: ${OUT}"
+  printf '{"install":{"cooldown_days":3,"project_lane":false}}\n' > "${CONFIG}"
+  gate sync
+  [[ "${OUT}" == *"the operator turned the project lane off"* ]] && pass "the operator's switch gives the command to the ordinary gate" || fail "the switch: ${RC} ${OUT}"
+}
+
 case_private_indexes() {
   setup "${FUNCNAME[0]}"
   packages '[{name: "acme-dev", version: "3.0.0"}, {name: "corp-lib", version: "1.0.0", index: "private", kinds: ["wheel"]}]'

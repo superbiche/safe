@@ -128,10 +128,6 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	if name := startup(r.Gate.Host.Caller, r.Project); name != "" {
 		return r.Unsupported("the environment variable " + name + ", which names a place in the project, or a relative one, that uv reads when it starts")
 	}
-	if r.Gate.AuditOnly && c.line.verb != "run" {
-		return lane.Refuse(host.Policy, "mise exec -- uv "+r.Verb+" is not covered by the project lane: mise would run the original command after an audit that binds nothing",
-			"run uv in the project directory instead (the mise shims select the same tools), then retry").As(lane.CommandForm)
-	}
 	c.rt = runtime{run: r}
 	uv, err := c.rt.find("uv")
 	switch {
@@ -153,6 +149,10 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	}
 	if oneShot(r) {
 		return r.OneShot("the operator put this project on the one-shot route (safe run one-shot-project list)")
+	}
+	if r.Gate.AuditOnly && c.line.verb != "run" {
+		return lane.Refuse(host.Policy, "mise exec -- uv "+r.Verb+" is not covered by the project lane: mise would run the original command after an audit that binds nothing",
+			"run uv in the project directory instead (the mise shims select the same tools), then retry").As(lane.CommandForm)
 	}
 	if stop := environment(r); stop != nil {
 		return stop

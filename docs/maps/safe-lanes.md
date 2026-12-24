@@ -138,6 +138,9 @@ coordinator's order, from what each slice needs from the ones before it.
 **Shipped state at 1.80.0:** only slice 1's npm projection has shipped (the
 project lane, on by default since 1.78.0). Composer is next. The existing Composer audit and dependency reuse do not implement a differential project lane. Steps 2 to 7 describe the roadmap.
 
+uv's projection (`uv sync`, `add`, `remove`, `lock` and `run`) is written in Go and takes effect with the Go gate; projects with a package from git, an
+address or a file, without a wheel for the machine, or with a build backend outside the closed list, keep today's gate.
+
 ### pnpm acceptance tests for slice 1 (planned)
 
 In pnpm 12.18.0 an existing critical advisory stopped an unattended,

@@ -478,6 +478,9 @@ audited even when no conventionally-named requirements file exists. An
 editable install, and a dependency group (`--group`) of the project's own
 `pyproject.toml`, take the same scan. `uv add` installs the project it
 changes, so it is also scanned like `uv sync` where there is a project.
+In a project, `uv sync`, `add`, `remove`, `lock` and `run` take the project lane
+before this gate ([configuration](configuration.md)): what follows here is for the
+projects it does not cover.
 
 A remote (`https://…`) requirement file cannot be inventoried and refuses,
 with the download-locally recovery on the line; so does one read from standard input or a pipe (`-`, `/dev/stdin`, `<(…)`),
