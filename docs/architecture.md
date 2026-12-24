@@ -316,8 +316,12 @@ the flag on an entry the project needs excuses nothing. A member that is present
 any entry. The entries stay in the judged graph: admission, binding, evidence,
 the cooldown and the decision read them like every entry, though the frozen
 installation leaves them out, and nothing is recorded for an artifact the
-verified tree does not hold. `TestExtraneousOracle` holds the computed set to
-npm's own flags on the lockfiles npm wrote.
+verified tree does not hold. The decision document names in `extraneous_only` the
+artifacts the target lockfile holds in such entries and in no other, by the same
+rule on the same edges (`Graph.MarkExtraneous`; a lockfile that reading refuses
+names none), and the gate says so on the line of a finding that names one (ticket
+2755). `TestExtraneousOracle` holds the computed set to npm's own flags on the
+lockfiles npm wrote.
 The flags are not checked against the lockfile's dependency edges (that
 check refused lockfiles npm 11 writes). Limit: a lockfile whose flags lie yields
 an incomplete tree, never a foreign or an extra package. Extras include hidden

@@ -102,6 +102,11 @@ type Occurrence struct {
 	// member: the identity a standing acceptance has to match.
 	coverName, coverVersion string
 
+	// extraneous is true for an entry a frozen installation leaves out because
+	// nothing in the project needs it (MarkExtraneous). It is said to the
+	// operator and changes nothing of the judgement.
+	extraneous bool
+
 	// descriptor is the resolved string as written in the lockfile, before any
 	// redaction: binding judges what npm would fetch, not what is reported.
 	descriptor string

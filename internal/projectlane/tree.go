@@ -968,7 +968,7 @@ func (v *verifier) isSelectionDeselected(key string) bool {
 // entryDeselected: the entry's own fields deselect it, or it belongs to the optional set and says so (optional: true),
 // or nothing needs it and it says so (extraneous: true).
 func (v *verifier) entryDeselected(key string, entry *lockEntry) bool {
-	return entry.deselected(v.sel) || v.optSet[key] && entry.Optional || v.extraneous[key] && entry.Extraneous
+	return entry.deselected(v.sel) || v.optSet[key] && entry.Optional || excusedAsExtraneous(v.extraneous, key, entry)
 }
 
 // provenAbsent is the one question every site asks before it excuses an entry the tree does not hold: the

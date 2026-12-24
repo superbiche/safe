@@ -12940,6 +12940,69 @@ case_project_lane_introduced_high_refuses_100_untouched() {
   pass "$FUNCNAME"
 }
 
+# Ticket 2755. A lockfile as npm writes it when an optional peer conflicts: `cli` is needed, and `yaml@5.0.0` is reached by cli's
+# optional peer alone, flagged extraneous. $1 `only`; `mixed` adds a second yaml@5.0.0, which `kept` needs and npm installs.
+lane_extraneous_lock() {
+  lane_lock kept@1.0.0 cli@1.0.0 yaml@5.0.0 | jq -c --arg shape "$1" '
+    .packages[""].dependencies = {kept: "^1.0.0", cli: "^1.0.0"}
+    | .packages["node_modules/cli"] += {peerDependencies: {yaml: "^5.0.0"}, peerDependenciesMeta: {yaml: {optional: true}}}
+    | .packages["node_modules/yaml"] as $yaml
+    | .packages["node_modules/yaml"].extraneous = true
+    | if $shape == "mixed" then .packages["node_modules/kept"].dependencies = {yaml: "^5.0.0"}
+        | .packages["node_modules/kept/node_modules/yaml"] = $yaml else . end'
+}
+LANE_EXTRANEOUS_NOTE='(the lockfile holds it only in extraneous entries, which npm will not install; the lane judges every entry)'
+
+# The refusal is the same whether npm installs the artifact or not: only the note tells the two apart.
+case_project_lane_a_finding_on_an_extraneous_entry_says_so_and_still_refuses() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local shape row class status fragment before hits last
+  local malware='[{"id":"MAL-2026-0001","severity":"critical","malware":true}]'
+  for row in "blocking|104|carries GHSA-crit-0001 (critical)|${LANE_HIT_CRITICAL}" "adverse|100|carries GHSA-high-0001 (high)|${LANE_HIT_HIGH}" \
+      "malice|104|known-malware record on yaml@5.0.0|${malware}"; do
+    IFS='|' read -r class status fragment hits <<<"${row}"
+    for shape in only mixed; do
+      lane_prepare "lane-extraneous-${class}-${shape}" kept@1.0.0
+      before="$(lane_digests)"
+      NPM_LOCK_MUTATION_JSON="$(lane_extraneous_lock "${shape}")" SAFE_AUDIT_EVIDENCE_HITS="{\"yaml@5.0.0\":${hits}}" lane_run 'npm install cli@1.0.0'
+      assert_status "${status}" "$FUNCNAME: ${class} ${shape}" || return
+      assert_lane_final_line install "$FUNCNAME: ${class} ${shape}" || return
+      last="$(tail -n 1 "${ERR_FILE}")"
+      [[ "${last}" == *"yaml@5.0.0"* && "${last}" == *"${fragment}"* ]] || { fail "$FUNCNAME: ${class} ${shape}: the finding: ${last}"; return; }
+      case "${shape}" in
+        only) [[ "${last}" == *" ${LANE_EXTRANEOUS_NOTE}; "* ]] || { fail "$FUNCNAME: ${class}: the line does not say the entry is extraneous: ${last}"; return; } ;;
+        mixed) [[ "$(<"${ERR_FILE}")" != *extraneous* ]] || { fail "$FUNCNAME: ${class}: npm installs a copy, and the line says it does not: ${last}"; return; } ;;
+      esac
+      assert_lane_untouched "${before}" "$FUNCNAME: ${class} ${shape}" || return
+    done
+  done
+  pass "$FUNCNAME"
+}
+
+# The operator reads it before the question, at each prompt that names the artifact; declined, the command is refused as before.
+case_project_lane_tty_a_prompt_on_an_extraneous_entry_says_so() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local shape class hits seen
+  for class in adverse blocking; do
+    hits="${LANE_HIT_HIGH}"; [[ "${class}" == adverse ]] || hits="${LANE_HIT_CRITICAL}"
+    for shape in only mixed; do
+      lane_prepare "lane-tty-extraneous-${class}-${shape}" kept@1.0.0
+      lane_safe_run_stub
+      LANE_PTY=1 LANE_PTY_ANSWERS=$'n\n' SAFE_AUDIT_EVIDENCE_HITS="{\"yaml@5.0.0\":${hits}}" \
+        NPM_LOCK_MUTATION_JSON="$(lane_extraneous_lock "${shape}")" lane_run 'npm install cli@1.0.0'
+      (( STATUS != 0 )) || { fail "$FUNCNAME: ${class} ${shape}: a declined prompt passed"; return; }
+      # what stands before the operator's question
+      seen="$(lane_tty_out)"; seen="${seen%%safe: BLOCKED*}"
+      [[ "${seen}" == *"yaml@5.0.0"* ]] || { fail "$FUNCNAME: ${class} ${shape}: the prompt does not name the artifact: ${seen}"; return; }
+      case "${shape}" in
+        only) [[ "${seen}" == *"${LANE_EXTRANEOUS_NOTE}"* ]] || { fail "$FUNCNAME: ${class}: the prompt does not say the entry is extraneous: ${seen}"; return; } ;;
+        mixed) [[ "${seen}" != *extraneous* ]] || { fail "$FUNCNAME: ${class}: npm installs a copy, and the prompt says it does not: ${seen}"; return; } ;;
+      esac
+    done
+  done
+  pass "$FUNCNAME"
+}
+
 case_project_lane_below_high_introduction_informs_and_passes() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-below-high" kept@1.0.0
@@ -24711,6 +24774,8 @@ main() {
     case_project_lane_scripts_are_off_in_the_frozen_install_and_no_script_runner_is_started \
     case_project_lane_introduced_critical_refuses_104_untouched \
     case_project_lane_introduced_high_refuses_100_untouched \
+    case_project_lane_a_finding_on_an_extraneous_entry_says_so_and_still_refuses \
+    case_project_lane_tty_a_prompt_on_an_extraneous_entry_says_so \
     case_project_lane_below_high_introduction_informs_and_passes \
     case_project_lane_known_malware_on_an_untouched_package_blocks \
     case_project_lane_blocklisted_untouched_package_blocks \

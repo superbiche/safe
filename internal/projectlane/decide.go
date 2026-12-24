@@ -128,6 +128,9 @@ type Report struct {
 	// PrivateReview lists private-registry occurrences needing an operator
 	// terminal decision (conflict, bundled, or missing resolved URL).
 	PrivateReview []PrivateReviewItem `json:"private_review,omitempty"`
+	// ExtraneousOnly are the artifacts the target holds only in entries a frozen installation leaves out because nothing in the
+	// project needs them (Graph.MarkExtraneous). They are judged like every other: the gate says it on the line of a finding.
+	ExtraneousOnly []Identity `json:"extraneous_only,omitempty"`
 
 	coverBlocking map[string]map[string]struct{}
 }
@@ -325,6 +328,7 @@ func Decide(in Input) Report {
 		SkippedClosureRecords:   []SkippedClosureRecord{},
 		PrivateArtifacts:        privArtifacts,
 		PrivateReview:           privReviews,
+		ExtraneousOnly:          extraneousOnly(in.Target),
 	}
 	namedRoots := namedRootSet(in)
 	baseline := in.Baseline

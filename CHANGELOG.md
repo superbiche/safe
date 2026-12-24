@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The npm project lane says when a finding is on an artifact npm will not install. The lane judges every entry of the lockfile, including the `extraneous: true` entries npm writes for an optional peer and then leaves out, so such an entry can refuse a command although it never reaches `node_modules`. The refusal line, and the prompt at the operator's terminal, now add `(the lockfile holds it only in extraneous entries, which npm will not install; the lane judges every entry)`. The note is given only when the lane proves it for every entry of that version; what is refused and what is asked do not change.
+
 - Security: a Node or npm installed in a directory whose name ends with a newline is now read from that directory. The gate took the directory through a command substitution, which drops the newlines a value ends with, so it used the directory of the same name without them: the `node` and npm there ran in place of the real ones, first on the `PATH` of every npm run of the project lane. The same holds for the `safe-run` beside the auditor and for the project directory that `npm dedupe`, `npm prune` and `npm install --package-lock-only` judge with the lane off. Nothing changes for any other path.
 
 - Removed the development-only `run-host-integrity public` and `verify` requests. Installed imports and signed follows already verify registry metadata in Go. Standalone checkouts still skip unverified pins. Update older development copies together with `install.sh`.

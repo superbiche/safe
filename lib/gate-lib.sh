@@ -8627,11 +8627,12 @@ safe_gate_project_lane_socket_reread() {
 
 # Said once before the prompts: what is at stake in the class, one artifact per line.
 safe_gate_project_lane_say_items() { # <report> <class>
-  jq -r --arg c "$2" '.outstanding[] | select(.class == $c) | .items[]
+  jq -r --arg c "$2" "$(safe_gate_lane_jq_extraneous_note)"'. as $doc | .outstanding[] | select(.class == $c) | .items[]
     | "  \(.name)@\(.version)"
       + (if (.advisories | length) > 0 then " — " + (.advisories | join(", ")) else "" end)
       + (if (.carried | length) > 0 then " (the advisory is in its bundled member " + (.carried | join(", ")) + ")" else "" end)
-      + (if .detail != "" and $c != "malice" then " — " + .detail else "" end)' "$1" 2>/dev/null | while IFS= read -r line; do
+      + (if .detail != "" and $c != "malice" then " — " + .detail else "" end)
+      + extraneous_note($doc; .name; [.version])' "$1" 2>/dev/null | while IFS= read -r line; do
     safe_gate_tty_printf '%s\n' "$(safe_gate_lane_clean "${line}")"
   done
 }
@@ -8833,6 +8834,7 @@ safe_gate_project_lane_prompt_malice() {
       safe_gate_tty_printf '%s\n' "safe: $(safe_gate_lane_clean "${name}@${version}") carries: ${clean_sig}"
       [[ -z "${links}" ]] || safe_gate_tty_printf '%s\n' "safe: $(safe_gate_lane_clean "${name}@${version}"): advisory $(safe_gate_lane_clean "${links}")"
     fi
+    safe_gate_project_lane_say_extraneous "${report}" "${name}" "${version}"
     safe_gate_project_lane_query "no override was typed for $(safe_gate_lane_clean "${name}@${version}"); the command is not installed" safe_gate_confirm_block npm "${doc}" || return $?
     choice="$(cat "${scratch}/ask.out")"
     [[ "${choice}" == once ]] || { decline_text="no override was typed for $(safe_gate_lane_clean "${name}@${version}"); the command is not installed"; return 1; }
@@ -8856,6 +8858,7 @@ safe_gate_project_lane_prompt_blocking() {
     safe_gate_project_lane_result_doc "${doc}" "${name}" "${version}" 20 advisory "${idlist}" || return 1
     # a block that is also malice is never recordable: the prompt does not offer `record` (any non-grant ecosystem token turns it off)
     eco=npm; [[ "${mixed}" != true ]] || eco=mixed
+    safe_gate_project_lane_say_extraneous "${report}" "${name}" "${version}"
     safe_gate_project_lane_query "no override was typed for ${name}@${version}; details: safe explain" safe_gate_confirm_block "${eco}" "${doc}" || return $?
     choice="$(cat "${scratch}/ask.out")"
     case "${choice}" in
@@ -8988,7 +8991,8 @@ safe_gate_project_lane_prompt_gap() {
   local count
   count="$(jq -r '.coverage | length' "${report}")"
   safe_gate_tty_printf '%s\n' "safe: evidence is missing for the command (${count} gap(s)):"
-  jq -r '.coverage[] | "  " + (if .name != "" then "\(.name)@\(.version): " else "" end) + .gap' "${report}" | while IFS= read -r line; do
+  jq -r "$(safe_gate_lane_jq_extraneous_note)"'. as $doc | .coverage[]
+    | "  " + (if .name != "" then "\(.name)@\(.version): " else "" end) + .gap + extraneous_note($doc; .name; [.version])' "${report}" | while IFS= read -r line; do
     safe_gate_tty_printf '%s\n' "$(safe_gate_lane_clean "${line}")"
   done
   safe_gate_project_lane_query "evidence is missing (audit-infrastructure breakage, not a package finding) and you declined to proceed without it; fix connectivity or run safe doctor, then retry" safe_gate_confirm_infra "this command" \
@@ -9011,6 +9015,7 @@ safe_gate_project_lane_prompt_private_review() {
     [[ -n "${name}" ]] || continue
     label="$(safe_gate_lane_clean "${name}@${version}")"
     clean_detail="$(safe_gate_lane_clean "${detail}")"
+    safe_gate_project_lane_say_extraneous "${report}" "${name}" "${version}"
     safe_gate_project_lane_query "private-registry decision for ${label} was declined; resolve the conflict via safe run private-registry list / remove or retry at a terminal" safe_gate_confirm_infra "${label}" \
       "safe: ${label}: ${clean_detail}." \
       "safe: proceeding installs ${label} for this command only; nothing is recorded and no install allowance is exported (resolve conflicting registrations with safe run private-registry list / remove)." \
@@ -9113,6 +9118,7 @@ safe_gate_project_lane_report_ok() {
     and ($r.malice | type == "array") and ($r.coverage | type == "array") and ($r.classes | type == "array")
     and ($r.cooldown | type == "object") and ($r.cooldown.days | type == "number") and ($r.cooldown.waits | type == "array")
     and ($r.cooldown.waived | type == "array") and ($r.cooldown.missing | type == "array")
+    and (($r.extraneous_only // []) | type == "array" and all(.[]; (.name | type == "string") and (.version | type == "string")))
     and ($r.socket | type == "object") and ($r.socket.roots | type == "array")
     and ($r.records | type == "array") and (if $rc == 0 then true else ($r.records | length) == 0 end)
     and ($r.adverse | type == "array") and ($r.wanted | type == "array")
@@ -9531,26 +9537,42 @@ safe_gate_lane_jq_advisory_url() {
   printf '%s' 'def advisory_url: if (type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]{0,79}$")) then "https://osv.dev/vulnerability/\(.)" else "" end;'
 }
 
+# What a finding's line adds when the judged lockfile holds the artifact it names (every version it names) only in entries marked
+# `extraneous` that nothing in the project needs: npm will not install them, and the lane judges them like every entry (ticket 2755).
+# The decision proves it (`extraneous_only`). A jq definition for the final line and the operator's prompts; $report is the document.
+safe_gate_lane_jq_extraneous_note() {
+  printf '%s' 'def extraneous_note($report; $name; $versions):
+    if ($versions | length) > 0 and all($versions[]; . as $v | any(($report.extraneous_only // [])[]; .name == $name and .version == $v))
+    then " (the lockfile holds it only in extraneous entries, which npm will not install; the lane judges every entry)" else "" end;'
+}
+# The same for one artifact, as a line of its own at the operator's terminal: $1 the report, $2 name, $3 version.
+safe_gate_project_lane_say_extraneous() {
+  local note=""
+  note="$(jq -r --arg n "$2" --arg v "$3" "$(safe_gate_lane_jq_extraneous_note)"'extraneous_note(.; $n; [$v])' "$1" 2>/dev/null)" || return 0
+  [[ -z "${note}" ]] || safe_gate_tty_printf '%s\n' "safe: $(safe_gate_lane_clean "$2@$3")${note}"
+}
+
 safe_gate_project_lane_outcome_text() {
-  jq -r "$(safe_gate_lane_jq_advisory_url)"'
+  jq -r "$(safe_gate_lane_jq_advisory_url)$(safe_gate_lane_jq_extraneous_note)"'
     def gating($cls): [.advisories.introduced[] | select(.class == $cls and (.cleared | not))];
     def ident($i): "\($i.name)@\($i.versions | join(","))";
+    . as $doc | def note($name; $versions): extraneous_note($doc; $name; $versions);
     .outcome as $o
     | if $o.status == "unbound" then
         (.bindability.unbound[0]) as $u
-        | "the projected graph holds \(.bindability.unbound | length) entry(ies) safe cannot bind (\($u.name // $u.path)@\($u.version // "?")\(if ($u.alias // "") != "" then " installed as \($u.alias)" else "" end): \($u.reason))|the lane cannot bind this graph, which has no confirmation for one command; the operator can put this project on the one-shot route, a standing decision at their terminal; no file was written"
+        | "the projected graph holds \(.bindability.unbound | length) entry(ies) safe cannot bind (\($u.name // $u.path)@\($u.version // "?")\(if ($u.alias // "") != "" then " installed as \($u.alias)" else "" end): \($u.reason))\(note($u.name; [$u.version]))|the lane cannot bind this graph, which has no confirmation for one command; the operator can put this project on the one-shot route, a standing decision at their terminal; no file was written"
       elif $o.class == "malice" then
         (.malice[0]) as $m
-        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(","))\(if (($m.mounts // []) | length) > 0 then " (the directory name of \($m.mounts | join(", ")))" else "" end) (\(if ($m.id // "") != "" then $m.id + (if $m.signal == "malware_record" and ($m.id | advisory_url) != "" then ", " + ($m.id | advisory_url) else "" end) else $m.reason end))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
+        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(","))\(if (($m.mounts // []) | length) > 0 then " (the directory name of \($m.mounts | join(", ")))" else "" end) (\(if ($m.id // "") != "" then $m.id + (if $m.signal == "malware_record" and ($m.id | advisory_url) != "" then ", " + ($m.id | advisory_url) else "" end) else $m.reason end))\(note($m.name; $m.versions))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
       elif $o.class == "blocking_advisory" then
         (gating("blocking")) as $a
-        | "the command introduces a blocking advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval or a followed advisory override also clears it)"
+        | "the command introduces a blocking advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(note($a[0].name; $a[0].versions))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval or a followed advisory override also clears it)"
       elif $o.class == "adverse_advisory" then
         (gating("adverse")) as $a
-        | "the command introduces a high-severity advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval, a followed grant or a followed install allowance also clears it)"
+        | "the command introduces a high-severity advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(note($a[0].name; $a[0].versions))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval, a followed grant or a followed install allowance also clears it)"
       elif $o.class == "wait" then
         ([.cooldown.waits[] | select(.cleared | not)]) as $w
-        | "\($w[0].name)@\($w[0].version) \(if $w[0].bounded then "has no publish time of its own in the registry'"'"'s document (last modified \($w[0].published)), so it may be inside the \(.cooldown.days)-day cooldown; it is certainly old enough on \($w[0].installable)" else "was published \($w[0].published) and is inside the \(.cooldown.days)-day cooldown; it becomes installable on \($w[0].installable)" end)\(if $w[0].enforced then " (it fixes \($w[0].remediates | join(", ")), but install.cooldown_security_fix is enforce)" else "" end)\(if ($w | length) > 1 then " (and \(($w | length) - 1) more)" else "" end)|retry on or after that date, name an older exact version, or run the command at an operator terminal (a standing acceptance of that exact artifact also clears it)"
+        | "\($w[0].name)@\($w[0].version) \(if $w[0].bounded then "has no publish time of its own in the registry'"'"'s document (last modified \($w[0].published)), so it may be inside the \(.cooldown.days)-day cooldown; it is certainly old enough on \($w[0].installable)" else "was published \($w[0].published) and is inside the \(.cooldown.days)-day cooldown; it becomes installable on \($w[0].installable)" end)\(if $w[0].enforced then " (it fixes \($w[0].remediates | join(", ")), but install.cooldown_security_fix is enforce)" else "" end)\(note($w[0].name; [$w[0].version]))\(if ($w | length) > 1 then " (and \(($w | length) - 1) more)" else "" end)|retry on or after that date, name an older exact version, or run the command at an operator terminal (a standing acceptance of that exact artifact also clears it)"
       elif $o.class == "socket_root" then
         ([.socket.roots[] | select(.cleared | not)] | (map(select(.exit == $o.exit)) + .)[0]) as $r
         | ([.socket.roots[] | select(.cleared | not)] | length) as $n
@@ -9559,7 +9581,7 @@ safe_gate_project_lane_outcome_text() {
             elif $r.outcome == "rate_limited" then "Socket is rate-limited, so its score is missing"
             elif $r.outcome == "consent_required" then "fresh release inside the Socket window: Socket'"'"'s behavioral check needs the operator'"'"'s consent before it is called"
             elif $r.outcome == "pending" then "the Socket score for the fresh release is still pending, so this install is not all-green"
-            else "audit infrastructure is unavailable (not a package finding)" end)\(if $n > 1 then " (and \($n - 1) more named root(s))" else "" end)|\(
+            else "audit infrastructure is unavailable (not a package finding)" end)\(note($r.name; [$r.version]))\(if $n > 1 then " (and \($n - 1) more named root(s))" else "" end)|\(
             if $r.outcome == "adverse" then "name a version without the finding, or run the command at an operator terminal to answer the lane'"'"'s prompt"
             elif $r.outcome == "unavailable" then "fix the infra (socket login / wait / safe doctor), or run the command at an operator terminal to proceed without it"
             elif $r.outcome == "rate_limited" then "retry once the rate limit clears, or run the command at an operator terminal to approve this command without Socket"
@@ -9567,7 +9589,7 @@ safe_gate_project_lane_outcome_text() {
             else "retry once the release is older than the Socket window, or run the command at an operator terminal to answer the Socket consent prompt" end)"
       elif $o.class == "private_origin_review" then
         ([.private_review[] | select(.confirmed | not)]) as $pr
-        | "\($pr[0].name)@\($pr[0].version): \($pr[0].reason)\(if ($pr | length) > 1 then " (and \(($pr | length) - 1) more)" else "" end)|run the command at an operator terminal to confirm once, or resolve the conflicting registrations with safe run private-registry list / remove"
+        | "\($pr[0].name)@\($pr[0].version): \($pr[0].reason)\(note($pr[0].name; [$pr[0].version]))\(if ($pr | length) > 1 then " (and \(($pr | length) - 1) more)" else "" end)|run the command at an operator terminal to confirm once, or resolve the conflicting registrations with safe run private-registry list / remove"
       elif $o.class == "missing_evidence" then
         ([.coverage[] | select((.gap | startswith("publish time not read: ") | not) and (.gap | startswith("socket cache not read") | not) and (.gap | startswith("socket root not tied") | not))]) as $adv
         | ([.coverage[] | select(.gap | startswith("socket cache not read"))]) as $sc
@@ -9578,10 +9600,10 @@ safe_gate_project_lane_outcome_text() {
           elif ($adv | length) == 0 and ($pub | length) == 0 and ($sc | length) > 0 then
             "the Socket cache could not be read (\(.socket.cache_gap)), so a known Socket block cannot be ruled out — audit-infrastructure breakage, not a package finding|fix the Socket cache directory or run safe doctor, then retry"
           elif ($adv | length) == 0 and ($pub | length) > 0 then
-            "\($pub | length) publish time(s) could not be read, so the cooldown cannot be judged for them (first: \(if $pub[0].name == "" then $pub[0].gap else "\($pub[0].name)@\($pub[0].version): \($pub[0].gap)" end)) — audit-infrastructure breakage, not a package finding|fix connectivity or retry once the registry answers"
+            "\($pub | length) publish time(s) could not be read, so the cooldown cannot be judged for them (first: \(if $pub[0].name == "" then $pub[0].gap else "\($pub[0].name)@\($pub[0].version): \($pub[0].gap)\(note($pub[0].name; [$pub[0].version]))" end)) — audit-infrastructure breakage, not a package finding|fix connectivity or retry once the registry answers"
           else
             ($adv[0]) as $c
-            | "advisory evidence is missing (\(if $c.name == "" then $c.gap else "\($c.name)@\($c.version): \($c.gap)" end))\(if ($adv | length) > 1 then " and \(($adv | length) - 1) more" else "" end)\(if ($pub | length) > 0 then " and \($pub | length) publish time(s)" else "" end) — audit-infrastructure breakage, not a package finding|fix connectivity or run safe doctor, then retry"
+            | "advisory evidence is missing (\(if $c.name == "" then $c.gap else "\($c.name)@\($c.version): \($c.gap)\(note($c.name; [$c.version]))" end))\(if ($adv | length) > 1 then " and \(($adv | length) - 1) more" else "" end)\(if ($pub | length) > 0 then " and \($pub | length) publish time(s)" else "" end) — audit-infrastructure breakage, not a package finding|fix connectivity or run safe doctor, then retry"
           end
       else "the decision stopped on an unknown class|retry after safe doctor" end
   ' "$1" 2>/dev/null

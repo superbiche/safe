@@ -382,6 +382,12 @@ func projectDecide(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "safe-core: project-decide: %v\n", err)
 		return 3
 	}
+	rawTarget, err := os.ReadFile(parsed.target)
+	if err != nil {
+		fmt.Fprintf(stderr, "safe-core: project-decide: %v\n", err)
+		return 3
+	}
+	target.MarkExtraneous(rawTarget)
 	baseline, unreadable := loadBaseline(parsed, private)
 	report := projectlane.Decide(projectlane.Input{
 		Baseline: baseline, BaselineError: unreadable, HasBaseline: !parsed.noBaseline,

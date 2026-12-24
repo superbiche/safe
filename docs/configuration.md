@@ -713,7 +713,10 @@ pass and warnings under `environment.release_follow`.
   judged lockfile alone; the flag alone excuses nothing, and neither does being unreachable without the flag (the
   stale lockfile above). Such an entry is still judged like every entry of the graph (evidence, the cooldown, the
   decision), so a finding on it stops the command although npm will not install it; the published lockfile
-  carries it as npm wrote it.
+  carries it as npm wrote it. When the lockfile holds the artifact a finding names only in such entries, the line
+  of the finding says it, at the refusal and at the operator's prompt: `(the lockfile holds it only in extraneous
+  entries, which npm will not install; the lane judges every entry)`. A single other entry of the same version
+  takes the note away. The note changes no answer and no exit status.
   npm's `prune` writes its lockfile in every case where one exists. Every npm run whose output the lane reads
   (the frozen check, the projections) carries its own heading, no colour and a log level that shows errors
   (the selected npm must define them), so the caller's presentation settings cannot hide npm's error; when no
