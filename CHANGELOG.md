@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `safe-audit` is now part of the compiled `safe-core`. `install.sh` installs it as a link to that program, in place of the Bash script. The commands, their options and the files they keep are the same.
+
+- `safe audit machine-audit`, `setup`, `diff` and `ioc` refuse a machine name that `machines.json` does not have, and list the names it has. The name was taken for an SSH host, so a mistyped one said "host unreachable; skipping scan" and ended with status 0. To scan another host, add it to `machines.json`.
+
+- Before a remote scan copies anything, one line says which scanners the other machine lacks and the `safe audit setup <machine> --bundle` that installs them.
+
 - Security: `npm audit` in a project scan no longer runs under the `.npmrc` of the scanned project. That file could name a registry with a variable in its address, and npm expanded and sent it, with the npm project lane off too. It could also leave development dependencies out of an audit reported as `ok`. The audit now runs in a private directory with the lockfile and the manifest only, and covers every kind of dependency. A project with a registry of its own gets an `unsupported` row for `npm audit`. osv-scanner still covers its lockfile.
 
 - Security: no project scan sends the name of a registered private package to a public service. It took `--filter-private-npm`, and covered npm only. Private npm, Python and Go packages are now kept from `osv-scanner`, `npm audit`, `pip-audit` and the Go tools in every scan, and the result counts them in `private_omitted`. The SBOM, which stays on this machine, lists them.

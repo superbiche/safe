@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -14,10 +15,7 @@ import (
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-type Machine struct {
-	Name, Kind, Host, Root string
-	Configured             bool
-}
+type Machine struct{ Name, Kind, Host, Root string }
 
 type Machines struct {
 	order  []string
@@ -85,7 +83,7 @@ func parseMachines(raw []byte) (Machines, error) {
 		if err := dec.Decode(&fields); err != nil || fields == nil {
 			return Machines{}, os.ErrInvalid
 		}
-		m := Machine{Name: name, Configured: true}
+		m := Machine{Name: name}
 		if m.Kind, err = text(fields["type"]); err != nil {
 			return Machines{}, err
 		}
@@ -101,11 +99,30 @@ func parseMachines(raw []byte) (Machines, error) {
 	return ms, nil
 }
 
-func (ms Machines) Lookup(name string) Machine {
+// Unknown is a name the register does not have. It is never taken for a host:
+// a mistyped name would read as a machine that is down.
+type Unknown struct {
+	Name  string
+	Known []string
+}
+
+func (u *Unknown) Error() string {
+	return fmt.Sprintf("unknown machine: %q (known: %s)", u.Name, strings.Join(u.Known, ", "))
+}
+
+// Lookup finds a machine of the register. "local" is always this one.
+func (ms Machines) Lookup(name string) (Machine, error) {
 	if m, ok := ms.byName[name]; ok {
-		return m
+		return m, nil
 	}
-	return Machine{Name: name, Kind: "ssh", Host: name}
+	if name == ms.Local() {
+		return Machine{Name: name, Kind: "local"}, nil
+	}
+	known := ms.order
+	if _, ok := ms.byName[ms.Local()]; !ok {
+		known = append([]string{ms.Local()}, known...)
+	}
+	return Machine{}, &Unknown{name, known}
 }
 
 func (ms Machines) Local() string {
@@ -164,7 +181,30 @@ func (ms Machines) Targets(args []string) ([]Machine, error) {
 		if name == "" || strings.ContainsAny(name, "\x00\r\n") {
 			return nil, os.ErrInvalid
 		}
-		targets = append(targets, ms.Lookup(name))
+		m, err := ms.Lookup(name)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, m)
+	}
+	return targets, nil
+}
+
+// Select reads the register and returns the machines a command names.
+func Select(file string, selectors []string) ([]Machine, error) {
+	ms, err := Load(file)
+	var targets []Machine
+	if err == nil {
+		targets, err = ms.Targets(selectors)
+	}
+	if unknown := new(Unknown); errors.As(err, &unknown) {
+		return nil, fmt.Errorf("%w; add a machine to %s", err, file)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot resolve machines from %s", file)
+	}
+	if len(targets) == 0 {
+		return nil, errors.New("no target machines resolved")
 	}
 	return targets, nil
 }

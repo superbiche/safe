@@ -8,12 +8,12 @@ closes a ticket.)
 ## Destination
 
 The target is one static Go binary. Shell code will remain only for PATH
-shims and completions. The dispatcher, runner, auditor and gate library
-still use Bash in 1.80.0.
+shims and completions. The dispatcher, runner and gate library
+still use Bash. The auditor is Go.
 
 ## Porting the four programs (from 2026-12-24)
 
-What is left of the Bash is `bin/safe`, `bin/safe-run`, `bin/safe-audit` and `lib/gate-lib.sh`. They go away whole. What stays in shell: the PATH wrappers (one small file per
+What is left of the Bash is `bin/safe`, `bin/safe-run` and `lib/gate-lib.sh`. They go away whole. What stays in shell: the PATH wrappers (one small file per
 tool, with the `safe-gate-wrapper v1` marker that package managers and the health checks read), the completions, and an `install.sh` that only builds the binary and starts its installer.
 
 ### The binary
@@ -48,7 +48,7 @@ A program gets a `*host.Host` (`internal/host`). `host.Start` sets the caller's 
 5. Port the suite's cases to Go tests in the same slice. A black-box suite (it starts the program) stays as it is and runs against the Go. A suite that sources the Bash tests its
    functions: its cases move to Go tests, and the file is deleted with the Bash it sources.
 
-`SAFE_TEST_PORT="safe-audit"` (one or more program names) makes the suites' layouts start the compiled program for the commands it covers, and the Bash for the others. Without it a
+`SAFE_TEST_PORT="safe-run"` (one or more program names) makes the suites' layouts start the compiled program for the commands it covers, and the Bash for the others. Without it a
 suite tests what a release installs. A port registers itself in `ports`, through `auditCommands`, `safeCommands` or `gateTools`; no release build starts a port. The last slice of a
 program moves it from `ports` to `programs` and deletes the Bash, its lines in the installer and the suites that source it.
 
@@ -57,8 +57,8 @@ program moves it from `ports` to `programs` and deletes the Bash, its lines in t
 | Surface | Files | From |
 | --- | --- | --- |
 | runner | `cmd/safe-core/program_run*.go` | `bin/safe-run` |
-| package audits | `internal/pkgaudit`, `cmd/safe-core/program_audit_package*.go` | `bin/safe-audit`: package-audit, scanner-batch, evidence, effective sources, private namespaces, install records |
-| scans | `internal/treescan`, `cmd/safe-core/program_audit_scan*.go` | `bin/safe-audit`: repo-audit, machine-audit, setup, ioc, diff, tools-scan, tools-report, status, cache commands, usage |
+| package audits | `internal/pkgaudit`, `cmd/safe-core/program_audit_package*.go` | done: package-audit, scanner-batch, evidence, effective sources, private namespaces, install records |
+| scans | `internal/treescan`, `cmd/safe-core/program_audit_scan*.go` | done: repo-audit, machine-audit, setup, ioc, diff, tools-scan, tools-report, status, cache commands, usage |
 | gate core | `internal/gate`, `cmd/safe-core/program_gate*.go` | `lib/gate-lib.sh`: delegate resolution, audit call, terminus and prompts, check, project scan, every tool but npm and mise |
 | npm gate | `internal/gate/npmgate` | `lib/gate-lib.sh`: npm option parsing, front door, script policy |
 | npm project lane | `internal/lane` | `lib/gate-lib.sh`: the project lane; its decisions are in `internal/projectlane` |
@@ -447,56 +447,12 @@ checks scanner coverage for projected npm lockfiles and renders the
 audit-only project summary. The npm project lane uses the same count
 and coverage rules for its report.
 
-`safe-core audit-dispatch --entry` parses leading options, resolves the
-command and its aliases, checks report arguments, chooses startup steps
-and renders help and capabilities. Bash checks each option against the
-original arguments, applies shared deadline floors, checks the literal
-handler list and reserves the original stdin for the handler. The development-only
-three-field reply was retired. A request without `--entry` and a nonempty
-version exits 2 before reading the argument pipe.
-`safe-core audit-stores` initializes missing files without replacing
-operator state and skips the tool cache for batch requests.
-An unbuilt checkout keeps standalone commands and their diagnostics.
-After editing `internal/auditcli/help.txt` or `internal/auditcli/capabilities.txt`,
-run `scripts/render-audit-help` to update the standalone copies. Go tests
-compare both copies with their sources.
-
-`package-audit` and `effective-sources` share argument parsing in
-`internal/auditcli`. Startup uses the same option list to skip operands
-when looking for `--evidence-only`. After startup, `audit-command` returns
-the ordered flags and positional roles. The shell checks them against the
-original words and assigns values in one shared function. This keeps
-stdin available for batches and preserves the standalone checkout path.
-Operation, gate and installer checks stay in the individual handlers.
-
-`private-npm-project`, `private-python-project` and `private-go` share a
-prefix parser in `internal/auditcli`. Each option consumes one value, even
-when the value is `--`. Only a separator in option position ends parsing.
-The Go reply carries the option names and that separator. A shared Bash
-binder checks them against the original arguments and passes the untouched
-remainder to the existing manager or requirements-file handler. The binder
-also supports standalone checkouts without a built core.
-
-`record-installed` uses the same Go option-pair parser without a separator.
-The operator-terminal check still runs first in Bash. `safe-core
-audit-lane-request` parses the JSON input for `lane-acceptances` and
-`lane-revoke` and returns a row count followed by NUL-delimited fields.
-The shell checks the full batch before calling the existing store functions.
-The Go parser has no access to the stores. A checkout without a built core
-keeps a jq reader for these two commands.
-
-`safe-core audit-command scanner-batch` reads the arguments over the
-existing pipe and the JSON request from a private file. The two batch
-modes share a Go parser and the same sorted, deduplicated package list.
-Bash checks the returned mode against the original arguments, supplies
-the optional state directory and owns scratch cleanup. The standalone
-checkout keeps one jq input parser for both modes.
-
+`safe-audit` is a program of the core. `internal/auditcli` parses its arguments and holds its help and
+capabilities, and `internal/pkgaudit` holds the package audits, the lane's readers and the install records.
 `internal/treescan` holds the scans: `repo-audit`, `machine-audit`, `setup`, `ioc`, `diff`,
 `status`, `tools-scan`, `tools-report` and `lockfile-support`. It calls the packages that read, stage, normalize,
 cache and report (`discovery`, `staging`, `ecoaudit`, `scancache`, `scanreport`, `auditmachine`, `auditremote`).
-A remote scan runs `safe-core scan-agent`, a copy of this program that is removed at the end. The
-hidden commands of `safe-core` that only the Bash called go away with it.
+A remote scan runs `safe-core scan-agent`, a copy of this program that is removed at the end.
 
 The [install lanes](safe-lanes.md) describe which commands use each path.
 The [architecture](../architecture.md) describes the current implementation.

@@ -446,13 +446,14 @@ the run is red whatever happens: the file is confirmed by a run without the vari
 
 ## Where the components come from
 
-`bin/safe`, `bin/safe-run` and `bin/safe-audit` each find their siblings (the others, `safe-core`, and for the dispatcher
+`safe`, `safe-run` and `safe-audit` each find their siblings (the others, `safe-core`, and for the dispatcher
 the gate library) from their own resolved location (`readlink -f`), and from nothing else: no environment variable, no
 directory under `HOME` and no `PATH` lookup. `install.sh` lays them side by side in the binaries directory; the wrappers name
 the dispatcher by the absolute path it wrote; the Bun scanner adapter names the auditor by the absolute path written into it.
 The tests do not reach this by a variable: `tests/lib/safe-core.sh` (`safe_test_layout`) lays out copies of the components with
 the built core beside them, and a fixture is placed by overwriting the file there. `tests/contract/gate_components.sh` is the
 lint and the bypass cases.
+`safe-audit` is a link to `safe-core`: the binary picks its program from the name it is started with.
 
 ## Where the roots come from
 
@@ -476,7 +477,7 @@ are edited, and `tests/contract/gate_tools.sh` is the lint and the bypass cases.
 
 ### The environment entry (ticket 1682, B3)
 
-The first statements of each program (the same text in `safe`, `safe-run` and `safe-audit`, held identical by `tests/contract/drift.sh`; inline, before the first function call, and not run when
+`safe-audit` is Go and does the same in `host.Start` (`internal/host`). The first statements of `safe` and `safe-run` (one text, held identical by `tests/contract/drift.sh`; inline, before the first function call, and not run when
 the file is sourced) read the environment the process started with (`/proc/self/environ`, builtins only: no process), keep it in `SAFE_CALLER_ENV`, neutralise the shell's own variables
 (`BASH_COMPAT`, `FUNCNEST`, `POSIXLY_CORRECT`, `GLOBIGNORE`, `CDPATH`, `TMOUT`, ...) and remove every exported variable that `share/env.list` does not name as taken: the tools the program runs
 (`jq`, `curl`, `git`, a scanner, `podman`) inherit `HOME=/dev/null`, the C locale, a scratch directory under the cache root and nothing else. What is the caller's own is read through

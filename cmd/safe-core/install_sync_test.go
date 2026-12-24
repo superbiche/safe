@@ -68,24 +68,28 @@ func TestInstallSync(t *testing.T) {
 	}
 	read := func(host string) string {
 		t.Helper()
-		var out bytes.Buffer
-		if rc := readInstalls(machines[host], host, &out, io.Discard); rc != 0 {
-			t.Fatal(rc)
+		rows, err := peerInstalls(machines[host], host, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		for _, row := range rows {
+			fmt.Fprintf(&out, "%s %s %s from %s closure=%v block=%v\n", row.Ecosystem, row.Name, row.Version, row.origin, row.Closure, row.ClosureBlock)
 		}
 		return out.String()
 	}
 	for host := range machines {
 		got := read(host)
 		for origin := range machines {
-			want := "npm\x00" + origin + "\x0052.0.0\x00" + origin + "\x00"
+			want := "npm " + origin + " 52.0.0 from " + origin + " "
 			if strings.Contains(got, want) != (host != origin) {
 				t.Fatal(host, origin, got)
 			}
 		}
-		if strings.Count(got, "\x00closure-block\x00") != 2 || strings.Count(got, "\x00dep\x00") != 2 {
+		if strings.Count(got, "npm dep ") != 2 || strings.Count(got, "closure=true block=true") != 2 {
 			t.Fatal("unnamed dependency gained a named install", got)
 		}
-		if strings.Contains(got, "from-peer") || strings.Count(got, "\x00pin\x00") != 2 {
+		if strings.Contains(got, "from-peer") || strings.Count(got, " pin ") != 2 {
 			t.Fatal(got)
 		}
 	}
@@ -99,11 +103,11 @@ func TestInstallSync(t *testing.T) {
 	if err := publishInstalls(r, "first", pins); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(read("second"), "\x00first\x0052.") {
+	if strings.Contains(read("second"), " first 52.") {
 		t.Fatal("withdrawal missed")
 	}
 	write(file, string(initial))
-	if strings.Contains(read("second"), "\x00first\x0052.") {
+	if strings.Contains(read("second"), " first 52.") {
 		t.Fatal("rollback accepted")
 	}
 	var env installEnvelope
@@ -114,7 +118,7 @@ func TestInstallSync(t *testing.T) {
 	if err := jsonfile.WriteAtomic(file, env); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(read("third"), "\x00first\x00") {
+	if strings.Contains(read("third"), " first ") {
 		t.Fatal("tamper accepted")
 	}
 	if _, err := verifyInstall(initial, "second", pins["first"]); err == nil {
@@ -125,7 +129,7 @@ func TestInstallSync(t *testing.T) {
 	}
 	write(file, string(initial))
 	write(machines["third"].Config+"/run/install-peers.json", "{}")
-	if got := read("third"); got != installSchema+"\x00read\x00end\x00" {
+	if got := read("third"); got != "" {
 		t.Fatal("unpin", got)
 	}
 	write(r.Config+"/run/config.json", `{"follow":{"auto_export":false}}`)
@@ -167,7 +171,6 @@ func TestInstallSyncEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("publish", 0)
-	check("read", 0)
 	if _, err := os.Stat(installPath(r, host)); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +182,10 @@ func TestInstallSyncEntry(t *testing.T) {
 	if err := jsonfile.WriteAtomic(conf, pins); err != nil {
 		t.Fatal(err)
 	}
-	check("read", 3)
+	if _, err := peerInstalls(r, host, io.Discard); err == nil {
+		t.Fatal("one key for two machines was accepted")
+	}
+	check("read", 2)
 	check("publish", 1)
 	check("enroll", 2)
 }

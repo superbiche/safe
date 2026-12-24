@@ -148,13 +148,13 @@ A local refresh keeps a previously detected executable if the probe misses
 it and the file still works. A remote refresh uses only the remote probe.
 A failed or incomplete probe stops the operation and leaves the entry intact.
 
-`safe-core audit-tools` serializes writers on `tools.json.lock`. Each writer
+Writers of the tool cache take turns on `tools.json.lock`. Each writer
 rereads the cache under the lock so concurrent updates for different machines
 survive. A changed entry is written beside the cache and renamed into place.
 Readers see a complete file and an unchanged refresh leaves the inode alone.
 Writers wait up to ten seconds for the lock.
 
-On first use, `safe-core audit-stores` creates private audit directories
+On first use, `safe audit` creates private audit directories
 and publishes the default `machines.json` and empty `host-allow-log.jsonl`
 only where missing. Each seed is complete before its name becomes visible.
 Concurrent starts preserve an existing file, including its modification
@@ -341,7 +341,7 @@ other modes scan it.
 
 ### Project configuration and ecosystem selection
 
-For local and locally staged trees, discovery and `safe-core audit-project`
+For local and locally staged trees, discovery and the choice of the adapters
 share the line parser for `.safe-audit`. Each root uses its own settings.
 For example, a project can request the Python adapter even when its
 requirements file has a custom name.
@@ -891,7 +891,9 @@ machines in file order with `--all`.
 ```
 
 The first local entry is the default name, falling back to `local`.
-An unconfigured name is an SSH destination. A comma-separated list keeps
+`local` is this machine even when no entry has that name. Any other name that
+the file does not have is refused, with the names it has: a mistyped name must
+not pass for a machine that is down. A comma-separated list keeps
 its order and repetitions. The last `--machine` list wins. With `--all`,
 the configured list takes precedence over any explicit list.
 The command checks all selected hosts before
@@ -928,7 +930,9 @@ An interruption stops the sequence.
 A remote command copies safe's own program to the other machine with `scp`,
 into a private directory (mode `0700`) under its temporary root, runs it there over `ssh`, reads its
 answers on that connection and removes the directory at the end, also when the command fails or
-is interrupted. Nothing has to be installed there first, and no shell script or `jq` is needed. The two
+is interrupted. Safe itself does not have to be installed there, and no shell script or `jq` is needed. The
+scanners do: when `osv-scanner`, `grype` or `syft` is missing there, one line says so and names the
+`safe audit setup <machine> --bundle` that installs them, before anything is copied. The two
 machines must have the same operating system and architecture. Otherwise the scan is refused with
 both names; run `safe audit` on that machine instead.
 
@@ -1373,7 +1377,7 @@ evidence mode may keep the classified reading of a record between two calls (tic
 its state directory with `--state-dir <absolute path>` (never from the environment; without it nothing is kept). A
 reading is addressed by the advisory, the modification stamp OSV gave with the membership answer, and the queried
 package; it is trusted for one day at most and never when dated in the future, is held in
-`<state-dir>/advisory-records/` by `safe-core project-advisory-get`, `project-advisory-put` and `project-advisory-check` (the reader's strict reading of the answer) under the checks of
+`<state-dir>/advisory-records/` under the checks of
 the lane's other stores, and is never a decision, a policy label, a coverage statement or a hit list. A record that
 could not be fetched, read or classified is not stored, so a known-malware record or a new advisory is seen by the
 next call. A `withdrawn` member of a record that is not a timestamp that existed (a date that converts to another, as 29 February 2025 does, is not one) makes the record malformed (missing evidence for the identities that carry it, nothing stored). No value whose size follows the number of identities travels as a process argument. The blocklist is read once for all the names (the per-name reading still decides each name a store holds

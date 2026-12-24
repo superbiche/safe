@@ -10,10 +10,13 @@ import (
 func TestTargets(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "machines.json")
 	ms, err := Load(file)
-	if err != nil || ms.Local() != "local" || ms.Lookup("local").Kind != "local" {
+	if err != nil || ms.Local() != "local" {
 		t.Fatal(ms, err)
 	}
-	raw := `{"machines":{"z":{"type":"ssh","host":"server","scan_root":"/a b"},"work":{"type":"local"},"a":{"type":"local"}}}`
+	if m, err := ms.Lookup("local"); err != nil || m.Kind != "local" {
+		t.Fatal(m, err)
+	}
+	raw := `{"machines":{"z":{"type":"ssh","host":"server","scan_root":"/a b"},"work":{"type":"local"},"a":{"type":"local"},"x y":{"type":"ssh"},"a,z":{"type":"ssh"}}}`
 	if err = os.WriteFile(file, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -21,14 +24,14 @@ func TestTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, l, s := ms.Counts(); n != 3 || l != 2 || s != 1 {
+	if n, l, s := ms.Counts(); n != 5 || l != 2 || s != 3 {
 		t.Fatal(n, l, s)
 	}
 	for _, tc := range []struct{ args, want []string }{
 		{nil, []string{"work"}},
 		{[]string{"--machine", ""}, []string{"work"}},
-		{[]string{"--all", "--machine", "x"}, []string{"z", "work", "a"}},
-		{[]string{"--machine", "a", "--machine", "a,z,a,other,"}, []string{"a", "z", "a", "other"}},
+		{[]string{"--all", "--machine", "x"}, []string{"z", "work", "a", "x y", "a,z"}},
+		{[]string{"--machine", "a", "--machine", "a,z,a,x y,"}, []string{"a", "z", "a", "x y"}},
 		{[]string{"--one", "a,z"}, []string{"a,z"}},
 	} {
 		got, err := ms.Targets(tc.args)
@@ -40,15 +43,29 @@ func TestTargets(t *testing.T) {
 			t.Errorf("%q: %v %v", tc.args, got, err)
 		}
 	}
-	if m := ms.Lookup("other"); m.Kind != "ssh" || m.Host != "other" || m.Configured {
-		t.Fatal(m)
-	}
-	if m := ms.Lookup("z"); m.Host != "server" || m.Root != "/a b" || !m.Configured {
-		t.Fatal(m)
+	if m, err := ms.Lookup("z"); err != nil || m.Host != "server" || m.Root != "/a b" {
+		t.Fatal(m, err)
 	}
 	for _, args := range [][]string{{"--machine"}, {"--machine", "a,,b"}, {"--one", "a\nb"}, {"--what"}} {
 		if _, err := ms.Targets(args); err == nil {
 			t.Errorf("accepted %q", args)
+		}
+	}
+}
+
+func TestAnUnknownNameIsRefusedWithTheKnownOnes(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "machines.json")
+	for _, tc := range []struct{ raw, want string }{
+		{`{"machines":{"desk":{"type":"local"},"far":{"type":"ssh"}}}`, `unknown machine: "fra" (known: desk, far); add a machine to ` + file},
+		{`{"machines":{"far":{"type":"ssh"}}}`, `unknown machine: "fra" (known: local, far); add a machine to ` + file},
+	} {
+		if err := os.WriteFile(file, []byte(tc.raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"--machine", "far,fra"}, {"--one", "fra"}} {
+			if got, err := Select(file, args); err == nil || err.Error() != tc.want || got != nil {
+				t.Errorf("%q: %v %v", args, got, err)
+			}
 		}
 	}
 }

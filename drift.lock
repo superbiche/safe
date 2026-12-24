@@ -13,7 +13,7 @@ sig = "eabbb0c056fe84d1"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "install.sh"
-sig = "a9a358a54e25171c"
+sig = "44ccb8516cf35ce5"
 
 [[bindings]]
 doc = "docs/command-reference.md"
@@ -22,28 +22,28 @@ sig = "0b966799787d3a3c"
 
 [[bindings]]
 doc = "docs/configuration.md"
-target = "bin/safe-audit"
-sig = "fbca91f25fc8bafc"
-
-[[bindings]]
-doc = "docs/configuration.md"
 target = "bin/safe-run"
 sig = "f320a19811bd1042"
 
 [[bindings]]
+doc = "docs/configuration.md"
+target = "internal/pkgaudit/policy.go"
+sig = "e814cb0beb2bd41b"
+
+[[bindings]]
 doc = "docs/dependencies.md"
-target = "bin/safe-audit"
-sig = "fbca91f25fc8bafc"
+target = "share/tools.list"
+sig = "01fe083e77aea428"
 
 [[bindings]]
 doc = "docs/index.md"
 target = "install.sh"
-sig = "a9a358a54e25171c"
+sig = "44ccb8516cf35ce5"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "install.sh"
-sig = "a9a358a54e25171c"
+sig = "44ccb8516cf35ce5"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
@@ -53,7 +53,7 @@ sig = "27f5e15cb086f9a4"
 [[bindings]]
 doc = "docs/installation.md"
 target = "install.sh"
-sig = "a9a358a54e25171c"
+sig = "44ccb8516cf35ce5"
 
 [[bindings]]
 doc = "docs/installation.md"
@@ -63,7 +63,7 @@ sig = "01559a61226879a2"
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "install.sh"
-sig = "a9a358a54e25171c"
+sig = "44ccb8516cf35ce5"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
@@ -77,11 +77,6 @@ sig = "f320a19811bd1042"
 
 [[bindings]]
 doc = "docs/private-registries.md"
-target = "bin/safe-audit"
-sig = "fbca91f25fc8bafc"
-
-[[bindings]]
-doc = "docs/private-registries.md"
 target = "bin/safe-run"
 sig = "f320a19811bd1042"
 
@@ -89,6 +84,11 @@ sig = "f320a19811bd1042"
 doc = "docs/private-registries.md"
 target = "cmd/safe-core/private_trust.go"
 sig = "d2fb42bd31a9d268"
+
+[[bindings]]
+doc = "docs/private-registries.md"
+target = "internal/pkgaudit/private.go"
+sig = "79eef37721ddd028"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -107,8 +107,13 @@ sig = "27f5e15cb086f9a4"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
-target = "bin/safe-audit"
-sig = "fbca91f25fc8bafc"
+target = "internal/auditcli/help.txt"
+sig = "69bfa7604f706b29"
+
+[[bindings]]
+doc = "docs/safe-audit.md"
+target = "internal/auditmachine/machines.go"
+sig = "a56075ea6210eaf9"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
@@ -123,7 +128,7 @@ sig = "f320a19811bd1042"
 [[bindings]]
 doc = "docs/tools-scan.md"
 target = "cmd/safe-core/tools_scan.go"
-sig = "0aac9ef3591b53f7"
+sig = "b35c7ba65aff6655"
 
 [[bindings]]
 doc = "docs/tools-scan.md"

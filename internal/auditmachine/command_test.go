@@ -24,7 +24,7 @@ func TestScanCommands(t *testing.T) {
 		{"repo-audit", []string{"--full", "./"}, "./", "full", []string{"desk"}},
 		{"machine-audit", nil, "", "source", []string{"desk"}},
 		{"machine-audit", []string{"--project", "a", "--project", "--full", "--deps-only"}, "--full", "deps", []string{"desk"}},
-		{"machine-audit", []string{"--machine", "a", "--machine", "b,b,"}, "", "source", []string{"b", "b"}},
+		{"machine-audit", []string{"--machine", "a", "--machine", "remote,remote,"}, "", "source", []string{"remote", "remote"}},
 		{"machine-audit", []string{"--all", "--machine", "other", "--project", "not local"}, "not local", "source", []string{"remote", "desk"}},
 	} {
 		c, err := ParseScan(test.cmd, test.args, "machines")

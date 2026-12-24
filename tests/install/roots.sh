@@ -176,7 +176,7 @@ def put(mark, text):
 # the start of the preparation, its end (the core is built, everything staged), and each replacement of commit_staged
 put('SAFE_CORE_BUILD="$(mktemp', 'printf "prepare-start\\n" >> \'' + log + '\'\nSAFE_CORE_BUILD="$(mktemp')
 put('rm -f -- "$SAFE_CORE_BUILD"; SAFE_CORE_BUILD=""\n', 'printf "prepared\\n" >> \'' + log + '\'\nrm -f -- "$SAFE_CORE_BUILD"; SAFE_CORE_BUILD=""\n')
-put('  for pair in "${STAGED[@]}"; do mv -f --', '  for pair in "${STAGED[@]}"; do printf "mv:%s\\n" "${pair#*$\'\\t\'}" >> \'' + log + '\'; mv -f --')
+put('  for pair in "${STAGED[@]}"; do mv -fT --', '  for pair in "${STAGED[@]}"; do printf "mv:%s\\n" "${pair#*$\'\\t\'}" >> \'' + log + '\'; mv -f --')
 open(p, 'w').write(s)
 PY
 RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$HOOK/install.sh" --go-cache-dir "$W/gocache" "${ARGS_L[@]}" --all ) >"$W/out" 2>&1 || RC=$?

@@ -14,7 +14,7 @@ import (
 	"github.com/superbiche/safe/internal/toolscan"
 )
 
-const toolsScanUsage = "safe-core: usage: safe-core tools-scan --cache-dir <dir> [--publish [--out <file>]] [--host <name>] [--dir <dir>] [--mise <bin>] [--syft <bin>] [--grype <bin>]"
+const toolsScanUsage = "safe audit: usage: safe audit tools-scan [--publish [--out <file>]] [--host <name>] [--dir <dir>]"
 
 // toolsScan prints the report, or with --publish writes it to the Sync/state
 // bus and prints nothing: the operator reads it where Vigie surfaces it.
@@ -36,7 +36,7 @@ func toolsScan(args []string, stdout, stderr io.Writer) int {
 	if plan.Host == "" {
 		h, err := os.Hostname()
 		if err != nil || h == "" {
-			fmt.Fprintf(stderr, "safe-core: tools-scan: cannot name this host: %v\n", err)
+			fmt.Fprintf(stderr, "safe audit: tools-scan: cannot name this host: %v\n", err)
 			return 3
 		}
 		plan.Host, _, _ = strings.Cut(h, ".")
@@ -46,7 +46,7 @@ func toolsScan(args []string, stdout, stderr io.Writer) int {
 	}
 	if plan.Publish && plan.Out == "" {
 		if home == "" {
-			fmt.Fprintln(stderr, "safe-core: tools-scan: no home directory for the default --out")
+			fmt.Fprintln(stderr, "safe audit: tools-scan: no home directory for the default --out")
 			return 3
 		}
 		plan.Out = filepath.Join(home, "Sync", "state", "tool-vulns", plan.Host+".json")
@@ -67,7 +67,7 @@ func toolsScan(args []string, stdout, stderr io.Writer) int {
 
 	if plan.Publish {
 		if err := toolscan.Publish(r, plan.Out); err != nil {
-			fmt.Fprintf(stderr, "safe-core: tools-scan: publish %s: %v\n", plan.Out, err)
+			fmt.Fprintf(stderr, "safe audit: tools-scan: publish %s: %v\n", plan.Out, err)
 			return 3
 		}
 	} else {
@@ -75,12 +75,12 @@ func toolsScan(args []string, stdout, stderr io.Writer) int {
 		encoder.SetEscapeHTML(false)
 		encoder.SetIndent("", "  ")
 		if err := encoder.Encode(r); err != nil {
-			fmt.Fprintf(stderr, "safe-core: tools-scan: write JSON: %v\n", err)
+			fmt.Fprintf(stderr, "safe audit: tools-scan: write JSON: %v\n", err)
 			return 3
 		}
 	}
 	if r.Error != nil {
-		fmt.Fprintf(stderr, "safe-core: tools-scan: %s\n", *r.Error)
+		fmt.Fprintf(stderr, "safe audit: tools-scan: %s\n", *r.Error)
 		return 3
 	}
 	return 0

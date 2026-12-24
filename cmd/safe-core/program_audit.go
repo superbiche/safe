@@ -12,9 +12,9 @@ import (
 // A command is one word of a program: it gets the words after its own.
 type command func(h *host.Host, args []string) int
 
-// auditCommands are the ported commands of safe-audit, by their full name
-// ("check" is package-audit). Each file that ports some of them adds its own
-// from an init function.
+// auditCommands are the commands of safe-audit, by their full name ("check" is
+// package-audit). Each file that has some of them adds its own from an init
+// function.
 var auditCommands = map[string]command{
 	"help":         func(h *host.Host, _ []string) int { return auditText(h, auditEntry.Body) },
 	"capabilities": func(h *host.Host, _ []string) int { return auditText(h, auditEntry.Body) },
@@ -30,13 +30,7 @@ const auditVersion = "0.3.0"
 var auditEntry auditcli.Entry
 
 func init() {
-	ports["safe-audit"] = port{start: startAudit, covers: coversAudit}
-}
-
-// coversAudit accepts what no command could start on too: the refusal is Go.
-func coversAudit(_ string, args []string) bool {
-	entry, err := auditcli.ParseEntry(args, auditVersion)
-	return err != nil || auditCommands[entry.Command] != nil
+	programs["safe-audit"] = startAudit
 }
 
 func startAudit(h *host.Host, _ string, args []string) int {

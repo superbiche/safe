@@ -2,8 +2,7 @@
 //
 // This is the decision layer only: every input is evidence somebody else
 // already collected. Nothing here performs I/O, resolves a version range, or
-// compares semver — advisory classification stays in bash precisely because it
-// needs range matching, and keeping it there keeps this package stdlib-only.
+// compares semver: the caller (pkgaudit) classifies the advisories first.
 //
 // Two invariants carry the security properties and must survive any edit:
 //
@@ -16,7 +15,6 @@
 package verdict
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -389,8 +387,11 @@ func socketStage(ev Evidence, d *decision, res *Result) {
 		case "low_score":
 			res.Lines.Socket = fmt.Sprintf("WARN (score=%s)", s.Score)
 			d.warn("socket_low_score")
-		default:
+		case "clean":
 			res.Lines.Socket = fmt.Sprintf("PASS (score=%s)", s.Score)
+		default:
+			res.Lines.Socket = "WARN (socket returned an unrecognized result)"
+			d.warn("socket_error")
 		}
 	}
 }
@@ -450,6 +451,10 @@ func socketSiblingStage(ev Evidence, d *decision, res *Result) {
 		case "low_score":
 			res.Lines.Socket += fmt.Sprintf("; WARN %s (score=%s)", sib.Version, sib.Score)
 			d.warn("socket_low_score")
+		case "clean":
+		default:
+			res.Lines.Socket += fmt.Sprintf("; %s not scored (unrecognized result)", sib.Version)
+			d.warn("socket_error")
 		}
 	}
 }
@@ -690,115 +695,4 @@ func primaryConsentVersion(ev Evidence) SocketConsentVersion {
 		v.AgeDays = &age
 	}
 	return v
-}
-
-// Known Socket classifications. A status of "ok" means the tier reported, so
-// its class decides the verdict; anything outside this set is evidence we
-// cannot interpret.
-var socketClasses = []string{"malware", "unmapped", "critical_cve", "high", "low_score", "clean"}
-
-// Validate rejects evidence that cannot be interpreted, so the caller fails
-// closed instead of deciding on it.
-//
-// The decoder alone is not enough: encoding/json accepts a missing key and
-// accepts JSON null for a scalar, both of which yield the zero value. A null
-// or absent socket class would therefore read as the empty string and fall to
-// the clean branch — absence of evidence silently becoming a pass, which is the
-// one thing this package must never do (review F1).
-func (ev Evidence) Validate() error {
-	if ev.Socket.Status == "ok" && !slices.Contains(socketClasses, ev.Socket.Class) {
-		return fmt.Errorf("socket reported ok with unknown class %q", ev.Socket.Class)
-	}
-	for _, sib := range ev.SocketSiblings {
-		if sib.Version == "" {
-			return fmt.Errorf("socket sibling with no version")
-		}
-		if sib.Status == "ok" && !slices.Contains(socketClasses, sib.Class) {
-			return fmt.Errorf("socket sibling %s reported ok with unknown class %q", sib.Version, sib.Class)
-		}
-	}
-	for _, a := range ev.Affecting() {
-		if a.ID == "" {
-			return fmt.Errorf("affecting advisory with no id")
-		}
-	}
-	return nil
-}
-
-// Affecting exposes the advisory list the decision reads.
-func (ev Evidence) Affecting() []Advisory { return ev.OSV.Affecting }
-
-// requiredEvidenceKeys is every key the evidence document must carry, with a
-// non-null value. `[]` marks an array whose every element is checked.
-//
-// This exists because encoding/json cannot distinguish "absent" from "zero".
-// DisallowUnknownFields rejects keys we do not expect; nothing rejects keys we
-// do expect and did not get. For a decision layer that reads adverse facts,
-// every such gap is the same bug: an omitted or null field decodes to the value
-// that means "nothing wrong here". A missing `malware` flag drops a MAL record
-// to an ordinary advisory; a null `socket_siblings` erases ranged-update
-// coverage; an absent `cooldown_days` disables the cooldown. None of those can
-// be caught after decoding, so the document is checked before it (delta F1).
-var requiredEvidenceKeys = []string{
-	"resolution.ok", "resolution.primary_version", "resolution.label",
-	"socket.status", "socket.available", "socket.class", "socket.window_days",
-	"socket_siblings",
-	"socket_siblings[].version", "socket_siblings[].status", "socket_siblings[].class",
-	"socket_siblings[].age_days",
-	"osv.status", "osv.affecting", "osv.total_count", "osv.remediated_count",
-	"osv.historical_critical", "osv.historical_malware_ids",
-	"osv.affecting[].id", "osv.affecting[].severity", "osv.affecting[].malware",
-	"release.rc", "release.age", "release.primary_age", "release.version",
-	"release.cooldown_days", "release.security_fix_ids", "release.cooldown_security_fix",
-	"custom_source",
-	"blocklist.readable", "blocklist.reason", "blocklist.path",
-	"block_severities",
-}
-
-// RequireShape rejects an evidence document with a missing or null field the
-// decision reads. Callers must treat a failure as infrastructure breakage: it
-// means the evidence could not be trusted, not that the package is suspect.
-func RequireShape(raw []byte) error {
-	var root any
-	if err := json.Unmarshal(raw, &root); err != nil {
-		return fmt.Errorf("evidence is not JSON: %w", err)
-	}
-	for _, path := range requiredEvidenceKeys {
-		if err := requirePath(root, strings.Split(path, "."), path); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func requirePath(node any, parts []string, full string) error {
-	if len(parts) == 0 {
-		return nil
-	}
-	key, isArray := strings.CutSuffix(parts[0], "[]")
-
-	obj, ok := node.(map[string]any)
-	if !ok {
-		return fmt.Errorf("evidence field %s: parent is not an object", full)
-	}
-	child, present := obj[key]
-	if !present {
-		return fmt.Errorf("evidence field %s is missing", full)
-	}
-	if child == nil {
-		return fmt.Errorf("evidence field %s is null", full)
-	}
-	if !isArray {
-		return requirePath(child, parts[1:], full)
-	}
-	items, ok := child.([]any)
-	if !ok {
-		return fmt.Errorf("evidence field %s is not an array", full)
-	}
-	for i, item := range items {
-		if err := requirePath(item, parts[1:], fmt.Sprintf("%s[%d]", full, i)); err != nil {
-			return err
-		}
-	}
-	return nil
 }

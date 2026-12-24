@@ -78,8 +78,12 @@ func fixtureTool(t *testing.T, dir, name string) string {
 func TestToolResolution(t *testing.T) {
 	d := t.TempDir()
 	system, caller, probe := d+"/system", d+"/caller\n", d+"/probe with spaces"
-	r, err := NewResolver("../../share/tools.list", system, caller, []string{probe})
+	list, err := os.ReadFile("../../share/tools.list")
 	if err != nil {
+		t.Fatal(err)
+	}
+	r := Resolver{System: system, Caller: caller, Dirs: []string{probe}}
+	if r.Tools, err = ParseTools(string(list)); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"node", "npm", "syft", "curl", "unknown"} {

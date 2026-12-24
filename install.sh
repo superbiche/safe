@@ -661,10 +661,17 @@ stage_file() {
   STAGED+=("$tmp"$'\t'"$dst")
   cat -- "$src" > "$tmp" && chmod "$mode" "$tmp" || die "cannot stage $dst"
 }
+# stage_link <name> <dst>: a link to <name>, a file of the same directory, made beside <dst>.
+stage_link() {
+  local name="$1" dst="$2" tmp
+  tmp="$(stage_beside "$dst")" || die "cannot stage $dst"
+  STAGED+=("$tmp"$'\t'"$dst")
+  ln -sfT -- "$name" "$tmp" || die "cannot stage $dst"
+}
 # commit_staged: the renames, back to back, in the order they were staged. Nothing that can fail or take time is left to do between two of them.
 commit_staged() {
   local pair
-  for pair in "${STAGED[@]}"; do mv -f -- "${pair%%$'\t'*}" "${pair#*$'\t'}" || die "cannot install ${pair#*$'\t'}"; done
+  for pair in "${STAGED[@]}"; do mv -fT -- "${pair%%$'\t'*}" "${pair#*$'\t'}" || die "cannot install ${pair#*$'\t'}"; done
   STAGED=()
 }
 command -v jq >/dev/null 2>&1 || die "missing dependency: jq"
@@ -681,7 +688,7 @@ else
   GO_BIN="$(resolve_real_go)" || die "missing dependency: go"
 fi
 
-for script in "$REPO_DIR/bin/safe" "$REPO_DIR/bin/safe-run" "$REPO_DIR/bin/safe-audit"; do
+for script in "$REPO_DIR/bin/safe" "$REPO_DIR/bin/safe-run"; do
   [[ -f "$script" ]] || die "missing source file: $script"
 done
 [[ -f "$REPO_DIR/lib/install-wrappers.zsh" ]] || die "missing wrapper source"
@@ -1470,8 +1477,9 @@ stage_file 0644 "$REPO_DIR/share/env.list" "$ENV_LIST_TARGET"
 # Bun Security Scanner API adapter: consumed by hosts implementing Bun's scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via bunfig). The gate injects the env var when this file is present.
 stage_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/safe-scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
 stage_program "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"
-stage_program "$REPO_DIR/bin/safe-audit" "$BIN_DIR/safe-audit"
 stage_file 0755 "$SAFE_CORE_BUILD" "$BIN_DIR/safe-core"
+# The auditor is the core under its own name: the binary picks its program from the name it is started with.
+stage_link safe-core "$BIN_DIR/safe-audit"
 # the dispatcher last: a completed safe binary then has the matching siblings already in place
 stage_program "$REPO_DIR/bin/safe" "$BIN_DIR/safe"
 rm -f -- "$SAFE_CORE_BUILD"; SAFE_CORE_BUILD=""

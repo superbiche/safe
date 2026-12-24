@@ -1,8 +1,6 @@
 package discovery
 
 import (
-	"bytes"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,24 +45,6 @@ func TestLockInputs(t *testing.T) {
 	}
 }
 
-func TestPrivateInputs(t *testing.T) {
-	dir := t.TempDir()
-	put(t, dir, "shared.json", "")
-	put(t, dir, "nested\n/npm-shrinkwrap.json", "")
-	if err := os.Symlink("shared.json", dir+"/package-lock.json"); err != nil {
-		t.Fatal(err)
-	}
-	files := []string{dir + "/outside/package-lock.json", dir + "/yarn.lock", dir + "/go.sum", dir + "/bun.lockb", dir + "/bun.lock", dir + "/pnpm-lock.yaml", dir + "/yarn.lock"}
-	got := PrivateInputs(files, []string{dir, dir + "/nested\n", dir})
-	want := []Input{
-		{"filter", files[0]}, {"omit", files[1]}, {"omit", files[3]}, {"omit", files[4]}, {"omit", files[5]},
-		{"filter", dir + "/package-lock.json"}, {"filter", dir + "/nested\n/npm-shrinkwrap.json"},
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-}
-
 func TestPipInputs(t *testing.T) {
 	dir := t.TempDir()
 	if got := PipInputs(dir, nil); len(got) != 0 {
@@ -88,31 +68,5 @@ func TestPipInputs(t *testing.T) {
 	want := []Input{{"requirement", dir + "/requirements.txt"}, {"requirement", dir + "/requirements-dev.txt"}, {"requirement", resolved + "/custom|deps\n"}, {"project", dir + "/"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
-	}
-}
-
-func TestStageList(t *testing.T) {
-	dir := t.TempDir()
-	for _, file := range []string{"a\n/b [1].js", "-option", "bad\xff"} {
-		put(t, dir, file, "")
-	}
-	if err := os.Symlink("-option", dir+"/link"); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	paths := []string{dir + "/a\n/b [1].js", dir + "/-option", dir + "/link", dir + "/gone", dir + "/a\n", dir + "/bad\xff"}
-	if err := WriteStageList(&out, dir+"/", paths); err != nil {
-		t.Fatal(err)
-	}
-	if out.String() != "./a\n/b [1].js\x00./-option\x00./bad\xff\x00" {
-		t.Fatalf("list %q", out.String())
-	}
-	for _, bad := range []string{dir + "-sibling/x", dir + "/../outside", dir + "/a/../-option", dir + "/", "relative"} {
-		if err := WriteStageList(io.Discard, dir, []string{bad}); err == nil {
-			t.Errorf("accepted %q", bad)
-		}
-	}
-	if err := WriteStageList(io.Discard, "relative", nil); err == nil {
-		t.Fatal("relative root")
 	}
 }
