@@ -26,15 +26,27 @@ func (g *Gate) CheckMany(ecosystem string, specs ...string) int {
 // the status of the refusal it printed. A question the operator can answer is
 // asked at their terminal; anywhere else the command stops and says so.
 func (g *Gate) Check(spec, ecosystem string) int {
-	return g.check(spec, ecosystem, false)
+	key := fmt.Sprintf("%q %q %+v %t %q", ecosystem, spec, g.Selectors, g.Update, g.Dir)
+	for _, passed := range g.Session.Passed {
+		if passed.key == key {
+			return 0
+		}
+	}
+	code := g.check(spec, ecosystem, false)
+	if code == 0 {
+		g.Session.Passed = append(g.Session.Passed, Passed{spec, ecosystem, g.Session.outcome, key})
+	}
+	return code
 }
 
 func (g *Gate) check(spec, ecosystem string, consent bool) int {
 	if missing, code := g.AuditorMissing(); missing {
+		g.Session.outcome = NotAudited
 		return code
 	}
 	result := g.Audit(AuditRequest{Package: spec, Ecosystem: ecosystem, SocketConsent: consent})
 	defer result.Close()
+	g.Session.outcome = result.Exit
 
 	label := ecosystem + " install"
 	// A release that is not all green is the installer's question.
@@ -87,6 +99,14 @@ func (g *Gate) check(spec, ecosystem string, consent bool) int {
 			log("HOST_ALLOW_OVERRIDE")
 			return 0
 		}
+		switch reply, asked := g.sandboxInstead(spec, ecosystem, "Socket is rate-limited"); {
+		case asked && reply == Yes:
+			return 0
+		case asked && reply == Unanswered:
+			return g.Unanswered(spec, ecosystem, label)
+		case asked:
+			g.Session.RateLimitAccepted = true
+		}
 		if code := g.AcceptRateLimit(spec, ecosystem); code != 0 {
 			return code
 		}
@@ -104,7 +124,17 @@ func (g *Gate) check(spec, ecosystem string, consent bool) int {
 		if !operator {
 			return refuse("REFUSED_INFRA_NONTTY", host.Operator, "safe: BLOCKED %s of %s — audit infrastructure is unavailable (not a package finding); proceeding is a deliberate operator decision that needs an interactive terminal — re-run in a TTY to accept it, or fix the infra (socket login / wait / safe doctor)", label, spec)
 		}
-		switch g.ConfirmInfra(spec) {
+		reply, asked := g.sandboxInstead(spec, ecosystem, "audit infrastructure is unavailable")
+		if asked && reply == Yes {
+			return 0
+		}
+		if !asked {
+			reply = g.ConfirmInfra(spec)
+		} else if reply == No {
+			// They install without the sandbox, which is the answer to the other question.
+			reply = Yes
+		}
+		switch reply {
 		case Yes:
 			return accept("INFRA_TTY_OVERRIDE", "INFRA_TTY_OVERRIDE")
 		case Unanswered:
@@ -193,6 +223,28 @@ func (g *Gate) check(spec, ecosystem string, consent bool) int {
 	}
 	return g.noAudit(spec, ecosystem, label, "REFUSED_AUDIT_ERROR", fmt.Sprintf("exit=%d", result.Exit),
 		fmt.Sprintf("safe audit failed with exit %d (fail closed)", result.Exit), "ask the operator")
+}
+
+// sandboxInstead proposes the sandbox in place of a signal that is missing. The
+// answer is for the whole command: a later package must not send it back to
+// the host. asked is false when there is nothing to propose.
+func (g *Gate) sandboxInstead(spec, ecosystem, cause string) (reply Reply, asked bool) {
+	if g.Session.Contained {
+		g.Log(ecosystem, spec, "SOCKET_FAIL_SANDBOX_ROUTE_ACTIVE", "")
+		return Yes, true
+	}
+	if g.Sandbox == "" || g.Session.outsideSandbox || !g.Host.OperatorTerminal() {
+		return No, false
+	}
+	reply = g.ConfirmSandbox(spec, cause)
+	switch reply {
+	case Yes:
+		g.Log(ecosystem, spec, "SOCKET_FAIL_SANDBOX_FALLBACK", "")
+		g.Session.Contained = true
+	case No:
+		g.Session.outsideSandbox = true
+	}
+	return reply, true
 }
 
 // noAudit ends a check that has no result at all. The operator may install

@@ -7,7 +7,7 @@ import (
 
 func TestSelect(t *testing.T) {
 	for _, name := range []string{"safe", "safe-run", "safe-audit", "elsewhere"} {
-		for _, cmd := range []string{"run", "audit", "gate", "install", "vendor", "status", "setup", "doctor", "explain", "report-fp"} {
+		for _, cmd := range []string{"run", "audit", "gate", "install", "vendor", "status", "setup", "doctor", "explain", "report-fp", "ref"} {
 			if got := Select(name, cmd, "--help"); got != (Route{cmd, 1}) {
 				t.Errorf("%s %s: %+v", name, cmd, got)
 			}
