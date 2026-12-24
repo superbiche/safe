@@ -2635,9 +2635,8 @@ is_exact_version() {
   # Permissive on purpose: begins with a digit and carries only version
   # characters (npm semver plus PEP440's epoch `!` and local `+`), which
   # excludes every source-spec and range operator (: / # ^ ~ > < = | space *)
-  # for a cheap pre-fetch rejection. It is NOT the authority on exactness —
-  # registry_verified_integrity's echo-back is; this only avoids false
-  # rejection of legal pins (e.g. the Python epoch `1!2.0`).
+  # for a cheap format check. Go checks the exact registry version
+  # before granting a pin, including Python epochs such as `1!2.0`.
   local v="$1"
   [[ "$v" =~ ^[0-9][A-Za-z0-9.+_!-]*$ ]]
 }
@@ -2802,50 +2801,11 @@ host_export_closure_keys() {
   jq -c '.records' <<<"$doc"
 }
 
-# Fetch integrity for a version import intends to grant, verifying the registry
-# echoes back that EXACT version. A range or dist-tag that slipped the format
-# check resolves to a different version and is rejected here; a version the
-# registry cannot resolve returns nothing. Prints the integrity on an exact
-# match, nothing otherwise. Import writes only what this confirms.
+# Installed imports and follows verify registry documents in Go. A
+# standalone checkout cannot verify a new pin, even for a preview.
 registry_verified_integrity() {
-  local pkg=$1 version=$2 registry url
-  local -a reply=()
-  case "$3" in
-    npm|bun) registry=npm; url="https://registry.npmjs.org/$pkg/$version" ;;
-    py|python|uv|pipx) registry=python; url="https://pypi.org/pypi/$pkg/$version/json" ;;
-    *) return 1 ;;
-  esac
-  [[ -f $CORE_EXE && -x $CORE_EXE ]] || {
-    err "registry verification requires safe-core; rerun install.sh or build bin/safe-core"
-    return 1
-  }
-  # No request for a private name, unreadable signer policy, or stale core.
-  mapfile -d '' -t reply < <(
-    local rc=0
-    "$CORE_EXE" run-host-integrity public "$registry" "$pkg" "$version" </dev/null 2>/dev/null || rc=$?
-    printf 'rc=%s\0' "$rc"
-  )
-  [[ ${#reply[@]} == 6 && ${reply[0]} == host-public/1 &&
-     ${reply[1]} == "$registry" && ${reply[2]} == "$pkg" && ${reply[3]} == "$version" &&
-     ${reply[4]} == end && ${reply[5]} == rc=0 ]] || {
-    err "$pkg is private or could not be verified; check private-registry trust, signer settings and the installed safe-core"
-    return 1
-  }
-
-  # Send raw bytes to the same parser as add and update. Even a complete
-  # answer cannot vouch for a failed transfer or a late reader failure.
-  mapfile -d '' -t reply < <(
-    local rc=0
-    set -o pipefail
-    curl -q -fsSL --proto '=https' --max-time 10 "$url" </dev/null 2>/dev/null |
-      "$CORE_EXE" run-host-integrity verify "$registry" "$pkg" "$version" 2>/dev/null || rc=$?
-    printf 'rc=%s\0' "$rc"
-  )
-  [[ ${#reply[@]} == 7 && ${reply[0]} == host-integrity/1 &&
-     ${reply[1]} == "$registry" && ${reply[2]} == "$pkg" && ${reply[3]} == "$version" &&
-     -n ${reply[4]} && ${reply[4]} != *[[:space:][:cntrl:]]* &&
-     ${reply[5]} == end && ${reply[6]} == rc=0 ]] || return 1
-  printf '%s' "${reply[4]}"
+  err "registry verification requires safe-core; rerun install.sh or build bin/safe-core"
+  return 1
 }
 
 # An incomplete response can mean a committed edit. Never fall back or replay it.

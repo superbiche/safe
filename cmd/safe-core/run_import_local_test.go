@@ -125,6 +125,53 @@ func TestImportHostRows(t *testing.T) {
 	}
 }
 
+// Exercise the registry boundary on the native import path. A complete
+// document from a failed transfer must never authorize a pin.
+func TestImportRegistryIntegrity(t *testing.T) {
+	const good = `{"name":"@org/pkg","version":"1.2.3","dist":{"integrity":"sha512-fixture"}}`
+	rows, err := runstore.HostImport([]byte(`{"schema":"safe-host-allow-export/1","packages":{"@org/pkg":{"version":"1.2.3"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, doc string
+		err       error
+	}{
+		{"late failure", good, os.ErrInvalid},
+		{"nul", good + "\x00", nil},
+		{"wrong name", strings.Replace(good, "pkg", "other", 1), nil},
+		{"wrong version", strings.Replace(good, "1.2.3", "1.2.4", 1), nil},
+		{"multiple documents", good + good, nil},
+		{"duplicate key", strings.Replace(good, `"name"`, `"name":"other","name"`, 1), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useRoots(t, t.TempDir())
+			r, _ := loadRoots()
+			if err := runconfig.Init(r.Config+"/run", r.Data+"/run"); err != nil {
+				t.Fatal(err)
+			}
+			file := r.Config + "/run/host-allow.json"
+			before, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			var diag bytes.Buffer
+			rc := importHostRows(r, rows, false, false, &diag, func(_ roots.Roots, registry, name, version string) ([]byte, error) {
+				calls++
+				if registry != "npm" || name != "@org/pkg" || version != "1.2.3" {
+					t.Fatal(registry, name, version)
+				}
+				return []byte(tc.doc), tc.err
+			})
+			after, err := os.ReadFile(file)
+			if err != nil || rc != 0 || calls != 1 || !bytes.Equal(before, after) || !strings.Contains(diag.String(), "could not verify") {
+				t.Fatal(err, rc, calls, diag.String())
+			}
+		})
+	}
+}
+
 func TestImportChangesDuringLookup(t *testing.T) {
 	const empty = `{"packages":{}}`
 	const peer = `{"packages":{"peer":{"version":"2"}}}`

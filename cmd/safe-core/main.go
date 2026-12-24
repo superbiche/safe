@@ -164,8 +164,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return releaseTag(args[1:], stdin, stdout)
 		case "gpg-status":
 			return gpgStatus(args[1:], stdin, stdout)
-		case "run-host-integrity":
-			return runHostIntegrity(args[1:], stdin, stdout)
 		case "run-history":
 			return runHistory(args[1:], stdin, stdout)
 		case "run-config-check":

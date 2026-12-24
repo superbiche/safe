@@ -300,10 +300,11 @@ For `add --accept-block`, Go requires an advisory-only verdict for the
 requested package, registry and exact version from the sibling auditor.
 The operator types that exact target on the terminal.
 
-`run-host-integrity` shares the public registry checks with add and update.
-Older shell runners fetch the version document for import and follow after a public
-policy check. Go rechecks policy and validates the raw document before
-returning the identity and digest. A missing helper leaves the pin unverified.
+The development requests `run-host-integrity public` and
+`run-host-integrity verify` were retired before release. Installed imports
+and signed follows check public registry policy and verify raw npm and
+PyPI responses in Go. Without a core, Bash can report existing pins
+but skips new ones without contacting a registry.
 
 `safe-core run host-allow import <file> [--dry-run]` runs independently
 of Bash. It checks the operator terminal for writes, snapshots the input,
