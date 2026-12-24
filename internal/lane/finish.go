@@ -84,10 +84,9 @@ func (r *Run) startScan() {
 	r.scanning = make(chan scanned, 1)
 	go func(done chan<- scanned) {
 		defer close(done)
-		lockfile := filepath.Join(r.Project, r.Manager.Lockfile())
-		before := digestOf(lockfile)
+		before := r.diskLock()
 		reason := r.runScan(r.scanResult())
-		done <- scanned{reason, before, digestOf(lockfile)}
+		done <- scanned{reason, before, r.diskLock()}
 	}(r.scanning)
 }
 
@@ -160,7 +159,8 @@ func (r *Run) judgedDigests() []byte {
 // writeReport keeps one document of the command in safe's data, for every end
 // at or after the decision. It never changes the status.
 func (r *Run) writeReport(status int, interrupted bool) {
-	if !r.facts.decided {
+	// A command that changed nothing and passed is a build like any other.
+	if !r.facts.decided || r.Plan.Unchanged && status == 0 {
 		return
 	}
 	limit := 30 * time.Second

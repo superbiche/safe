@@ -60,7 +60,7 @@ func (r *Run) ChooseBaseline(disk string, parses func([]byte) bool) (Baseline, *
 		}
 		onDisk = raw
 	}
-	committed, err := ReadCommitted(r.Gate.Host, r.Project, name)
+	committed, err := r.committedLock()
 	history := Baseline{Kind: "committed"}
 	if err != nil {
 		return r.base, history.Refuse("the committed lockfile cannot be read ("+err.Error()+")"+cannotTell, "repair the repository and retry")
