@@ -19,9 +19,9 @@ exercise() (
   source "$layout/safe-run" >/dev/null
   if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
   cpu_count() { printf 4; }
-  read_run_setting value warn-env
-  [[ $value == true && ! -e $CONFIG_FILE && ! -e $AUDIT_LOG ]] || fail "$mode seeded on read"
   if [[ $mode == standalone ]]; then
+    standalone_setting value warn-env
+    [[ $value == true && ! -e $CONFIG_FILE && ! -e $AUDIT_LOG ]] || fail "$mode seeded on read"
     read_sandbox_limits selected
     [[ ${selected[*]} == '256 2g 2 1024:1024 300' && ! -e $CONFIG_FILE ]] || fail "$mode defaults"
   fi
@@ -46,22 +46,18 @@ JSON
   [[ $(stat -c %Y "$CONFIG_FILE") == 123456 && $(stat -c %Y "$AUDIT_LOG") == 123456 &&
      $(<"$AUDIT_LOG") == sentinel ]] || fail "$mode changed operator state"
   jq -e '.packages.kept == {}' "$HOST_ALLOW_FILE" >/dev/null
-  if [[ $mode == built ]]; then
-    jq() { fail 'core selection called jq'; }
-    awk() { fail 'core selection called awk'; }
-  fi
-  for key in npx bunx pipx uvx signing-key auto-export warn-env; do
-    read_run_setting value "$key"
-    case "$key" in
-      npx) [[ $value == $'first\nsecond' ]] ;;
-      bunx) [[ $value == end ]] ;;
-      pipx|uvx) [[ -z $value ]] ;;
-      signing-key) [[ $value == test-selector ]] ;;
-      auto-export) [[ $value == false ]] ;;
-      warn-env) [[ $value == true ]] ;;
-    esac || fail "$mode $key"
-  done
   if [[ $mode == standalone ]]; then
+    for key in npx bunx pipx uvx signing-key auto-export warn-env; do
+      standalone_setting value "$key"
+      case "$key" in
+        npx) [[ $value == $'first\nsecond' ]] ;;
+        bunx) [[ $value == end ]] ;;
+        pipx|uvx) [[ -z $value ]] ;;
+        signing-key) [[ $value == test-selector ]] ;;
+        auto-export) [[ $value == false ]] ;;
+        warn-env) [[ $value == true ]] ;;
+      esac || fail "$mode $key"
+    done
     read_sandbox_limits selected
     [[ ${selected[*]} == '018 16g 0.5 064:066 030' ]] || fail "$mode decimal limits"
     printf '%s\n' '{"sandbox":{"pids_limit":"18446744073709551632","memory":"255m","cpus":"4.1","ulimit_nofile":"65:64","timeout_seconds":3601}}' >"$CONFIG_FILE"
@@ -73,13 +69,13 @@ JSON
   ln -s "$work/absent" "$BLOCKED_FILE"
   if (ensure_dirs) 2>/dev/null; then fail "$mode dangling link"; fi
   [[ ! -e "$work/absent" ]] || fail "$mode created link target"
-  echo "ok - $mode concurrent startup, existing stores, and selectors"
+  echo "ok - $mode concurrent startup and existing stores"
 )
 exercise built
 exercise standalone
-echo "ok - standalone sandbox defaults, decimal limits and fallback"
+echo "ok - standalone settings, sandbox defaults, decimal limits and fallback"
 
-layout=$(safe_test_layout "$ROOT" "$work/fault" --roots-under "$work/fault-roots")
+layout=$(safe_test_layout "$ROOT" "$work/fault" --strict-env --roots-under "$work/fault-roots")
 set -- --no-init --version
 source "$layout/safe-run" >/dev/null
 rc=0
@@ -99,6 +95,20 @@ for cmd in run-config run-config-check; do
   [[ $rc == 2 && ! -s $work/out && ! -s $work/err && ! -e $CONFIG_DIR ]] || fail "$cmd limits"
 done
 echo 'ok - retired limit requests stop before reading the frame or creating stores'
+for key in npx bunx uvx pipx signing-key auto-export warn-env; do
+  value=''
+  case $key in auto-export|warn-env) value=true ;; esac
+  printf '%s\0' setting "$key" "$value" end >"$work/frame"
+  for cmd in run-config run-config-check; do
+    rc=0
+    {
+      "$CORE_EXE" "$cmd" setting "$CONFIG_FILE" "$key" >"$work/out" 2>"$work/err" || rc=$?
+      cmp "$work/frame" - || fail "$cmd setting consumed input"
+    } <"$work/frame"
+    [[ $rc == 2 && ! -s $work/out && ! -s $work/err && ! -e $CONFIG_DIR ]] || fail "$cmd setting $key"
+  done
+done
+echo 'ok - retired setting requests leave caller input and stores untouched'
 safe_test_set_roots "$layout" "config=$work/moved"
 if (ensure_dirs) 2>/dev/null; then fail 'accepted changed record before startup'; fi
 [[ ! -e $CONFIG_DIR && ! -e $DATA_DIR && ! -e $work/moved/run ]] || fail 'wrote after record change'
@@ -110,13 +120,6 @@ cat >"$CORE_EXE" <<'PY'
 import os,subprocess,sys
 fault=os.environ['FAULT']
 step=sys.argv[2]
-if step=='setting':
-    with open(os.environ['CALLS'],'a') as log:
-        print(sys.argv[1],file=log)
-    checking=sys.argv[1]=='run-config-check'
-    if checking != fault.startswith('check-'):
-        os.execv(os.environ['REAL_CORE'],[os.environ['REAL_CORE'],*sys.argv[1:]])
-    fault=fault.removeprefix('check-')
 if step in ('start','verify'):
     with open(os.environ['CALLS'],'a') as log:
         print(step,file=log)
@@ -135,8 +138,6 @@ if step=='start':
         record=os.path.join(os.path.dirname(os.environ['REAL_CORE']),'safe-roots')
         os.rename(record,record+'.saved')
 fields=data.split(b'\0')
-if fault=='selector': fields[2]=b'private-marker'
-if fault=='kind': fields[1]=b'wrong'
 if fault=='config': fields[2]=b'wrong'
 if fault=='step': fields[0]=b'verify' if step=='start' else b'start'
 if fault=='ready': fields[1]=b'other'
@@ -168,14 +169,31 @@ for FAULT in {,verify-}{silent,short,extra,late,header,changed,config,step,ready
   [[ $(<"$CALLS") == "$expected" ]] || fail "$FAULT call order"
 done
 echo 'ok - missing stores and invalid startup receipts stop without replay'
-for FAULT in silent short extra late header changed; do
-  if (ensure_dirs) 2>/dev/null; then fail "$FAULT init"; fi
-done
-for FAULT in {,check-}{silent,short,extra,late,header,changed,kind,selector}; do
-  : >"$CALLS"
-  if read_run_setting unused npx; then fail "$FAULT runner"; fi
-  expected=run-config
-  if [[ $FAULT == check-* || $FAULT == selector || $FAULT == changed ]]; then expected+=$'\nrun-config-check'; fi
-  [[ $(<"$CALLS") == "$expected" ]] || fail "$FAULT setting order"
-done
-echo 'ok - broken replies never supply settings or authorize startup'
+
+# A linked runner must be selected by the installed command itself. A bad
+# configuration must stop it before the child can consume caller input.
+(
+  cd "$work"
+  cat >fixture-npx <<'RUNNER'
+#!/usr/bin/bash
+echo ran >>runner-calls
+read -r word
+printf '%s\0' "$@" "$word"
+exit 19
+RUNNER
+  chmod 700 fixture-npx
+  echo '{"packages":{"fixture":{"version":"1.2.3"}}}' >"$HOST_ALLOW_FILE"
+  jq -n --arg path "$PWD/fixture-npx" '{runners:{npx_real:$path}}' >"$CONFIG_FILE"
+  rc=0
+  PATH=/missing "$layout/safe-run" --no-init fixture@1.2.3 -- word <<<caller >out 2>err || rc=$?
+  [[ $rc == 19 && $(<runner-calls) == ran ]] || { cat err >&2; fail "configured host runner ($rc)"; }
+  printf '%s\0' --yes --ignore-scripts --package=fixture@1.2.3 -- fixture word caller | cmp - out
+  printf '{"runners":{},"runners":{"npx_real":%s}}\n' "$(jq -Rn --arg path "$PWD/fixture-npx" '$path')" >"$CONFIG_FILE"
+  rc=0
+  { PATH=/missing "$layout/safe-run" --no-init fixture@1.2.3 >out 2>err || rc=$?
+    read -r line
+  } <<<caller
+  [[ $rc == 100 && ! -s out && $(<runner-calls) == ran && $line == caller ]] || fail 'duplicate runners'
+  grep -q 'cannot read runner configuration' err
+)
+echo 'ok - native host launch uses the configured runner and refuses duplicate settings'
