@@ -34,6 +34,8 @@ func TestWhatAGoCommandDownloadsIsAudited(t *testing.T) {
 		{"mod download", "", true},
 		{"mod tidy", "", true},
 		{"mod vendor", "", false},
+		{"mod tidy -C sub", "", false},
+		{"mod download -C sub", "", false},
 		{"mod", "", false},
 		{"build ./...", "", true},
 		{"test -run h.example/a@v1", "", true},
@@ -223,5 +225,45 @@ func TestAComposerCommandThatCannotBeReadIsRefused(t *testing.T) {
 	m := newMachine(t)
 	if code, _, _, _ := m.run("composer", "global install"); code != host.Policy || !strings.Contains(m.read("stderr"), "set COMPOSER_HOME") {
 		t.Error(code, m.read("stderr"))
+	}
+}
+
+func TestTheCommandsThatAskAboutPrivatePackages(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ tool, line, asked string }{
+		{"go", "run .", "private-go --gate install --project-dir . -- run ."},
+		{"go", "install ./cmd/x", "private-go --gate install --project-dir . -- install ./cmd/x"},
+		{"go", "vet ./...", "private-go --gate install --project-dir . -- vet ./..."},
+		{"go", "list -m all", "private-go --gate install --project-dir . -- list -m all"},
+		{"go", "mod vendor", "private-go --gate install --project-dir . -- mod vendor"},
+		{"go", "mod tidy", "private-go --gate install --project-dir . -- mod tidy"},
+		{"go", "build ./...", "private-go --gate install --project-dir . -- build ./..."},
+		{"go", "version", ""},
+		{"pip", "install -r a.txt --constraint=b.txt -rc.txt x==1", "private-python-project --gate install -- a.txt b.txt c.txt"},
+		{"uv", "pip install -r a.txt", "private-python-project --gate install -- a.txt"},
+		{"pip", "install x==1", ""},
+		{"composer", "install", ""},
+		{"cargo", "build", ""},
+		{"pnpm", "install", "private-npm-project --gate install --tool pnpm --class install --project-dir . -- install"},
+		{"yarn", "", "private-npm-project --gate install --tool yarn --class install --project-dir . --"},
+		{"bun", "install --cwd sub", ""},
+	} {
+		m := newMachine(t)
+		for _, name := range []string{"go.mod", "composer.json", "composer.lock", "package.json", "Cargo.toml", "a.txt", "b.txt", "c.txt", "sub/x"} {
+			m.file("work/"+name, "")
+		}
+		m.file("config/run/private-registries.json", "{}")
+		if code, _, _, _ := m.run(c.tool, c.line); code != 0 {
+			t.Errorf("%s %s: %d %s", c.tool, c.line, code, m.read("stderr"))
+		}
+		asked := ""
+		for _, call := range strings.Split(m.read("calls"), "\n") {
+			if _, question, ok := strings.Cut(call, " private-"); ok {
+				asked = "private-" + question
+			}
+		}
+		if !strings.HasPrefix(asked, c.asked) || (c.asked == "") != (asked == "") {
+			t.Errorf("%s %s asked %q", c.tool, c.line, asked)
+		}
 	}
 }

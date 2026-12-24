@@ -75,17 +75,7 @@ func (g *Gate) goCheck(args []string) int {
 	}
 	switch g.Subcommand {
 	case "build", "test":
-		there := g
-		// -C is only read as the first flag.
-		if len(after) > 0 {
-			name, dir, attached := strings.Cut(after[0], "=")
-			if !attached && len(after) > 1 {
-				dir = after[1]
-			}
-			if name == "-C" || name == "--C" {
-				there = g.at(dir)
-			}
-		}
+		there := g.goThere(after)
 		return scan(there, there.Exists(goProject...) && there.goResident(after))
 	case "vet", "list":
 		// The scanner runs "go list" itself: a scan here would never end.
@@ -99,20 +89,21 @@ func (g *Gate) goCheck(args []string) int {
 			// "path@version" is downloaded whatever the project needs.
 			_, named, _ := goOperands(after[1:])
 			chosen := slices.DeleteFunc(slices.Clone(named), func(word string) bool { return !strings.Contains(word, "@") })
+			there := g.goThere(after[1:])
 			if len(chosen) == 0 {
-				return scan(g, false)
+				return scan(there, false)
 			}
 			if code := private(); code != 0 {
 				return code
 			}
-			if len(chosen) < len(named) && g.Exists(goProject...) {
-				if code := g.ScanProject(); code != 0 {
+			if len(chosen) < len(named) && there.Exists(goProject...) {
+				if code := there.ScanProject(); code != 0 {
 					return code
 				}
 			}
 			return g.CheckMany("go", goModules(chosen)...)
 		case "tidy":
-			return scan(g, false)
+			return scan(g.goThere(after[1:]), false)
 		case "vendor", "graph", "why", "verify":
 			return private()
 		}
@@ -140,6 +131,22 @@ func (g *Gate) goCheck(args []string) int {
 		return g.CheckMany("go", GoSpec(named[0]))
 	}
 	return 0
+}
+
+// goThere is the gate of the directory -C names, which go reads only as the
+// first flag.
+func (g *Gate) goThere(args []string) *Gate {
+	if len(args) == 0 {
+		return g
+	}
+	name, dir, attached := strings.Cut(args[0], "=")
+	if !attached && len(args) > 1 {
+		dir = args[1]
+	}
+	if name != "-C" && name != "--C" {
+		return g
+	}
+	return g.at(dir)
 }
 
 // goModules are the packages to audit among the words of a command: neither a

@@ -4,6 +4,12 @@
 
 - Security: packages that pnpm, yarn and bun install through a longer spelling of a command are now audited: `pnpm add -w <package>` (the gate took the package for the value of `-w`), `pnpm recursive add` with its aliases, `pnpm with <version> add`, `yarn workspace <name> add`, `yarn workspaces foreach add`, `yarn global` with an option before `add`, and `bun a`. `pnpm fetch`, `pnpm deploy`, `yarn workspaces focus` and the other names of `pnpm ci` now take the project scan. pnpm's `--config.registry=` counts as a source, and the project scan follows `--dir` and `--cwd`.
 
+- Security: `pnpm create`, `yarn create` and `bun create` (with `bun c`) ran a `create-<name>` package from the registry without an audit. The gate now audits it, as it does for `npm create`. A template of Bun that is already on this machine is not a package.
+
+- Security: `go get <module>` and `go mod download <module>@<version>` audit the modules they name, as `go install` and `go run` do. `@none`, `all`, `./...`, `go` and `toolchain` name nothing to audit. `go install -ldflags -p <module>` no longer hides the module, and `cargo +<toolchain> install <crate>` and cargo's `b`, `c` and `t` are gated as the commands they are.
+
+- `go build` and `go test` are not refused for a critical finding when they install nothing: every module of `go.sum` is already in the module cache, or the project is vendored, and go may not change `go.mod`. The scan is then a report. A malware record still stops the command. The gate asks as before when a module is missing, in a workspace, and with `-mod=mod` or `-modfile`. `go build -C <dir>`, `go mod tidy -C <dir>` and `cargo --manifest-path` scan the project they build.
+
 - A question of the install gate ends when nobody answers it for five minutes. The command is refused (102) and names the way to answer, instead of holding the terminal and what waits for it.
 
 - An audit that ends without a verdict, because it broke or ran out of time, no longer leaves the operator without a way on: at a terminal the gate says what is missing and asks whether to install this once. Nothing is recorded for later. Elsewhere it still refuses (100).
