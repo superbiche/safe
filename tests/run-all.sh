@@ -81,6 +81,7 @@ SUITES=(
   tests/install/roots.sh
   tests/contract/docs_drift.sh
   tests/contract/lane_auditor.sh
+  tests/contract/lane_acceptance.sh
   tests/contract/gate_components.sh
   tests/contract/gate_interpreter.sh
   tests/contract/gate_tools.sh
