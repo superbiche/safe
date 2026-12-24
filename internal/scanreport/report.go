@@ -35,12 +35,23 @@ type Report struct {
 	Source  json.RawMessage `json:"source_scan"`
 	Verdict string          `json:"verdict"`
 	Private *PrivateFilter  `json:"private_npm_filter,omitempty"`
-	Delta   Delta           `json:"delta"`
+	// What was left out of the questions to public services, by ecosystem.
+	PrivateOmitted map[string]int  `json:"private_omitted,omitempty"`
+	Lockfiles      []LockfileCount `json:"lockfiles,omitempty"`
+	Delta          Delta           `json:"delta"`
 }
 
 type PrivateFilter struct {
 	Filtered bool `json:"filtered"`
 	Omitted  int  `json:"omitted"`
+}
+
+// LockfileCount is how many packages each scanner read in one lockfile. A nil
+// count means that the scanner was not given it or could not read it.
+type LockfileCount struct {
+	Path string `json:"path"`
+	OSV  *int   `json:"osv_scanner"`
+	Syft *int   `json:"syft"`
 }
 
 type Summary struct {
@@ -168,10 +179,12 @@ type Artifacts struct {
 	Previous                         *Previous
 	HasNPMLock                       bool
 	Private                          *PrivateFilter
+	PrivateOmitted                   map[string]int
+	Lockfiles                        []LockfileCount
 }
 
 func Build(meta Metadata, in Artifacts) (Report, error) {
-	r := Report{Metadata: meta, Audits: in.Audits, Source: in.Source, Private: in.Private, Verdict: "GO"}
+	r := Report{Metadata: meta, Audits: in.Audits, Source: in.Source, Private: in.Private, PrivateOmitted: in.PrivateOmitted, Lockfiles: in.Lockfiles, Verdict: "GO"}
 	if in.Source == nil {
 		r.Source = json.RawMessage(`{"status":"skipped","note":"source scan unavailable","scanned_files":0,"total":0,"findings":[]}`)
 	}

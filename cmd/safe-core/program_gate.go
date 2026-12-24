@@ -8,6 +8,7 @@ import (
 	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/lane/composer"
 	"github.com/superbiche/safe/internal/lane/npm"
+	"github.com/superbiche/safe/internal/lane/yarn"
 )
 
 // newGate wires the gate of every tool. The packages that build on
@@ -16,8 +17,9 @@ func newGate(h *host.Host) *gate.Gate {
 	g := gate.New(h)
 	g.Tools["npm"] = npmgate.Run
 	g.Tools["mise"] = misegate.Tool
-	g.Lane = npm.Run
+	g.Tools["yarn"] = lane.Before(g.Tools["yarn"], yarn.Covers, yarn.Run)
 	g.Tools["composer"] = lane.Before(g.Tools["composer"], composer.Covers, composer.Run)
+	g.Lane = npm.Run
 	return g
 }
 

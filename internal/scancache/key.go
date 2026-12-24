@@ -46,6 +46,9 @@ type Filter struct {
 	HasNamespace, Filtered bool
 	Omitted                int
 	Locks, Directories     map[string]string
+	// Names are the registered private namespaces: they decide what the
+	// scanners that ask public services were shown.
+	Names []string
 }
 
 // The portable key omits the staging directory. The second digest compares
@@ -139,6 +142,9 @@ func (req Request) Bind(in Inputs) (Binding, error) {
 			return Binding{}, errMiss
 		}
 		fmt.Fprintf(h, "filter-private-npm\t%d\t%d\t%d\n", bit(f.HasNamespace), bit(f.Filtered), f.Omitted)
+		for _, name := range f.Names {
+			fmt.Fprintf(h, "private\t%q\n", name)
+		}
 	}
 	for _, tool := range tools {
 		path, ok := in.Tools[tool]

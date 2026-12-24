@@ -50,6 +50,8 @@ func words(text string) []string { return strings.Fields(text) }
 type settings struct {
 	// doc is what Yarn reads in the file's place: texts, lists and maps.
 	doc map[string]any
+	// keys are all the settings the file has.
+	keys []string
 	// release is the Yarn the file selects, by yarnPath, as it is written.
 	release string
 	plugins []plugin
@@ -84,7 +86,7 @@ func projectSettings(raw []byte, lookup func(string) (string, bool)) (settings, 
 	if err != nil {
 		return settings{}, err
 	}
-	s := settings{doc: map[string]any{}}
+	s := settings{doc: map[string]any{}, keys: doc.Keys}
 	for _, key := range doc.Keys {
 		value := doc.Get(key)
 		if key == "enableScripts" {
@@ -223,7 +225,7 @@ func homeSettings(raw []byte, home string, lookup func(string) (string, bool)) (
 	if err != nil {
 		return settings{}, err
 	}
-	s := settings{doc: map[string]any{}}
+	s := settings{doc: map[string]any{}, keys: doc.Keys}
 	for _, key := range doc.Keys {
 		value := doc.Get(key)
 		switch key {
@@ -355,7 +357,8 @@ func merge(near, far any) map[string]any {
 
 // alone is the project's file without what over put in the operator's.
 func (project settings) alone() settings {
-	rest := settings{doc: maps.Clone(project.doc)}
+	rest := settings{doc: map[string]any{}}
+	maps.Copy(rest.doc, project.doc)
 	for _, key := range append([]string{"npmRegistryServer"}, shared...) {
 		delete(rest.doc, key)
 	}
@@ -409,6 +412,7 @@ func (s *settings) under(far settings) (what string) {
 			return "a setting (" + key + ") that the project's own file has as well"
 		}
 	}
+	s.keys = slices.Concat(s.keys, far.keys)
 	if s.scripts == "" {
 		s.scripts = far.scripts
 	}

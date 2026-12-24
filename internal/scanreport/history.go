@@ -3,6 +3,7 @@ package scanreport
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -221,6 +223,56 @@ func displayRune(r rune) rune {
 		return ' '
 	}
 	return r
+}
+
+// Why Compare has nothing to compare.
+var (
+	ErrNoScan     = errors.New("no scan of this machine is kept")
+	ErrNoPrevious = errors.New("no previous scan of this machine is kept")
+)
+
+// Compare renders the difference between the last kept inventory of a machine
+// and the one before it, or the last one before the cutoff. data is the data
+// directory of the auditor.
+func Compare(data, machine string, cutoff *int64) (string, error) {
+	latest, previous, err := Pair(filepath.Join(data, "sbom", machine), cutoff)
+	switch {
+	case err != nil:
+		return "", err
+	case latest == "":
+		return "", ErrNoScan
+	case previous == "":
+		return "", ErrNoPrevious
+	}
+	info, err := os.Lstat(previous)
+	if err != nil {
+		return "", err
+	}
+	old, now := Snapshot{Path: previous}, Snapshot{Path: latest}
+	for _, s := range []*Snapshot{&old, &now} {
+		if s.SBOM, err = readRegular(s.Path); err != nil {
+			return "", err
+		}
+		day := strings.TrimSuffix(filepath.Base(s.Path), SBOMSuffix)
+		s.Report, err = readRegular(filepath.Join(data, "results", machine, day+ReportSuffix))
+		if err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	log, _ := readRegular(filepath.Join(data, "host-allow-log.jsonl")) // it only adds lines
+	return Diff(machine, old, now, log, info.ModTime().Unix())
+}
+
+func readRegular(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("expected a regular file")
+	}
+	return io.ReadAll(f)
 }
 
 // Diff renders only after both inventories and any paired results decode.
