@@ -73,6 +73,10 @@ safe_test_lane_config_answer() (
     [[ "${phase}" != frozen ]] || opts=("${opts[@]:1}")
     cd -- "${dir}" || return 3
     cfg="$("$0" "${npm_dir}/bin/npm-cli.js" config list "${opts[@]}" --json 2>/dev/null)" || return 3
+    # npm reports workspaces=false under --no-workspaces. A stand-in that names the key itself (one that ignores the option) keeps its own answer.
+    for a in "${argv[@]}"; do
+      [[ "${a}" != --no-workspaces && "${a}" != --workspaces=false ]] || cfg="$(/usr/bin/jq -c '{workspaces: false} + .' <<<"${cfg}")" || return 3
+    done
     reg="$(/usr/bin/jq -c --arg k "${key}" '{argv: .[$k]}' <<<"${input}" | "$0" "${script}" "${npm_dir}" registries)" || return 3
     /usr/bin/jq -e 'type == "object" and (."package-lock" | type == "boolean") and (."ignore-scripts" | type == "boolean")' <<<"${cfg}" >/dev/null || return 3
     /usr/bin/jq -e 'type == "object" and .schema_version == 1' <<<"${reg}" >/dev/null || return 3

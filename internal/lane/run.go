@@ -111,6 +111,15 @@ type Plan struct {
 	Lockfile, Manifest string
 	// Before is the copy of the lockfile on disk, empty without one.
 	Before string
+	// Unchanged: the command leaves every file of the project as it is. Only a
+	// manager that installs elsewhere has such commands (go build).
+	Unchanged bool
+	// Fallback: the ordinary gate may keep the command when it introduces
+	// nothing over the committed lockfile and evidence cannot be read. An
+	// outage must not stop a build that gate lets through.
+	Fallback bool
+	// Patience is how long the command waits for the project's lock.
+	Patience time.Duration
 }
 
 // Run is one command in the lane.
@@ -136,11 +145,13 @@ type Run struct {
 	lock     *os.File
 	decision *decision
 	facts    facts
+	recorded bool // the plan is kept as judged
 
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
 	signals  chan os.Signal
 	deferred bool // a signal waits until what runs has ended
+	scanning chan scanned
 
 	concealed []string
 }
@@ -167,7 +178,7 @@ func Do(g *gate.Gate, m Manager, verb string) gate.LaneResult {
 
 func (r *Run) steps() *Stop {
 	for _, step := range []func(*Run) *Stop{
-		r.Manager.Route, (*Run).takeLock, r.Manager.Read, r.Manager.Resolve, (*Run).judge, (*Run).publish,
+		r.Manager.Route, (*Run).takeLock, (*Run).sayInterrupted, r.Manager.Read, r.Manager.Resolve, (*Run).judge, (*Run).publish,
 	} {
 		if stop := step(r); stop != nil {
 			return stop
@@ -180,7 +191,8 @@ func (r *Run) steps() *Stop {
 // Prepare reads the operator's settings and names the places outside the
 // project. A manager calls it once a command cannot leave the lane any more
 // without a reason. A project inside safe's own directories, or the reverse,
-// would put files in the project before anything is judged.
+// would put files in the project before anything is judged. That is no matter for
+// a command that leaves the project as it is.
 func (r *Run) Prepare() *Stop {
 	roots, scratch := r.Gate.Host.Roots, r.Gate.Host.Scratch()
 	r.Config, _ = os.ReadFile(roots.Config + "/run/config.json")
@@ -189,6 +201,9 @@ func (r *Run) Prepare() *Stop {
 		return Refuse(host.Policy, "safe's data or temporary directory cannot be made absolute", "re-run install.sh with an absolute --data-dir and --cache-dir, then retry")
 	}
 	r.Storage = storage
+	if r.Plan.Unchanged {
+		return nil
+	}
 	if Inside(storage.Root, r.Project) || Inside(r.Project, storage.Root+"/project-lane") || Inside(scratch, r.Project) || Inside(r.Project, scratch) {
 		return Refuse(host.Policy, "safe's data directory or the temporary directory overlaps the project, where the lane writes nothing before publication", "run it from a project that is outside safe's data and cache directories, then retry")
 	}
@@ -215,11 +230,30 @@ func (r *Run) takeLock() *Stop {
 		return Refuse(host.Policy, "the project directory cannot be opened for locking", "retry from a readable project root")
 	}
 	r.lock = dir
-	switch err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); {
+	err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	for until := time.Now().Add(r.Plan.Patience); errors.Is(err, syscall.EWOULDBLOCK) && time.Now().Before(until); {
+		time.Sleep(20 * time.Millisecond)
+		r.checkpoint()
+		err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+	switch {
 	case errors.Is(err, syscall.EWOULDBLOCK):
 		return Refuse(host.Policy, "another command holds this project's lock", "wait for it to finish, then retry")
 	case err != nil:
 		return Broken("the project directory cannot be locked", "use a filesystem that supports locks and retry")
+	}
+	return nil
+}
+
+// sayInterrupted tells of a command that was killed while it published. It
+// comes before anything that can refuse the command. Nothing is replayed: this
+// command judges what it finds.
+func (r *Run) sayInterrupted() *Stop {
+	// A state directory that cannot be read is the publication's to refuse.
+	names, _ := projectlane.InterruptedPublications(r.Storage.Dir("state"), r.Project)
+	if len(names) > 0 {
+		r.Gate.Host.Errorf("safe: a prior project-lane command was interrupted during publication; %s and %s may be newer than what is installed. Re-run %s install through safe before running project code; inspect %s in the project before removing it.",
+			r.Manager.Manifest(), r.Manager.Lockfile(), r.Manager.Tool(), strings.Join(names, ", "))
 	}
 	return nil
 }

@@ -24,9 +24,9 @@ import (
 //     here: the gate never makes or names them);
 //   - the file is created below the held project directory with its final mode (0600), written, synced, and renamed into place without
 //     replacing anything; a name is time, process and a random part, so two commands of one second cannot meet;
-//   - retention: the newest ReportsKept of the project stay. Pruning removes only regular files of the report name pattern, by name below
-//     the held directory, never through a link, and never anything outside the project's own directory; one that cannot be removed is
-//     said by the result, nothing else.
+//   - retention: the newest ReportsKept of the project stay, and what a killed writer left half made goes. Pruning removes only regular
+//     files of the report name pattern, by name below the held directory, never through a link, and never anything outside the project's
+//     own directory; one that cannot be removed is said by the result, nothing else.
 //
 // The project's key (the directory's name) is the digest of the project's physical path. It is not a member of any document.
 
@@ -36,6 +36,12 @@ const ReportsKept = 50
 // The name of a report: the UTC time to the microsecond (so that the names sort in the order the documents were written, and retention
 // removes the oldest), the process and a random part.
 var reportName = regexp.MustCompile(`\A[0-9]{8}T[0-9]{6}\.[0-9]{6}Z-[0-9]+-[0-9a-f]{8}\.json\z`)
+
+// A report is written under this prefix, then renamed. No writer takes as long as stagedAbandoned: a file older than that has none.
+const (
+	stagedPrefix    = ".staged-"
+	stagedAbandoned = 10 * time.Minute
+)
 
 // ReportStore is the lane's data directory (<data>/project-lane lives below it).
 type ReportStore struct{ Data string }
@@ -117,7 +123,7 @@ func (s ReportStore) Write(project string, content []byte, now time.Time) (strin
 		return "", err
 	}
 	name := fmt.Sprintf("%s-%d-%s.json", now.UTC().Format(reportStamp), os.Getpid(), hex.EncodeToString(random[:]))
-	staged := ".staged-" + name
+	staged := stagedPrefix + name
 	if _, err := dir.createExclusiveMode(staged, content, 0o600); err != nil {
 		return "", err
 	}
@@ -154,25 +160,37 @@ func afterNewest(dir *dirHandle, now time.Time) time.Time {
 	return now
 }
 
-// pruneReports removes the oldest reports past the bound, never the one named own: regular files of the pattern only.
+// pruneReports removes the oldest reports past the bound, never the one named own, and the abandoned halves: regular files of the
+// pattern only.
 func pruneReports(dir *dirHandle, own string) error {
 	names, err := dir.names()
 	if err != nil {
 		return err
 	}
 	var mine []string
+	var failed error
+	remove := func(name string) {
+		if err := dir.remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			failed = err
+		}
+	}
 	for _, name := range names {
-		if !reportName.MatchString(name) {
+		report, staged := strings.CutPrefix(name, stagedPrefix)
+		if !reportName.MatchString(report) {
 			continue
 		}
 		info, err := dir.lstat(name)
 		if err != nil || !info.Mode().IsRegular() || !oneShotOwned(info) {
 			continue
 		}
-		mine = append(mine, name)
+		switch {
+		case !staged:
+			mine = append(mine, name)
+		case time.Since(info.ModTime()) > stagedAbandoned:
+			remove(name)
+		}
 	}
 	sort.Strings(mine)
-	var failed error
 	// the oldest past the bound go, and never the document this writer has just put in place (another writer, stamped later, may have
 	// finished first: the overlap must not cost a writer its own file)
 	excess := len(mine) - ReportsKept
@@ -184,9 +202,7 @@ func pruneReports(dir *dirHandle, own string) error {
 			continue
 		}
 		excess--
-		if err := dir.remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
-			failed = err
-		}
+		remove(name)
 	}
 	return failed
 }

@@ -4,17 +4,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 )
 
 // The graph of the optional set resolves every edge in one walk of the lockfile's directories (lockGraph). These tests
-// hold it to two references that answer one name at a time: Arborist's own rule, transcribed below, on every lockfile;
-// and resolveLockDep, which the workspace selection uses, on the lockfiles where the two say the same (a lockfile npm
-// wrote, for a workspace whose members do not enclose one another).
+// hold it, and the workspace selection that uses the same walk, to Arborist's own rule, transcribed below to answer one
+// name at a time.
 
 // arboristParent is the resolve parent of a node as Arborist's root setter finds it (node.js): the nearest directory
 // above the node's path that is itself a node: an entry, a member, or the root.
@@ -37,6 +38,15 @@ func arboristParent(lock *judgedLock, key string) string {
 // arboristResolve is Node.resolve (node.js) on the lockfile's nodes: the child of that name the node holds, or its
 // resolve parent's, to the root. "" when the name reaches nothing, or a workspace link (a project node, not an entry).
 func arboristResolve(lock *judgedLock, from, name string) string {
+	hit := arboristNode(lock, from, name)
+	if _, isLink := lock.links[hit]; isLink {
+		return ""
+	}
+	return hit
+}
+
+// arboristNode is the same with the workspace links.
+func arboristNode(lock *judgedLock, from, name string) string {
 	if !validPackageName(name) {
 		return "" // children are looked up by package name
 	}
@@ -48,14 +58,97 @@ func arboristResolve(lock *judgedLock, from, name string) string {
 		if _, isEntry := lock.entries[candidate]; isEntry {
 			return candidate
 		}
-		if _, isLink := lock.links[candidate]; isLink || cur == "" {
+		if _, isLink := lock.links[candidate]; isLink {
+			return candidate
+		}
+		if cur == "" {
 			return ""
 		}
 	}
 }
 
-// slowGraph builds the graph one edge at a time with the given resolver.
-func slowGraph(lock *judgedLock, resolve func(lock *judgedLock, from, name string) string) (out, in map[string][]setEdge) {
+// slowReachable is what a selection needs, one name at a time.
+func slowReachable(lock *judgedLock, sel Selection) map[string]bool {
+	reachable := map[string]bool{}
+	var visit func(key string)
+	member := func(path string) {
+		for key, link := range lock.links {
+			if link.Resolved == path {
+				reachable[key] = true
+			}
+		}
+		visit(path)
+	}
+	visit = func(key string) {
+		if reachable[key] {
+			return
+		}
+		reachable[key] = true
+		entry, project := lock.entries[key], false
+		if key == "" {
+			entry, project = &lock.root, true
+		} else if m, isMember := lock.members[key]; isMember {
+			entry, project = m, true
+		}
+		fields := []map[string]string{entry.dependencies}
+		if project && !sel.omits("dev") {
+			fields = append(fields, entry.devDependencies)
+		}
+		if !sel.omits("optional") {
+			fields = append(fields, entry.optionalDependencies)
+		}
+		if !sel.omits("peer") {
+			fields = append(fields, entry.peerDependencies)
+		}
+		for _, names := range fields {
+			for name := range names {
+				hit := arboristNode(lock, key, name)
+				if link, isLink := lock.links[hit]; isLink {
+					member(link.Resolved)
+				} else if hit != "" {
+					visit(hit)
+					for _, below := range lock.paths {
+						if strings.HasPrefix(below, hit+"/node_modules/") && lock.entries[below].InBundle {
+							visit(below)
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, root := range sel.SelectedRoots {
+		if root == "" {
+			visit("")
+		} else {
+			member(root)
+		}
+	}
+	return reachable
+}
+
+// expectSelections holds the selection of the root, of each member and of all
+// of them to the reference, and returns how many keys were left out.
+func expectSelections(t *testing.T, what string, lock *judgedLock) (left int) {
+	t.Helper()
+	selected := [][]string{{""}, append([]string{""}, lock.memberPaths...)}
+	for _, member := range lock.memberPaths {
+		selected = append(selected, []string{member})
+	}
+	for _, roots := range selected {
+		for _, omit := range [][]string{nil, {"dev"}, {"optional", "peer"}} {
+			sel := Selection{SelectedRoots: roots, Omit: omit}
+			got, want := computeReachable(lock, sel), slowReachable(lock, sel)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s: selection %q without %q reaches %v, Arborist's rule gives %v", what, roots, omit, got, want)
+			}
+			left += len(lock.paths) - len(got)
+		}
+	}
+	return left
+}
+
+// slowGraph builds the graph one edge at a time.
+func slowGraph(lock *judgedLock) (out, in map[string][]setEdge) {
 	out, in = map[string][]setEdge{}, map[string][]setEdge{}
 	add := func(from string, e *lockEntry, project bool) {
 		names := lockEdges(e, project)
@@ -65,7 +158,7 @@ func slowGraph(lock *judgedLock, resolve func(lock *judgedLock, from, name strin
 		}
 		sort.Strings(sorted)
 		for _, name := range sorted {
-			hit := resolve(lock, from, name)
+			hit := arboristResolve(lock, from, name)
 			if _, isEntry := lock.entries[hit]; !isEntry {
 				continue
 			}
@@ -99,11 +192,12 @@ func sortedEdges(edges map[string][]setEdge) map[string][]setEdge {
 	return sorted
 }
 
-// expectGraph holds lockGraph to one reference and returns the number of edges.
-func expectGraph(t *testing.T, what, reference string, lock *judgedLock, resolve func(lock *judgedLock, from, name string) string) int {
+// expectGraph holds lockGraph to Arborist's rule and returns the number of edges.
+func expectGraph(t *testing.T, what string, lock *judgedLock) int {
 	t.Helper()
+	const reference = "Arborist's rule"
 	out, in := lockGraph(lock)
-	wantOut, wantIn := slowGraph(lock, resolve)
+	wantOut, wantIn := slowGraph(lock)
 	if !reflect.DeepEqual(out, wantOut) {
 		for from, want := range wantOut {
 			if !reflect.DeepEqual(out[from], want) {
@@ -126,19 +220,13 @@ func expectGraph(t *testing.T, what, reference string, lock *judgedLock, resolve
 	return edges
 }
 
-func expectBothReferences(t *testing.T, what string, lock *judgedLock) int {
-	t.Helper()
-	expectGraph(t, what, "resolveLockDep", lock, resolveLockDep)
-	return expectGraph(t, what, "Arborist's rule", lock, arboristResolve)
-}
-
 func TestLockGraphOnTheRealLockfiles(t *testing.T) {
 	for _, size := range []string{"medium", "large"} {
 		lock, err := parseJudgedLockfile(buildRealTree(t, size).lock, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if edges := expectBothReferences(t, size, lock); edges < len(lock.paths) {
+		if edges := expectGraph(t, size, lock); edges < len(lock.paths) {
 			t.Fatalf("%s: %d edges for %d entries: the graph is not what the lockfile says", size, edges, len(lock.paths))
 		}
 	}
@@ -159,7 +247,8 @@ func TestLockGraphOnAWorkspace(t *testing.T) {
 	if len(lock.members) != 2 || len(lock.links) != 2 {
 		t.Fatalf("members = %d, links = %d: the fixture is not a workspace", len(lock.members), len(lock.links))
 	}
-	expectBothReferences(t, "workspace", lock)
+	expectGraph(t, "workspace", lock)
+	expectSelections(t, "workspace", lock)
 	out, _ := lockGraph(lock)
 	want := []setEdge{
 		{to: "node_modules/root-only", edgeKind: edgeKind{optional: true}},
@@ -172,7 +261,7 @@ func TestLockGraphOnAWorkspace(t *testing.T) {
 
 // Lockfiles drawn at random from few names, so that the same name is held at several depths, by a member, by the
 // member that encloses it, at the top, by a link, or nowhere; some keys have a parent the lockfile does not list. The
-// walk gives Arborist's edges on every one, and resolveLockDep's on those where the two rules say the same.
+// walk gives Arborist's edges on every one, and the selection of any member reaches what Arborist's rule gives.
 func TestLockGraphOnRandomLockfiles(t *testing.T) {
 	names := []string{"a", "b", "c", "@s/a", "@s/b", "node_modules", "@s/node_modules"}
 	for _, name := range names {
@@ -201,7 +290,7 @@ func TestLockGraphOnRandomLockfiles(t *testing.T) {
 		}
 		return e
 	}
-	edges, nested, linked, enclosed, orphans, agreeing := 0, 0, 0, 0, 0, 0
+	edges, nested, linked, enclosed, orphans, left := 0, 0, 0, 0, 0, 0
 	for round := 0; round < 600; round++ {
 		packages := map[string]any{"": entry("root")}
 		members := map[string]bool{}
@@ -220,7 +309,6 @@ func TestLockGraphOnRandomLockfiles(t *testing.T) {
 				}
 			}
 		}
-		hasEnclosed := false
 		if rng.Intn(2) == 0 {
 			member("packages/alpha")
 			if rng.Intn(2) == 0 {
@@ -228,7 +316,6 @@ func TestLockGraphOnRandomLockfiles(t *testing.T) {
 			}
 			if rng.Intn(2) == 0 {
 				member("packages/alpha/sub")
-				hasEnclosed = true
 				enclosed++
 				if rng.Intn(2) == 0 {
 					member("packages/alpha/sub/inner")
@@ -261,7 +348,8 @@ func TestLockGraphOnRandomLockfiles(t *testing.T) {
 			t.Fatalf("round %d: keys outside the tree %v: the draw is not what it says", round, lock.outside)
 		}
 		what := fmt.Sprintf("round %d: %s", round, raw)
-		edges += expectGraph(t, what, "Arborist's rule", lock, arboristResolve)
+		edges += expectGraph(t, what, lock)
+		left += expectSelections(t, what, lock)
 		orphan := false
 		for _, key := range lock.paths {
 			parent := parentEntry(key)
@@ -272,14 +360,10 @@ func TestLockGraphOnRandomLockfiles(t *testing.T) {
 		if orphan {
 			orphans++
 		}
-		if !orphan && !hasEnclosed {
-			expectGraph(t, what, "resolveLockDep", lock, resolveLockDep)
-			agreeing++
-		}
 	}
-	if edges < 3000 || nested < 3000 || linked < 50 || enclosed < 50 || orphans < 50 || agreeing < 100 {
-		t.Fatalf("%d edges, %d nested components, %d links, %d workspaces with an enclosed member, %d lockfiles with an unlisted parent, %d where both rules agree: the draw does not exercise the walk",
-			edges, nested, linked, enclosed, orphans, agreeing)
+	if edges < 3000 || nested < 3000 || linked < 50 || enclosed < 50 || orphans < 50 || left < 1000 {
+		t.Fatalf("%d edges, %d nested components, %d links, %d workspaces with an enclosed member, %d lockfiles with an unlisted parent, %d keys left out by a selection: the draw does not exercise the walk",
+			edges, nested, linked, enclosed, orphans, left)
 	}
 }
 
@@ -302,12 +386,14 @@ func TestLockGraphRestsOnLinksAtTheTopOnly(t *testing.T) {
 	}
 }
 
-// The three places where the walk and the one-name resolver differ, each on npm's side. Each case holds both answers:
-// when resolveLockDep comes to agree, lockGraph's comment says so too.
-func TestLockGraphStatedDifferencesWithTheOneNameResolver(t *testing.T) {
+// Three places where a resolver that builds each candidate key in turn is easily wrong. The set and the selection
+// both answer as npm does.
+func TestTheSetAndTheSelectionLookANameUpAsNpmDoes(t *testing.T) {
 	parse := func(t *testing.T, members map[string]bool, packages map[string]any) *judgedLock {
 		t.Helper()
-		packages[""] = map[string]any{"name": "root", "version": "1.0.0"}
+		if packages[""] == nil {
+			packages[""] = map[string]any{"name": "root", "version": "1.0.0"}
+		}
 		raw, err := json.Marshal(map[string]any{"lockfileVersion": 3, "packages": packages})
 		if err != nil {
 			t.Fatal(err)
@@ -318,8 +404,16 @@ func TestLockGraphStatedDifferencesWithTheOneNameResolver(t *testing.T) {
 		}
 		return lock
 	}
+	expectReached := func(t *testing.T, lock *judgedLock, root string, want ...string) {
+		t.Helper()
+		reached := slices.Sorted(maps.Keys(computeReachable(lock, Selection{SelectedRoots: []string{root}})))
+		if slices.Sort(want); !slices.Equal(reached, want) {
+			t.Fatalf("the selection of %q reaches %q, want %q", root, reached, want)
+		}
+	}
 	t.Run("a name that is not one package name names nothing", func(t *testing.T) {
 		lock := parse(t, nil, map[string]any{
+			"":                              map[string]any{"dependencies": map[string]string{"x": "1.0.0"}},
 			"node_modules/x":                map[string]any{"version": "1.0.0", "dependencies": map[string]string{"a/node_modules/b": "1.0.0", "a": "1.0.0"}},
 			"node_modules/a":                map[string]any{"version": "1.0.0"},
 			"node_modules/a/node_modules/b": map[string]any{"version": "1.0.0"},
@@ -328,9 +422,7 @@ func TestLockGraphStatedDifferencesWithTheOneNameResolver(t *testing.T) {
 		if want := []setEdge{{to: "node_modules/a"}}; !reflect.DeepEqual(out["node_modules/x"], want) {
 			t.Fatalf("edges = %v, want %v", out["node_modules/x"], want)
 		}
-		if got := resolveLockDep(lock, "node_modules/x", "a/node_modules/b"); got != "node_modules/a/node_modules/b" {
-			t.Fatalf("the one-name resolver gives %q: the stated difference is gone", got)
-		}
+		expectReached(t, lock, "", "", "node_modules/x", "node_modules/a")
 	})
 	t.Run("a member inside another member looks in the enclosing member's node_modules before the root's", func(t *testing.T) {
 		lock := parse(t, map[string]bool{"packages/a": true, "packages/a-b": true, "packages/a/sub": true}, map[string]any{
@@ -352,9 +444,8 @@ func TestLockGraphStatedDifferencesWithTheOneNameResolver(t *testing.T) {
 				t.Fatalf("edges of %s = %v, want one to %s", from, got, want)
 			}
 		}
-		if got := resolveLockDep(lock, "packages/a/sub", "x"); got != "node_modules/x" {
-			t.Fatalf("the one-name resolver gives %q: the stated difference is gone", got)
-		}
+		expectReached(t, lock, "packages/a/sub", "packages/a/sub", "packages/a/node_modules/x")
+		expectReached(t, lock, "packages/a-b", "packages/a-b", "node_modules/x")
 	})
 	t.Run("an entry whose parent directory is not an entry is held by nobody", func(t *testing.T) {
 		lock := parse(t, nil, map[string]any{
@@ -367,8 +458,6 @@ func TestLockGraphStatedDifferencesWithTheOneNameResolver(t *testing.T) {
 		if want := []setEdge{{to: "node_modules/y"}}; !reflect.DeepEqual(out["node_modules/gone/node_modules/x"], want) {
 			t.Fatalf("edges = %v, want %v", out["node_modules/gone/node_modules/x"], want)
 		}
-		if got := resolveLockDep(lock, "node_modules/gone/node_modules/x", "y"); got != "node_modules/gone/node_modules/y" {
-			t.Fatalf("the one-name resolver gives %q: the stated difference is gone", got)
-		}
+		expectReached(t, lock, "", "") // the root names neither
 	})
 }
