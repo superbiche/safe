@@ -18754,7 +18754,8 @@ case_project_lane_routing_with_the_switch_off_the_delegate_environment_is_untouc
       : > "${LOG_FILE}"
       lane_run "${state}${script}\""
       line="$(grep '^ENVSAFE' "${LOG_FILE}" | tail -n 1)"
-      [[ "${line}" == *'SAFE_GATE_MISE_EXTRA_OPT=keep'*  && "${line}" == *'SAFE_GATE_LANE_FOREIGN=theirs'* && "${line}" == *'BASH_FUNC_g%%'* ]] \
+      # a compiled program hands no SAFE_GATE_* name to the delegate (internal/callerenv)
+      [[ "${line}" == *'BASH_FUNC_g%%'* ]] && { ! bash_only || [[ "${line}" == *'SAFE_GATE_MISE_EXTRA_OPT=keep'* && "${line}" == *'SAFE_GATE_LANE_FOREIGN=theirs'* ]]; } \
         || { fail "$FUNCNAME: ${mode}: ${script}: the delegate's environment changed (${line})"; return; }
       assert_err_not_contains_fragment 'project lane' "$FUNCNAME: ${mode}: ${script}" || return
     done
@@ -19428,9 +19429,15 @@ case_project_lane_routing_the_lane_never_enters_the_old_differential_path_the_on
     rm -rf "${WORK_DIR}/node_modules"
     : > "${LOG_FILE}"
     lane_run "npm ${verb}"
-    assert_status 100 "$FUNCNAME: ${verb} off" || return
-    assert_err_contains_fragment 'node_modules is absent' "$FUNCNAME: ${verb} off" || return
     assert_err_not_contains_fragment '[lane: project]' "$FUNCNAME: ${verb} off" || return
+    if bash_only; then
+      assert_status 100 "$FUNCNAME: ${verb} off" || return
+      assert_err_contains_fragment 'node_modules is absent' "$FUNCNAME: ${verb} off" || return
+    else   # the compiled gate has no older path: the ordinary gate, which says that it does not judge the closure
+      assert_status 0 "$FUNCNAME: ${verb} off" || return
+      assert_err_contains_fragment "npm ${verb} [lane: one-shot, the operator turned the project lane off" "$FUNCNAME: ${verb} off" || return
+      grep -q $'^AUDIT\trepo-audit\t' "${LOG_FILE}" || { fail "$FUNCNAME: ${verb} off: the project was not scanned"; return; }
+    fi
   done
   # global: refused by the old code at once, whatever the switch says
   lane_prepare "lane-oldpath-global" kept@1.0.0
