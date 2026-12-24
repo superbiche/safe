@@ -22476,24 +22476,14 @@ printf '%s\n' '{"verdict":"GO","warn_causes":[]}'
 AUDIT
   chmod +x "$dir/curl" "$dir/safe-audit"
   if [[ ${1:-} == warn ]]; then printf '%s\n' "$LANE_PREFLIGHT_WARN" >"$dir/warn"; fi
-  # The runner asks the auditor beside itself and the system's curl. Neither
-  # may reach a live service here: it runs from a directory of its own, with
-  # the fixture mounted over curl.
+  # The runner asks the auditor beside itself: it runs from a directory of its
+  # own, with these providers and not the evidence stub of the gate.
   mkdir -p "$CASE_DIR/runner"
   put_runner "$CASE_DIR/runner"
+  safe_test_set_system_path "$dir:/usr/bin:/bin" "$CASE_DIR/runner/safe-run"
   cp "$dir/safe-audit" "$CASE_DIR/runner/safe-audit"
   layout_roots "$CASE_DIR/runner"
-  rm -f "$BIN_DIR/safe-run"
-  cat >"$BIN_DIR/safe-run" <<'RUNNER'
-#!/usr/bin/env bash
-exec /usr/bin/unshare -r -m /usr/bin/bash -ec '
-  dir=$1 uid=$2 gid=$3
-  shift 3
-  /usr/bin/mount --bind "$dir/providers/curl" /usr/bin/curl
-  exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$dir/runner/safe-run" "$@"
-' _ "$(dirname "$(dirname "$(readlink -f "$0")")")" "$(id -u)" "$(id -g)" "$@"
-RUNNER
-  chmod +x "$BIN_DIR/safe-run"
+  ln -sfT "$CASE_DIR/runner/safe-run" "$BIN_DIR/safe-run"
 }
 
 # The host-grant path (`[a]`): the REAL runner's initialisation and preflight run with the lane's verified core and no seed directory.
@@ -23098,7 +23088,7 @@ standing_run() {
   (
     cd "${PIN_CWD:-${WORK_DIR}}" || exit 99
     env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE ${LANE_AGENT_MARKER:+CLAUDECODE=1} HOME="${HOME_DIR}" PATH="/usr/bin:/bin" \
-      bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${file}"'"' "${CASE_DIR}/pinbin/safe-run" one-shot-project "$@"
+      bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${file}"'"' _ "${CASE_DIR}/pinbin/safe-run" one-shot-project "$@"
   ) > "${OUT_FILE}" 2>&1
   STATUS=$?
 }

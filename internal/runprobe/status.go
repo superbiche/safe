@@ -15,13 +15,22 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/roots"
 	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/runhistory"
 )
 
 const Version = "0.2.0"
-const systemPath = "/usr/bin:/bin"
+
+// tool is a system tool's path. When it is missing the plain path makes the
+// start fail as any other failed start.
+func tool(name string) string {
+	if path, err := host.Tool(name); err == nil {
+		return path
+	}
+	return "/usr/bin/" + name
+}
 
 // TestRunnerConstants checks the version and ordered image set against Bash.
 const (
@@ -54,7 +63,7 @@ var images = []string{
 
 // PodmanPath never searches the caller's PATH.
 func PodmanPath() string {
-	for _, dir := range strings.Split(systemPath, ":") {
+	for _, dir := range strings.Split(host.SystemPath(), ":") {
 		if path := dir + "/podman"; executable(path) {
 			return path
 		}
@@ -159,7 +168,7 @@ func manager(path string) (string, string) {
 // The probes get a constructed environment, never the caller's container
 // configuration. The caller's PATH is used only to locate mise.
 func environment(r roots.Roots) []string {
-	env := []string{"PATH=" + systemPath, "LC_ALL=C", "HOME=" + r.Home, "TMPDIR=" + r.Cache + "/tmp"}
+	env := []string{"PATH=" + host.SystemPath(), "LC_ALL=C", "HOME=" + r.Home, "TMPDIR=" + r.Cache + "/tmp"}
 	if d := "/run/user/" + strconv.Itoa(os.Getuid()); isDir(d) {
 		env = append(env, "XDG_RUNTIME_DIR="+d)
 	}
@@ -204,13 +213,13 @@ func probe(env []string, path string, args ...string) (string, bool) {
 }
 
 func Collect(r roots.Roots) (runhistory.Probes, error) {
-	return collect(r, systemPath, os.Getenv("PATH"))
+	return collect(r, host.SystemPath(), os.Getenv("PATH"))
 }
 
 // CollectFrom locates mise through the caller's PATH, which the runner keeps
 // aside from its own environment.
 func CollectFrom(r roots.Roots, callerPath string) (runhistory.Probes, error) {
-	return collect(r, systemPath, callerPath)
+	return collect(r, host.SystemPath(), callerPath)
 }
 
 func collect(r roots.Roots, system, caller string) (runhistory.Probes, error) {

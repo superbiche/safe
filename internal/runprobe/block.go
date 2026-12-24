@@ -4,6 +4,7 @@ import (
 	"io"
 	"os/exec"
 
+	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/runconfig"
 )
 
@@ -14,8 +15,8 @@ func Blocklist(config, url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("/usr/bin/curl", "-q", "-fsSL", "--globoff", "--", url)
-	cmd.Env = append([]string{"PATH=" + systemPath, "LC_ALL=C"}, registryEnv(cfg)...)
+	cmd := exec.Command(tool("curl"), "-q", "-fsSL", "--globoff", "--", url)
+	cmd.Env = append([]string{"PATH=" + host.SystemPath(), "LC_ALL=C"}, registryEnv(cfg)...)
 	cmd.Stderr = io.Discard
 	body, err := cmd.Output()
 	if err != nil {
