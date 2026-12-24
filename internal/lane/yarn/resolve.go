@@ -30,16 +30,15 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 	for _, dir := range r.Plan.Members {
 		r.Plan.MemberManifests = append(r.Plan.MemberManifests, projectlane.MemberScriptInput{Rel: dir, ManifestFile: c.projection + "/" + dir + "/package.json"})
 	}
+	if stop := c.present(r); stop != nil {
+		return stop
+	}
 	if stop := c.resolution(r); stop != nil {
 		return stop
 	}
-	raw, err := lane.ReadFile(r.Plan.Lockfile)
-	if err != nil {
-		return lane.Broken("the lockfile Yarn wrote cannot be read", breakageAbove)
-	}
-	lock, err := readLockfile(raw)
-	if err != nil {
-		return lane.Refuse(host.Policy, "the lockfile Yarn wrote cannot be read ("+laneredact.Text(err.Error())+")", "report it with safe doctor if it repeats").As(lane.ProjectShape)
+	lock, stop := c.move(r)
+	if stop != nil {
+		return stop
 	}
 	if stop := c.migrated(r, lock); stop != nil {
 		return stop
@@ -224,11 +223,12 @@ func (c *command) rewritten(r *lane.Run) *lane.Stop {
 	return nil
 }
 
-// migrated stops where Yarn moves the project to another state than the one it
-// is in: a lockfile of another format, for which Yarn also writes settings that
-// keep the old behaviour, and a cache in the repository that a new plan leaves
-// behind.
-func (c *command) migrated(r *lane.Run, lock *lockfile) *lane.Stop {
+func unreadable(err error) *lane.Stop {
+	return lane.Refuse(host.Policy, "the lockfile Yarn wrote cannot be read ("+laneredact.Text(err.Error())+")", "report it with safe doctor if it repeats").As(lane.ProjectShape)
+}
+
+// present notes the format of the lockfile on disk.
+func (c *command) present(r *lane.Run) *lane.Stop {
 	if r.Plan.Before == "" {
 		return nil
 	}
@@ -240,13 +240,27 @@ func (c *command) migrated(r *lane.Run, lock *lockfile) *lane.Stop {
 	if err != nil {
 		return lane.Broken("cannot read back the snapshot of yarn.lock", "fix temporary storage and retry")
 	}
-	if before.version != 0 && before.version != lock.version {
-		c.collect(r, fmt.Sprintf("a lockfile of format %d, which Yarn %s would move to format %d (the Yarn that wrote it keeps it: name that version in packageManager or in the version manager)", before.version, c.rt.version, lock.version), "yarn.lock")
+	c.format, c.cacheKey, c.before = before.version, before.cacheKey, raw
+	return nil
+}
+
+// migrated stops where the plan leaves something behind: a lockfile of a newer
+// Yarn, whose format this one does not write, and a cache in the repository.
+func (c *command) migrated(r *lane.Run, lock *lockfile) *lane.Stop {
+	if c.before == nil {
+		return nil
 	}
-	if !bytes.Equal(withoutReturns(raw), withoutReturns(c.projected(r))) && c.keptCache(r) {
+	if c.format > lock.version {
+		c.collect(r, fmt.Sprintf("a lockfile of format %d, which Yarn %s would take back to format %d (name the Yarn that wrote it in packageManager or in the version manager)", c.format, c.rt.version, lock.version), "yarn.lock")
+	}
+	if !bytes.Equal(withoutReturns(c.before), withoutReturns(c.projected(r))) && c.keptCache(r) {
 		c.collect(r, "a package cache that is committed (.yarn/cache), which the lane does not update", "yarn.lock")
 	}
-	return c.decide(r)
+	if stop := c.decide(r); stop != nil {
+		return stop
+	}
+	c.moves(r, lock)
+	return nil
 }
 
 func (c *command) projected(r *lane.Run) []byte {
