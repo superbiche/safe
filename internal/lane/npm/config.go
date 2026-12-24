@@ -39,7 +39,8 @@ func (rt *runtime) capability() error {
 		Defined []string `json:"defined"`
 	}
 	question := map[string]any{"floor": npmFloor, "options": wanted, "optional": []string{"allow-remote"}}
-	if rt.probe(rt.scratch+"/neutral", "capability", question, &answer) != 0 || !semanticVersion.MatchString(answer.Version) || answer.AtFloor == nil || answer.Missing == nil {
+	if rt.probe(rt.scratch+"/neutral", "capability", question, &answer) != 0 || !semanticVersion.MatchString(answer.Version) || answer.AtFloor == nil || answer.Missing == nil ||
+		slices.ContainsFunc(answer.Missing, func(option string) bool { return !slices.Contains(wanted, option) }) {
 		return errAsk
 	}
 	rt.version = answer.Version
@@ -97,7 +98,8 @@ func (rt *runtime) selected(platform json.RawMessage) (projectlane.Selection, er
 	if answer.Libc != nil {
 		selection.Libc = *answer.Libc
 	}
-	if selection.Validate() != nil {
+	// No platform has a NUL in its name, and a report could not show it.
+	if strings.ContainsRune(selection.OS+selection.CPU+selection.Libc, 0) || selection.Validate() != nil {
 		return projectlane.Selection{}, errAsk
 	}
 	return selection, nil
