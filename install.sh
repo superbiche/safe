@@ -943,10 +943,11 @@ runner_in_list() {
 # Per runner: absent -> link; a symlink already resolving to safe-run (ours, or
 # a hand-made one) -> kept and adopted; a displaceable regular file (uvx, put
 # there by uv itself) -> moved to <runner>.original and recorded as the real
-# runner; anything else is somebody else's and is left alone with a warning.
+# runner, or put back when one of those steps fails; anything else is somebody
+# else's and is left alone with a warning.
 install_runner_links() {
   local safe_run="$BIN_DIR/safe-run" runner target
-  local -a created=() kept=() displaced=() skipped=() failed=() owned=()
+  local -a created=() kept=() displaced=() skipped=() failed=() stranded=() owned=()
 
   mkdir -p "$BIN_DIR"
   for runner in "${RUNNER_LINKS[@]}"; do
@@ -962,11 +963,18 @@ install_runner_links() {
     if [[ -e "$target" ]]; then
       if runner_in_list "$runner" "${RUNNER_DISPLACE[@]}" && [[ -f "$target" ]] \
          && [[ ! -e "$target.original" && ! -L "$target.original" ]]; then
-        if mv -- "$target" "$target.original" && ln -s -- "$safe_run" "$target"; then
-          record_runner_real "$runner" "$target.original"
+        if ! mv -- "$target" "$target.original"; then
+          failed+=("$runner")
+        elif ln -s -- "$safe_run" "$target" && record_runner_real "$runner" "$target.original"; then
           displaced+=("$runner"); owned+=("$runner")
         else
-          [[ -e "$target" || -L "$target" ]] || mv -- "$target.original" "$target" 2>/dev/null || true
+          # A link whose real runner is not recorded leaves safe-run without the
+          # tool: undo the displacement, as for a gate wrapper.
+          [[ ! -L "$target" ]] || rm -f -- "$target" || true
+          if [[ -e "$target" || -L "$target" ]] || ! mv -- "$target.original" "$target"; then
+            warn "could not restore $target.original to $target — the real $runner binary is at $target.original"
+            stranded+=("$runner")
+          fi
           failed+=("$runner")
         fi
       else
@@ -995,23 +1003,33 @@ install_runner_links() {
     warn "kept existing non-safe files, runner gating NOT active from $BIN_DIR for: ${skipped[*]} (remove them and re-run; safe doctor reports what resolves)"
   fi
   if [[ "${#failed[@]}" -gt 0 ]]; then
-    warn "could not link runners: ${failed[*]} — nothing was left half-installed, and these stay ungated"
+    if [[ "${#stranded[@]}" -eq 0 ]]; then
+      warn "could not link runners: ${failed[*]} — nothing was left half-installed, and these stay ungated"
+    else
+      warn "could not link runners: ${failed[*]} — these stay ungated, and the real binary was not put back for: ${stranded[*]}"
+    fi
     GATE_WRAPPER_FAILURES+=("${failed[@]}")
   fi
 }
 
-# Same record `safe run link` writes: runners.<runner>_real -> the real binary.
+# Same record `safe run link` writes: runners.<runner>_real -> the real binary,
+# in the file safe-run reads (`run/config.json` under the config root). Returns 1,
+# with that file as it was, when the record could not be written. The caller tests
+# the status, which turns `set -e` off in here: every step is in the condition.
 record_runner_real() {
-  local runner="$1" real="$2" cfg="$RUN_CONFIG_DIR/config.json" tmp
-  mkdir -p "$RUN_CONFIG_DIR"
-  [[ -f "$cfg" ]] || printf '{}\n' > "$cfg"
-  tmp="$(mktemp "$cfg.XXXXXX")" || return 1
-  if jq --arg k "${runner}_real" --arg v "$real" '.runners = ((.runners // {}) + {($k): $v})' "$cfg" > "$tmp"; then
-    mv -- "$tmp" "$cfg"
-  else
-    rm -f -- "$tmp"
-    warn "could not record $runner real path in $cfg"
+  local runner="$1" real="$2" cfg="$RUN_CONFIG_DIR/config.json" tmp="" src="" absent=false
+  src="$cfg"
+  [[ -e "$cfg" || -L "$cfg" ]] || { src=/dev/null; absent=true; }
+  if mkdir -p "$RUN_CONFIG_DIR" && tmp="$(mktemp "$cfg.XXXXXX")" \
+     && jq -s --arg k "${runner}_real" --arg v "$real" --argjson absent "$absent" '
+          (if $absent then {} elif length == 1 then .[0] else error("not one JSON document") end)
+          | .runners = ((.runners // {}) + {($k): $v})' "$src" > "$tmp" \
+     && mv -- "$tmp" "$cfg"; then
+    return 0
   fi
+  [[ -z "$tmp" ]] || rm -f -- "$tmp"
+  warn "could not record the real $runner in $cfg"
+  return 1
 }
 
 # Gate coverage under mise depends on the shims pointing HERE: a shims dir
@@ -1594,10 +1612,11 @@ info ""
 info "installed safe $("$BIN_DIR/safe" version | head -n 1 | awk '{print $2}')"
 info "next steps:"
 info "  1. Ensure $BIN_DIR is in PATH"
-info "  2. Run: safe run link"
-info "  3. Review: $AUDIT_CONFIG_DIR/machines.json"
-info "  4. Run: safe audit setup"
-info "  5. Verify: safe status"
+info "  2. Review: $AUDIT_CONFIG_DIR/machines.json"
+info "  3. Run: safe audit setup"
+info "  4. Verify: safe status"
+# A run with the wrappers made the runner links itself (install_runner_links).
+(( DO_WRAPPERS )) || info "  5. Run: safe run link (without the wrappers, this run linked no runners)"
 
 if [[ "${#GATE_WRAPPER_FAILURES[@]}" -gt 0 ]]; then
   err "gate wrappers could not be installed for: ${GATE_WRAPPER_FAILURES[*]} — these tools are NOT gated"

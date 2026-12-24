@@ -1,0 +1,15 @@
+# The root sets of tests/live/lane_sweep.sh: `<set>: <package> <package>…`, names only. The run pins each to an exact version and prints it.
+# A set is a kind of project, chosen for the shape of its graph.
+vite: vite vitest typescript eslint tailwindcss postcss autoprefixer prettier
+react: next react react-dom jest webpack @babel/core @babel/preset-env babel-loader @testing-library/react @testing-library/dom
+angular: @angular/core @angular/common @angular/router @angular/cli rxjs zone.js
+vue: vue vue-router pinia @vitejs/plugin-vue vite
+nuxt: nuxt
+nest: @nestjs/core @nestjs/common @nestjs/platform-express @nestjs/typeorm typeorm reflect-metadata rxjs sequelize pg
+native: prisma @prisma/client better-sqlite3 sharp bcrypt node-gyp
+tooling: storybook cypress @playwright/test mocha nx lerna
+mobile: react-native expo electron
+site: svelte astro gatsby
+cli: aws-cdk firebase-tools vercel wrangler
+managers: npm pnpm yarn
+old: gulp grunt karma moment jquery bower

@@ -20,6 +20,7 @@ import (
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/seam"
 )
 
 // runtime is the Node and the npm of every run of one command, found once in
@@ -141,7 +142,9 @@ func (rt *runtime) resolveShim(shim, project string) error {
 	if err != nil {
 		return errNoNpm
 	}
-	bin, err := filepath.EvalSymlinks(filepath.Dir(answer))
+	// Not filepath.Dir, which takes a ".." after a link away by its spelling
+	// and would start a launcher the manager did not name.
+	bin, err := filepath.EvalSymlinks(answer[:strings.LastIndexByte(answer, '/')+1])
 	if err != nil || !inside(bin) || !inside(real) {
 		return outsideManager(answer)
 	}
@@ -343,7 +346,14 @@ func (rt *runtime) writeProbe() error {
 			return err
 		}
 	}
-	return lane.WriteFile(rt.scratch+"/"+probeName, probeScript)
+	script := probeScript
+	if other, ok := seam.Value("lane_probe"); ok {
+		var err error
+		if script, err = os.ReadFile(other); err != nil {
+			return err
+		}
+	}
+	return lane.WriteFile(rt.scratch+"/"+probeName, script)
 }
 
 func (rt *runtime) command(dir string, argv ...string) *exec.Cmd {
