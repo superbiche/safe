@@ -1800,6 +1800,18 @@ assert_err_not_contains_fragment() {
   return 0
 }
 
+# every_line_matches -F|-P <pattern> <text>: no line of <text> lacks the pattern. Not `! grep -qv PATTERN`: a pattern that starts with `--` is an
+# option for grep, and the `!` takes the exit status of that error (2) for "no such line" (ticket 3719). An error of grep is said and is no match.
+every_line_matches() {
+  local status=0
+  grep -qv "$1" -e "$2" <<<"$3" || status=$?
+  case "${status}" in
+    0) return 1 ;;
+    1) return 0 ;;
+    *) printf 'grep ended with %s on the pattern %q\n' "${status}" "$2" >&2; return 2 ;;
+  esac
+}
+
 skip_lockdiff_case() {
   local label="$1"
   # a case that asked the real auditor to answer the lane's ordinary audits never leaves that on for the next
@@ -5935,6 +5947,14 @@ case_npm_lockdiff_effective_config_oracle() {
 # tests/live/lockdiff_config_audit.sh; here, what each run is started with.
 case_npm_probes_never_let_npm_check_for_its_own_update() {
   skip_lockdiff_case "$FUNCNAME" || return
+  # The assertion itself, on a pattern grep would read as an option: a line without it is found, and an error of grep is not a pass.
+  local good=$'npm\t--no-save\t--json' status=0
+  every_line_matches -F $'--no-save\t--json' "${good}" \
+    || { fail "$FUNCNAME: every_line_matches misses a pattern that starts with --"; return 1; }
+  every_line_matches -F $'--no-save\t--json' "${good}"$'\nnpm\t--no-save\t--update-notifier\t--json' || status=$?
+  [[ "${status}" -eq 1 ]] || { fail "$FUNCNAME: every_line_matches passes a line without the pattern (${status})"; return 1; }
+  status=0; every_line_matches -P '--(' "${good}" 2>/dev/null || status=$?
+  [[ "${status}" -eq 2 ]] || { fail "$FUNCNAME: every_line_matches takes an error of grep for an answer (${status})"; return 1; }
   local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"}}}' verb probes want row asked words quiet projection invariants
   for verb in dedupe prune 'install --package-lock-only'; do
     # <the command's arguments>|<the projection's, OFF for the repeated setting>
@@ -5962,8 +5982,8 @@ case_npm_probes_never_let_npm_check_for_its_own_update() {
       fi
       assert_status 0 "$FUNCNAME (${verb} ${asked})" || return
       probes="$(grep -P '^REAL\tnpm\tconfig\t' "${LOG_FILE}")"
-      [[ "$(grep -c . <<<"${probes}")" -eq "${want}" ]] && ! grep -qvF "${words}"$'\t--json\t--update-notifier=false' <<<"${probes}" \
-        && ! grep -qvP '\t--json\t--update-notifier=false$' <<<"${probes}" \
+      [[ "$(grep -c . <<<"${probes}")" -eq "${want}" ]] && every_line_matches -F "${words}"$'\t--json\t--update-notifier=false' "${probes}" \
+        && every_line_matches -P '\t--json\t--update-notifier=false$' "${probes}" \
         || { printf 'probes (want %s):\n%s\n' "${want}" "${probes}" >&2; fail "$FUNCNAME (${verb} ${asked}): a configuration probe lets npm check for its own update"; return 1; }
       projection="$(grep -P '^PROJECTION\tnpm\t' "${LOG_FILE}")"
       [[ "${projection}" == $'PROJECTION\tnpm\t'"${invariants}"$'\t'"${verb// /$'\t'}"$'\t'"${quiet}" ]] \
