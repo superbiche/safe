@@ -11,6 +11,67 @@ The target is one static Go binary. Shell code will remain only for PATH
 shims and completions. The dispatcher, runner, auditor and gate library
 still use Bash in 1.80.0.
 
+## Porting the four programs (from 2026-12-24)
+
+What is left of the Bash is `bin/safe`, `bin/safe-run`, `bin/safe-audit` and `lib/gate-lib.sh`. They go away whole. What stays in shell: the PATH wrappers (one small file per
+tool, with the `safe-gate-wrapper v1` marker that package managers and the health checks read), the completions, and an `install.sh` that only builds the binary and starts its installer.
+
+### The binary
+
+One static binary carries every program. `safe`, `safe-run`, `safe-audit`, `safe-core` and the runner names are links to it, and the name it was started under selects the program
+(`cmd/safe-core/programs.go`). An unknown name is `safe-core`. Programs still start each other as processes (`host.Sibling`): the auditor and the runner keep their own exit
+statuses and time limits, and the suites replace them with stubs.
+
+A program gets a `*host.Host` (`internal/host`). `host.Start` sets the caller's environment aside, empties the environment of the process and loads the roots record. After that:
+
+| Need | Use | Not |
+| --- | --- | --- |
+| a variable of the caller | `h.Caller.Lookup`; a `SAFE_*` name must be on `share/env.list` | `os.Getenv`, `os.Environ` (`tests/contract/env_lint.sh` refuses them) |
+| a tool of safe's own (jq, curl, git, a scanner) | `h.Tool` and `h.Command`: the system path and the tools' environment | `exec.LookPath` |
+| another program of safe | `h.Sibling` | a path or a variable |
+| the real package manager | `h.ExecDelegate`, with the caller's environment as it came | the tools' environment |
+| scratch files | `h.MkdirTemp`, `h.CreateTemp` | `os.MkdirTemp("")` |
+| a deadline | `h.Deadline` | a constant in the command |
+| a question to the operator | `h.OperatorTerminal`, `h.Printf`, `h.Answer`, `h.Confirm` | stdin, or a test of stdout |
+| a refusal | `h.Refuse(host.Policy \| host.Operator \| host.Blocked, ...)`, one last line on stderr | a bare exit |
+
+`strictjson` reads JSON that safe did not just write itself. Values from a package, a registry or a project are cleaned before they are printed.
+
+### How a slice is written
+
+1. Read the Bash, its callers and its suites, and look for the Go that exists: most decisions are already in `internal/` or in a `safe-core` command, and the Bash around them only
+   carried their arguments. Call the package directly; delete the framed exchange and its checks once nothing reads it.
+2. Write the behaviour, not the Bash. The contract is what an operator or an agent sees: exit statuses, the last stderr line, prompts, receipts, stores and their formats, the
+   audit log. The structure is free.
+3. A standalone mode (a checkout without its compiled sibling), a version check between Bash and `safe-core`, and a second implementation kept as an oracle all go away with the Bash.
+4. A feature nobody uses is reported, not ported and not silently dropped.
+5. Port the suite's cases to Go tests in the same slice. A black-box suite (it starts the program) stays as it is and runs against the Go. A suite that sources the Bash tests its
+   functions: its cases move to Go tests, and the file is deleted with the Bash it sources.
+
+`SAFE_TEST_PORT="safe-audit"` (one or more program names) makes the suites' layouts start the compiled program for the commands it covers, and the Bash for the others. Without it a
+suite tests what a release installs. A port registers itself in `ports`, through `auditCommands`, `safeCommands` or `gateTools`; no release build starts a port. The last slice of a
+program moves it from `ports` to `programs` and deletes the Bash, its lines in the installer and the suites that source it.
+
+### Who writes what
+
+| Surface | Files | From |
+| --- | --- | --- |
+| runner | `cmd/safe-core/program_run*.go` | `bin/safe-run` |
+| package audits | `internal/pkgaudit`, `cmd/safe-core/program_audit_package*.go` | `bin/safe-audit`: package-audit, scanner-batch, evidence, effective sources, private namespaces, install records |
+| scans | `internal/treescan`, `cmd/safe-core/program_audit_scan*.go` | `bin/safe-audit`: repo-audit, machine-audit, setup, ioc, diff, tools-scan, tools-report, status, cache commands, usage |
+| gate core | `internal/gate`, `cmd/safe-core/program_gate*.go` | `lib/gate-lib.sh`: delegate resolution, audit call, terminus and prompts, check, project scan, every tool but npm and mise |
+| npm gate | `internal/gate/npmgate` | `lib/gate-lib.sh`: npm option parsing, front door, script policy |
+| npm project lane | `internal/lane` | `lib/gate-lib.sh`: the project lane; its decisions are in `internal/projectlane` |
+| mise gate | `internal/gate/misegate` | `lib/gate-lib.sh`: mise |
+| dispatcher | `internal/dispatch`, `cmd/safe-core/program_safe*.go` | `bin/safe`: install, reuse, vendor, status, doctor, explain, report-fp, release follow |
+| installer | `internal/setup` | `install.sh`, `uninstall.sh` |
+
+### What is retired with the Bash
+
+- The older differential route of npm (`safe_gate_npm_lockdiff_*` and `safe_gate_npm_lock_only_route*`). It is reached only with the project lane off or in a one-shot project. Both now
+  take the ordinary gate, which scans the project.
+- The remote scan's copied shell helpers: the remote machine runs the same static binary, copied for the run.
+
 ## Production code in 1.80.0
 
 - The installer builds `cmd/safe-core` at the same version as the dispatcher.

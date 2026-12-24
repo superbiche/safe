@@ -33,7 +33,9 @@ safe_core_test_prepare() {
     return 1
   fi
 
-  if ! ( cd "$root" && "$go" build -trimpath \
+  # The safetest build reads its test parameters from safe-test-seams beside it
+  # (internal/seam). A release has no reader: tests/go checks that.
+  if ! ( cd "$root" && "$go" build -trimpath -tags safetest \
       -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" \
       -o "$out" ./cmd/safe-core ); then
     printf 'not ok - safe-core test binary build failed\n' >&2
@@ -85,7 +87,14 @@ safe_test_env_passthrough() {
 # safe_test_env_passthrough_all <program file>: as safe_test_env_passthrough, and every SAFE_* name too (a suite whose stub programs are driven by hundreds of SAFE_* parameters, tests/install/run.sh).
 # The purge is the thing under test elsewhere (tests/contract/env_inherit.sh runs the entry as installed); here it would only hide the stubs' parameters.
 safe_test_env_passthrough_all() {
-  local f="$1"
+  local f="$1" seams
+  seams="$(dirname "$f")/safe-test-seams"
+  if [[ "$(head -c 2 -- "${f}")" != '#!' ]]; then   # a compiled program: its test build reads the parameter from the file
+    sed -i 's/^env_passthrough=.*$/env_passthrough=all/' "$seams" || return 1
+    grep -q '^env_passthrough=all$' "$seams" || printf 'env_passthrough=all\n' >> "$seams" || return 1
+    [[ -f "$f.bash" ]] || return 0
+    f="$f.bash"
+  fi
   safe_test_env_passthrough "$f" || return 1
   sed -i 's#^      SAFE_\*) SAFE_PURGED+=("\$__safe_n"); unset "\$__safe_n" 2>/dev/null || true ;;$#      SAFE_*) ;;#' "$f" || return 1
   grep -q '^      SAFE_\*) ;;$' "$f" || return 1
@@ -112,14 +121,29 @@ safe_test_layout() {
     esac
   done
   mkdir -p "$dir" || return 1
-  install -m 0755 "$root/bin/safe" "$dir/safe" || return 1
-  install -m 0755 "$root/bin/safe-run" "$dir/safe-run" || return 1
-  install -m 0755 "$root/bin/safe-audit" "$dir/safe-audit" || return 1
-  install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
+  # A program is the Bash file of the checkout until it is ported, then the built
+  # core under that name: a copy, so that a suite can overwrite it with a stub.
+  # SAFE_TEST_PORT names the programs being ported ("safe-audit", or several with
+  # spaces): the layout then starts the built core, which runs the commands its
+  # port covers and hands the others to the Bash (cmd/safe-core/programs_safetest.go).
+  local -a shell_programs=()
+  for prog in safe safe-run safe-audit; do
+    if [[ -f "$root/bin/$prog" && " ${SAFE_TEST_PORT:-} " == *" $prog "* ]]; then
+      install -m 0755 "$root/bin/$prog" "$dir/$prog.bash" || return 1
+      install -m 0755 "${SAFE_TEST_CORE:?build the core first (safe_core_test_prepare)}" "$dir/$prog" || return 1
+      shell_programs+=("$prog.bash")
+    elif [[ -f "$root/bin/$prog" ]]; then
+      install -m 0755 "$root/bin/$prog" "$dir/$prog" || return 1
+      shell_programs+=("$prog")
+    else
+      install -m 0755 "${SAFE_TEST_CORE:?build the core first (safe_core_test_prepare)}" "$dir/$prog" || return 1
+    fi
+  done
+  [[ ! -f "$root/lib/gate-lib.sh" ]] || install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
   install -m 0644 "$root/docs/contract/agent-contract.json" "$dir/safe-agent-contract.json" || return 1
   install -m 0644 "$root/share/tools.list" "$dir/safe-tools.list" || return 1
   install -m 0644 "$root/share/env.list" "$dir/safe-env.list" || return 1
-  for prog in safe safe-run safe-audit; do
+  for prog in ${shell_programs[@]+"${shell_programs[@]}"}; do
     if [[ -n "$tools_dir" ]]; then
       sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${tools_dir}:/usr/bin:/bin#" "$dir/$prog" || return 1
       grep -q "^SAFE_SYSTEM_PATH=${tools_dir}:" "$dir/$prog" || return 1
@@ -139,13 +163,13 @@ safe_test_layout() {
   # its mode): the COPY a layout lays out passes those on, unless the suite asks for the real thing (--strict-env: the entry as installed, which the environment cases of
   # tests/contract/env_inherit.sh use). The SAFE_* purge and the rebuilt HOME, TMPDIR and locale are not touched.
   if (( ! strict_env )); then
-    for prog in safe safe-run safe-audit; do safe_test_env_passthrough "$dir/$prog" || return 1; done
+    for prog in ${shell_programs[@]+"${shell_programs[@]}"}; do safe_test_env_passthrough "$dir/$prog" || return 1; done
   fi
   # A name the programs no longer read from the environment (ticket 1682, B3: a channel is an argument, a weakening value is a flag or a constant) comes back, in the COPY only, for a suite that
   # drives a program through it: --seam NAME keeps NAME through the entry's purge and reads it where the program assigns it (`NAME=value` becomes `NAME="${NAME:-value}"`). The program of
   # the checkout and an unmodified layout read nothing of it; one case of tests/contract/env_inherit.sh holds that.
   for seam_name in ${seams[@]+"${seams[@]}"}; do
-    for prog in safe safe-run safe-audit; do
+    for prog in ${shell_programs[@]+"${shell_programs[@]}"}; do
       sed -i "s#^      PATH|TERM|NO_COLOR|#      ${seam_name}) ;;\n&#" "$dir/$prog" || return 1
       grep -q "^      ${seam_name}) ;;\$" "$dir/$prog" || return 1
       sed -i -E 's#^('"${seam_name}"')=(.*)$#\1="${\1:-\2}"#' "$dir/$prog" || return 1
@@ -155,19 +179,30 @@ safe_test_layout() {
   if (( strict_env )); then
     local interp
     interp="$(safe_test_installed_interpreter_line "$root")" || return 1
-    for prog in safe safe-run safe-audit; do sed -i "1s|.*|${interp}|" "$dir/$prog" || return 1; done
+    for prog in ${shell_programs[@]+"${shell_programs[@]}"}; do sed -i "1s|.*|${interp}|" "$dir/$prog" || return 1; done
   fi
   # the KEV address is a constant of the auditor (ticket 1682, B3): a suite that needs another one edits the COPY it lays out, never the program of the checkout.
   # Since ticket 2331 the advisory readers fetch the catalog themselves when it is due: a layout that names no address gets a closed loopback port
   # (connection refused at once), so that no suite reaches CISA and none waits on the network; the readers then keep the most severe band.
   kev_url="${kev_url:-http://127.0.0.1:1/safe-test-kev-closed.json}"
-  if [[ -n "$kev_url" ]]; then
-    sed -i "s#^DEFAULT_CISA_KEV_URL=.*\$#DEFAULT_CISA_KEV_URL=\"${kev_url}\"#" "$dir/safe-audit" || return 1
-    grep -qF "DEFAULT_CISA_KEV_URL=\"${kev_url}\"" "$dir/safe-audit" || return 1
+  if [[ -n "$kev_url" && -f "$root/bin/safe-audit" ]]; then
+    prog=safe-audit; [[ ! -f "$dir/safe-audit.bash" ]] || prog=safe-audit.bash
+    sed -i "s#^DEFAULT_CISA_KEV_URL=.*\$#DEFAULT_CISA_KEV_URL=\"${kev_url}\"#" "$dir/$prog" || return 1
+    grep -qF "DEFAULT_CISA_KEV_URL=\"${kev_url}\"" "$dir/$prog" || return 1
   fi
   if [[ -n "${SAFE_TEST_CORE:-}" && -x "${SAFE_TEST_CORE}" ]]; then
     install -m 0755 "$SAFE_TEST_CORE" "$dir/safe-core" || return 1
   fi
+  # The same parameters for the compiled programs, as a file their test build reads.
+  {
+    if [[ -n "$system_path" ]]; then printf 'system_path=%s\n' "$system_path"
+    elif [[ -n "$tools_dir" ]]; then printf 'system_path=%s:/usr/bin:/bin\n' "$tools_dir"; fi
+    [[ -z "$probe_dir" ]] || printf 'probe_dir=%s\n' "$probe_dir"
+    [[ -z "$floor" ]] || printf 'deadline_floor=%s\n' "$floor"
+    (( strict_env )) || printf 'env_passthrough=fixture\n'
+    for seam_name in ${seams[@]+"${seams[@]}"}; do printf 'keep.%s=1\n' "$seam_name"; done
+    printf 'kev_url=%s\n' "$kev_url"
+  } > "$dir/safe-test-seams" || return 1
   local -a defaults=()
   if [[ -z "$roots_under" ]]; then
     roots_under="${dir%/}.roots"
@@ -432,8 +467,9 @@ front_bind
 if [[ "\${BASH_SOURCE[0]}" == "\$0" ]]; then
   # safe-run is also started as npx, uvx, bunx...: a link named like the runner the front was started as, to the real program, so that the program's own name is the runner's
   name="\${0##*/}"; fdir="\$(dirname "\$(readlink -f "\${BASH_SOURCE[0]}")")"
-  if [[ "\$name" != "$prog" ]]; then mkdir -p "\$fdir/by-name"; ln -sfn "\$FRONT_LAYOUT/$prog" "\$fdir/by-name/\$name"; exec /usr/bin/bash -p "\$fdir/by-name/\$name" "\$@"; fi
-  exec /usr/bin/bash -p "\$FRONT_LAYOUT/$prog" "\$@"   # the layout keeps the checkout's first line: the interpreter is the protected one here, as install.sh writes it
+  shell=(/usr/bin/bash -p); IFS= read -r -n 2 magic < "\$FRONT_LAYOUT/$prog"; [[ "\$magic" == '#!' ]] || shell=()   # a compiled program is its own interpreter
+  if [[ "\$name" != "$prog" ]]; then mkdir -p "\$fdir/by-name"; ln -sfn "\$FRONT_LAYOUT/$prog" "\$fdir/by-name/\$name"; exec "\${shell[@]}" "\$fdir/by-name/\$name" "\$@"; fi
+  exec "\${shell[@]}" "\$FRONT_LAYOUT/$prog" "\$@"   # the layout keeps the checkout's first line: the interpreter is the protected one here, as install.sh writes it
 fi
 . "\$FRONT_LAYOUT/$prog"
 FRONT

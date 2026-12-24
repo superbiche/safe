@@ -11,7 +11,8 @@ Rules, each a finding of its own:
   start      a program of safe (the auditor, the runner, the dispatcher itself) is started only through safe_start, safe_exec or safe_as_caller.
   computed   a safe_caller_val/safe_caller_var call, or an indirect expansion ${!name}, whose name is not a literal is a read of the caller's environment nobody can list:
              refused, unless the name is the variable of a `for name in A B C` loop of literals, or the site is on tests/contract/env_lint.allow with its reason.
-  go         no Go file outside a test reads a SAFE_* name or the whole environment.
+  go         no Go file outside a test (_test.go, or the safetest build no release has) reads a SAFE_* name with os.Getenv or the whole environment, except the one entry of the ported programs
+             (GO_ENTRY), which takes the whole environment once and sets it aside; and a SAFE_* name looked up in that set-aside environment is on share/env.list.
 Usage: env_lint.py --root DIR [--files F...]   exit 0 and no output when clean, 1 with one finding per line.
 """
 import argparse
@@ -23,6 +24,7 @@ BASH_PROGRAMS = ["bin/safe", "bin/safe-run", "bin/safe-audit"]
 LIBRARY = "lib/gate-lib.sh"
 LIST = "share/env.list"
 ALLOW = "tests/contract/env_lint.allow"
+GO_ENTRY = "internal/host/host.go"
 
 EXPAND = re.compile(r'\$\{?!?(SAFE_[A-Z0-9_]+)|\[\[\s+-v\s+"?(SAFE_[A-Z0-9_]+)|printenv\s+"?(SAFE_[A-Z0-9_]+)')
 ASSIGN = re.compile(
@@ -228,10 +230,18 @@ def check(root, files, findings):
                 if re.search(r"^[a-z_]+ ", "\n".join(l for l in pre.split("\n") if l.strip() and not l.startswith("#") and not l.startswith("set ")), re.M):
                     findings.append("%s: entry: a command runs before the environment entry" % f)
     for f in files:
-        if f.endswith(".go"):
+        if f.endswith(".go") and not f.endswith("_test.go") and not texts[f].startswith("//go:build safetest\n"):
+            entries = 0
             for i, line in enumerate(texts[f].split("\n"), 1):
-                if re.search(r'Getenv\("SAFE_|LookupEnv\("SAFE_|os\.Environ\(\)', line) and not f.endswith("_test.go"):
+                if f == GO_ENTRY and "callerenv.Capture(os.Environ())" in line:
+                    entries += 1
+                    if entries == 1:
+                        continue
+                if re.search(r'Getenv\("SAFE_|LookupEnv\("SAFE_|os\.Environ\(\)', line):
                     findings.append("%s:%d: go: reads a SAFE_* name or the whole environment" % (f, i))
+                for name in re.findall(r'\.(?:Get|Lookup)\("(SAFE_[A-Z0-9_]+)"', line):
+                    if name not in listed:
+                        findings.append("%s:%d: go: looks up %s, which is not on share/env.list" % (f, i, name))
 
 
 def main():
@@ -241,7 +251,8 @@ def main():
     a = ap.parse_args()
     files = a.files
     if not files:
-        files = BASH_PROGRAMS + [LIBRARY]
+        # A program ported to Go is gone from the tree; what is left of the bash is what these rules cover.
+        files = [f for f in BASH_PROGRAMS + [LIBRARY] if os.path.exists(os.path.join(a.root, f))]
         for d, _, names in os.walk(os.path.join(a.root, "cmd")):
             files += [os.path.relpath(os.path.join(d, n), a.root) for n in names if n.endswith(".go")]
         for d, _, names in os.walk(os.path.join(a.root, "internal")):

@@ -40,6 +40,18 @@ cp "$ROOT/share/env.list" "$T/share/env.list"
 printf 'package x\nimport "os"\nfunc f() { _ = os.Getenv("SAFE_X") }\n' > "$T/cmd/x/main.go"
 res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
 [[ "$res" == *"go:"* ]] && pass "mutation (go): a Go file reading a SAFE_* name is caught" || fail "mutation go: $(printf '%s' "$res" | head -c 200)"
+printf 'package x\nfunc f() { _, _ = h.Caller.Lookup("SAFE_UNLISTED_GO") }\n' > "$T/cmd/x/main.go"
+res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
+[[ "$res" == *"go: looks up SAFE_UNLISTED_GO"* ]] && pass "mutation (go): a SAFE_* name looked up in the set-aside environment and not on the list is caught" || fail "mutation go lookup: $(printf '%s' "$res" | head -c 200)"
+rm -f "$T/cmd/x/main.go"
+mkdir -p "$T/internal/host"
+printf 'package host\nvar a = callerenv.Capture(os.Environ())\n' > "$T/internal/host/host.go"
+res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
+[[ "$res" != *"internal/host/host.go"* ]] && pass "the entry of the ported programs takes the whole environment once" || fail "go entry: $(printf '%s' "$res" | head -c 200)"
+printf 'package host\nvar a = callerenv.Capture(os.Environ())\nvar b = callerenv.Capture(os.Environ())\n' > "$T/internal/host/host.go"
+res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
+[[ "$res" == *"internal/host/host.go:3: go:"* ]] && pass "mutation (go): a second read of the whole environment is caught" || fail "mutation go entry: $(printf '%s' "$res" | head -c 200)"
+rm -rf "$T/internal/host"
 
 rm -f "$T/cmd/x/main.go"
 # the computed name (the reviewer's mutation): a read of the caller's environment under a name nobody can list

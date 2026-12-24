@@ -1,0 +1,381 @@
+// Package host is what every program of safe starts from: the caller's
+// environment set aside, the roots record, safe's own tools, its sibling
+// programs and the operator's terminal.
+//
+// A program calls Start once, before anything else, and uses the returned
+// Host for every process it runs. Three kinds of process exist and each has
+// one way to start:
+//
+//   - a tool of safe's own (curl, git, gpg): Command. Found in the system
+//     directories only, run in an environment that holds nothing of the
+//     caller's.
+//   - a sibling program of safe: Sibling. Found beside this one, given the
+//     caller's environment without the SAFE_* names.
+//   - the delegate, or a tool that must see what the delegate will see:
+//     AsCaller and ExecDelegate. An absolute path the gate resolved, run in
+//     the caller's environment exactly.
+package host
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/roots"
+	"github.com/superbiche/safe/internal/seam"
+	"github.com/superbiche/safe/share"
+)
+
+// Exit codes of the refusal contract (docs/contract/agent-contract.json).
+const (
+	Policy   = 100 // refused by policy
+	Operator = 102 // needs the operator's terminal
+	Blocked  = 104 // the audit blocked it
+)
+
+// Host is the start state of one program run.
+type Host struct {
+	// Name is the program's own name for messages: safe, safe-run or safe-audit.
+	Name string
+	// Version is the release of the binary.
+	Version string
+	// Exe is the resolved program and Dir the directory its siblings are in.
+	Exe, Dir string
+	Caller   *callerenv.Env
+	Roots    roots.Roots
+
+	Stdin, Stdout, Stderr *os.File
+
+	deadlines map[string]int
+	accepted  []string // the deadline names this run accepted, NAME=value
+	network   []string // the operator's proxy and certificate settings
+	mirrored  *mirror
+}
+
+// Start sets the caller's environment aside, empties the environment of this
+// process and loads the roots record. On failure it has printed the refusal
+// and code is the exit status.
+func Start(name, version string) (h *Host, code int) {
+	h = &Host{
+		Name: name, Version: version, Caller: callerenv.Capture(os.Environ()),
+		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+	}
+	exe, err := os.Executable()
+	if err == nil {
+		exe, err = filepath.EvalSymlinks(exe)
+	}
+	if err != nil {
+		return nil, h.Refuse(Policy, "safe: BLOCKED — the program cannot find its own path (%v); re-run install.sh; details: safe doctor", err)
+	}
+	h.Exe, h.Dir = exe, filepath.Dir(exe)
+	h.readDeadlines()
+	h.Roots, err = roots.Load(h.Dir)
+	if err != nil {
+		var refusal *roots.Refusal
+		if errors.As(err, &refusal) {
+			return nil, h.Refuse(Policy, "%s", refusal.Line("safe"))
+		}
+		return nil, h.Refuse(Policy, "safe: BLOCKED — %v; details: safe explain", err)
+	}
+	h.readNetwork()
+	// Nothing inherits the caller's environment by omission: a command started
+	// without one of the functions of this package gets the tools' environment.
+	os.Clearenv()
+	for _, entry := range h.ToolEnv() {
+		key, value, _ := strings.Cut(entry, "=")
+		os.Setenv(key, value)
+	}
+	return h, 0
+}
+
+// Refuse prints one line on stderr and returns the exit code.
+func (h *Host) Refuse(code int, format string, args ...any) int {
+	h.Errorf(format, args...)
+	return code
+}
+
+// Errorf prints one line on stderr.
+func (h *Host) Errorf(format string, args ...any) {
+	fmt.Fprintf(h.Stderr, format+"\n", args...)
+}
+
+// SystemPath is where safe finds its own tools. It never holds a directory
+// of the caller's.
+func SystemPath() string {
+	if path, ok := seam.Value("system_path"); ok {
+		return path
+	}
+	return "/usr/bin:/bin"
+}
+
+// Scratch is the directory for the temporary files safe writes and then
+// reads. It is created when a program is about to use it.
+func (h *Host) Scratch() string { return h.Roots.Cache + "/tmp" }
+
+// MkdirTemp creates a private directory under Scratch.
+func (h *Host) MkdirTemp(pattern string) (string, error) {
+	if err := h.ensureScratch(); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(h.Scratch(), pattern)
+}
+
+// CreateTemp creates a private file under Scratch.
+func (h *Host) CreateTemp(pattern string) (*os.File, error) {
+	if err := h.ensureScratch(); err != nil {
+		return nil, err
+	}
+	return os.CreateTemp(h.Scratch(), pattern)
+}
+
+func (h *Host) ensureScratch() error {
+	dir := h.Scratch()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || !ok || int(stat.Uid) != os.Getuid() {
+		return fmt.Errorf("%s is not a directory of this user", dir)
+	}
+	return nil
+}
+
+// ToolEnv is the environment of safe's own tools: the C locale, a home that
+// cannot hold a file, safe's scratch, the operator's network settings, and
+// from the caller only how output looks and the agent markers.
+func (h *Host) ToolEnv() []string {
+	env := []string{"PATH=" + SystemPath(), "LC_ALL=C", "HOME=/dev/null", "TMPDIR=" + h.Scratch()}
+	if mode, _ := seam.Value("env_passthrough"); mode != "" {
+		env = h.fixtureEnv(mode, env)
+	}
+	return append(append(env, h.Caller.ForTools()...), h.network...)
+}
+
+// fixtureEnv gives a suite's stub tools their parameters. Test builds only.
+func (h *Host) fixtureEnv(mode string, env []string) []string {
+	for _, name := range h.Caller.Names() {
+		if name == "PATH" || name == "LC_ALL" || name == "TMPDIR" ||
+			mode != "all" && strings.HasPrefix(name, "SAFE_") && !strings.HasPrefix(name, "SAFE_TEST_") {
+			continue
+		}
+		if name == "HOME" {
+			env[2] = "HOME=" + h.Caller.Get(name)
+			continue
+		}
+		env = append(env, name+"="+h.Caller.Get(name))
+	}
+	return env
+}
+
+// MissingTool is a plain tool the system directories do not hold.
+type MissingTool struct{ Name string }
+
+func (m *MissingTool) Error() string {
+	pkg := Package(m.Name)
+	if pkg == "" {
+		pkg = "the package that provides it"
+	}
+	return fmt.Sprintf("safe: BLOCKED — %s is missing: safe looks for its tools only in %s; install %s, then retry; details: safe doctor",
+		m.Name, strings.ReplaceAll(SystemPath(), ":", " and "), pkg)
+}
+
+// Tool finds one of safe's own tools in the system directories. The error is
+// a *MissingTool, whose text is the refusal line (exit 100).
+func Tool(name string) (string, error) {
+	for dir := range strings.SplitSeq(SystemPath(), ":") {
+		if path := dir + "/" + name; Executable(path) {
+			return path, nil
+		}
+	}
+	return "", &MissingTool{Name: name}
+}
+
+// Executable reports whether path is a file this process may execute. Links
+// are followed, a directory is not one.
+func Executable(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && syscall.Access(path, 1) == nil
+}
+
+// Package names what to install for a plain tool: the Fedora package, and
+// the Debian one where it differs.
+func Package(name string) string {
+	for line := range strings.Lines(share.Tools()) {
+		field := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+		if len(field) < 7 || field[0] != name || field[1] != "plain" {
+			continue
+		}
+		if field[2] == field[3] {
+			return field[2]
+		}
+		return field[2] + " (Debian: " + field[3] + ")"
+	}
+	return ""
+}
+
+// Command prepares one of safe's own tools. A missing tool is reported by
+// Run or Start as a *MissingTool.
+func (h *Host) Command(ctx context.Context, name string, args ...string) *exec.Cmd {
+	path, err := Tool(name)
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Args[0] = name
+	cmd.Err = err
+	cmd.Env = h.ToolEnv()
+	return cmd
+}
+
+// Sibling prepares another program of safe: safe, safe-run, safe-audit or
+// safe-core, beside this one.
+func (h *Host) Sibling(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, h.Dir+"/"+name, args...)
+	cmd.Env = h.Caller.ForProgram(h.accepted)
+	return cmd
+}
+
+// AsCaller prepares a tool that must see what the delegate will see. path is
+// absolute, resolved by the gate.
+func (h *Host) AsCaller(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	if !filepath.IsAbs(path) {
+		cmd.Err = fmt.Errorf("delegate path is not absolute: %q", path)
+	}
+	cmd.Env = h.Caller.ForDelegate()
+	return cmd
+}
+
+// ExecDelegate replaces this process with the delegate. It returns only when
+// that failed, with the shell's status for it.
+func (h *Host) ExecDelegate(path string, args ...string) int {
+	return h.exec(path, args, h.Caller.ForDelegate())
+}
+
+// ExecSibling replaces this process with another program of safe.
+func (h *Host) ExecSibling(name string, args ...string) int {
+	return h.exec(h.Dir+"/"+name, args, h.Caller.ForProgram(h.accepted))
+}
+
+func (h *Host) exec(path string, args, env []string) int {
+	err := syscall.Exec(path, append([]string{path}, args...), env)
+	h.Errorf("safe: cannot start %s: %v", path, err)
+	if errors.Is(err, os.ErrNotExist) {
+		return 127
+	}
+	return 126
+}
+
+// ExitCode is the shell's reading of a finished command: its status, 128
+// plus the signal, 127 when it was not found and 126 when it cannot start.
+func ExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return 128 + int(status.Signal())
+		}
+		return exit.ExitCode()
+	}
+	var missing *MissingTool
+	if errors.As(err, &missing) || errors.Is(err, os.ErrNotExist) {
+		return 127
+	}
+	return 126
+}
+
+// Deadline is the caller's value of a deadline name in seconds, or safe's
+// own default. A caller can lengthen a deadline, never shorten it.
+func (h *Host) Deadline(name string) int {
+	if value, ok := h.deadlines[name]; ok {
+		return value
+	}
+	return DefaultDeadline(name)
+}
+
+// DeadlineSet reports whether the caller lengthened a deadline.
+func (h *Host) DeadlineSet(name string) bool {
+	_, ok := h.deadlines[name]
+	return ok
+}
+
+// Verbose reports whether the caller asked for progress lines.
+func (h *Host) Verbose() bool { return h.Caller.Get("SAFE_AUDIT_VERBOSE") == "1" }
+
+// DefaultDeadline is the value safe uses when a name is not set, which is
+// also the floor of what a caller may ask for.
+func DefaultDeadline(name string) int {
+	switch name {
+	case "SAFE_AUDIT_SOCKET_TIMEOUT":
+		return 15
+	case "SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT", "SAFE_HOST_ALLOW_REVIEW_TIMEOUT", "SAFE_RUN_PREFLIGHT_TIMEOUT":
+		return 90
+	case "SAFE_AUDIT_SSH_CONNECT_TIMEOUT":
+		return 10
+	case "SAFE_INSTALL_TIMEOUT_SECONDS":
+		return 730
+	}
+	return 0
+}
+
+const lowestDeadline = 5
+
+func (h *Host) readDeadlines() {
+	h.deadlines = map[string]int{}
+	lowest, defaults := lowestDeadline, true
+	if value, ok := seam.Value("deadline_floor"); ok {
+		lowest, _ = strconv.Atoi(value)
+		defaults = false
+	}
+	for _, name := range callerenv.Deadlines {
+		value := h.Caller.Get(name)
+		if value == "" {
+			continue
+		}
+		if name == "SAFE_AUDIT_VERBOSE" {
+			h.accepted = append(h.accepted, name+"="+value)
+			continue
+		}
+		floor := lowest
+		if defaults {
+			floor = max(floor, DefaultDeadline(name))
+		}
+		seconds, ok := digits(value)
+		switch {
+		case ok && seconds >= floor:
+			h.deadlines[name] = seconds
+			h.accepted = append(h.accepted, name+"="+value)
+		case ok && seconds >= lowest:
+			h.Errorf("safe: %s=%s is below the %d seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it: the default applies", name, value, floor)
+		default:
+			h.Errorf("safe: %s=%s is outside %d..99999 seconds; the default applies", name, oneLine(value), lowest)
+		}
+	}
+}
+
+func digits(value string) (int, bool) {
+	if len(value) == 0 || len(value) > 5 || strings.Trim(value, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(value)
+	return n, err == nil
+}
+
+func oneLine(value string) string {
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return '?'
+		}
+		return r
+	}, value)
+}

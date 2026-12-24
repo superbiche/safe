@@ -38,13 +38,14 @@ cd "${ROOT}" || exit 1
 # Formatting is part of the belt: unformatted Go landed once (1.47.0) because
 # nothing checked, and stayed on main for two weeks. gofmt -l prints offenders
 # and says nothing when clean; the tracked-dir list keeps it off fixtures.
-unformatted=$(gofmt -l cmd internal docs/contract tests/go)
+unformatted=$(gofmt -l cmd internal docs/contract share tests/go)
 if [[ -n "${unformatted}" ]]; then
   printf 'FAIL: gofmt drift in:\n%s\n' "${unformatted}" >&2
   exit 1
 fi
 
 "$GO" vet ./...
+"$GO" vet -tags safetest ./...
 "$GO" test ./...
 
 # Every platform the repository has files for must still build safe-core: the standing decision's terminal detection once used a
