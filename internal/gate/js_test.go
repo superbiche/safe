@@ -270,3 +270,12 @@ other:
 		}
 	}
 }
+
+func TestAToolWithoutAGateNeverRuns(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	code, audited, scanned, _ := m.run("gem", "install evil")
+	if code != 100 || len(audited) > 0 || scanned || !strings.Contains(m.read("stderr"), "no routing table for 'gem'") {
+		t.Errorf("%d %q %v %s", code, audited, scanned, m.read("stderr"))
+	}
+}
