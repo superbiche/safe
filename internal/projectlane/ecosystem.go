@@ -20,6 +20,10 @@ type Ecosystem struct {
 	Registry string
 
 	name, version, hash func(string) bool
+	// archive accepts what other managers of the ecosystem keep in place of the
+	// registry's hash. Only a graph that such a manager supplied can have one: in
+	// npm's own lockfile it is no hash.
+	archive func(string) bool
 	// canonical holds a source to a name and a version on one of the hosts.
 	// Without it the manager that read the lockfile says which registry an
 	// artifact comes from (Artifact.Registry), and what is wrong with it.
@@ -34,10 +38,24 @@ const npm = "npm"
 // ecosystems are the ones the lane judges. Another one is a row here.
 var ecosystems = map[string]Ecosystem{
 	npm: {Name: npm, Receipts: npm, Registry: DefaultRegistryHost, name: validPackageName, version: validVersion, hash: validIntegrity,
-		canonical: canonicalTarball, verbs: reportVerbs, events: scriptEvents},
+		archive: validYarnChecksum, canonical: canonicalTarball, verbs: reportVerbs, events: scriptEvents},
 	"composer": {Name: "composer", Receipts: "php", Registry: "repo.packagist.org", name: validComposerName, version: validComposerVersion, hash: validComposerHash,
 		verbs:  setOf("install", "update", "require", "remove", "reinstall", "bump"),
 		events: setOf("pre-install-cmd", "post-install-cmd", "pre-update-cmd", "post-update-cmd", "pre-autoload-dump", "post-autoload-dump", "post-root-package-install", "post-create-project-cmd")},
+}
+
+// yarnChecksum is what a yarn.lock holds an archive to: the version and the
+// compression of Yarn's cache, and the digest of the archive Yarn made. For a
+// package of one platform it can have none, and says so.
+var yarnChecksum = regexp.MustCompile(`\A(?:[0-9]+(?:c[0-9a-z]+)?/[0-9a-f]{128}|unchecked)\z`)
+
+func validYarnChecksum(hash string) bool { return yarnChecksum.MatchString(hash) }
+
+// validHash holds what ties an artifact to its bytes to the grammar of the
+// manager that wrote it.
+func (g Graph) validHash(hash string) bool {
+	eco := g.ecosystem()
+	return eco.hash(hash) || g.supplied && eco.archive != nil && eco.archive(hash)
 }
 
 func setOf(words ...string) map[string]bool {
@@ -193,3 +211,8 @@ func (g Graph) Places(dir, name string) []string {
 	}
 	return []string{dir + "/" + hoisted, hoisted}
 }
+
+// Nearest reports whether the first of the Places that holds a package hides
+// the others, as in npm's tree. A plan that another reader made names exactly
+// the packages a directory gets: two for one name, when one has an alias.
+func (g Graph) Nearest() bool { return !g.supplied }
