@@ -279,16 +279,23 @@ func (h *Host) AsCaller(ctx context.Context, path string, args ...string) *exec.
 // ExecDelegate replaces this process with the delegate. It returns only when
 // that failed, with the shell's status for it.
 func (h *Host) ExecDelegate(path string, args ...string) int {
-	return h.exec(path, args, h.Caller.ForDelegate())
+	return h.ExecDelegateAs(path, path, args...)
+}
+
+// ExecDelegateAs is ExecDelegate under another argv[0], which is how a version
+// manager knows the tool it stands for.
+func (h *Host) ExecDelegateAs(argv0, path string, args ...string) int {
+	return h.exec(argv0, path, args, h.Caller.ForDelegate())
 }
 
 // ExecSibling replaces this process with another program of safe.
 func (h *Host) ExecSibling(name string, args ...string) int {
-	return h.exec(h.Dir+"/"+name, args, h.Caller.ForProgram(h.accepted))
+	path := h.Dir + "/" + name
+	return h.exec(path, path, args, h.Caller.ForProgram(h.accepted))
 }
 
-func (h *Host) exec(path string, args, env []string) int {
-	err := syscall.Exec(path, append([]string{path}, args...), env)
+func (h *Host) exec(argv0, path string, args, env []string) int {
+	err := syscall.Exec(path, append([]string{argv0}, args...), env)
 	h.Errorf("safe: cannot start %s: %v", path, err)
 	if errors.Is(err, os.ErrNotExist) {
 		return 127
