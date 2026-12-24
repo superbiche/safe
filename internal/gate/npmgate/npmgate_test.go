@@ -370,7 +370,7 @@ func TestClassifierRoutesEveryAlias(t *testing.T) {
 		}
 	}
 	for word, want := range map[string]Class{
-		"c": ClassNone, "ci": ClassCI, "cleanInstall": ClassCI, "installTest": ClassInstallTest, "inst": ClassInstall,
+		"c": ClassConfig, "ci": ClassCI, "cleanInstall": ClassCI, "installTest": ClassInstallTest, "inst": ClassInstall,
 		"instal": ClassInstall, "dedup": ClassDedupe, "pr": ClassDedupe, "exe": ClassExec, "reb": ClassScriptHold,
 		"approveScripts": ClassScriptsPolicy, "view": ClassNone, "i": ClassInstall, "un": ClassScriptHold, "x": ClassExec,
 	} {
