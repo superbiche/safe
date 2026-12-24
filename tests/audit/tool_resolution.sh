@@ -110,6 +110,8 @@ case_invalid_machine_config_keeps_local_lookup_and_report() {
 }
 
 case_report_keeps_final_delegate_and_skips_comments() {
+  # The Go carries the list inside: internal/auditmachine tests how it is read.
+  ! safe_test_ported safe-audit || return 0
   local layout out
   layout=$(safe_test_layout "$ROOT" "$TEST_ROOT/report-eof" --roots-under "$TEST_ROOT/report-eof-roots" --operator-home "$FAKE_HOME")
   printf '#comment\tdelegate\nnode\tproject\tnode\tnode\tuse\tself\t-' > "$layout/safe-tools.list"

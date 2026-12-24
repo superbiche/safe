@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- The project lane for Yarn 3.3 to 4 is in the code, and no installed command uses it yet. It judges `yarn install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus` on what they introduce, and installs from the lockfile it judged. `safe gate yarn` keeps today's gate until a release runs the compiled gate. Yarn Classic stays with that gate.
+
+- Security: packages that pnpm, yarn and bun install through a longer spelling of a command are now audited: `pnpm add -w <package>` (the gate took the package for the value of `-w`), `pnpm recursive add` with its aliases, `pnpm with <version> add`, `yarn workspace <name> add`, `yarn workspaces foreach add`, `yarn global` with an option before `add`, and `bun a`. A command inside another one counts too (`pnpm with <version> recursive add`, `yarn workspaces foreach dlx`). `pnpm fetch`, `pnpm deploy`, `yarn workspaces focus` and the other names of `pnpm ci` now take the project scan. pnpm's `--config.registry=` counts as a source, and the project scan follows `--dir` and `--cwd`.
+
+- Security: `pnpm create`, `yarn create` and `bun create` (with `bun c`) ran a `create-<name>` package from the registry without an audit. The gate now audits it, as it does for `npm create`. A template of Bun that is already on this machine is not a package.
+
+- Security: `go get <module>` and `go mod download <module>@<version>` audit the modules they name, as `go install` and `go run` do. `@none`, `all`, `./...`, `go` and `toolchain` name nothing to audit. `go install -ldflags -p <module>` no longer hides the module, and `cargo +<toolchain> install <crate>` and cargo's `b`, `c` and `t` are gated as the commands they are.
+
+- `go build` and `go test` are not refused for a critical finding when they install nothing: every module of `go.sum` is already in the module cache, or the project is vendored, and go may not change `go.mod`. The scan is then a report. A malware record still stops the command. The gate asks as before when a module is missing, in a workspace, and with `-mod=mod` or `-modfile`. `go build -C <dir>`, `go mod tidy -C <dir>` and `cargo --manifest-path` scan the project they build.
+
+- A question of the install gate ends when nobody answers it for five minutes. The command is refused (102) and names the way to answer, instead of holding the terminal and what waits for it.
+
+- An audit that ends without a verdict, because it broke or ran out of time, no longer leaves the operator without a way on: at a terminal the gate says what is missing and asks whether to install this once. Nothing is recorded for later. Elsewhere it still refuses (100).
+
+- When a value of safe's own configuration stops every audit, such as `install.cooldown_days` out of range, the refusal of the gate names the key and its value instead of advising to rerun the installer.
+
+- Project scans read a Cargo advisory whose CVSS v3 vector has no scope (`S:`) as one of unknown severity. Such a vector is invalid; it was scored as if the scope were unchanged.
 - Security: every mise command that installs a tool is gated, not only `install`, `use`, `upgrade` and `exec`. `mise run` and a bare task name, `watch`, `en`, `shell`, `env <tool>`, `install-into`, `test-tool`, `bootstrap`, `deps`, `daemons start`, `tool-stub`, `asdf install` and the shell's hook for a missing command installed what the configuration or the task names without an audit. Where safe cannot list what a command would install (`run --at`, `bootstrap --from`, `test-tool --all`), it refuses and says why. The gate also no longer takes a tool name with a newline in it, or an entry with no requested version, for another one.
 - Security: the package managers that a mise configuration starts are gated. `mise deps`, and the `[deps]` providers with `auto = true` that run before `mise exec`, `mise run`, `watch`, `en` and the `bootstrap` task, ran the npm (pnpm, uv...) of mise's own tools and passed by safe's wrappers. They now start through the wrappers. When a project puts its own program before them, or the machine has a mise system configuration, safe refuses with exit 102 and an operator can confirm at their terminal. See [install wrappers](docs/install-wrappers.md).
 - Security: mise no longer fetches and runs the code of a plugin (`asdf:`, `vfox:`, `[plugins]`, `[bootstrap.plugins]`, `mise plugins install`) without a decision. No audit covers that code, and even `mise env` or `mise latest` fetched it. An operator confirms at their terminal; any other session gets exit 102. Installed plugins, and the registry tools whose plugin is inside mise, are not asked about.

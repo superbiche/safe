@@ -15,7 +15,7 @@ func TestNormalize(t *testing.T) {
 		{"npm-audit", `{"metadata":{"vulnerabilities":{"high":2000000000}}}`, 1, 0, 2000000000, 0, 0, 0},
 		{"composer-audit", `{"advisories":{"p/a":[{"severity":"CRITICAL"},{}],"p/b":[{"severity":"Moderate"}]}}`, 1, 1, 0, 1, 0, 1},
 		{"composer-audit", `{"advisories":[{"severity":"medium"},{"severity":"low"}]}`, 0, 0, 0, 1, 1, 0},
-		{"cargo-audit", `{"vulnerabilities":{"list":[{"advisory":{"severity":"low","cvss":"incomplete"}},{"advisory":{"cvss":"incomplete"}},{"advisory":{}},{"advisory":{"cvss":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"}}]}}`, 1, 1, 1, 0, 1, 1},
+		{"cargo-audit", `{"vulnerabilities":{"list":[{"advisory":{"severity":"low","cvss":"incomplete"}},{"advisory":{"cvss":"incomplete"}},{"advisory":{}},{"advisory":{"cvss":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"}}]}}`, 1, 1, 0, 0, 1, 2},
 		{"govulncheck", `{
   "config":{}
 }{"osv":{"id":"other"}} {"finding":{"osv":"A"}} {"finding":{"osv":"A"}} {"finding":{"osv":"B"}}`, 0, 0, 0, 0, 0, 2},

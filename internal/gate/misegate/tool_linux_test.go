@@ -140,7 +140,7 @@ func TestTool(t *testing.T) {
 		name, args, npmrc, miseEnv string
 		env                        []string
 		code                       int
-		out, audited, said         string
+		out, audited               string
 	}{
 		{name: "an install is audited, then mise runs it as typed",
 			args: "install npm:cowsay@1.5.0", out: "mise install npm:cowsay@1.5.0\n", audited: "cowsay@1.5.0\n"},
@@ -157,8 +157,8 @@ func TestTool(t *testing.T) {
 			args: "exec -- npm rebuild", npmrc: "fund=false\n", out: "mise exec -- npm rebuild\n"},
 		{name: "the inner command is gated",
 			args: "exec -- npm exec bad@1.0.0", code: 100, audited: "bad@1.0.0\n"},
-		{name: "a tool without a gate behind mise",
-			args: "exec -- cargo install ripgrep", code: 100, said: "no routing table for 'cargo'"},
+		{name: "an inner command of another manager is gated",
+			args: "exec -- cargo install bad@1.0.0", code: 100, audited: "bad@1.0.0\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -171,7 +171,7 @@ func TestTool(t *testing.T) {
 			})
 			code, out, said := play(t, root, test.args, test.env)
 			audited, _ := os.ReadFile(root + "/audited")
-			if code != test.code || out != test.out || string(audited) != test.audited || !strings.Contains(said, test.said) {
+			if code != test.code || out != test.out || string(audited) != test.audited {
 				t.Errorf("code %d, want %d\nout %q\nwant %q\naudited %q, want %q\nstderr %s", code, test.code, out, test.out, audited, test.audited, said)
 			}
 		})

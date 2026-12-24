@@ -28,12 +28,14 @@
 //     that did not run (scripts.go), the last scan and the report document
 //     (finish.go), and the words of all of it (report.go).
 //
-// A [Manager] brings what only it knows. npm's is internal/lane/npm. For
-// another one:
+// A [Manager] brings what only it knows. npm's is internal/lane/npm,
+// Composer's internal/lane/composer, Yarn's internal/lane/yarn. For another
+// one:
 //
 //  1. Write a package next to it whose Run reads the command word and calls
 //     [Do]. Every exported method of the manager is called by [Do], in the
-//     order [Manager] gives them.
+//     order [Manager] gives them. [Before] puts it in front of the tool's
+//     ordinary gate, where the gates are wired (cmd/safe-core).
 //  2. Route refuses what would make the manager read or write a place of the
 //     caller's choice before anything is judged, finds the caller's own
 //     manager once, by absolute path, and builds its environment from nothing.
@@ -44,16 +46,47 @@
 //     r.Decide.
 //  4. Resolve runs the manager in a copy and fills r.Plan. Child is the way to
 //     run it: a signal then ends it and everything it started.
-//  5. Admit and Publication say what is published, which files must be
+//  5. Graph reads that plan, and the lockfiles it is compared with.
+//  6. Admit and Publication say what is published, which files must be
 //     unchanged, and which command installs the plan as it is.
 //
-// The plan is read by projectlane.LoadGraph, the installed tree is compared by
-// projectlane.Bind, and both know npm's lockfile only. A manager with another
-// lockfile needs its reader there first: a graph with an exact version, a
-// source and a hash for each artifact, and a way to hold an installed tree to
-// it. Without the second there is no publication, only a report. The paths the
-// lane reads in both (a named package, a package whose scripts did not run)
-// are node_modules paths for the same reason.
+// # How a manager supplies its plan
+//
+// Graph turns a lockfile into the graph the lane judges, by a call to
+// projectlane.NewGraph with one projectlane.Artifact for each package: name,
+// exact version, source, hash, registry, its place in the installed tree, who
+// names it, and whether it is a development dependency. The ecosystem it names
+// is a row of projectlane's table (ecosystem.go): the grammar of a name, a
+// version and a hash, the public registry, and the auditor's own names. Five
+// things to know:
+//
+//   - Registry is what the manager established, not what the lockfile hopes.
+//     Public advisories, publish times and standing acceptances apply to an
+//     artifact of the ecosystem's public registry only. One the manager cannot
+//     hold to its registry gets a reason in Unbound, and the plan is refused.
+//   - Hash is part of what an artifact is. Where the manager keeps no digest, it
+//     is the immutable reference in its place, and the tree check says what
+//     that leaves unproved.
+//   - Path is one place for one artifact. A named package is found by NamedBy,
+//     so the path needs no form of its own.
+//   - r.Plan.Roots holds the versions as the lockfile writes them.
+//   - A package the lane has no evidence for, because it comes from no
+//     registry, is refused or takes the one-shot route. It is never silent.
+//
+// Every request to the auditor carries the ecosystem, and Releases says how
+// the registry publishes its dates (releases.Registry).
+//
+// Publication returns a projectlane.BindRequest with a TreeLayout: the name of
+// the directory the manager installs in, the members with a tree of their own,
+// the lockfiles that must not be there, the entries of the project the install
+// reads, and Check, which compares what was installed with the plan. The
+// transaction publishes the very directories it gave to Check, and only on a
+// report without a problem. A manager that installs nothing in the project
+// sets r.Plan.LockOnly: the judged files are published alone. A file the
+// install itself writes next to the tree has no way to the project yet.
+//
+// npm's own reader (projectlane.LoadGraph) and check are older than this
+// interface and stay as they are: a nil Layout is npm's.
 //
 // Two rules bind every manager. A refusal says what stopped the command and
 // what to do, and only one that carries a [Kind] can be answered away by the

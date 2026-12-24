@@ -147,7 +147,7 @@ func TestPrivateEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := bind(t, req, in)
-	in.Filter = &Filter{true, true, 1, map[string]string{filepath.Join(root, "package-lock.json"): filtered}, map[string]string{root: stage}}
+	in.Filter = &Filter{true, true, 1, map[string]string{filepath.Join(root, "package-lock.json"): filtered}, map[string]string{root: stage}, nil}
 	prev := bind(t, req, in)
 	if prev.Key == plain.Key {
 		t.Fatal("filter flag ignored")

@@ -1,0 +1,115 @@
+//go:build linux
+
+package yarn
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/host"
+)
+
+func put(t *testing.T, path, text string, mode os.FileMode) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestAVariableOfYarnNamesItsSetting(t *testing.T) {
+	for name, want := range map[string]string{"YARN_NODE_LINKER": "nodeLinker", "yarn_enable_scripts": "enableScripts", "YARN_NPM_MINIMAL_AGE_GATE": "npmMinimalAgeGate",
+		"PATH": "", "YARNX": ""} {
+		if got := settingOf(name); got != want {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	for _, name := range slices.Concat(kept, owned, choosing) {
+		if got := settingOf(variableOf(name)); got != name {
+			t.Errorf("%s comes back as %s", name, got)
+		}
+	}
+}
+
+func TestTheReleaseIsYarnsOwnFile(t *testing.T) {
+	dir := t.TempDir()
+	env := callerenv.Capture([]string{"HOME=" + dir})
+	release := put(t, dir+"/yarn/bin/yarn.js", "", 0o644)
+	launcher := put(t, dir+"/yarn/bin/yarn", "#!/bin/sh\nexec node \"$(dirname \"$0\")/yarn.js\" \"$@\"\n", 0o755)
+	other := put(t, dir+"/other/bin/yarn", "#!/bin/sh\nexec something\n", 0o755)
+	corepack := put(t, dir+"/lib/node_modules/corepack/dist/yarn.js", "", 0o755)
+	cached := put(t, dir+"/.cache/node/corepack/v1/yarn/4.1.0/yarn.js", "", 0o644)
+	for _, c := range []struct{ real, manifest, want string }{
+		{release, `{}`, release},
+		{launcher, `{}`, release},
+		{other, `{}`, ""},
+		{corepack, `{"packageManager":"yarn@4.1.0+sha224.0123"}`, cached},
+		{corepack, `{"packageManager":"yarn@4.2.0"}`, ""},
+		{corepack, `{"packageManager":"yarn@^4"}`, ""},
+		{corepack, `{"packageManager":"yarn@../../x"}`, ""},
+		{corepack, `{}`, ""},
+	} {
+		if got, err := releaseOf(c.real, []byte(c.manifest), env); got != c.want || (err == nil) != (c.want != "") {
+			t.Errorf("%s with %s: %q %v", c.real, c.manifest, got, err)
+		}
+	}
+}
+
+func TestAProgramOfTheProjectIsNotTheYarnOfTheCaller(t *testing.T) {
+	dir := t.TempDir()
+	mine := put(t, dir+"/bin/yarn", "", 0o755)
+	theirs := put(t, dir+"/project/node_modules/.bin/yarn", "", 0o755)
+	link := dir + "/bin/linked"
+	if err := os.Symlink(theirs, link); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := program(mine, dir+"/project"); err != nil || got != mine {
+		t.Errorf("%q %v", got, err)
+	}
+	for _, path := range []string{theirs, link, "bin/yarn", dir + "/absent"} {
+		if got, err := program(path, dir+"/project"); err == nil {
+			t.Errorf("%s is taken as %s", path, got)
+		}
+	}
+}
+
+func runtimeOf(environ ...string) *runtime {
+	return &runtime{gate: &gate.Gate{Host: &host.Host{Caller: callerenv.Capture(environ)}}, scratch: "/s", rc: ".rc"}
+}
+
+func TestYarnInheritsNamedVariablesOnly(t *testing.T) {
+	rt := runtimeOf("HOME=/home/x", "PATH=/bin", "LC_ALL=C", "SECRET=s3cr3t", "TOKEN=t0k3n", "YARN_NPM_REGISTRY_SERVER=https://r.example", "YARN_ENABLE_SCRIPTS=true", "YARN_IGNORE_PATH=0", "YARN_PLUGINS=")
+	if err := rt.environment([]string{"TOKEN"}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"PATH=/s/bin", "HOME=/s/home", "TMPDIR=/s/tmp", "YARN_IGNORE_PATH=1", "YARN_RC_FILENAME=.rc", "LC_ALL=C", "YARN_NPM_REGISTRY_SERVER=https://r.example", "YARN_PLUGINS=", "TOKEN=t0k3n"}
+	if !reflect.DeepEqual(rt.env, want) {
+		t.Errorf("%q", rt.env)
+	}
+	if got := string(rt.hide([]byte("a t0k3n is s3cr3t"))); got != "a [hidden] is s3cr3t" {
+		t.Error(got)
+	}
+	for _, entry := range []string{"YARN_PLUGINS=./x.js", "yarn_yarn_path=x", "YARN_RC_FILENAME=x", "YARN_LOCKFILE_FILENAME=x"} {
+		if err := runtimeOf(entry).environment(nil); err == nil {
+			t.Errorf("%s is carried", entry)
+		}
+	}
+}
+
+func TestOnlySettingsThisYarnKnowsAreImposed(t *testing.T) {
+	rt := runtimeOf()
+	known := map[string]setting{"enableScripts": {}, "globalFolder": {}}
+	rt.impose(known, map[string]string{"enableScripts": "false", "enableHardenedMode": "false", "globalFolder": "/a"})
+	rt.impose(known, map[string]string{"globalFolder": "/b"})
+	if want := []string{"YARN_ENABLE_SCRIPTS=false", "YARN_GLOBAL_FOLDER=/b"}; !reflect.DeepEqual(rt.imposed, want) {
+		t.Errorf("%q", rt.imposed)
+	}
+}
