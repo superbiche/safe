@@ -106,7 +106,7 @@ case "$1" in
     /usr/bin/tee -a "${log}" | /usr/bin/jq -c --slurpfile known "${known}" '$known[0] as $k | {schema_version: 1, policy: {block_severities: ["critical"]},
       blocklist: [.blocklist_names[]? as $n | $k.blocklist[] | select(. == $n) | {name: ., reason: "blocked by the operator"}],
       identities: [.packages[] | (.name + "@" + .version) as $id | {name, version, advisories: ($k.advisories[$id] // []),
-        coverage: (if ($k.gaps | index($id)) then "incomplete" else "complete" end), gap: (if ($k.gaps | index($id)) then "the advisory database did not answer" else "" end)}]}' ;;
+        coverage: (if ($k.gaps | index($id)) then "missing" else "complete" end), gap: (if ($k.gaps | index($id)) then "the advisory database did not answer" else "" end)}]}' ;;
   package-audit)
     /usr/bin/jq -c --slurpfile known "${known}" '$known[0].socket as $s | {schema_version: 1,
       roots: [.roots[] | ($known[0].scores[.name] // ["clear", 0, "PASS (score=95)"]) as $o | {name, version, outcome: $o[0], gate_exit: $o[1], line: $o[2], causes: ($o[3] // []), cached: false}],
@@ -418,6 +418,7 @@ case_private() {
   printf '[install.scopes]\nacme = { url = "https://npm.acme.test/", token = "$ACME_TOKEN" }\n' > "${PROJ}/bunfig.toml"
   lane install
   expect "a project takes no value from the environment" 100 "ACME_TOKEN"
+  mv "${USER_HOME}/kept" "${USER_HOME}/.npmrc"
   printf '[install]\nregistry = "https://npm.acme.test/"\n' > "${PROJ}/bunfig.toml"
   lane install
   expect "and does not choose where public packages come from" 100 "bunfig.toml"

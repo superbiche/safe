@@ -134,8 +134,9 @@ func (c *command) untouched(r *lane.Run) bool {
 const heldBackLimit = 40
 
 // young is what Bun says of a package whose every fitting version is too new.
-// Bun 1.4 has the name and the range the other way round.
-var young = regexp.MustCompile(`No version matching "([^"\n]*)" found for specifier "([^"\n]*)" \(blocked by minimum-release-age`)
+// Bun 1.4 has the name and the range the other way round. The second form is
+// for a tag.
+var young = regexp.MustCompile(`(?:No version matching "([^"\n]*)" found for specifier "([^"\n]*)" \(|Package "([^"\n]*)" with tag "[^"\n]*" not found \(all versions )blocked by minimum-release-age`)
 
 // write has Bun resolve, with its release-age filter set to the longer of the
 // project's window and the operator's. When every version that a dependency
@@ -171,7 +172,7 @@ func (c *command) write(r *lane.Run) *lane.Stop {
 		}
 		var held []string
 		for _, found := range young.FindAllSubmatch(said, -1) {
-			for _, name := range []string{string(found[1]), string(found[2])} {
+			for _, name := range []string{string(found[1]), string(found[2]), string(found[3])} {
 				if projectlane.ValidPackageName(name) && !slices.Contains(c.excludes, name) && !slices.Contains(held, name) {
 					held = append(held, name)
 				}

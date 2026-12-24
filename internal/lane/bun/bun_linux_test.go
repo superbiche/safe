@@ -140,7 +140,8 @@ func TestOverridesNameTheirPackages(t *testing.T) {
 }
 
 func TestBunNamesThePackagesItHoldsBack(t *testing.T) {
-	for _, said := range []string{`error: No version matching "^1.0.0" found for specifier "@s/x" (blocked by minimum-release-age: 86400 seconds)`, `error: No version matching "@s/x" found for specifier "^1.0.0" (blocked by minimum-release-age: 86400 seconds)`} {
+	for _, said := range []string{`error: Package "@s/x" with tag "latest" not found (all versions blocked by minimum-release-age: 86400 seconds)`,
+		`error: No version matching "^1.0.0" found for specifier "@s/x" (blocked by minimum-release-age: 86400 seconds)`, `error: No version matching "@s/x" found for specifier "^1.0.0" (blocked by minimum-release-age: 86400 seconds)`} {
 		if found := young.FindStringSubmatch(said); found == nil || !slices.Contains(found, "@s/x") {
 			t.Errorf("%q names %v", said, found)
 		}
