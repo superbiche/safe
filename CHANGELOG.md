@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `safe` and the installer are one static Go program. `safe`, `safe-run` and `safe-audit` are links to `safe-core`, the tool list, the environment list and the agent contract are built into it, and an install removes the files earlier releases kept beside the dispatcher. `safe release follow` of an earlier release upgrades to it. `./install.sh` still builds from the checkout, and a build that fails changes nothing.
+
+- Security: the loader variables, `BASH_ENV` and the exported functions of a session no longer reach the dispatcher. They still act on the shell of a PATH wrapper before it starts `safe`. A script that wants no shell in between can start `~/.local/bin/safe gate npm -- install`.
+
+- `safe` completes in bash instead of zsh. The completion goes to `~/.local/share/bash-completion/completions/safe`, where `bash-completion` finds it by itself. The installer no longer writes in your `.zshrc`: it removes the lines earlier releases wrote there, their zsh completion and `~/.config/safe/install-wrappers.zsh`.
+
+- New `safe ref add|list|remove`: keeps one commit of a public repository under `~/.local/share/safe/references`, without write and execute permissions, with the reason and the exact commit in a manifest. It is for reading how another project does something.
+
+- `./uninstall.sh` also removes the timers of `--review-timer` and `--tools-scan-timer`, which kept starting a program that was gone. It puts a tool that was moved aside back in one step, and names every file it could not remove instead of ending as if all was done.
+
+- When `uv` or `uvx` was installed again over its wrapper or link, the installer and the uninstaller name it with the `<name>.original` that safe had moved aside. Until now the older copy stayed there without a word.
+
+- `safe install --host` takes npm's own reading of a package spec before the first audit, as the install itself does. The first audit could read a spec another way than npm then installed it.
+
+- `safe doctor --json` no longer has `dependencies.core.zsh`, `paths.safe.argv0` and `environment.install_wrappers.script_present`: safe uses no zsh, and the file the last one spoke of is gone.
+
 - The timers of `install.sh --review-timer` and `--tools-scan-timer` start when safe is installed under a path with a space. The units named the program and its `PATH` without quotes, so systemd cut the path at the space.
 
 - The report document of the npm project lane says when a named package has no Socket result because your settings leave it out of scope: its `unscored` member names the setting (a release older than the fresh window, `install.socket.mode` set to `never`, or an ecosystem that is not listed). Such a package was recorded as `clear`, like one Socket had looked at.

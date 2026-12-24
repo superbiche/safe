@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # The interpreter safe's programs start under (ticket 1682, B1).
 #
-# install.sh writes `#!<absolute system bash> -p` as the first line of safe, safe-run, safe-audit and every wrapper, from /usr/bin/bash or /bin/bash, and
-# refuses when neither exists. `bash -p` imports no exported function, ignores SHELLOPTS and does not read BASH_ENV; the absolute path ignores a `bash`
+# install.sh writes `#!<absolute system bash> -p` as the first line of every wrapper, and the programs that are still Bash have it. `bash -p` imports no exported function, ignores SHELLOPTS and does not read BASH_ENV; the absolute path ignores a `bash`
 # placed first on PATH. Where a program starts a shell itself (`bash -c`) it starts
 # `"$BASH" --norc --noprofile -p -c`: `-p` closes BASH_ENV, but a `bash -c` whose stdin is a socket (an agent harness) or whose parent level sees SSH_CLIENT takes bash's
 # "started by a remote shell" path and sources $HOME/.bashrc, and a login shell sources the profile, `-p` or not; `--norc --noprofile` closes both (measured on bash 5.3.9:
 # without it a HOME holding a .bashrc, SSH_CLIENT and SHLVL=-1 ran the file inside the hop). A script started by its first line reads neither.
 #
 # Held in three ways: (1) the installed first lines; (2) one case per vector on a REAL installation (isolated home): the blocklisted fixture is still
-# refused (104) and the planted code never ran; (3) a static lint on every place the four programs start a shell, with a mutation fixture, and a
-# refusal case for an installer that finds no bash.
+# refused (104) and the planted code never ran; (3) a static lint on every place a program starts a shell, with a mutation fixture. The
+# installer's own start is held by tests/install/bootstrap.sh.
 
 set -euo pipefail
 
@@ -27,10 +26,10 @@ fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
 finish() { printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$FAIL_COUNT" -eq 0 ]]; }
 
 TEST_ROOT="$(mktemp -d)"
-# the library is sourced by itself in a few white-box cases below: it takes the entry's accessors from the dispatcher's own text (ticket 1682, B3)
-{ printf 'SAFE_ENTRY=0; SAFE_GATE_START_ERRFD=; declare -A SAFE_CALLER_ENV=(); SAFE_DELEGATE_OVERRIDES=(); SAFE_SYSTEM_PATH=/usr/bin:/bin\n'; sed -n '/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p' "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/bin/safe"; } > "$TEST_ROOT/accessors.sh"
+# the library is sourced by itself in a few white-box cases below: it takes the entry's accessors from the text of a program that has them (ticket 1682, B3)
+{ printf 'SAFE_ENTRY=0; SAFE_GATE_START_ERRFD=; declare -A SAFE_CALLER_ENV=(); SAFE_DELEGATE_OVERRIDES=(); SAFE_SYSTEM_PATH=/usr/bin:/bin\n'; sed -n '/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p' "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/bin/safe-run"; } > "$TEST_ROOT/accessors.sh"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
-PROGRAMS=(bin/safe lib/gate-lib.sh bin/safe-audit bin/safe-run)
+PROGRAMS=(lib/gate-lib.sh bin/safe-audit bin/safe-run)
 
 # ---- 1. the lint: every place a program starts a shell starts "$BASH" -p ----------------------------------------------------------------------
 # lint_shell_starts <file>: prints each command line that starts a shell by name (bash, sh, zsh, env bash) or by "${BASH}" without -p. Text sent to a
@@ -53,7 +52,7 @@ done
 mutant="$TEST_ROOT/shell-start-ok"; printf 'x() {\n  "$BASH" --norc --noprofile -p -c true\n  "${BASH}" --norc --noprofile -p -c "$cmd"\n  "$BASH" --norc --noprofile -p install.sh --all\n}\n' > "$mutant"
 [[ -z "$(lint_shell_starts "$mutant")" ]] && pass "lint: \"\$BASH\" --norc --noprofile -p -c and a script run by \"\$BASH\" --norc --noprofile -p are accepted" || fail "lint: the accepted forms are refused"
 
-# ---- 2. the installer: the interpreter line, and a refusal without a bash ----------------------------------------------------------------------
+# ---- 2. the installer: the interpreter line ----------------------------------------------------------------------
 if ! command -v jq >/dev/null 2>&1; then printf 'SKIP: jq is unavailable\n'; finish; exit; fi
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
@@ -64,23 +63,9 @@ BIN="$INST/.local/bin"
 STUBS="$TEST_ROOT/stubs"; MARK="$TEST_ROOT/ran"; mkdir -p "$STUBS" "$MARK" "$TEST_ROOT/planted"
 printf '#!/usr/bin/env bash\nprintf "REAL npm %%s\\n" "$*" >> %q\nexit 0\n' "$TEST_ROOT/delegated" > "$STUBS/npm"; chmod +x "$STUBS/npm"
 BASE_PATH="$BIN:$STUBS:/usr/bin:/bin"
-GOPATH_DIR="$(dirname "$(real_tool go)")"
-
-# an installer that finds no bash in /usr/bin or /bin refuses and writes nothing
-NOBASH="$TEST_ROOT/nobash-repo"; mkdir -p "$TEST_ROOT/inst-nobash"
-safe_test_installer_copy "$ROOT" "$NOBASH" "$TEST_ROOT/inst-nobash" || exit 1
-sed -i 's|for _candidate in /usr/bin/bash /bin/bash; do|for _candidate in /nonexistent/bash; do|' "$NOBASH/install.sh"
-rc=0
-( cd "$NOBASH" && env -i HOME="$TEST_ROOT/inst-nobash" PATH="$GOPATH_DIR:/usr/bin:/bin" bash install.sh --home-dir "$TEST_ROOT/inst-nobash" --run --audit --wrappers ) >"$TEST_ROOT/nobash.log" 2>&1 || rc=$?
-if (( rc != 0 )) && grep -q 'no bash in /usr/bin or /bin' "$TEST_ROOT/nobash.log" && [[ ! -e "$TEST_ROOT/inst-nobash/.local/bin/safe" ]]; then
-  pass "install.sh with no bash in /usr/bin or /bin refuses, names the two directories and the package, and installs nothing"
-else
-  fail "install.sh without a system bash: rc=$rc; $(tail -n 2 "$TEST_ROOT/nobash.log")"
-fi
-rm -rf "$NOBASH"
 
 install_log="$TEST_ROOT/install.log"
-if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$GOPATH_DIR:/usr/bin:/bin" bash install.sh --home-dir "$INST" --run --audit --wrappers ) >"$install_log" 2>&1; then
+if ! safe_test_install "$ROOT" "$TEST_ROOT/installer" "$INST" --run --audit --wrappers >"$install_log" 2>&1; then
   tail -n 20 "$install_log" >&2; fail "install.sh could not be run into the isolated home"; finish; exit 1
 fi
 safe_test_deny_network "$BIN" "$TEST_ROOT/netdeny" || { fail "the installed copies could not be given the refusing curl"; exit 1; }
@@ -89,12 +74,12 @@ printf '{"packages":{"blockme":{"reason":"harness blocklist"}}}\n' > "$RUN_CONFI
 
 want='#!/usr/bin/bash -p'; [[ -x /usr/bin/bash ]] || want='#!/bin/bash -p'
 bad=""; n=0
-for f in safe safe-run safe-audit npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do
+for f in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do
   [[ -f "$BIN/$f" ]] || { bad+=" $f(missing)"; continue; }
   n=$((n + 1))
   [[ "$(head -n 1 "$BIN/$f")" == "$want" ]] || bad+=" $f"
 done
-if [[ -z "$bad" && $n -ge 14 ]]; then pass "installed: the first line of safe, safe-run, safe-audit and every wrapper ($n files) is '$want'"; else fail "installed first line is not '$want' in:$bad"; fi
+if [[ -z "$bad" && $n -ge 12 ]]; then pass "installed: the first line of every wrapper ($n files) is '$want'"; else fail "installed first line is not '$want' in:$bad"; fi
 [[ "$(sed -n 2p "$BIN/npm")" == '# safe-gate-wrapper v1 tool=npm' ]] && pass "installed: the wrapper marker (line 2) is unchanged by the first-line rewrite" || fail "installed: the wrapper marker moved"
 
 # ---- 3. one case per vector, on the real installation -------------------------------------------------------------------------------------------
@@ -369,21 +354,6 @@ for i in 0 1 2 3 4 5; do
   else fail "safe-run's in-container command, hostile argument #$i: marker $([[ -e "$STRMARK" ]] && echo CREATED || echo absent); command '${in_cmd:0:120}'"; fi
 done
 
-# ---- 4e. the installer and the uninstaller start protected ------------------------------------------------------------------------------------------
-# `./install.sh` starts under the absolute `bash -p` of its first line: a BASH_ENV file never runs. `bash install.sh` starts under the caller's bash (BASH_ENV has been read already: what a re-start
-# cannot undo), and the script starts itself again under `/usr/bin/bash --norc --noprofile -p` before it does anything, which drops an exported function and SHELLOPTS.
-IMARK="$TEST_ROOT/installer-mark"; printf 'printf "BASH_ENV\\n" >> %q\n' "$IMARK" > "$TEST_ROOT/installer-benv.sh"
-for prog in install.sh uninstall.sh; do
-  rm -f "$IMARK"; rc=0
-  out="$(cd "$ROOT" && env -i HOME="$TEST_ROOT/inst-help" PATH=/usr/bin:/bin BASH_ENV="$TEST_ROOT/installer-benv.sh" "./$prog" --help 2>"$TEST_ROOT/installer-err")" || rc=$?
-  if [[ ! -e "$IMARK" && "$rc" == 0 && "$out" == *"usage: ./$prog"* ]]; then pass "./$prog --help with BASH_ENV naming a file: the file never ran (the first line is bash -p)"
-  else fail "./$prog under BASH_ENV: exit $rc, mark $([[ -e "$IMARK" ]] && echo RAN || echo absent); $(head -c 120 "$TEST_ROOT/installer-err")"; fi
-  rm -f "$IMARK"; rc=0
-  out="$(cd "$ROOT" && env -i HOME="$TEST_ROOT/inst-help" PATH=/usr/bin:/bin "BASH_FUNC_dirname%%=() { printf 'FUNC\n' >> $IMARK; /usr/bin/dirname \"\$@\"; }" SHELLOPTS=xtrace bash "$prog" --help 2>"$TEST_ROOT/installer-err")" || rc=$?
-  if [[ ! -e "$IMARK" && "$rc" == 0 && "$out" == *"usage: ./$prog"* ]] && ! grep -q 'REPO_DIR=\|BIN_DIR=' "$TEST_ROOT/installer-err"; then pass "bash $prog --help with an exported function and SHELLOPTS=xtrace: it started itself again under bash -p: the function never ran and the body was not traced"
-  else fail "bash $prog under a function and xtrace: exit $rc, mark $([[ -e "$IMARK" ]] && echo RAN || echo absent); traced body: $(grep -c 'BIN_DIR=' "$TEST_ROOT/installer-err")"; fi
-done
-
 # the lane's pin hop, white box (the route in needs the project lane with its switch on and a version manager's shim): the library's own function, started under each vector
 printf '#!/usr/bin/bash -p\nprintf "target-ran\\n"\n' > "$TEST_ROOT/target"; chmod +x "$TEST_ROOT/target"
 pin_hop() { # <vector>
@@ -402,9 +372,9 @@ pin_hop() { # <vector>
     safe_gate_project_lane_pin_npm_line install "$root" install x
     printf "ANSWER=%s\n" "$SAFE_GATE_PIN_ANSWER"'
   if [[ "$vec" == sock ]]; then
-    env -i HOME="$INST" PATH=/usr/bin:/bin "${vw[@]}" "${pre[@]}" /usr/bin/bash --norc --noprofile -p -c "$script" _ "$BIN/safe-gate-lib.sh" x "$TEST_ROOT" 2>&1
+    env -i HOME="$INST" PATH=/usr/bin:/bin "${vw[@]}" "${pre[@]}" /usr/bin/bash --norc --noprofile -p -c "$script" _ "$ROOT/lib/gate-lib.sh" x "$TEST_ROOT" 2>&1
   else
-    env -i HOME="$INST" PATH=/usr/bin:/bin ${vw[@]+"${vw[@]}"} /usr/bin/bash --norc --noprofile -p -c "$script" _ "$BIN/safe-gate-lib.sh" x "$TEST_ROOT" </dev/null 2>&1
+    env -i HOME="$INST" PATH=/usr/bin:/bin ${vw[@]+"${vw[@]}"} /usr/bin/bash --norc --noprofile -p -c "$script" _ "$ROOT/lib/gate-lib.sh" x "$TEST_ROOT" </dev/null 2>&1
   fi
 }
 scrub_hop() { # <vector>: the library's own scrub of a hyphenated npm_config name, then its exec of a version manager's shim as `npm`
@@ -422,9 +392,9 @@ scrub_hop() { # <vector>: the library's own scrub of a hyphenated npm_config nam
     (( ${#SAFE_GATE_ENV_SCRUB[@]} > 0 )) || { printf "NOSCRUB\n"; exit 3; }
     safe_gate_exec_real npm install'
   if [[ "$vec" == sock ]]; then
-    env -i HOME="$INST" PATH=/usr/bin:/bin "npm_config_ignore-scripts=false" "${vw[@]}" "${pre[@]}" /usr/bin/bash --norc --noprofile -p -c "$script" _ "$BIN/safe-gate-lib.sh" x "$TEST_ROOT" 2>&1
+    env -i HOME="$INST" PATH=/usr/bin:/bin "npm_config_ignore-scripts=false" "${vw[@]}" "${pre[@]}" /usr/bin/bash --norc --noprofile -p -c "$script" _ "$ROOT/lib/gate-lib.sh" x "$TEST_ROOT" 2>&1
   else
-    env -i HOME="$INST" PATH=/usr/bin:/bin "npm_config_ignore-scripts=false" ${vw[@]+"${vw[@]}"} /usr/bin/bash --norc --noprofile -p -c "$script" _ "$BIN/safe-gate-lib.sh" x "$TEST_ROOT" </dev/null 2>&1
+    env -i HOME="$INST" PATH=/usr/bin:/bin "npm_config_ignore-scripts=false" ${vw[@]+"${vw[@]}"} /usr/bin/bash --norc --noprofile -p -c "$script" _ "$ROOT/lib/gate-lib.sh" x "$TEST_ROOT" </dev/null 2>&1
   fi
 }
 for vec in none benv ssh sock; do

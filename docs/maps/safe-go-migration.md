@@ -8,12 +8,11 @@ closes a ticket.)
 ## Destination
 
 The target is one static Go binary. Shell code will remain only for PATH
-shims and completions. The dispatcher, runner, auditor and gate library
-still use Bash in 1.80.0.
+shims and completions, and in an `install.sh` that builds the binary.
 
 ## Porting the four programs (from 2026-12-24)
 
-What is left of the Bash is `bin/safe`, `bin/safe-run`, `bin/safe-audit` and `lib/gate-lib.sh`. They go away whole. What stays in shell: the PATH wrappers (one small file per
+The dispatcher and the installer are Go. What is left of the Bash is `bin/safe-run`, `bin/safe-audit` and `lib/gate-lib.sh`. They go away whole. What stays in shell: the PATH wrappers (one small file per
 tool, with the `safe-gate-wrapper v1` marker that package managers and the health checks read), the completions, and an `install.sh` that only builds the binary and starts its installer.
 
 ### The binary
@@ -126,7 +125,7 @@ program moves it from `ports` to `programs` and deletes the Bash, its lines in t
 
 - `safe run` uses the same Go implementation as `safe-core run` for the four lists, history, status and grant reviews. Bash checks report replies, validates options and runs startup.
 
-- `safe report-fp` calls the Go command directly. Go checks the sibling auditor response, renders a complete note and handles optional tracker submission. Neither the command nor release checkout advancement manages capture notes.
+- `safe report-fp` is Go. It checks the sibling auditor response, renders a complete note and handles optional tracker submission. Neither the command nor release checkout advancement manages capture notes.
 
 - Native `safe-core run host-allow review` reads the ordered grant store and runs the sibling auditor. Both front ends share Go usage counts, report formats and digest publication. With `--no-audit` the native command needs only the binary and roots record.
 
@@ -146,18 +145,13 @@ as `safe run`. The one-shot table no longer needs a jq pipeline. Go checks
 the complete reply before printing it. The JSON interface for
 `one-shot-store list` remains available. The native entry cannot execute packages.
 
-`safe-core explain` renders the embedded `docs/contract/agent-contract.json`
-as text or JSON with no external commands or sibling files. The dispatcher
-uses this renderer only when the contract it found matches the embedded
-bytes. Its jq fallback keeps diagnostics available during a partial upgrade.
+`safe explain` renders the embedded `docs/contract/agent-contract.json`
+as text or JSON with no external commands or sibling files.
 The Go suite checks the Linux amd64 and arm64 executables for an ELF
-interpreter and dynamic linkage. The dispatcher, gate, runner and auditor
-still depend on Bash.
+interpreter and dynamic linkage.
 
-`internal/dispatch` selects the top-level handler and argument boundary.
-`bin/safe` still owns startup, sibling lookup, the independent routing
-check, the unbuilt checkout path and handler execution. The direct
-`safe-run` and `safe-audit` entry points keep their own parsers.
+`internal/dispatch` is the dispatcher: the routes and every command that is not
+another program's.
 
 The npm project lane uses `safe-core env-exec` to check the environment
 entry count, enter the probe or staging directory and execute the selected

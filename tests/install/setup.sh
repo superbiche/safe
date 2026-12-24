@@ -32,7 +32,7 @@ printf '%s [%s] [%s]\n' "\$*" "\${XDG_RUNTIME_DIR:-}" "\${HOME:-}" >> '$W/system
 EOF
 chmod 0755 "$W/stub/systemctl"
 SRC="$W/checkout"
-safe_test_ported_installer "$ROOT" "$SRC" "$H" || { fail "the installer could not be laid out"; finish; exit 1; }
+safe_test_installer "$ROOT" "$SRC" "$H" || { fail "the installer could not be laid out"; finish; exit 1; }
 printf 'system_path=%s:/usr/bin:/bin\n' "$W/stub" >> "$SRC/built/safe-test-seams"
 
 run() { # <install.sh|uninstall.sh> args...: in an empty environment. The output is in $W/out, the status in RC.

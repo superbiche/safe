@@ -8,7 +8,7 @@ It combines three workflows:
 - `safe audit`: dependency, SBOM, vulnerability, and IOC checks across local and SSH-accessible machines.
 - install wrappers: executable PATH wrappers (`~/.local/bin/npm` and friends) that route supported installs, updates, and exec-style fetches through `safe gate` in every shell — interactive or not — before the real command runs.
 
-The repo installs a top-level `safe` dispatcher, the Go core `safe-core`, direct component binaries, the gate routing library `safe-gate-lib.sh`, the scanner adapter `safe-scanner.mjs` and the agent contract `safe-agent-contract.json` beside the dispatcher, one config tree under `~/.config/safe`, one data tree under `~/.local/share/safe`, and one zsh completion file.
+The repo installs one static program, `safe-core`, with the links `safe`, `safe-run` and `safe-audit` to it, the scanner adapter `safe-scanner.mjs` beside it, the PATH wrappers and runner links, one config tree under `~/.config/safe`, one data tree under `~/.local/share/safe`, and one bash completion file.
 
 ## Start Here
 

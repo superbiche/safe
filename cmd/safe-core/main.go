@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/superbiche/safe/internal/dispatch"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lockdiff"
 	"github.com/superbiche/safe/internal/projectlane"
@@ -79,20 +78,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "run-change" {
 		return runChange(args[1:], stdin, stdout, stderr)
 	}
-	if len(args) > 0 && args[0] == "report-fp" {
-		return runProgram("safe", func(h *host.Host, _ string, args []string) int { return dispatch.ReportFP(h, args) }, args)
-	}
 	if len(args) > 0 && args[0] == "self-install" {
 		return setup.Install(release(), args[1:])
 	}
 	if len(args) > 0 && args[0] == "self-uninstall" {
 		return setup.Uninstall(release(), args[1:])
-	}
-	if len(args) > 0 && args[0] == "explain" {
-		return explain(args[1:], stdin, stdout)
-	}
-	if len(args) > 0 && args[0] == "dispatch" {
-		return dispatchCommand(args[1:], stdin, stdout)
 	}
 	if len(args) > 0 && args[0] == "gate-confirm" {
 		return gateConfirm(args[1:], stdin, stdout, stderr)
@@ -114,9 +104,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "tools-scan" {
 		return toolsScan(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "node-tree" {
-		return nodeTree(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "repeated-members" {
 		return repeatedMembers(args[1:], stdin, stdout, stderr)
@@ -180,10 +167,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
-		case "release-state":
-			return releaseState(args[1:], stdin, stdout)
-		case "release-tag":
-			return releaseTag(args[1:], stdin, stdout)
 		case "gpg-status":
 			return gpgStatus(args[1:], stdin, stdout)
 		case "run-history":
@@ -292,7 +275,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "safe-core: usage: safe-core package-verdict < evidence.json")
 		fmt.Fprintln(stderr, toolsScanUsage)
 		fmt.Fprintln(stderr, privateTrustUsage)
-		fmt.Fprintln(stderr, nodeTreeUsage)
 		fmt.Fprintln(stderr, projectGraphUsage)
 		fmt.Fprintln(stderr, projectDiffUsage)
 		fmt.Fprintln(stderr, projectDecideUsage)

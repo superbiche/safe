@@ -18,9 +18,8 @@ safe explain --json   # the contract as data
 > Do not hand-edit generated blocks — `tests/contract/drift.sh` fails on it.
 >
 > That suite also cross-checks the contract against the code, but only
-> partially: it compares documented exit codes against the `refuse` calls in
-> `bin/safe` (not `bin/safe-run` or `lib/gate-lib.sh`) and checks that every
-> wrapped tool is documented (not that every documented tool is wrapped). A
+> partially: the Go tests check that every wrapped tool is documented (not that
+> every documented tool is wrapped) and that the three refusal codes are. A
 > claim can still drift in the directions it does not cover.
 
 ## The one rule
@@ -49,7 +48,7 @@ the operator verbatim, wait, then retry the original command unchanged.
 
 The wrappers are executables on PATH, so gating applies in every shell —
 `bash -c`, Makefiles, CI, and agent harnesses included, not just an
-interactive zsh.
+interactive one.
 
 ## Refusal format
 

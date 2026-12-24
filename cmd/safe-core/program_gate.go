@@ -15,21 +15,3 @@ func newGate(h *host.Host) *gate.Gate {
 	g.Lane = npm.Run
 	return g
 }
-
-// gateCommand is "safe gate <tool> [--] <the command>", the line a wrapper
-// runs.
-func gateCommand(tool string) command {
-	return func(h *host.Host, args []string) int {
-		if len(args) > 0 && args[0] == "--" {
-			args = args[1:]
-		}
-		h.MirrorStderr()
-		return newGate(h).Dispatch(tool, args)
-	}
-}
-
-func init() {
-	for tool := range newGate(nil).Tools {
-		gateTools[tool] = gateCommand(tool)
-	}
-}

@@ -1547,7 +1547,7 @@ safe install --sandbox --allow-scripts cowsay@1.6.0
 safe run install --write --network native-addon@1.0.0
 ```
 
-Persistent package-manager commands typed directly in zsh are still covered by
+Persistent package-manager commands typed directly in a shell are covered by
 the install wrappers.
 
 Unlike the runner flags before a command, `install` switches can appear

@@ -8,6 +8,7 @@ safe
   audit    -> evidence and verdict engine
   install  -> audited npm host install, or safe run install with --sandbox
   vendor   -> safe vendor update
+  ref      -> reference clones of other projects
   setup    -> safe audit setup
   status   -> combined status
   doctor   -> local readiness diagnostics
@@ -18,14 +19,10 @@ runner invocations without changing their meaning. Direct binaries remain
 installed for compatibility and for scripts that intentionally call `safe-run`
 or `safe-audit`.
 
-The Bash entry point prepares the environment and locates its siblings.
-The installed Go dispatcher (`safe-core dispatch`) selects a fixed handler
-and how many leading words it consumes. Bash checks both against the
-invocation and hands the original remaining arguments and stdin to that
-handler. A malformed reply stops execution with exit 100. Help, version,
-status, doctor and explain keep their Bash routes for recovery. A checkout
-without a built core uses the same local routing table. Individual handlers
-can still require the core.
+All of them are one static binary, `safe-core`. `safe`, `safe-run` and
+`safe-audit` are links to it, and the name a program is started under selects
+what it does (`cmd/safe-core/programs.go`). `internal/dispatch` holds the
+commands that are the dispatcher's own.
 
 ## Components
 
@@ -446,47 +443,41 @@ the run is red whatever happens: the file is confirmed by a run without the vari
 
 ## Where the components come from
 
-`bin/safe`, `bin/safe-run` and `bin/safe-audit` each find their siblings (the others, `safe-core`, and for the dispatcher
-the gate library) from their own resolved location (`readlink -f`), and from nothing else: no environment variable, no
-directory under `HOME` and no `PATH` lookup. `install.sh` lays them side by side in the binaries directory; the wrappers name
+The program that runs finds the others in the directory its own file resolves to, and nowhere else: no environment variable, no
+directory under `HOME` and no `PATH` lookup (`host.Sibling`). The installer lays them side by side in the binaries directory; the wrappers name
 the dispatcher by the absolute path it wrote; the Bun scanner adapter names the auditor by the absolute path written into it.
-The tests do not reach this by a variable: `tests/lib/safe-core.sh` (`safe_test_layout`) lays out copies of the components with
-the built core beside them, and a fixture is placed by overwriting the file there. `tests/contract/gate_components.sh` is the
-lint and the bypass cases.
+The tests do not reach this by a variable: `tests/lib/safe-core.sh` (`safe_test_layout`) lays out the built program under its names,
+and a fixture is placed by overwriting the file there. `tests/contract/gate_components.sh` holds the bypass cases.
 
 ## Where the roots come from
 
 Where safe reads and writes its configuration, its stores (host-allow, scripts-allow, the blocklist, the follow ledger), receipts, logs, caches, the tool cache, the lane's state and the exports under the
-home is named by **one record**, `safe-roots`, beside the dispatcher (ticket 1682, B2). Each program (`safe`, `safe-run`, `safe-audit`, and the Go core through `internal/roots`) reads the record beside its
-own resolved location with one reader (three byte-identical bash copies, held by `tests/contract/drift.sh`, and a Go twin held to the same answers by `tests/contract/roots_record.sh`); the library takes
-what the dispatcher read. `install.sh` is the only writer, from the passwd home of the user who runs it and from arguments for another layout. The reader refuses (exit 100, one line) a record that is
-unreadable, malformed, a symbolic link or that names a relative path, and an installed layout (the library beside the dispatcher) with no record; a development checkout (the library in `lib/`) with no record
+home is named by **one record**, `safe-roots`, beside the programs. Each program reads the record beside its
+own resolved location with one reader (`internal/roots`, held by `tests/contract/roots_record.sh`). The installer (`internal/setup`) is the only writer, from the passwd home of the user who runs it and from arguments for another layout. The reader refuses (exit 100, one line) a record that is
+unreadable, malformed, a symbolic link or that names a relative path, and an installed layout with no record; a development checkout with no record
 uses the git-ignored `.safe-dev-roots` inside the checkout. There is no second record, no `--roots` argument between the programs and no redirect: a variable that names another directory is not read,
 and `tests/contract/roots_lint.sh` holds that no file expands a root selector, `HOME` or `XDG_*` outside the functions listed (with their reason) in `tests/contract/roots-allow.txt`.
 
 ## What the programs run under
 
-Each program is started as `#!<system bash> -p` (so `BASH_ENV`, an exported function, `SHELLOPTS` and a `bash` on `PATH` change nothing); a shell a program starts itself is `"$BASH" --norc --noprofile -p -c`, because `-p` does not stop a `bash -c` that takes bash's remote-shell path (a socket for stdin, or `SSH_CLIENT`) from sourcing `$HOME/.bashrc`, and the auditor's local runner is no login shell; and
-assigns its own PATH, `/usr/bin:/bin`, before its first external command. The PATH the caller had is kept in `SAFE_CALLER_PATH` and read by
-one out-variable accessor per program (`safe_caller_path <var>`, never through a command substitution, so trailing newlines stay intact and never collapse into the current directory; ticket 2917; the directories of Node, npm and safe's own programs are read the same way, ticket 2951); what is the caller's own (a delegate, the project's `node`) is looked up and run through it, everything else is not.
-`share/tools.list` (installed beside the dispatcher) is the one source of what the programs run and of its class: plain tools from the two
+A program of safe is a static binary: the dynamic loader and the shell have no part in its start, so `LD_PRELOAD`, `BASH_ENV`, an exported function, `SHELLOPTS` and a `bash` on
+`PATH` change nothing in it. The wrapper in front of it is a shell file, and [Installation](installation.md#the-interpreter) says what that leaves open.
+
+`host.Start` runs before anything else. It sets the environment of the caller aside, empties the environment of the process and reads the roots record. The process then has a PATH of its own,
+`/usr/bin:/bin`. What is the caller's own (a delegate, the project's `node`) is looked up on the PATH the caller had and run through it, everything else is not.
+`share/tools.list` (built into the program) is the one source of what the programs run and of its class: plain tools from the two
 system directories, delegates and `node` from the caller's PATH, scanners from the tool cache and the install directories. The tests reach
-none of this by a variable: `safe_test_layout --tools-dir` / `--probe-dir` / `--system-path` lay out copies whose PATH or probe directories
-are edited, and `tests/contract/gate_tools.sh` is the lint and the bypass cases.
+none of this by a variable: `safe_test_layout --tools-dir` / `--probe-dir` / `--system-path` lay out copies with other directories, and `tests/contract/gate_tools.sh` holds the bypass cases.
 
-### The environment entry (ticket 1682, B3)
+### The environment
 
-The first statements of each program (the same text in `safe`, `safe-run` and `safe-audit`, held identical by `tests/contract/drift.sh`; inline, before the first function call, and not run when
-the file is sourced) read the environment the process started with (`/proc/self/environ`, builtins only: no process), keep it in `SAFE_CALLER_ENV`, neutralise the shell's own variables
-(`BASH_COMPAT`, `FUNCNEST`, `POSIXLY_CORRECT`, `GLOBIGNORE`, `CDPATH`, `TMOUT`, ...) and remove every exported variable that is not on `share/env.list`: the tools the program runs
-(`jq`, `curl`, `git`, a scanner, `podman`) inherit `HOME=/dev/null`, the C locale, a scratch directory under the cache root and nothing else. What is the caller's own is read through
-`safe_caller_var` / `safe_caller_val` / `safe_caller_home` (a delegate's registry and configuration, a home file the delegate will read) and given back by one function:
-`safe_caller_env_restore`, behind `safe_start` (a program of safe started by a program of safe, which does its own entry), `safe_exec` (the same, replacing the process) and
-`safe_as_caller` (a tool that must see what the delegate will see: `go env`, `mise which`, `npm config`) and at the delegate's own `exec`. What the gate changes on purpose in the
-delegate's environment (an allowed script, a Python isolation, mise's `[env]`, the scanner adapter) is a change of that copy (`safe_delegate_set`, `SAFE_DELEGATE_OVERRIDES`), never of the
-process the gate's own tools run in. `tests/contract/env_lint.sh` derives from the code that every `SAFE_*` name a program expands is assigned by it or on the list, and that a program of safe is
-started only through the three functions; `tests/contract/env_inherit.sh` runs each entry under a second tree of forged names. The tests that need a name back lay out a copy with `safe_test_layout
---seam NAME` (or `--strict-env`, which asks for the entry exactly as installed).
+The tools a program runs (`curl`, `git`, a scanner, `podman`) inherit `HOME=/dev/null`, the C locale, a scratch directory under the cache root and nothing else (`h.Command`). A variable of the
+caller is read by name (`h.Caller.Lookup`), and a `SAFE_*` name must be on `share/env.list`; a name that is not there, or that the list marks as ignored, is not read, and the dispatcher says so in one line.
+Three things get the environment the caller had, as it came: a program of safe that another one starts (`h.Sibling`: it does its own start), the package manager the gate stands in front of (`h.ExecDelegate`), and a
+question that must be answered as the package manager would see it (`go env`, `mise which`, `npm config`). What the gate changes on purpose in the environment of the package manager (an allowed script, a Python
+isolation, mise's `[env]`, the scanner adapter) is a change of that copy, never of the environment its own tools run in. `tests/contract/env_lint.sh` holds the names to the list, and
+`tests/contract/env_inherit.sh` runs each entry under a second tree of forged names. The tests that need a name back lay out a copy with `safe_test_layout --seam NAME` (or `--strict-env`, which
+asks for the environment exactly as installed).
 
 ## Trust Tiers
 

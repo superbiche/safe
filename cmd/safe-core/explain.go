@@ -8,38 +8,26 @@ import (
 	"unicode/utf8"
 
 	"github.com/superbiche/safe/docs/contract"
+	"github.com/superbiche/safe/internal/host"
 )
 
-// explain can run from a single binary. The dispatcher also has an on-disk
-// contract. Only render the embedded copy for it when the two still agree.
-func explain(args []string, in io.Reader, out io.Writer) int {
-	source := contract.JSON()
-	bound := len(args) > 0 && args[0] == "--match"
-	if bound {
-		args = args[1:]
-		raw, err := io.ReadAll(io.LimitReader(in, int64(len(source))+1))
-		if err != nil || string(raw) != source {
-			return 1
-		}
-	}
-	mode, body := "text", source
+// explainCommand prints the contract of the gate, which this binary holds.
+func explainCommand(h *host.Host, args []string) int {
+	body := contract.JSON()
 	switch {
 	case len(args) == 0:
 		var doc explanation
-		if json.Unmarshal([]byte(source), &doc) != nil {
+		if err := json.Unmarshal([]byte(body), &doc); err != nil {
+			h.Errorf("safe: explain: %v", err)
 			return 1
 		}
 		body = doc.text()
-	case len(args) == 1 && args[0] == "--json":
-		mode = "json"
-	default:
+	case len(args) != 1 || args[0] != "--json":
+		h.Errorf("usage: safe explain [--json]")
 		return 2
 	}
-	if bound {
-		return writeToolFields(out, []string{"explain/1", mode, body})
-	}
-	if _, err := io.WriteString(out, body); err != nil {
-		return 3
+	if _, err := io.WriteString(h.Stdout, body); err != nil {
+		return 1
 	}
 	return 0
 }

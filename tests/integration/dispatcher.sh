@@ -32,15 +32,14 @@ require() {
 require bash
 require jq
 
-bash -n "$ROOT/bin/safe"
-pass "dispatcher syntax"
-
-completion_file="$ROOT/lib/completions/_safe"
+completed() { # <words...>: what the completion offers for the last word
+  /usr/bin/bash -c 'source "$1"; shift; COMP_WORDS=(safe "$@"); COMP_CWORD=$#; _safe; printf "%s\n" "${COMPREPLY[@]}"' _ "$ROOT/share/completions/safe.bash" "$@"
+}
 grep -Fq 'safe doctor [--json]' < <("$SAFE" --help) || fail "safe help missing doctor"
 grep -Fq 'safe run host-allow' < <("$SAFE" run --no-init help) || fail "safe run help missing dispatcher form"
 grep -Fq 'safe audit machine-audit' < <("$SAFE" audit --no-init help) || fail "safe audit help missing dispatcher form"
-grep -Fq "'doctor:show local readiness diagnostics'" "$completion_file" || fail "top-level completion missing doctor"
-grep -Fq "doctor option' '--json'" "$completion_file" || fail "doctor completion missing --json"
+[[ "$(completed doc)" == doctor ]] || fail "top-level completion missing doctor"
+[[ "$(completed doctor --)" == --json ]] || fail "doctor completion missing --json"
 pass "help and completion"
 
 tmp="$(mktemp -d)"
@@ -455,7 +454,7 @@ grep -Fq $'bun\tadd\t-g\tcowsay@1.6.0' <<<"$bun_install_output" || fail "safe in
 composer_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes --composer -g vendor/pkg:^1)"
 grep -Eq $'safe-audit(\t--result-out\t[^\t]+)?\tpackage-audit\tvendor/pkg@\\^1\t--ecosystem\tcomposer' <<<"$composer_install_output" || fail "safe install did not audit global composer package"
 grep -Fq $'composer\tglobal\trequire\tvendor/pkg:^1' <<<"$composer_install_output" || fail "safe install did not translate global composer install"
-expected_safe_version="$(awk -F'"' '/^SAFE_VERSION=/ {print $2; exit}' "$ROOT/bin/safe")"
+expected_safe_version="$(cat "$ROOT/VERSION")"
 grep -q "^safe ${expected_safe_version}$" < <("$SHIMF/safe" version) || fail "safe version missing top-level version"
 grep -q '^=== audit ===$' < <("$SHIMF/safe" status) || fail "safe status missing audit section"
 pass "dispatcher routes"

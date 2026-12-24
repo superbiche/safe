@@ -820,7 +820,7 @@ node_missing() { # <label>
   if [[ "${SAFE_TEST_STRICT:-}" == "1" ]]; then fail "$1: node is not available and SAFE_TEST_STRICT=1 (the adapter cases must run)"; else pass "$1 (SKIPPED: node not available)"; fi
 }
 
-# The adapter names its auditor by an absolute path that install.sh writes into it (no environment variable, no PATH): a copy rendered the same
+# The adapter names its auditor by an absolute path that the installer writes into it (no environment variable, no PATH): a copy rendered the same
 # way, naming <exe>, is what each case runs. (An adapter that was never rendered refuses: case_adapter_unrendered_refuses.)
 adapter_run() { # <exe> <command...>
   local exe="$1" exe_json

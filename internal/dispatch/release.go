@@ -3,7 +3,6 @@ package dispatch
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -339,23 +338,12 @@ func (f *follower) install(r release) error {
 	if err := f.checkArchive(r.commit, dir, version); err != nil {
 		return err
 	}
-	var caches []string
-	for _, name := range []string{"GOCACHE", "GOMODCACHE", "GOPATH"} {
-		path := f.staging + "/" + strings.ToLower(name)
-		if os.Mkdir(path, 0o700) != nil {
-			return errors.New("cannot allocate private release staging")
-		}
-		caches = append(caches, name+"="+path)
-	}
-	flags, err := json.Marshal(f.flags)
-	if err != nil {
-		return err
-	}
+	// Nothing the operator's own builds left behind goes into this one.
 	args := append([]string{"--norc", "--noprofile", "-p", "install.sh"}, rootArguments(h.Roots)...)
+	args = append(args, "--checkout", f.checkout, "--go-cache-dir", f.staging+"/go")
 	cmd := h.Command(f.ctx, "bash", append(args, f.flags...)...)
 	cmd.Dir = dir
-	cmd.Env = append([]string{"HOME=" + h.Roots.Home, "PATH=" + host.SystemPath(), "TMPDIR=/tmp",
-		"SAFE_RELEASE_FOLLOW_CHECKOUT=" + f.checkout, "SAFE_RELEASE_FOLLOW_FLAGS_JSON=" + string(flags)}, caches...)
+	cmd.Env = []string{"HOME=" + h.Roots.Home, "PATH=" + host.SystemPath(), "TMPDIR=/tmp"}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = h.Stdin, h.Stdout, h.Stderr
 	// The installer cleans up when it is asked to stop.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }

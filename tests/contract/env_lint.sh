@@ -19,8 +19,8 @@ if [[ "$rc" == 0 && -z "$out" ]]; then pass "the tree: every SAFE_* name is assi
 else fail "the tree: $out"; fi
 
 # a mutant of the tree: one file changed, the lint run over the copy
-T="$SAFE_TEST_ROOT/mutant"; mkdir -p "$T/bin" "$T/lib" "$T/share" "$T/cmd/x"
-cp "$ROOT/bin/safe" "$ROOT/bin/safe-run" "$ROOT/bin/safe-audit" "$T/bin/"; cp "$ROOT/lib/gate-lib.sh" "$T/lib/"; cp "$ROOT/share/env.list" "$T/share/"; mkdir -p "$T/tests/contract"; cp "$ROOT/tests/contract/env_lint.allow" "$T/tests/contract/"
+T="$SAFE_TEST_ROOT/mutant"; mkdir -p "$T/bin" "$T/share" "$T/cmd/x"
+cp "$ROOT/bin/safe-run" "$ROOT/bin/safe-audit" "$T/bin/"; cp "$ROOT/share/env.list" "$T/share/"; mkdir -p "$T/tests/contract"; cp "$ROOT/tests/contract/env_lint.allow" "$T/tests/contract/"
 mutant() { # <rule> <file> <sed script or python edit as sed -E> : the lint must name <rule> for the changed copy
   local rule="$1" file="$2"; shift 2
   cp "$ROOT/$file" "$T/$file"
@@ -30,8 +30,8 @@ mutant() { # <rule> <file> <sed script or python edit as sed -E> : the lint must
   cp "$ROOT/$file" "$T/$file"
 }
 mutant "assigned" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT="${SAFE_AUDIT_FORGOTTEN_READ:-0}"/'
-mutant "channel" bin/safe 's/^(  SAFE_GATE_SOCKET_CONSENT_GIVEN=1 safe_gate_project_lane_socket_call.*)$/\1/; 0,/^safe_exec_runner\(\) \{$/s//export SAFE_UNLISTED_CHANNEL=1\nsafe_exec_runner() {/'
-mutant "start" lib/gate-lib.sh '0,/safe_start "\$\{SAFE_GATE_AUDIT_EXE\}" record-installed/s//"${SAFE_GATE_AUDIT_EXE}" record-installed/'
+mutant "channel" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nexport SAFE_UNLISTED_CHANNEL=1/'
+mutant "start" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\n"${RUN_EXE}" status/'
 mutant "entry" bin/safe-run '0,/^# --- The environment entry/s//readlink -f "$0"\n&/'
 cp "$ROOT/share/env.list" "$T/share/env.list"; printf 'SAFE_NEW_UNLISTED_KEEP\tsafe\ta name added to the list and not to the entry\n' >> "$T/share/env.list"
 res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
@@ -67,7 +67,7 @@ cp "$ROOT/bin/safe-audit" "$T/bin/safe-audit"; sed -i -E '0,/^SAFE_AUDIT_NO_INIT
 res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
 [[ "$res" != *"computed"* ]] && pass "a name that is the variable of a literal for-loop is accepted" || fail "literal loop refused: $(printf '%s' "$res" | head -c 200)"
 cp "$ROOT/bin/safe-audit" "$T/bin/safe-audit"
-mkdir -p "$T/tests/contract"; cp "$ROOT/tests/contract/env_lint.allow" "$T/tests/contract/"; printf 'bin/safe\tnothing of this line exists\tstale claim\n' >> "$T/tests/contract/env_lint.allow"
+mkdir -p "$T/tests/contract"; cp "$ROOT/tests/contract/env_lint.allow" "$T/tests/contract/"; printf 'bin/safe-audit\tnothing of this line exists\tstale claim\n' >> "$T/tests/contract/env_lint.allow"
 res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
 [[ "$res" == *"stale"* ]] && pass "an allow entry no site uses is caught as stale" || fail "stale allow entry: $(printf '%s' "$res" | head -c 200)"
 

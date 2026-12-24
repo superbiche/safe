@@ -22,7 +22,6 @@ safe_test_setup_isolation || exit 1
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/safe-core.sh"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE="$ROOT/bin/safe"
 CONTRACT="$ROOT/docs/contract/agent-contract.json"
 
 PASS_COUNT=0
@@ -32,6 +31,8 @@ fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
 
 TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
+safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
+SAFE="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --roots-under "$TEST_ROOT/roots")/safe" || exit 1
 
 # --- the source itself ------------------------------------------------------
 
@@ -132,56 +133,6 @@ case_release_follow_tree_has_no_gitattributes() {
   fi
 }
 
-case_native_explain() (
-  set -euo pipefail
-  local w="$TEST_ROOT/native" layout mode
-  local -a flags=()
-  mkdir -p "$w"
-  CGO_ENABLED=0 safe_core_test_prepare "$ROOT" "$w/core"
-  layout=$(safe_test_layout "$ROOT" "$w/layout" --strict-env --roots-under "$w/roots")
-  cd "$w"
-  # A lone binary in a directory with no siblings, no configuration and
-  # no program on PATH must still explain how to recover.
-  mkdir alone
-  cp core alone/safe-core
-  rm "$layout/safe-core"
-  cat >"$layout/safe-core" <<'FORWARD'
-#!/usr/bin/env bash
-if [[ $1 == explain && $2 == --match ]]; then
-  printf '%s\n' "${3:-text}" >>requests
-fi
-exec "$PWD/core" "$@"
-FORWARD
-  chmod +x "$layout/safe-core"
-  for mode in text json; do
-    if [[ $mode == json ]]; then flags=(--json); fi
-    "$layout/safe" explain "${flags[@]}" >bound
-    mv "$layout/safe-core" disabled
-    "$layout/safe" explain "${flags[@]}" >standalone
-    mv disabled "$layout/safe-core"
-    (cd alone && PATH=/missing ./safe-core explain "${flags[@]}") >native
-    cmp standalone native
-    cmp bound native
-    cp native "$mode.ref"
-  done
-  printf '%s\n' text --json | cmp - requests
-  # Keep the read-only diagnostics available on skew. A broken or stale
-  # helper must not replace the sibling document with another revision.
-  jq '.title="different revision"' "$CONTRACT" >"$layout/safe-agent-contract.json"
-  "$layout/safe" explain | grep -Fx 'safe: different revision'
-  "$layout/safe" explain --json | cmp - "$layout/safe-agent-contract.json"
-  cp "$CONTRACT" "$layout/safe-agent-contract.json"
-  rm "$layout/safe-core"
-  cat >"$layout/safe-core" <<'STUB'
-#!/usr/bin/env bash
-printf 'explain/1\0text\0truncated\0end\0'
-exit 3
-STUB
-  chmod +x "$layout/safe-core"
-  "$layout/safe" explain | cmp - text.ref
-  "$layout/safe" explain --json | cmp - json.ref
-)
-
 case_explain_json_is_the_contract_verbatim() {
   local emitted
   emitted="$("$SAFE" explain --json)"
@@ -214,79 +165,11 @@ case_explain_text_renders_from_the_contract() {
   pass "$FUNCNAME"
 }
 
-case_explain_fails_loudly_without_a_contract() {
-  # Silently printing nothing would leave an agent with no contract and no
-  # signal that it is missing one.
-  # Run a copy from a directory with no ../docs and a HOME with no installed
-  # contract, so every candidate in the resolution chain genuinely misses.
-  local isolated="$TEST_ROOT/isolated/bin"
-  mkdir -p "$isolated"
-  cp "$SAFE" "$isolated/safe"
-  safe_test_write_roots "$isolated" "$TEST_ROOT/isolated.roots" || return 1   # an installed-shaped directory has its record
-  local status=0
-  HOME="$TEST_ROOT/isolated" SAFE_CONFIG_DIR="$TEST_ROOT/isolated/.config/safe" \
-    "$isolated/safe" explain >/dev/null 2>"$TEST_ROOT/err" || status=$?
-  if (( status != 0 )) && grep -Fq 'agent contract not found' "$TEST_ROOT/err"; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (status $status)"
-  fi
-}
-
-case_malformed_contract_is_refused() {
-  # the contract is the one beside the dispatcher: an installed layout whose contract is truncated
-  mkdir -p "$TEST_ROOT/badlayout"
-  cp "$SAFE" "$TEST_ROOT/badlayout/safe"
-  safe_test_write_roots "$TEST_ROOT/badlayout" "$TEST_ROOT/badlayout.roots" || return 1
-  printf '{"schema_version": 1, "title": "trunc' > "$TEST_ROOT/badlayout/safe-agent-contract.json"
-  local status=0
-  "$TEST_ROOT/badlayout/safe" explain >/dev/null 2>"$TEST_ROOT/err2" || status=$?
-  if (( status != 0 )) && grep -Fq 'not readable JSON' "$TEST_ROOT/err2"; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (status $status)"
-  fi
-}
-
 # --- the contract must not lie about the code -------------------------------
-
-case_exit_codes_match_the_dispatcher() {
-  # A documented code that no refusal can emit, or a refusal code that is
-  # undocumented, is worse than no table: agents branch on these.
-  local documented emitted
-  documented="$(jq -r '[.exit_codes[].code | tostring] | sort | join(" ")' < "$CONTRACT")"
-  emitted="$(
-    { grep -oE 'refuse (1[0-9]{2})' "$ROOT/bin/safe" || true; } |
-      awk '{print $2}' | sort -u | tr '\n' ' '
-  )"
-  local code missing=""
-  for code in $emitted; do
-    [[ " $documented " == *" $code "* ]] || missing="${missing} ${code}"
-  done
-  if [[ -z "$missing" ]]; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (emitted but undocumented:${missing})"
-  fi
-}
-
-case_version_constant_matches_version_file() {
-  # Two version sources drifted at the 1.2.0 cut: the VERSION file was
-  # bumped and the SAFE_VERSION constant in bin/safe was not, so the
-  # installed binary reported the old release.
-  local file_v const_v
-  file_v="$(tr -d '[:space:]' < "$ROOT/VERSION")"
-  const_v="$(sed -n 's/^SAFE_VERSION="\(.*\)"$/\1/p' "$ROOT/bin/safe" | head -n 1)"
-  if [[ -n "$file_v" && "$file_v" == "$const_v" ]]; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (VERSION file '$file_v' vs bin/safe SAFE_VERSION '$const_v')"
-  fi
-}
 
 case_release_check_reads_the_versions_as_written() {
   # scripts/release check is the first step of a release and no suite ran it: when the auditor's constant stopped reading an inherited variable (ticket 1682, B3) the check kept
-  # looking for the old form and refused every release. It must accept the tree as it is: the three version sources in the form the programs write them.
+  # looking for the old form and refused every release. It must accept the tree as it is: the version sources in the form the programs write them.
   local out rc=0
   out="$("$ROOT/scripts/release" check 2>&1)" || rc=$?
   if [[ "$rc" == 0 && "$out" == "safe $(tr -d '[:space:]' < "$ROOT/VERSION")" ]]; then
@@ -298,8 +181,8 @@ case_release_check_reads_the_versions_as_written() {
 
 case_audit_version_constant_matches_version_file() {
   # bin/safe-audit carries its own expected version because it is installed as
-  # a standalone executable and pins safe-core unconditionally. A third version
-  # source is a third drift surface, so it is guarded like the first two.
+  # a standalone executable and pins safe-core unconditionally: a second version
+  # source, which drifted from VERSION in the past.
   local file_v const_v
   file_v="$(tr -d '[:space:]' < "$ROOT/VERSION")"
   const_v="$(sed -n 's/^SAFE_VERSION="\(.*\)"$/\1/p' "$ROOT/bin/safe-audit" | head -n 1)"
@@ -325,39 +208,16 @@ case_contract_never_suggests_latest() {
   fi
 }
 
-case_gated_tools_match_the_installed_wrapper_set() {
-  # docs claiming a tool is gated when install.sh writes no wrapper for it is
-  # the drift that made agents trust a gate that was not there.
-  local installed surface tool missing=""
-  installed="$(sed -n 's/^GATE_TOOLS=(\(.*\))$/\1/p' "$ROOT/install.sh")"
-  # Commas AND newlines collapse to spaces: the surfaces are separate records,
-  # so a tool at the start of the second one is newline-preceded, not
-  # space-preceded, and a naive match reports it missing.
-  surface="$(jq -r '.gated_surfaces[].surface' < "$CONTRACT" | tr ',\n' '  ')"
-  for tool in $installed; do
-    [[ " $surface " == *" $tool "* ]] || missing="${missing} ${tool}"
-  done
-  if [[ -z "$missing" ]]; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (wrapped but undocumented:${missing})"
-  fi
-}
-
 case_gated_tool_lists_stay_in_sync() {
-  # The install list is the deployable wrapper set. The dispatcher and safe-run
-  # keep explicit copies so each executable can work without sourcing an
-  # installer; drift would otherwise turn `safe run <tool>` into a bypass or a
-  # surprising package fetch.
-  local installed dispatcher runner native
-  installed="$(sed -n 's/^GATE_TOOLS=(\(.*\))$/\1/p' "$ROOT/install.sh")"
-  dispatcher="$(sed -n 's/^SAFE_GATE_TOOL_LIST=(\(.*\))$/\1/p' "$ROOT/bin/safe")"
+  # The runner keeps its own copy of the gated tools, or `safe run <tool>` would be a way around the gate. TestTheContractNamesWhatIsGated
+  # (cmd/safe-core) holds the Go list to the installer's wrappers and to the contract.
+  local runner native
   runner="$(sed -n 's/^SAFE_RUN_GATED_TOOLS=(\(.*\))$/\1/p' "$ROOT/bin/safe-run")"
   native="$(sed -n 's/^const GateTools = "\(.*\)"$/\1/p' "$ROOT/internal/runcli/dispatch.go")"
-  if [[ -n "$installed" && "$installed" == "$dispatcher" && "$installed" == "$runner" && "$installed" == "$native" ]]; then
+  if [[ -n "$runner" && "$runner" == "$native" ]]; then
     pass "$FUNCNAME"
   else
-    fail "$FUNCNAME (install='$installed' dispatcher='$dispatcher' safe-run='$runner' native='$native')"
+    fail "$FUNCNAME (safe-run='$runner' native='$native')"
   fi
 }
 
@@ -458,18 +318,10 @@ case_closure_record_definition_is_identical_and_agrees_with_the_name_table() {
 }
 
 case_operator_terminal_helpers_match_between_gates() {
-  # bin/safe loads lib/gate-lib.sh lazily, so it carries its own copy of the
-  # operator-terminal predicate and prompt writer. Both copies must stay
-  # byte-identical or the two install gates disagree on who the operator is.
+  # bin/safe-run carries its own copy of the operator-terminal predicate and
+  # prompt writer. Both copies must stay byte-identical or the two gates
+  # disagree on who the operator is.
   local fn lib_def safe_def
-  for fn in safe_gate_operator_terminal safe_gate_tty_printf safe_gate_mirror_stderr; do
-    lib_def="$(sed -n "/^${fn}() {$/,/^}$/p" "$ROOT/lib/gate-lib.sh")"
-    safe_def="$(sed -n "/^${fn}() {$/,/^}$/p" "$ROOT/bin/safe")"
-    if [[ -z "$lib_def" || "$lib_def" != "$safe_def" ]]; then
-      fail "$FUNCNAME ($fn differs between lib/gate-lib.sh and bin/safe)"
-      return
-    fi
-  done
   for fn in safe_gate_operator_terminal safe_gate_tty_printf safe_gate_mirror_stderr; do
     lib_def="$(sed -n "/^${fn}() {$/,/^}$/p" "$ROOT/lib/gate-lib.sh")"
     safe_def="$(sed -n "/^${fn}() {$/,/^}$/p" "$ROOT/bin/safe-run")"
@@ -564,33 +416,25 @@ case_operator_terminal_helpers_match_between_gates() {
   pass "$FUNCNAME"
 }
 
-case_roots_reader_is_identical_in_the_three_programs() {
-  # The roots record is read by one function text in safe, safe-run and safe-audit (ticket 1682, B2): a copy that drifts is a program that reads another file.
-  local fn def_safe def_run def_audit
+case_roots_reader_is_identical_in_the_shell_programs() {
+  # The roots record is read by one function text in safe-run and safe-audit (ticket 1682, B2): a copy that drifts is a program that reads another file.
+  local fn def_run def_audit
   for fn in safe_roots_refuse safe_roots_derive safe_roots_load; do
-    def_safe="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe")"
     def_run="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-run")"
     def_audit="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-audit")"
-    if [[ -z "$def_safe" || "$def_safe" != "$def_run" || "$def_safe" != "$def_audit" ]]; then
-      fail "$FUNCNAME ($fn differs between bin/safe, bin/safe-run and bin/safe-audit)"
+    if [[ -z "$def_run" || "$def_run" != "$def_audit" ]]; then
+      fail "$FUNCNAME ($fn differs between bin/safe-run and bin/safe-audit)"
       return
     fi
   done
-  def_safe="$(grep -n '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe" | cut -d: -f2-)"
-  if [[ -n "$def_safe" && "$def_safe" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-run")" && "$def_safe" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-audit")" ]]; then
+  def_run="$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-run")"
+  if [[ -n "$def_run" && "$def_run" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-audit")" ]]; then
     pass "$FUNCNAME"
   else
     fail "$FUNCNAME (SAFE_ROOT_KEYS differs)"
   fi
 }
 
-case_socket_cache_resolver_is_identical_in_safe_and_safe_audit() {
-  # ONE reader of install.socket.cache_dir (ticket 1682, B2): the auditor and the dispatcher's report must not be able to disagree on the directory.
-  local def_safe def_audit
-  def_safe="$(sed -n '/^safe_socket_cache_resolve() {/,/^}$/p' "$ROOT/bin/safe")"
-  def_audit="$(sed -n '/^safe_socket_cache_resolve() {/,/^}$/p' "$ROOT/bin/safe-audit")"
-  if [[ -n "$def_safe" && "$def_safe" == "$def_audit" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (safe_socket_cache_resolve differs between bin/safe and bin/safe-audit)"; fi
-}
 case_cooldown_reader_is_identical_in_safe_audit_and_gate_lib() {
   # ONE reading of install.cooldown_days (ticket 1681): the auditor and the project lane must not be able to disagree on the window, or on what is a configuration error.
   local def_audit def_lib
@@ -610,55 +454,22 @@ case_node_options_filter_is_identical_in_safe_audit_and_gate_lib() {
   done
   if [[ -z "$bad" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (differs between bin/safe-audit and lib/gate-lib.sh: $bad)"; fi
 }
-case_release_signer_filters_match() {
-  local dispatcher runner
-  dispatcher=$(sed -n '/^RELEASE_SIGNERS_JQ=/,/^$/p' "$ROOT/bin/safe" | tail -n +2)
-  runner=$(sed -n '/^FOLLOW_SIGNERS_JQ=/,/^$/p' "$ROOT/bin/safe-run" | tail -n +2)
-  if [[ -n $dispatcher && $dispatcher == "$runner" ]]; then pass "$FUNCNAME"
-  else fail "$FUNCNAME (signer filters differ between dispatcher and runner)"; fi
-}
-
-case_gpg_primary_parsers_match() {
-  local dispatcher runner
-  dispatcher=$(sed -n '/^safe_gpg_primary() {$/,/^}$/p' "$ROOT/bin/safe")
-  runner=$(sed -n '/^safe_gpg_primary() {$/,/^}$/p' "$ROOT/bin/safe-run")
-  if [[ -n $dispatcher && $dispatcher == "$runner" ]]; then pass "$FUNCNAME"
-  else fail "$FUNCNAME (GPG primary parser differs between dispatcher and runner)"; fi
-}
-
-case_environment_entry_is_identical_in_the_three_programs() {
-  # The environment entry (ticket 1682, B3) is one text in safe, safe-run and safe-audit, from its marker to its end marker: a copy that drifts is a program that keeps another environment.
-  local a b c
-  a="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe")"
-  b="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe-run")"
-  c="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe-audit")"
-  if [[ -n "$a" && "$a" == "$b" && "$a" == "$c" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the entry differs between bin/safe, bin/safe-run and bin/safe-audit)"; fi
+case_environment_entry_is_identical_in_the_shell_programs() {
+  # The environment entry (ticket 1682, B3) is one text in safe-run and safe-audit, from its marker to its end marker: a copy that drifts is a program that keeps another environment.
+  local a b
+  a="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe-run")"
+  b="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe-audit")"
+  if [[ -n "$a" && "$a" == "$b" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the entry differs between bin/safe-run and bin/safe-audit)"; fi
 }
 
 case_deadline_floors_equal_the_defaults_the_gate_computes() {
   # The floor of a deadline name is the value safe uses when it is not set (ticket 1682, B3): the table of the entry and the values the library computes are one number.
   local table leash socket fresh
-  table="$(bash -c 'eval "$(sed -n "/^safe_deadline_default() {/,/^}/p" "$1")"; for n in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_INSTALL_TIMEOUT_SECONDS; do printf "%s=%s " "$n" "$(safe_deadline_default "$n")"; done' _ "$ROOT/bin/safe")"
+  table="$(bash -c 'eval "$(sed -n "/^safe_deadline_default() {/,/^}/p" "$1")"; for n in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_INSTALL_TIMEOUT_SECONDS; do printf "%s=%s " "$n" "$(safe_deadline_default "$n")"; done' _ "$ROOT/bin/safe-run")"
   leash="$(bash -c 'cd "$1"; . tests/lib/gate-lib-under-test.sh; SAFE_ROOT_RUN_CONFIG=/nonexistent; printf "%s %s %s" "$SAFE_GATE_SOCKET_BUDGET_DEFAULT" "$SAFE_GATE_SOCKET_FRESH_SCAN_BUDGET_DEFAULT" "$(safe_gate_audit_leash_seconds)"' _ "$ROOT" 2>/dev/null)"
   read -r socket fresh leash <<<"$leash"
   if [[ "$table" == "SAFE_AUDIT_SOCKET_TIMEOUT=$socket SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=$fresh SAFE_INSTALL_TIMEOUT_SECONDS=$leash " ]]; then pass "$FUNCNAME"
   else fail "$FUNCNAME (table: $table; library: socket=$socket fresh=$fresh leash=$leash)"; fi
-}
-
-case_roots_layout_is_identical_in_installer_and_uninstaller() {
-  # The installer and the uninstaller choose the roots by the same rules (ticket 1682, B2): one block of text, two copies.
-  local a b
-  a="$(sed -n '/^# BEGIN roots-layout/,/^# END roots-layout/p' "$ROOT/install.sh")"
-  b="$(sed -n '/^# BEGIN roots-layout/,/^# END roots-layout/p' "$ROOT/uninstall.sh")"
-  if [[ -n "$a" && "$a" == "$b" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the roots-layout block differs between install.sh and uninstall.sh)"; fi
-}
-
-case_script_dir_is_identical_in_installer_and_uninstaller() {
-  # One way to find the directory of the script, for a call through a link too (tickets 2940, 2950): one block of text, two copies.
-  local a b
-  a="$(sed -n '/^# BEGIN script-dir/,/^# END script-dir/p' "$ROOT/install.sh")"
-  b="$(sed -n '/^# BEGIN script-dir/,/^# END script-dir/p' "$ROOT/uninstall.sh")"
-  if [[ -n "$a" && "$a" == "$b" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the script-dir block differs between install.sh and uninstall.sh)"; fi
 }
 
 # The npm option snapshot (the front door's tables) is internally consistent, and the reading built on it
@@ -976,20 +787,19 @@ PY
 }
 
 
-# The switch of the npm project lane (ticket 1641): ONE rule, three readings (the gate, the signed export of bin/safe-run, `safe doctor`). The
-# lane is on unless the run configuration is exactly one JSON object whose install.project_lane is the boolean false. The three programs do not
-# call each other (the gate library is not loaded to say a state), so the text is held identical here and the gate's own function is run on every
-# spelling; the behaviours of the other two are held by tests/run/host_allow_follow.sh (the export) and the case below (doctor).
+# The switch of the npm project lane (ticket 1641): ONE rule, two readings in Bash (the gate, and the signed export of bin/safe-run). The
+# lane is on unless the run configuration is exactly one JSON object whose install.project_lane is the boolean false. The two do not
+# call each other, so the text is held identical here and the gate's own function is run on every spelling; the export's behaviour is held by
+# tests/run/host_allow_follow.sh, and what doctor says by the case below.
 lane_switch_program() { # <file>: the jq program of the switch's reading
   sed -n "s/.*jq -\(e -s\|s -e\) '\(length == 1 and (\.\[0\] | type == \"object\") and (\.\[0\]\.install\.project_lane? == false)\)'.*/\2/p" "$1" | head -n1
 }
 case_project_lane_switch_has_one_reading() {
-  local gate run doctor value dir expect got bad="" n=0
+  local gate run value dir expect got bad="" n=0
   gate="$(lane_switch_program "$ROOT/lib/gate-lib.sh")"
   run="$(lane_switch_program "$ROOT/bin/safe-run")"
-  doctor="$(lane_switch_program "$ROOT/bin/safe")"
-  if [[ -z "$gate" || "$gate" != "$run" || "$gate" != "$doctor" ]]; then
-    fail "$FUNCNAME (the program differs between lib/gate-lib.sh, bin/safe-run and bin/safe, or is missing)"
+  if [[ -z "$gate" || "$gate" != "$run" ]]; then
+    fail "$FUNCNAME (the program differs between lib/gate-lib.sh and bin/safe-run, or is missing)"
     return
   fi
   # the gate's own function, on every spelling of the file (no file: the roots of the suite name a directory with none)
@@ -1043,32 +853,20 @@ case_every_exit_code_tells_an_agent_what_to_do
 case_docs_are_not_stale
 case_hand_editing_a_generated_block_is_caught
 case_release_follow_tree_has_no_gitattributes
-case_native_explain
-pass case_native_explain
 case_explain_json_is_the_contract_verbatim
 case_explain_text_renders_from_the_contract
-case_explain_fails_loudly_without_a_contract
-case_malformed_contract_is_refused
-case_exit_codes_match_the_dispatcher
 case_contract_never_suggests_latest
-case_version_constant_matches_version_file
 case_audit_version_constant_matches_version_file
 case_release_check_reads_the_versions_as_written
-case_gated_tools_match_the_installed_wrapper_set
 case_gated_tool_lists_stay_in_sync
 case_npm_classifier_snapshot_routes_every_alias
 case_npm_literal_sites_consult_the_classifier
 case_infra_cause_sets_match_between_gates
 case_closure_record_definition_is_identical_and_agrees_with_the_name_table
 case_operator_terminal_helpers_match_between_gates
-case_roots_reader_is_identical_in_the_three_programs
-case_release_signer_filters_match
-case_gpg_primary_parsers_match
-case_environment_entry_is_identical_in_the_three_programs
+case_roots_reader_is_identical_in_the_shell_programs
+case_environment_entry_is_identical_in_the_shell_programs
 case_deadline_floors_equal_the_defaults_the_gate_computes
-case_roots_layout_is_identical_in_installer_and_uninstaller
-case_script_dir_is_identical_in_installer_and_uninstaller
-case_socket_cache_resolver_is_identical_in_safe_and_safe_audit
 case_cooldown_reader_is_identical_in_safe_audit_and_gate_lib
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt
 case_lane_config_cause_vocabulary() {
@@ -1104,26 +902,6 @@ for owner_name, owner_body in (('safe_gate_lane_config_issue', issue_fn), ('safe
         if re.search(r'(?<![A-Za-z0-9_])SAFE_GATE_LANE_CONFIG_DETAIL=', s):
             sys.exit(f"{owner_name} writes SAFE_GATE_LANE_CONFIG_DETAIL outside safe_gate_lane_config_cause_detail: {s}")
 VOCAB
-  then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME"
-  fi
-}
-
-case_doctor_readiness_delegates_to_lane_helper() {
-  if python3 -I - "${ROOT}/bin/safe" <<'DOC'
-from pathlib import Path
-import sys
-
-src = Path(sys.argv[1]).read_text()
-fn = src.split("doctor_project_lane_readiness_json() {", 1)[1].split("\n}", 1)[0]
-if 'safe_exec "$timeout_bin" --kill-after=2s' not in fn or 'doctor --lane-readiness-probe' not in fn:
-    sys.exit("doctor_project_lane_readiness_json does not run bounded doctor --lane-readiness-probe via safe_exec timeout")
-cmd = src.split("cmd_doctor() {", 1)[1].split("\n}", 1)[0]
-if '--lane-readiness-probe)' not in cmd or 'safe_gate_lane_readiness "."' not in cmd:
-    sys.exit("cmd_doctor --lane-readiness-probe does not call safe_gate_lane_readiness")
-DOC
   then
     pass "$FUNCNAME"
   else
@@ -1170,7 +948,6 @@ case_lane_acceptance_asks_no_word_for_a_named_story() {
 }
 
 case_lane_config_cause_vocabulary
-case_doctor_readiness_delegates_to_lane_helper
 case_lane_acceptance_reads_lines_the_gate_prints
 case_lane_acceptance_asks_no_word_for_a_named_story
 case_lane_structure_lint_is_clean

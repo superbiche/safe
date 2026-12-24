@@ -17,7 +17,6 @@ Unified config lives under:
     tools.json
     host-allow-digest.json
     host-allow-digest.md
-  install-wrappers.zsh
 ```
 
 Generated data lives under:
@@ -37,9 +36,9 @@ Generated data lives under:
 
 ## The roots
 
-Where safe keeps configuration, stores, receipts, logs, caches and state is named by **one file**, the record `safe-roots` that `install.sh` writes beside the dispatcher
+Where safe keeps configuration, stores, receipts, logs, caches and state is named by **one file**, the record `safe-roots` that `install.sh` writes beside the programs
 (see [installation](installation.md#the-roots)): the home, the configuration root (`~/.config/safe`), the data root (`~/.local/share/safe`), the bin directory,
-the completions directory, the cache root (`~/.cache/safe`) and the `.zshrc` the installer edits. `run/`, `audit/`, `project-lane/`, `install/`, `vendor/` and `skills/`
+the completions directory, the cache root (`~/.cache/safe`) and the `.zshrc` that lines of earlier releases are removed from. `run/`, `audit/`, `project-lane/`, `install/`, `vendor/` and `skills/`
 stay sub-directories of the configuration and data roots; the audit log, the host-allow log and the Socket cache are fixed names under them. Every program reads the record
 beside its own resolved location. **No environment variable, no `HOME` and no `XDG_*` variable names a root**; the old selectors (`SAFE_CONFIG_DIR`, `SAFE_DATA_DIR`,
 `SAFE_RUN_CONFIG_DIR`, `SAFE_RUN_DATA_DIR`, `SAFE_AUDIT_CONFIG_DIR`, `SAFE_AUDIT_DATA_DIR`, `SAFE_AUDIT_BIN_DIR`, `SAFE_BIN_DIR`, `SAFE_ZSH_COMPLETION_DIR`, `SAFE_ZSHRC`,
@@ -54,29 +53,29 @@ record's home): the key is the way to share the cache between machines now that 
 
 ### safe's own components come from where the installer put them
 
-The dispatcher (`safe`), the gate library (`safe-gate-lib.sh`), the auditor (`safe-audit`), the runner (`safe-run`) and the core
-(`safe-core`), the Bun scanner adapter (`safe-scanner.mjs`) and the agent contract (`safe-agent-contract.json`) are found from the **resolved location of the program that needs them** — `readlink -f` of the dispatcher, of
-`safe-run`, of `safe-audit` — and from nothing else. `install.sh` writes them side by side in the bin directory of the record (default
-`~/.local/bin`), the library, the adapter and the contract included; a development checkout runs its own `bin/safe`, which finds
-`lib/gate-lib.sh` and `docs/contract/agent-contract.json` beside `bin/` and the siblings in `bin/` (build the core there with
-`go build -o bin/safe-core ./cmd/safe-core`). A checkout has no rendered adapter (`share/scanner.mjs` is a template whose auditor path
-only `install.sh` fills in), so there the gate hands an aube host no scanner. `SAFE_AGENT_CONTRACT` is not read: `safe explain` prints
-the contract beside the dispatcher.
+safe is one program. `safe`, `safe-run` and `safe-audit` are links to `safe-core` in the bin directory of the record (default
+`~/.local/bin`), and the name a program is started under selects what it does. A program that starts another one starts it from the
+**directory its own file resolves to**, and from nowhere else. The tool list, the environment list and the agent contract are built into the program;
+`safe explain` prints that contract. The one other file safe reads beside itself is the Bun scanner adapter (`safe-scanner.mjs`), into which the installer
+wrote the absolute path of the auditor.
+
+A development checkout runs what `go build -o bin/safe-core ./cmd/safe-core` puts in `bin/`, with links of the same names beside it. It has no
+adapter (`share/scanner.mjs` is a template), so there the gate hands an aube host no scanner.
 
 **The environment does not choose them.** No environment variable, no directory under `HOME` or the configuration root and no
 lookup through `PATH` names a component: a value in `SAFE_AUDIT_BIN`, `SAFE_AUDIT_PATH`, `SAFE_GATE_AUDIT_BIN`,
-`SAFE_GATE_LIB`, `SAFE_CORE_BIN` or `SAFE_RUN_PATH` is not read at all, a library, an adapter or a contract in a directory a project can ship and a
-project file can name is not looked for, and the wrappers reach the dispatcher by the absolute path `install.sh` wrote, so a
+`SAFE_GATE_LIB`, `SAFE_CORE_BIN` or `SAFE_RUN_PATH` is not read at all, an adapter or a contract in a directory a project can ship and a
+project file can name is not looked for, and the wrappers reach the dispatcher by the absolute path the installer wrote, so a
 `safe` ahead of the real one on `PATH` is not the gate. The state the gate keeps for itself (`SAFE_GATE_*`, `SAFE_REUSE_*`,
-`SAFE_INSTALL_*`) is assigned by the gate; what a process inherited under those names is dropped when the dispatcher starts.
-`tests/contract/gate_components.sh` holds all of it: a lint of the four programs and one case per bypass on a real
+`SAFE_INSTALL_*`) is not read from the environment either.
+`tests/contract/gate_components.sh` holds it, with one case per bypass on a real
 installation. The directories of configuration and stores are not the environment's either: they are the record's (above).
 
 ### What the gate looks up, and where
 
 The programs run under a PATH of their own, `/usr/bin:/bin`, and the PATH the caller had is kept aside: it is read by
-one named out-variable accessor per program (`safe_caller_path <var>`, never through a command substitution, so trailing newlines are preserved byte for byte and never collapse into an empty entry; ticket 2917) and by nothing else. `share/tools.list` (installed beside the dispatcher as
-`safe-tools.list`) is the one list of the tools safe runs, each with a class:
+what looks for the operator's own tools (a delegate, the project's `node`) and by nothing else. `share/tools.list` (built into the program) is the one list of the tools
+safe runs, each with a class:
 
 | class | looked up | tools |
 |---|---|---|
@@ -1689,7 +1688,7 @@ Every program of safe (the dispatcher, `safe-run` under any runner name, `safe-a
 its own `PATH`, `HOME=/dev/null` (a home that holds nothing, so no `.jq`, `.curlrc` or git configuration is found), its own scratch directory `<cache root>/tmp`, and the C locale.
 The tools of the probed class (the scanners, the Socket tool, the credential helper) run under the operator's own home, the record's, because a version manager behind a scanner's shim keeps its trust state there; the remote audit's `ssh` and `scp` run under it too (for the programs `ssh` starts, a `ProxyCommand` for one: `ssh` itself reads its configuration and the known hosts the remote host is checked against from the account's home, whatever `HOME` says), and the sandbox's `podman` and `gpg`. Every other tool of safe's keeps the home that holds nothing.
 The caller's environment goes back to the package manager the command asked for, to a project's already-installed `node_modules/.bin` binary started by `safe run`, and to the programs of safe it starts (those programs do the same entry); safe changes in it only what it sets on purpose (the install-script policy and the package-manager settings it pins, its scanner adapter, the isolation of a package manager's configuration where a lane needs it, the variables a version manager computes for the project), and does not hand back the names of its own state (`SAFE_GATE_*`, `SAFE_INSTALL_*`, `SAFE_REUSE_*`). The names safe takes
-from the caller are the ones of `share/env.list` (installed as `safe-env.list` beside the dispatcher); `safe doctor` shows which of them are set in the session and which names were ignored:
+from the caller are the ones of `share/env.list` (built into the program); `safe doctor` shows which of them are set in the session and which names were ignored:
 
 ```text
 SAFE_AUDIT_VERBOSE                      output only

@@ -16,7 +16,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/report-core" || exit 1
 LAYOUT_OF_THE_SUITE="$(safe_test_default_layout "$ROOT")"   # the programs this suite runs: a layout of its own (never bin/ of the checkout: that would use the checkout's shared dev roots)
 SAFE_AUDIT="$(safe_test_front "$LAYOUT_OF_THE_SUITE")/safe-audit"
-INSTALL="$ROOT/install.sh"
 
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
@@ -31,7 +30,6 @@ require curl
 require tar
 
 bash -n "$SAFE_AUDIT"
-bash -n "$INSTALL"
 pass "bash syntax"
 
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \
@@ -56,22 +54,23 @@ grep -q 'safe audit tools-scan \[--publish' <<<"$help_output" || fail "help omit
 ! grep -q 'binary-audit' <<<"$help_output" || fail "help still advertises the removed binary-audit"
 pass "help output"
 
-grep -q 'capabilities' "$ROOT/lib/completions/_safe" || fail "completion omits capabilities"
-grep -q 'capabilities_opts=(--json)' "$ROOT/lib/completions/_safe" || fail "completion omits capabilities --json"
-grep -q 'machine_audit_opts=(--all --machine --project --verbose --deps-only --full --no-cache --result-out --allow-missing-tools --pip-requirement)' "$ROOT/lib/completions/_safe" || fail "completion omits machine-audit mode options"
-# Every option safe audit machine-audit advertises in --help must be completable: the
-# old assertion pinned an exact list, so it passed precisely BECAUSE new flags
-# were missing.
+completed() { # <words...>: what the completion of safe offers for the last word
+  /usr/bin/bash -c 'source "$1"; shift; COMP_WORDS=(safe "$@"); COMP_CWORD=$#; _safe; printf "%s\n" "${COMPREPLY[@]}"' _ "$ROOT/share/completions/safe.bash" "$@"
+}
+completes() { completed "${@:1:$#-1}" -- | grep -qxF -- "${!#}"; }   # <words...> <option>
+completed audit "" | grep -qx capabilities || fail "completion omits capabilities"
+completes audit capabilities --json || fail "completion omits capabilities --json"
+# Every option the help advertises must be offered: the help is the list, so a new flag that is not offered is seen.
 for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit machine-audit .*' | grep -oE -- '--[a-z-]+' | sort -u); do
-  grep -q -- "$scan_flag" <<<"$(grep -E '^\s+machine_audit_opts=' "$ROOT/lib/completions/_safe")" || fail "completion omits scan flag: $scan_flag"
+  completes audit machine-audit "$scan_flag" || fail "completion omits scan flag: $scan_flag"
 done
-! grep -q 'binary-audit\|release-review' "$ROOT/lib/completions/_safe" || fail "completion still offers the removed binary-audit"
+! completed audit "" | grep -q 'binary-audit\|release-review' || fail "completion still offers the removed binary-audit"
 for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit tools-scan .*' | grep -oE -- '--[a-z-]+' | sort -u); do
-  grep -q -- "$scan_flag" <<<"$(grep -E '^\s+tools_scan_opts=' "$ROOT/lib/completions/_safe")" || fail "completion omits tools-scan flag: $scan_flag"
+  completes audit tools-scan "$scan_flag" || fail "completion omits tools-scan flag: $scan_flag"
 done
 for action in setup diff; do
   for flag in $(grep -E "^ +safe audit $action " <<<"$help_output" | grep -oE -- '--[a-z-]+' | sort -u); do
-    grep -E "($action option|^[[:space:]]*${action}_opts=)" "$ROOT/lib/completions/_safe" | grep -qFw -- "$flag" ||
+    completes audit "$action" "$flag" ||
       fail "completion omits $action $flag"
   done
 done

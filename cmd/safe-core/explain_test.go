@@ -1,51 +1,71 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/superbiche/safe/docs/contract"
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/runcli"
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 func TestExplain(t *testing.T) {
-	source := contract.JSON()
-	for _, mode := range []string{"json", "text"} {
-		var args []string
-		if mode == "json" {
-			args = []string{"--json"}
+	run := func(args ...string) (code int, printed string) {
+		out, err := os.Create(t.TempDir() + "/out")
+		if err != nil {
+			t.Fatal(err)
 		}
-		in := strings.NewReader("caller")
-		var body, reply bytes.Buffer
-		if rc := run(append([]string{"explain"}, args...), in, &body, &reply); rc != 0 || in.Len() != 6 || reply.Len() != 0 {
-			t.Fatalf("%s: rc=%d, stderr=%q", mode, rc, reply.String())
+		defer out.Close()
+		code = explainCommand(&host.Host{Stdout: out, Stderr: out}, args)
+		raw, err := os.ReadFile(out.Name())
+		if err != nil {
+			t.Fatal(err)
 		}
-		if mode == "json" {
-			if body.String() != source || !json.Valid(body.Bytes()) {
-				t.Fatal("not the embedded contract")
-			}
-		} else {
-			for _, part := range []string{"WHAT IS GATED\n", "  100  ", "  102  ", "  104  ", "\nOPERATOR ALLOW FLOWS\n"} {
-				if !strings.Contains(body.String(), part) {
-					t.Errorf("missing %q", part)
-				}
-			}
-		}
-		bound := append([]string{"--match"}, args...)
-		if rc := explain(bound, strings.NewReader(source), &reply); rc != 0 || reply.String() != "explain/1\x00"+mode+"\x00"+body.String()+"\x00end\x00" {
-			t.Errorf("%s: rc=%d, incorrect reply", mode, rc)
-		}
-		for _, wrong := range []string{"", source[:len(source)-1], source + " ", source + "\x00"} {
-			reply.Reset()
-			if rc := explain(bound, strings.NewReader(wrong), &reply); rc != 1 || reply.Len() != 0 {
-				t.Fatalf("%s mismatch: rc=%d, reply length=%d", mode, rc, reply.Len())
-			}
+		return code, string(raw)
+	}
+	if code, printed := run("--json"); code != 0 || printed != contract.JSON() || !json.Valid([]byte(printed)) {
+		t.Errorf("--json: %d, not the contract", code)
+	}
+	code, printed := run()
+	for _, part := range []string{"WHAT IS GATED\n", "  100  ", "  102  ", "  104  ", "\nOPERATOR ALLOW FLOWS\n"} {
+		if code != 0 || !strings.Contains(printed, part) {
+			t.Errorf("%d, missing %q", code, part)
 		}
 	}
-	var out bytes.Buffer
-	if rc := explain([]string{"other"}, nil, &out); rc != 2 || out.Len() != 0 {
-		t.Fatal("accepted invalid option")
+	if code, printed := run("other"); code != 2 || printed != "usage: safe explain [--json]\n" {
+		t.Errorf("an unknown option: %d %q", code, printed)
+	}
+}
+
+// An agent trusts a gate the contract names, and branches on the codes it
+// lists.
+func TestTheContractNamesWhatIsGated(t *testing.T) {
+	var d explanation
+	if err := json.Unmarshal([]byte(contract.JSON()), &d); err != nil {
+		t.Fatal(err)
+	}
+	var surfaces []string
+	for _, gated := range d.Gated {
+		surfaces = append(surfaces, strings.FieldsFunc(gated.Surface, func(r rune) bool { return r == ',' || r == ' ' })...)
+	}
+	for _, tool := range wrapper.Tools {
+		if !slices.Contains(surfaces, tool) {
+			t.Errorf("%s has a wrapper and is not in the contract", tool)
+		}
+	}
+	if own := strings.Fields(runcli.GateTools); !slices.Equal(own, wrapper.Tools) {
+		t.Errorf("safe run refuses %v, the wrappers are %v", own, wrapper.Tools)
+	}
+	text := d.text()
+	for _, code := range []int{host.Policy, host.Operator, host.Blocked} {
+		if !strings.Contains(text, fmt.Sprintf("\n  %d  ", code)) {
+			t.Errorf("the contract does not say what %d is", code)
+		}
 	}
 }
 
