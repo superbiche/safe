@@ -21264,7 +21264,7 @@ case_project_lane_socket_informs_about_all_that_is_introduced_and_only_malware_s
       'consent_required|0|1 have none, which holds nothing back: Socket has not read them (%s)' \
       'pending|0|1 have none, which holds nothing back: Socket has not read them (%s)' \
       'unavailable|0|1 have none, which holds nothing back: socket command failed (%s)' \
-      'blocked|104|Socket BLOCK on %s' \
+      'blocked|104|%s is BLOCKED: a known-malware record' \
       'clear|0|socket: 2 of the 2 package(s) the command introduces or names have a score (0 from the cache)'; do
     IFS='|' read -r outcome want said <<<"${row}"
     for package in clean@2.0.0 other@1.0.0; do
@@ -21275,12 +21275,22 @@ case_project_lane_socket_informs_about_all_that_is_introduced_and_only_malware_s
       assert_status "${want}" "$FUNCNAME: ${label}" || return
       want_said="${said//%s/${package}}"
       assert_err_contains_fragment "${want_said}" "$FUNCNAME: ${label}" || return
-      [[ "${want}" == 104 ]] || assert_no_prompt "$FUNCNAME: ${label}" || return
+      if [[ "${want}" == 104 ]]; then
+        [[ "$(lane_tty_out)" == *"${package} carries: socket_block: BLOCK (known malware)"*"Socket's page https://socket.dev/npm/package/${who}/overview/${package#*@}"* ]] \
+          || { fail "$FUNCNAME: ${label}: the terminal: $(lane_tty_out)"; return; }
+      else
+        assert_no_prompt "$FUNCNAME: ${label}" || return
+      fi
       [[ "$(grep -c $'^SOCKET_REQUEST\t{"roots":\\["clean@2.0.0","other@1.0.0"\\]' "${LOG_FILE}")" == 1 && "$(grep -c '^SOCKET_REQUEST' "${LOG_FILE}")" == 2 ]] \
         || { fail "$FUNCNAME: ${label}: Socket was not asked once about both packages"; return; }
       assert_no_per_root_audit "$FUNCNAME: ${label}" || return
     done
   done
+  # a session with no operator is refused with the same words
+  lane_prepare "lane-socket-informs-agent" kept@1.0.0
+  SAFE_AUDIT_SOCKET_OUTCOMES='{"other@1.0.0":"blocked"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0'
+  assert_status 104 "$FUNCNAME: agent" || return
+  assert_err_contains_fragment 'Socket BLOCK on other@1.0.0 (BLOCK (known malware), https://socket.dev/npm/package/other/overview/1.0.0)' "$FUNCNAME: agent" || return
   # what a dependency's score says is in the report too, and a result that is missing is counted
   lane_prepare "lane-socket-informs-report" kept@1.0.0
   SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"pending","other@1.0.0":"adverse"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0'
@@ -21479,7 +21489,8 @@ case_project_lane_socket_scores_the_root_the_projection_holds() {
   assert_lane_final_line install "$FUNCNAME: untied" || return
   assert_err_contains_fragment 'clean@2.0.0 names no package the projected lockfile holds - the named operand could not be tied to the package npm resolved' "$FUNCNAME: untied" || return
   assert_err_not_contains_fragment 'advisory evidence is missing' "$FUNCNAME: untied (not mislabelled)" || return
-  ! grep -qP '^SOCKET_REQUEST\t\{"roots":\["' "${LOG_FILE}" || { fail "$FUNCNAME: a version the projection does not hold was scored"; return; }
+  if socket_informs; then assert_log_contains $'SOCKET_REQUEST\t{"roots":["clean@3.0.0"],"cached":[]}' "$FUNCNAME: what is introduced is the only package asked about" || return
+  else ! grep -qP '^SOCKET_REQUEST\t\{"roots":\["' "${LOG_FILE}" || { fail "$FUNCNAME: a version the projection does not hold was scored"; return; }; fi
   assert_lane_untouched "${before}" "$FUNCNAME: untied" || return
   assert_log_not_contains_fragment $'REAL\tnpm\tci\t--ignore-scripts' "$FUNCNAME: untied: nothing was materialised" || return
   assert_no_per_root_audit "$FUNCNAME: untied" || return
