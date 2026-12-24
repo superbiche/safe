@@ -68,11 +68,19 @@ command -v python3 >/dev/null 2>&1 || { printf 'SKIP: python3 is unavailable\n';
 MARKS="${WORK}/marks/marks.log"
 mkdir -p "${WORK}/marks" "${WORK}/home" "${WORK}/state" "${WORK}/neutral"
 chmod 700 "${WORK}/state"
-python3 -I "${ROOT}/tests/live/fixture_registry.py" "${WORK}/reg" "${MARKS}" > "${WORK}/port" &
+# The end-to-end rows run the whole lane, which judges the public registry's packages by its name: the fixtures are served as https://registry.npmjs.org through a proxy of the suite's own, under
+# a certificate the operator's npm configuration of the layout trusts.
+mkdir -p "${WORK}/tls"
+{ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=safe fixture CA" -keyout "${WORK}/tls/ca.key" -out "${WORK}/tls/ca.pem" &&
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=registry.npmjs.org" -keyout "${WORK}/tls/key.pem" -out "${WORK}/tls/req.pem" &&
+  openssl x509 -req -days 2 -in "${WORK}/tls/req.pem" -CA "${WORK}/tls/ca.pem" -CAkey "${WORK}/tls/ca.key" -CAcreateserial \
+    -extfile <(printf 'subjectAltName=DNS:registry.npmjs.org\n') -out "${WORK}/tls/cert.pem"; } >"${WORK}/tls/log" 2>&1 || { printf 'FAIL: the fixture certificate was not made: %s\n' "$(cat "${WORK}/tls/log")" >&2; exit 1; }
+python3 -I "${ROOT}/tests/live/fixture_registry.py" "${WORK}/reg" "${MARKS}" --tls-host registry.npmjs.org --tls-cert "${WORK}/tls/cert.pem" --tls-key "${WORK}/tls/key.pem" > "${WORK}/port" &
 REG_PID=$!
 for _ in $(seq 1 50); do [[ -s "${WORK}/port" ]] && break; sleep 0.1; done
 PORT="$(head -n 1 "${WORK}/port")"
 [[ "${PORT}" =~ ^[0-9]+$ ]] || { printf 'FAIL: the fixture registry did not start\n' >&2; exit 1; }
+TLS_PROXY="http://127.0.0.1:$(cat "${WORK}/reg/tls-proxy-port")/"
 
 PROBE_SCRIPT="${WORK}/lane-probe.cjs"
 safe_gate_lane_write_probe_script "${PROBE_SCRIPT}"
@@ -793,7 +801,7 @@ ticket_2123_live_cases() {
   safe_test_layout "${ROOT}" "${live_layout}" --roots-under "${live_roots}" >/dev/null || {
     fail "${version}: L10 safe_test_layout failed"; return
   }
-  printf 'registry=http://127.0.0.1:%s/\n' "${PORT}" > "${live_home}/.npmrc"
+  printf 'https-proxy=%s\ncafile=%s\n' "${TLS_PROXY}" "${WORK}/tls/ca.pem" > "${live_home}/.npmrc"
   # Configure project_lane=true, cooldown_days=0 in the layout's recorded config root.
   local live_cfg_dir="${live_roots}/config"
   local live_data_dir="${live_roots}/data"
@@ -843,68 +851,6 @@ STUB
   rm -rf "${real_bin}"; mkdir -p "${real_bin}"
   ln -s "${node}/bin/node" "${real_bin}/node"
   ln -s "${node}/lib/node_modules/npm/bin/npm-cli.js" "${real_bin}/npm"
-
-  # Thin safe-core wrapper: delegates every command to real safe-core, rewriting only
-  # loopback registry URL -> canonical URL inside temporary copies of read-only JSON
-  # inputs for project-admit/project-graph/project-diff/project-lockfile-admit so the
-  # real gate runs end-to-end against the offline loopback fixture registry.
-  # project-bind, project-workspaces, project-tree, project-baseline run completely untouched.
-  mv -- "${live_layout}/safe-core" "${live_layout}/safe-core.real"
-  cat > "${live_layout}/safe-core" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-REAL_CORE="__REAL_CORE__"
-LOOP_URL="http://127.0.0.1:__PORT__/"
-sub="${1:-}"
-case "${sub}" in
-  project-admit|project-graph|project-diff|project-lockfile-admit|project-decide)
-    tmpd="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/safe-live-core.XXXXXX")"
-    new_args=("${sub}")
-    shift
-    i=0
-    rewrite_loop() {
-      /usr/bin/sed -E \
-        -e "s|${LOOP_URL}packages/([A-Za-z0-9._-]+)-([0-9]+\.[0-9]+\.[0-9]+)\.tgz|https://registry.npmjs.org/\1/-/\1-\2.tgz|g" \
-        -e "s|${LOOP_URL}|https://registry.npmjs.org/|g" \
-        "$1" > "$2"
-    }
-    while (( $# > 0 )); do
-      a="$1"; shift
-      if [[ "${a}" == "--config" || "${a}" == "--lockfile" || "${a}" == "--baseline" ]] && (( $# > 0 )); then
-        f="$1"; shift
-        i=$((i + 1))
-        tf="${tmpd}/f${i}.json"
-        rewrite_loop "${f}" "${tf}"
-        new_args+=("${a}" "${tf}")
-      elif [[ "${a}" == -* ]]; then
-        new_args+=("${a}")
-        case "${a}" in
-          --manifest|--npmrc|--arg|--member-manifest|--project-root|--member|--selected-root|--evidence|--releases|--socket|--acceptances|--cooldown-days|--security-fix|--verb|--host|--allow-host|--baseline-kind)
-            if (( $# > 0 )); then new_args+=("$1"); shift; fi
-            ;;
-        esac
-      elif [[ -f "${a}" ]]; then
-        i=$((i + 1))
-        tf="${tmpd}/p${i}.json"
-        rewrite_loop "${a}" "${tf}"
-        new_args+=("${tf}")
-      else
-        new_args+=("${a}")
-      fi
-    done
-    # The copies are removed here and not by an EXIT trap: this program is written by a suite, and a suite's text holds no
-    # `trap ... EXIT` line (tests/contract/home_isolation.sh). A rewrite that fails ends the program under `set -e` and leaves
-    # its directory to the suite's own scratch, which the suite removes.
-    rc=0
-    "${REAL_CORE}" "${new_args[@]}" || rc=$?
-    /usr/bin/rm -rf -- "${tmpd}"
-    exit "${rc}"
-    ;;
-esac
-exec "${REAL_CORE}" "$@"
-STUB
-  sed -i "s|__REAL_CORE__|${live_layout}/safe-core.real|g; s|__PORT__|${PORT}|g" "${live_layout}/safe-core"
-  chmod +x "${live_layout}/safe-core"
 
   # Helper: list installed package directories and their versions under node_modules.
   pkg_tree_list() {
