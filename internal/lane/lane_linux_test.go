@@ -1,0 +1,645 @@
+package lane
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/roots"
+)
+
+// tool is a package manager that does what a test sets.
+type tool struct{ startup bool }
+
+func (tool) Tool() string                            { return "tool" }
+func (tool) Ecosystem() string                       { return "npm" }
+func (tool) Lockfile() string                        { return "package-lock.json" }
+func (tool) Manifest() string                        { return "package.json" }
+func (tool) Covered() string                         { return "use a form the lane covers" }
+func (tool) CoveredProject() string                  { return "registry dependencies" }
+func (tool) Route(*Run) *Stop                        { return nil }
+func (tool) Read(*Run) *Stop                         { return nil }
+func (tool) Resolve(*Run) *Stop                      { return nil }
+func (tool) Fetch(r *Run, name, version, dir string) {}
+func (tool) Admit(*Run) *Stop                        { return nil }
+func (tool) Exact(string) bool                       { return true }
+func (tool) TreeRecord() string                      { return "node_modules/.record" }
+func (tool) RunScripts(paths []string, _ bool) string {
+	return "tool rebuild " + strings.Join(paths, " ")
+}
+func (tool) RunOwnScripts(member string, _ []string) string { return "tool own " + member }
+func (t tool) StartupInput(*Run) bool                       { return t.startup }
+func (tool) Publication(*Run) (projectlane.BindRequest, *Stop) {
+	return projectlane.BindRequest{}, nil
+}
+
+// newRun is a command on a project of its own, with what it said on stderr.
+func newRun(t *testing.T, m Manager) (*Run, func() string) {
+	t.Helper()
+	dir := t.TempDir()
+	stderr, err := os.Create(filepath.Join(dir, "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stderr.Close(); null.Close() })
+	project := filepath.Join(dir, "project")
+	for _, name := range []string{project, dir + "/cache", dir + "/data", dir + "/scratch"} {
+		if err := os.Mkdir(name, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := &host.Host{Name: "safe", Version: "1", Dir: dir + "/bin", Caller: callerenv.Capture(nil),
+		Roots: roots.Roots{Home: dir, Config: dir + "/config", Data: dir + "/data", Cache: dir + "/cache"},
+		Stdin: null, Stdout: stderr, Stderr: stderr}
+	r := &Run{Gate: gate.New(h), Manager: m, Verb: "install", Project: project, Scratch: dir + "/scratch", routing: true}
+	r.Storage = Storage{dir + "/data"}
+	r.watch()
+	t.Cleanup(r.unwatch)
+	return r, func() string {
+		raw, err := os.ReadFile(stderr.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+}
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// --- what the command names, and where it is installed ---------------------------
+
+func registry(path, name, version string) projectlane.Occurrence {
+	return projectlane.Occurrence{Path: path, Name: name, Version: version, Kind: "registry", Public: true}
+}
+
+func TestANamedPackageIsTiedToTheEntryItsWorkspaceUses(t *testing.T) {
+	graph := projectlane.Graph{Occurrences: []projectlane.Occurrence{
+		registry("node_modules/foo", "foo", "1.0.0"),
+		registry("packages/alpha/node_modules/foo", "foo", "2.0.0"),
+		registry("packages/alpha/deep/node_modules/foo", "foo", "9.0.0"),
+		registry("node_modules/bar", "bar", "1.0.0"),
+		registry("packages/beta/node_modules/onlybeta", "onlybeta", "3.0.0"),
+		{Path: "node_modules/ours", Name: "ours", Version: "1.0.0", Kind: "registry"},
+		{Path: "node_modules/linked", Name: "linked", Version: "1.0.0", Kind: "link", Public: true},
+	}}
+	var installed projectlane.BindReport
+	installed.Verification = &projectlane.TreeReport{}
+	for _, o := range graph.Occurrences {
+		installed.Verification.Present = append(installed.Verification.Present, projectlane.TreePresent{Name: o.Name, Version: o.Version, Path: o.Path})
+	}
+	alpha, both := []string{"packages/alpha"}, []string{"packages/alpha", "packages/beta"}
+	for _, c := range []struct {
+		what, name, version string
+		targets             []string
+		tied, asked         bool
+	}{
+		{"the workspace's own", "foo", "2.0.0", alpha, true, true},
+		{"the hoisted one it hides", "foo", "1.0.0", alpha, false, true},
+		{"the hoisted one", "bar", "1.0.0", alpha, true, true},
+		{"another workspace's", "onlybeta", "3.0.0", alpha, false, true},
+		{"one of the two workspaces", "onlybeta", "3.0.0", both, true, true},
+		{"a workspace below a workspace", "foo", "9.0.0", both, false, true},
+		{"the root's", "foo", "1.0.0", nil, true, true},
+		{"build metadata the lockfile drops", "bar", "1.0.0+build", nil, true, true},
+		{"another version", "bar", "2.0.0", nil, false, true},
+		{"not a registry artifact", "linked", "1.0.0", nil, false, true},
+		{"a private one", "ours", "1.0.0", nil, false, false},
+	} {
+		tied, untied := Tie(graph, []projectlane.NamedRoot{{Name: c.name, Version: c.version}, {Name: c.name, Version: c.version}}, c.targets)
+		if want := c.tied; (len(tied) == 1) != want || (len(untied) == 1) != (c.asked && !want) {
+			t.Errorf("%s: tied %v, untied %v", c.what, tied, untied)
+		}
+		if c.name == "foo" || c.name == "onlybeta" && len(c.targets) == 1 {
+			if present(installed, c.targets, c.name, c.version) != c.tied {
+				t.Errorf("%s: the tree is not read by the same rule", c.what)
+			}
+		}
+	}
+}
+
+// --- the Socket reader's rows ------------------------------------------------------
+
+func TestAFinalAnswerIsHeldToTheRowsWrittenOnTheWay(t *testing.T) {
+	const clear = `{"name":"foo","version":"1.0.0","outcome":"clear","gate_exit":0,"line":"ok","causes":[],"cached":false}`
+	const adverse = `{"name":"foo","version":"1.0.0","outcome":"adverse","gate_exit":10,"line":"low score","causes":["socket_low_score"],"cached":false}`
+	const causeless = `{"name":"foo","version":"1.0.0","outcome":"adverse","gate_exit":10,"line":"","causes":[],"cached":false}`
+	const other = `{"name":"bar","version":"1.0.0","outcome":"clear","gate_exit":0,"line":"ok","causes":[],"cached":false}`
+	rows := func(texts ...string) (out []json.RawMessage) {
+		for _, text := range texts {
+			out = append(out, json.RawMessage(text))
+		}
+		return out
+	}
+	const lost, disagree = "unavailable", "disagree"
+	for _, c := range []struct {
+		what            string
+		final, progress []json.RawMessage
+		failed          string
+		outcome, line   string
+	}{
+		{"a whole answer", rows(clear), rows(clear), "", "clear", "ok"},
+		{"no row on the way", rows(adverse), nil, "", "adverse", "low score"},
+		{"a row that says otherwise", rows(clear), rows(adverse), "", lost, disagree},
+		{"a row that is not whole", rows(clear), rows(causeless), "", lost, disagree},
+		{"the package twice", rows(clear, adverse), nil, "", lost, "inconsistently"},
+		{"an adverse row without a cause", rows(causeless), nil, "", lost, "inconsistently"},
+		{"another package only", rows(other), nil, "", lost, "does not hold this package"},
+		{"a row and no answer", rows(other), rows(clear), "", lost, "does not hold this package, a row"},
+		{"a reader that ended after its row", nil, rows(adverse), "ran out of time", "adverse", "low score"},
+		{"a reader that ended before", nil, nil, "ran out of time", lost, "ran out of time"},
+		{"a reader that ended after two rows", nil, rows(clear, adverse), "ran out of time", lost, "inconsistently"},
+	} {
+		got := socketRoots([]identity{{Name: "foo", Version: "1.0.0"}}, c.final, c.progress, c.failed)
+		if len(got) != 1 || got[0].Outcome != c.outcome || !strings.Contains(got[0].Line, c.line) {
+			t.Errorf("%s: %+v", c.what, got)
+		}
+	}
+	long := strings.Repeat(clear+"\n", 400)
+	if got := len(progressRows([]byte(long), 1)); got > 12 {
+		t.Errorf("%d rows were read for one package", got)
+	}
+}
+
+// --- where a command goes ----------------------------------------------------------
+
+func TestOnlyAnEstablishedShapeLeavesTheLane(t *testing.T) {
+	member := "packages/my pkg/package.json"
+	for _, c := range []struct {
+		what   string
+		change func(t *testing.T, r *Run, snapshot string)
+		loaded []string
+		route  Route
+		stake  string
+		kind   Kind
+	}{
+		{"committed and unchanged", func(*testing.T, *Run, string) {}, nil, HandOver, "", ""},
+		{"changed since", func(t *testing.T, r *Run, snapshot string) { write(t, snapshot+"/"+member, "{ }") }, nil,
+			Refused, member + " differs from the committed one", ProjectShape},
+		{"changed in a file the manager loads", func(t *testing.T, r *Run, snapshot string) { write(t, snapshot+"/"+member, "{ }") }, []string{member},
+			Refused, member + " differs from the committed one", ""},
+		{"gone from the disk", func(t *testing.T, r *Run, snapshot string) {
+			os.Remove(snapshot + "/" + member)
+			os.Remove(r.Project + "/" + member)
+		}, nil, Refused, member + " differs from the committed one", ProjectShape},
+		{"not read", func(t *testing.T, r *Run, snapshot string) { os.Remove(snapshot + "/" + member) }, nil,
+			Refused, member + " was not among the files read", ProjectShape},
+		{"no repository", func(t *testing.T, r *Run, snapshot string) { os.RemoveAll(r.Project + "/.git") }, nil,
+			Refused, "not in a git work tree", ProjectShape},
+	} {
+		r, said := newRun(t, tool{})
+		write(t, r.Project+"/"+member, "{}")
+		git(t, r.Project, "init", "-q")
+		git(t, r.Project, "add", "-A")
+		git(t, r.Project, "commit", "-qm", "base")
+		snapshot := r.Scratch + "/snapshot"
+		write(t, snapshot+"/"+member, "{}")
+		c.change(t, r, snapshot)
+		if stop := r.Decide(snapshot, c.loaded...); stop != nil {
+			t.Fatalf("%s: a decision with no cause: %+v", c.what, stop)
+		}
+		r.Collect("a git dependency", member)
+		r.Collect("a git dependency", member)
+		stop := r.Decide(snapshot, c.loaded...)
+		if stop == nil || stop.Route != c.route || !strings.Contains(stop.Stake, c.stake) || stop.Kind != c.kind {
+			t.Errorf("%s: %+v", c.what, stop)
+		}
+		if handed := strings.Contains(said(), "safe: project lane: tool install [lane: one-shot, a git dependency] — the closure is not judged on this route"); handed != (c.route == HandOver) {
+			t.Errorf("%s: said %q", c.what, said())
+		}
+	}
+}
+
+func TestARefusalEndsOnOneLineAndOnlySomeCanBeAnswered(t *testing.T) {
+	const hint = "at their terminal the operator can confirm running this one command on the one-shot route"
+	for _, c := range []struct {
+		what    string
+		stop    *Stop
+		startup bool
+		routing bool
+		hint    bool
+	}{
+		{"a command form", Refuse(100, "x", "do y").As(CommandForm), false, true, true},
+		{"no kind", Refuse(100, "x", "do y"), false, true, false},
+		{"a start-up input", Refuse(100, "x", "do y").As(CommandForm), true, true, false},
+		{"after the first question to a service", Refuse(100, "x", "do y").As(CommandForm), false, false, false},
+	} {
+		r, said := newRun(t, tool{startup: c.startup})
+		r.routing = c.routing
+		if got := r.conclude(c.stop); got.Code != 100 || got.Route != Refused {
+			t.Errorf("%s: %+v", c.what, got)
+		}
+		text := said()
+		if !strings.HasPrefix(text, "safe: BLOCKED tool install [lane: project] — x; do y") || strings.Count(text, "\n") != 1 || strings.Contains(text, hint) != c.hint {
+			t.Errorf("%s: %q", c.what, text)
+		}
+	}
+	if got := Broken("it failed (exit 3)", ""); got.Stake != "it failed (exit 3; audit-infrastructure breakage, not a package finding)" {
+		t.Errorf("two parentheses: %q", got.Stake)
+	}
+}
+
+// --- the publication ------------------------------------------------------------------
+
+func TestASuccessMustShowWhatItClaims(t *testing.T) {
+	request := projectlane.BindRequest{Publish: []projectlane.File{{Rel: "package-lock.json"}, {Rel: "package.json"}}}
+	good := func() projectlane.BindReport {
+		return projectlane.BindReport{Outcome: "published", Verification: &projectlane.TreeReport{Ok: true},
+			Publication: projectlane.PublicationReport{State: "committed", Published: []string{"package.json", "package-lock.json"}}}
+	}
+	if !publishedWhole(request, good(), false) {
+		t.Fatal("a whole report does not count")
+	}
+	files := good()
+	files.Verification = nil
+	if !publishedWhole(request, files, true) || publishedWhole(request, good(), true) {
+		t.Error("a publication of the files alone shows no tree")
+	}
+	for what, change := range map[string]func(*projectlane.BindReport){
+		"a status":        func(r *projectlane.BindReport) { r.Exit = 32 },
+		"no verification": func(r *projectlane.BindReport) { r.Verification = nil },
+		"a problem": func(r *projectlane.BindReport) {
+			r.Verification.Problems = append(r.Verification.Problems, projectlane.TreeProblem{})
+		},
+		"not committed":   func(r *projectlane.BindReport) { r.Publication.State = "not_started" },
+		"something kept":  func(r *projectlane.BindReport) { r.Publication.Retained = []projectlane.RetainedObject{{Name: "x"}} },
+		"one file":        func(r *projectlane.BindReport) { r.Publication.Published = []string{"package.json"} },
+		"a changed input": func(r *projectlane.BindReport) { r.Changed = []projectlane.InputChange{{Path: "x"}} },
+	} {
+		report := good()
+		change(&report)
+		if publishedWhole(request, report, false) {
+			t.Errorf("%s: it counts as published", what)
+		}
+	}
+}
+
+func TestAClearDecisionLeavesNothingAtStake(t *testing.T) {
+	good := func() projectlane.Report {
+		report := projectlane.Report{Baseline: projectlane.BaselineStatus{Source: "graph"}, Bindability: projectlane.Bindability{Bound: true},
+			Cooldown: &projectlane.CooldownReport{}, Socket: &projectlane.SocketReport{}, Bundles: &projectlane.BundleReport{},
+			Outcome: projectlane.Outcome{Status: "clear"}}
+		for _, class := range []string{"adverse_advisory", "blocking_advisory", "malice", "missing_evidence", "socket_root", "wait"} {
+			report.Classes = append(report.Classes, projectlane.ClassOutcome{Class: class})
+		}
+		return report
+	}
+	if err := whole(good()); err != nil {
+		t.Fatal(err)
+	}
+	confirmed := good()
+	confirmed.GapConfirmed, confirmed.Coverage = true, []projectlane.CoverageGap{{}}
+	if err := whole(confirmed); err != nil {
+		t.Errorf("a gap the operator accepted: %v", err)
+	}
+	for what, change := range map[string]func(*projectlane.Report){
+		"a status":          func(r *projectlane.Report) { r.Outcome.Exit = 100 },
+		"another exit":      func(r *projectlane.Report) { r.Outcome = projectlane.Outcome{Status: "stopped", Exit: 1} },
+		"a gap":             func(r *projectlane.Report) { r.Coverage = []projectlane.CoverageGap{{}} },
+		"no classes":        func(r *projectlane.Report) { r.Classes = nil },
+		"a class left":      func(r *projectlane.Report) { r.Classes[0].Outstanding = 1 },
+		"no cooldown":       func(r *projectlane.Report) { r.Cooldown = nil },
+		"no bundles":        func(r *projectlane.Report) { r.Bundles = nil },
+		"no Socket":         func(r *projectlane.Report) { r.Socket = nil },
+		"a time not read":   func(r *projectlane.Report) { r.Cooldown.Skipped = 1 },
+		"a bundle not read": func(r *projectlane.Report) { r.Bundles.Skipped = 1 },
+		"a refused bundle":  func(r *projectlane.Report) { r.Bundles.Refused = 1 },
+		"malice":            func(r *projectlane.Report) { r.Malice = []projectlane.MaliceItem{{}} },
+		"a wait":            func(r *projectlane.Report) { r.Cooldown.Waits = []projectlane.CooldownWait{{}} },
+		"an unbound graph":  func(r *projectlane.Report) { r.Bindability.Bound = false },
+		"a lost baseline":   func(r *projectlane.Report) { r.Baseline.Source = "unreadable" },
+		"a finding uncleared": func(r *projectlane.Report) {
+			r.Advisories.Introduced = []projectlane.IntroducedAdvice{{Class: "adverse"}}
+		},
+	} {
+		report := good()
+		change(&report)
+		if whole(report) == nil {
+			t.Errorf("%s: the report counts as clear", what)
+		}
+	}
+}
+
+func TestTheInstallsStatusIsTheCommands(t *testing.T) {
+	seven, big := 7, 300
+	for _, c := range []struct {
+		install projectlane.InstallReport
+		status  int
+		how     string
+	}{
+		{projectlane.InstallReport{ExitCode: &seven}, 7, "npm exit 7"},
+		{projectlane.InstallReport{ExitCode: &big}, 1, "npm failed"},
+		{projectlane.InstallReport{Signal: syscall.SIGTERM.String()}, 143, "npm killed by a signal (terminated)"},
+		{projectlane.InstallReport{}, 1, "npm failed"},
+	} {
+		if status, how := installStatus(c.install, "npm"); status != c.status || how != c.how {
+			t.Errorf("%+v: %d %q", c.install, status, how)
+		}
+	}
+}
+
+func TestAReportThatIsNotStoredIsOneLine(t *testing.T) {
+	for _, c := range []struct {
+		result string
+		err    error
+		line   string
+	}{
+		{"", nil, ""},
+		{projectlane.ReportTooLarge, nil, "the report was not written: it is past its size bound"},
+		{projectlane.ReportPruneFailed, nil, "older reports of this project could not be removed"},
+		{"", errors.New("x"), "the report could not be written in safe's data directory"},
+	} {
+		if got := stored(c.result, c.err); (got == "") != (c.line == "") || !strings.Contains(got, c.line) {
+			t.Errorf("%+v: %q", c, got)
+		}
+	}
+}
+
+// --- the scripts that did not run --------------------------------------------------------
+
+func TestAScriptLineHoldsOnlyPlainNames(t *testing.T) {
+	good := projectlane.ScriptPackage{Path: "node_modules/@a/b", RebuildPath: "node_modules/@a/b", Name: "@a/b", Version: "1.0.0", Host: "c@1.0.0"}
+	if err := printable(projectlane.ScriptsReport{Packages: []projectlane.ScriptPackage{good}, MemberRoots: []projectlane.MemberRootScripts{{Rel: "packages/a", Name: "a"}}}); err != nil {
+		t.Fatal(err)
+	}
+	for what, change := range map[string]func(*projectlane.ScriptPackage){
+		"a command in a name":    func(p *projectlane.ScriptPackage) { p.Name = "a;rm" },
+		"a line in a name":       func(p *projectlane.ScriptPackage) { p.Name = "a\nsafe: ok" },
+		"a path out of the tree": func(p *projectlane.ScriptPackage) { p.RebuildPath = "node_modules/../x" },
+		"an absolute path":       func(p *projectlane.ScriptPackage) { p.Path = "/node_modules/a" },
+		"a path in no workspace": func(p *projectlane.ScriptPackage) { p.RebuildPath = "../x/node_modules/a" },
+		"a bundle in a command":  func(p *projectlane.ScriptPackage) { p.Host = "$(x)@1.0.0" },
+	} {
+		bad := good
+		change(&bad)
+		if printable(projectlane.ScriptsReport{Unread: []projectlane.ScriptPackage{bad}}) == nil {
+			t.Errorf("%s: it would be printed", what)
+		}
+	}
+	if printable(projectlane.ScriptsReport{MemberRoots: []projectlane.MemberRootScripts{{Rel: "-x", Name: "a"}}}) == nil {
+		t.Error("a workspace that reads as an option would be printed")
+	}
+}
+
+func TestThePreviousTreesRecordIsReadOnceAndNeverThroughALink(t *testing.T) {
+	r, _ := newRun(t, tool{})
+	record := r.Project + "/node_modules/.record"
+	if got := r.readPreviousTree(); got != nil {
+		t.Errorf("no record: %+v", got)
+	}
+	write(t, record, "{}")
+	if got := r.readPreviousTree(); got == nil || got.unreadable || string(got.raw) != "{}" {
+		t.Errorf("a record: %+v", got)
+	}
+	r.Plan.Frozen = true
+	if got := r.readPreviousTree(); got != nil {
+		t.Errorf("a frozen install builds a new tree: %+v", got)
+	}
+	r.Plan.Frozen = false
+	unreadable := func(what string) {
+		t.Helper()
+		done := make(chan *previousTree, 1)
+		go func() { done <- r.readPreviousTree() }()
+		select {
+		case got := <-done:
+			if got == nil || !got.unreadable {
+				t.Errorf("%s: %+v", what, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: the reading waits", what)
+		}
+	}
+	os.Remove(record)
+	if err := syscall.Mkfifo(record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable("a pipe")
+	os.Remove(record)
+	os.Symlink(os.DevNull, record)
+	unreadable("a link")
+	os.RemoveAll(r.Project + "/node_modules")
+	write(t, r.Scratch+"/elsewhere/.record", "{}")
+	os.Symlink(r.Scratch+"/elsewhere", r.Project+"/node_modules")
+	unreadable("a linked tree")
+}
+
+// --- files ------------------------------------------------------------------------------
+
+func TestTheStorageIsPrivateAndNeverALink(t *testing.T) {
+	root := t.TempDir()
+	s := Storage{root + "/data"}
+	if err := s.Check("npm-cache"); err != nil {
+		t.Errorf("a storage that can be made: %v", err)
+	}
+	if Exists(s.Root) {
+		t.Error("the check wrote something")
+	}
+	if err := s.Prepare("npm-cache"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(s.Dir("npm-cache")); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("%v %v", info, err)
+	}
+	os.Remove(s.Dir("npm-cache"))
+	os.Symlink(root, s.Dir("npm-cache"))
+	if s.Prepare("npm-cache") == nil || s.Check("npm-cache") == nil {
+		t.Error("a link in the storage is followed")
+	}
+	os.Symlink(s.Root, root+"/link")
+	if (Storage{root + "/link"}).Prepare() == nil {
+		t.Error("a storage that is a link is followed")
+	}
+}
+
+func TestInsideFollowsLinksAndNamesThatDoNotExistYet(t *testing.T) {
+	root := t.TempDir()
+	os.Mkdir(root+"/project", 0o700)
+	os.Symlink(root+"/project", root+"/link")
+	os.Symlink(root+"/project/new", root+"/dangling")
+	for path, want := range map[string]bool{
+		root + "/project":     true,
+		root + "/link/x/y":    true,
+		root + "/dangling/z":  true,
+		root + "/project-two": false,
+		root:                  false,
+		"relative":            true,
+	} {
+		if Inside(path, root+"/project") != want {
+			t.Errorf("Inside(%s) is %v", path, !want)
+		}
+	}
+}
+
+func TestAnInputIsARegularFile(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir+"/file", "x")
+	os.Symlink(dir+"/file", dir+"/link")
+	syscall.Mkfifo(dir+"/pipe", 0o600)
+	if raw, err := ReadFile(dir + "/file"); err != nil || string(raw) != "x" {
+		t.Errorf("%q %v", raw, err)
+	}
+	for _, name := range []string{"link", "pipe", "", "none"} {
+		if _, err := ReadFile(dir + "/" + name); err == nil {
+			t.Errorf("%q was read", name)
+		}
+	}
+}
+
+// --- git ----------------------------------------------------------------------------------
+
+func TestTheCommittedFileComesFromTheProjectsOwnRepository(t *testing.T) {
+	r, _ := newRun(t, tool{})
+	dir := r.Project
+	if got, err := ReadCommitted(r.Gate.Host, dir, "a"); err != nil || got.Repository {
+		t.Errorf("no repository: %+v %v", got, err)
+	}
+	git(t, dir, "init", "-q")
+	if got, err := ReadCommitted(r.Gate.Host, dir, "a"); err != nil || got.Found || !got.Repository {
+		t.Errorf("no commit yet: %+v %v", got, err)
+	}
+	write(t, dir+"/a", "one")
+	write(t, dir+"/sub/a", "two")
+	os.Symlink("a", dir+"/link")
+	os.Symlink("sub", dir+"/linked")
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-qm", "base")
+	write(t, dir+"/a", "changed")
+	for _, c := range []struct {
+		dir, name, raw string
+		found, fails   bool
+	}{
+		{dir, "a", "one", true, false},
+		{dir + "/sub", "a", "two", true, false},
+		{dir, "sub/a", "two", true, false},
+		{dir, "none", "", false, false},
+		{dir, "none/a", "", false, false},
+		{dir, "link", "", false, true},
+		{dir, "sub", "", false, true},
+		{dir, "linked/a", "", false, true},
+	} {
+		got, err := ReadCommitted(r.Gate.Host, c.dir, c.name)
+		if (err != nil) != c.fails || got.Found != c.found && !c.fails || !c.fails && string(got.Raw) != c.raw {
+			t.Errorf("%s in %s: %+v %v", c.name, c.dir, got, err)
+		}
+	}
+	if err := os.Rename(dir+"/.git/objects", dir+"/.git/gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadCommitted(r.Gate.Host, dir, "a"); err == nil {
+		t.Error("a damaged repository reads as one without the file")
+	}
+}
+
+// --- children and signals -------------------------------------------------------------------
+
+func TestWhatACommandStartedEndsWithIt(t *testing.T) {
+	dir := t.TempDir()
+	// The grandchild leaves the group and keeps the output open.
+	cmd := exec.Command("/bin/sh", "-c", "setsid /bin/sh -c 'echo $$ > "+dir+"/pid; exec sleep 60' & sleep 60")
+	began := time.Now()
+	if code := runLimited(cmd, 700*time.Millisecond, nil); code != gate.TimedOut {
+		t.Errorf("status %d", code)
+	}
+	if time.Since(began) > 10*time.Second {
+		t.Errorf("it took %s", time.Since(began))
+	}
+	raw, err := os.ReadFile(dir + "/pid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It is killed when runLimited returns; the kernel may still be ending it.
+	for until := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		stat, err := os.ReadFile("/proc/" + strings.TrimSpace(string(raw)) + "/stat")
+		if err != nil || strings.Contains(string(stat), ") Z ") {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatalf("a process outlived the command: %s", stat)
+		}
+	}
+}
+
+func TestASignalEndsTheLaneWhereItStands(t *testing.T) {
+	r, _ := newRun(t, tool{})
+	r.cancel(interrupted{syscall.SIGTERM})
+	reached := false
+	stop, ended := r.guard(func() *Stop {
+		r.checkpoint()
+		reached = true
+		return nil
+	})
+	if reached || stop != nil || ended != syscall.SIGTERM {
+		t.Errorf("%v %v %v", reached, stop, ended)
+	}
+	r.deferred = true
+	if _, ended := r.guard(func() *Stop { r.checkpoint(); reached = true; return nil }); !reached || ended != 0 {
+		t.Error("a deferred signal ended the lane")
+	}
+}
+
+// --- settings ----------------------------------------------------------------------------------
+
+func TestTheCooldownIsAWholeNumberOfDays(t *testing.T) {
+	days := func(value string) (int, error) {
+		policy, err := Cooldown([]byte(`{"install":{"cooldown_days":` + value + `,"cooldown_security_fix":"enforce"}}`))
+		if policy.SecurityFix != projectlane.SecurityFixEnforce {
+			t.Errorf("%s: the other setting is %q", value, policy.SecurityFix)
+		}
+		return policy.CooldownDays, err
+	}
+	for value, want := range map[string]int{"4000": 4000, "36500": 36500, "0": 0, `"007"`: 7, `"` + strings.Repeat("0", 40) + `42"`: 42, "4e3": 4000, "36500.0": 36500,
+		"36500.5": 3, "-3": 3, "3.5": 3, `"soon"`: 3, "true": 3, "null": 3, `""`: 3} {
+		if got, err := days(value); err != nil || got != want {
+			t.Errorf("%s: %d %v", value, got, err)
+		}
+	}
+	for _, value := range []string{"36501", "99999999999999999999", `"99999"`, `"99999999999999999999"`, "4e4", "1e50"} {
+		_, err := days(value)
+		var refused *ErrCooldown
+		if !errors.As(err, &refused) || refused.Value != strings.Trim(value, `"`) && refused.Value != value {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+}
+
+func TestTheEvidenceWindowIsOnlyShortened(t *testing.T) {
+	var got []int
+	for _, value := range []string{"2", "0", "900", "9000", "-1", "1.5", `"5"`} {
+		got = append(got, evidenceWindow([]byte(`{"install":{"lane_evidence_window_seconds":`+value+`}}`)))
+	}
+	if want := []int{2, 0, 900, 900, 900, 900, 900}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%v", got)
+	}
+}

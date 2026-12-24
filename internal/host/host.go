@@ -211,7 +211,7 @@ func (h *Host) ToolEnv() []string {
 // fixtureEnv gives a suite's stub tools their parameters. Test builds only.
 func (h *Host) fixtureEnv(mode string, env []string) []string {
 	for _, name := range h.Caller.Names() {
-		if name == "PATH" || name == "LC_ALL" || name == "TMPDIR" ||
+		if name == "PATH" || name == "LC_ALL" || name == "TMPDIR" || name == "GIT_DIR" ||
 			mode != "all" && strings.HasPrefix(name, "SAFE_") && !strings.HasPrefix(name, "SAFE_TEST_") {
 			continue
 		}
@@ -286,6 +286,14 @@ func (h *Host) Command(ctx context.Context, name string, args ...string) *exec.C
 func (h *Host) Sibling(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, h.Dir+"/"+name, args...)
 	cmd.Env = h.Caller.ForProgram(h.accepted)
+	if mode, _ := seam.Value("env_passthrough"); mode == "all" {
+		// A suite puts a stub in the program's place: it reads its parameters.
+		for _, name := range h.Caller.Names() {
+			if strings.HasPrefix(name, "SAFE_") {
+				cmd.Env = append(cmd.Env, name+"="+h.Caller.Get(name))
+			}
+		}
+	}
 	return cmd
 }
 
