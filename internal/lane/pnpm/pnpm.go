@@ -1,0 +1,297 @@
+//go:build linux
+
+// Package pnpm is pnpm's half of the project lane. Package lane decides what
+// may be installed; this one tells it what a pnpm command means, and lets the
+// real pnpm write a lockfile and install one.
+//
+//   - The caller's pnpm is found once and started by its absolute path, in an
+//     environment built from nothing (runtime.go). It never fetches or starts
+//     another version of itself.
+//   - The files of the project are copied once and read before any pnpm runs
+//     (read.go, settings.go). A pnpmfile and the configuration dependencies are
+//     code that pnpm loads to resolve: with one of them no pnpm of the lane
+//     runs, and the command takes the one-shot route from an established
+//     project, or is refused. So does any setting the lane does not know.
+//   - pnpm then says which settings are in effect, wherever they come from.
+//   - The resolution runs in a copy of the manifests, with --lockfile-only and
+//     scripts off (resolve.go).
+//   - pnpm takes a file of its store by its date and not by its content, so the
+//     lane has a store that only it writes to, and copies out of it. An archive
+//     enters that store against the hash of the judged lockfile.
+//   - The installed tree is walked as Node reads it and held to the lockfile
+//     before it is published (tree.go).
+package pnpm
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/laneredact"
+	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/releases"
+)
+
+// The first and the last major version the lane follows. Another one is a
+// change of layout or of settings that nobody has read yet.
+const (
+	oldest = 11
+	newest = 12
+)
+
+type command struct {
+	line commandLine
+	rt   runtime
+
+	// within is the directory of the command below the project, "" for the
+	// project itself.
+	within string
+	// snapshot is the project as it was read, projection the copy pnpm resolves
+	// in.
+	snapshot, projection string
+	live                 map[string]string
+	files                []string
+	workspace            workspaceFile
+	members              []string
+	bins                 []string
+	names                []string // the registry packages the files name
+	unread               bool     // a cause for which no pnpm may run here
+
+	// window is the project's own release-age window in minutes, and exempt
+	// what it lets through. excludes are what the lane lets through.
+	window   int
+	exempt   []string
+	excludes []string
+	// age holds the project's settings of that filter as pnpm says them.
+	age      map[string]json.RawMessage
+	linker   string
+	noBuilds bool // the settings in effect keep scripts off
+	from     registries
+
+	plan    *lockfile
+	changed []string
+	// at is where each package of the plan is in the installed tree.
+	at map[string][]string
+	// rebuilds are the names of the packages the scripts report lists.
+	rebuilds map[string]string
+}
+
+// Run takes a pnpm project command through the lane.
+func Run(g *gate.Gate, args []string) gate.LaneResult {
+	line := parse(args)
+	if line.verb == "" || line.global {
+		return gate.LaneResult{HandOver: true}
+	}
+	return lane.Do(g, &command{line: line}, line.verb)
+}
+
+func (*command) Tool() string                { return "pnpm" }
+func (*command) Ecosystem() string           { return "npm" }
+func (*command) Manifest() string            { return "package.json" }
+func (*command) Lockfile() string            { return "pnpm-lock.yaml" }
+func (*command) Exact(version string) bool   { return projectlane.ExactVersion(version) }
+func (*command) Releases() releases.Registry { return releases.NPM }
+func (*command) TreeDir() string             { return "node_modules" }
+func (*command) TreeRecord() string          { return "node_modules/.pnpm/lock.yaml" }
+
+func (*command) Covered() string {
+	return "change the command, or the project, to a form the lane covers (pnpm install, add, update, remove, dedupe, prune or ci on registry packages), then retry"
+}
+
+func (*command) CoveredProject() string {
+	return fmt.Sprintf("registry packages and workspaces, a version 9 lockfile, no pnpmfile and no configDependencies, pnpm %d or %d", oldest, newest)
+}
+
+// StartupInput: pnpm would load a file, or write somewhere, of the caller's
+// choice before the lane can look at it.
+func (*command) StartupInput(r *lane.Run) bool {
+	env := r.Gate.Host.Caller
+	return env.Get("NODE_OPTIONS") != "" || elsewhere(env) != ""
+}
+
+// Route decides from the words, the environment and the pnpm that would run.
+func (c *command) Route(r *lane.Run) *lane.Stop {
+	if stop := c.locate(r); stop != nil {
+		return stop
+	}
+	store := projectlane.OneShotStore{Home: r.Gate.Host.Roots.Home, Config: r.Gate.Host.Roots.Config}
+	if !r.Gate.AuditOnly && store.VerifyAnswer([]byte(r.Project+"\n"), []byte(r.Project+"/node_modules\n")) == projectlane.OneShotPinned {
+		return r.OneShot("the operator put this project on the one-shot route (safe run one-shot-project list)")
+	}
+	if stop := r.Prepare(); stop != nil {
+		return stop
+	}
+	if name := elsewhere(r.Gate.Host.Caller); name != "" {
+		return r.Unsupported("the environment variable " + name + ", which selects where pnpm reads its configuration from; unset it and retry")
+	}
+	switch {
+	case c.line.verb == "install-test":
+		return lane.Refuse(host.Policy, "pnpm install-test runs the project's tests on a tree nobody has judged yet", "run pnpm install, then pnpm test").As(lane.CommandForm)
+	case r.Gate.AuditOnly:
+		return lane.Refuse(host.Policy, "mise exec -- pnpm "+r.Verb+" is not covered by the project lane: mise would run the original command after an audit that binds nothing",
+			"run pnpm in the project directory instead (the mise shims select the same tools), then retry").As(lane.CommandForm)
+	case c.line.refused != "":
+		return r.Unsupported(c.line.refused).As(lane.CommandForm)
+	}
+	return c.start(r)
+}
+
+// locate names the project: the workspace that holds the command's directory,
+// or that directory.
+func (c *command) locate(r *lane.Run) *lane.Stop {
+	dir, err := syscall.Getwd()
+	named := c.line.dir
+	if named == "" {
+		named = r.Gate.Selectors.ProjectDir
+	}
+	if r.Gate.Dir != "" {
+		dir = r.Gate.Path(".")
+	}
+	if err == nil {
+		if !filepath.IsAbs(named) {
+			named = filepath.Join(dir, named)
+		}
+		dir, err = filepath.EvalSymlinks(named)
+	}
+	if err != nil || !filepath.IsAbs(dir) {
+		return lane.Refuse(host.Policy, "the project directory cannot be read", "retry from the project root")
+	}
+	if strings.ContainsAny(dir, "\n\r") {
+		return lane.Refuse(host.Policy, "the project's path contains a newline, so it cannot be captured exactly", "run the command from a directory whose path has no newline")
+	}
+	r.Project = dir
+	if c.line.alone {
+		return nil
+	}
+	for at := dir; ; at = filepath.Dir(at) {
+		if lane.Exists(at + "/pnpm-workspace.yaml") {
+			r.Project = at
+			if c.within, _ = filepath.Rel(at, dir); c.within == "." {
+				c.within = ""
+			}
+			return nil
+		}
+		if at == "/" {
+			return nil
+		}
+	}
+}
+
+// start finds pnpm and gives it its environment and its places.
+func (c *command) start(r *lane.Run) *lane.Stop {
+	c.rt = runtime{gate: r.Gate, child: r.Child}
+	switch err := c.rt.resolve(r.Project); {
+	case err == errNoPnpm:
+		return &lane.Stop{Code: 127, Line: "safe: gate: pnpm: command not found (" + err.Error() + ")"}
+	case err != nil:
+		return r.Unsupported(err.Error())
+	}
+	if r.Storage.Prepare("pnpm-store", "pnpm-cache", "pnpm-state", "state") != nil {
+		return lane.Broken("safe's lane storage cannot be established as private", "fix the safe data directory and retry — safe doctor")
+	}
+	if err := c.rt.environment(r); err != nil {
+		return r.Unsupported(err.Error())
+	}
+	if text := c.rt.credentials(); text != "" {
+		return r.Unsupported(text).As(lane.ManagerSetting)
+	}
+	r.Conceal(c.rt.secrets...)
+	if stop := r.OpenScratch(); stop != nil {
+		return stop
+	}
+	c.snapshot, c.projection = r.Scratch+"/snapshot", r.Scratch+"/projection"
+	if lane.WriteFile(r.Scratch+"/neutral/package.json", []byte("{}\n")) != nil {
+		return lane.Broken("cannot prepare lane storage", "fix temporary storage and retry")
+	}
+	if c.rt.corepack() {
+		// Its version is the project's to say, and it fetches it.
+		r.Collect("a pnpm that corepack fetches", "package.json")
+		c.unread = true
+		return nil
+	}
+	if c.rt.ask(r.Scratch+"/neutral") != nil {
+		return &lane.Stop{Code: 127, Line: "safe: gate: pnpm: command not found (" + errNoPnpm.Error() + ")"}
+	}
+	return nil
+}
+
+// pin chooses the pnpm for a project that names one. pnpm would fetch the
+// named version unjudged; the lane takes it when it is on this machine already,
+// and otherwise lets the pnpm at hand write the same lockfile format.
+func (c *command) pin(r *lane.Run, m manifest) {
+	if c.unread {
+		return
+	}
+	if m.manager != "" && m.manager != "pnpm" {
+		r.Collect("a project whose package manager is "+laneredact.Text(m.manager), "package.json")
+		c.unread = true
+		return
+	}
+	major := c.rt.major
+	if exact.MatchString(m.pin) && m.pin != c.rt.version {
+		found := c.rt.adopt(m.pin, r.Scratch+"/neutral")
+		if major = majorOf(m.pin); !found && major >= oldest && major <= newest && c.rt.major >= oldest && c.rt.major <= newest {
+			r.Say("the project names pnpm %s, which is not on this machine; pnpm %s runs in its place and nothing fetches the other one", m.pin, c.rt.version)
+		} else if !found {
+			major = min(major, c.rt.major)
+		}
+	}
+	if major < oldest || major > newest {
+		version := c.rt.version
+		if exact.MatchString(m.pin) {
+			version = m.pin
+		}
+		r.Collect(fmt.Sprintf("pnpm %s (the lane follows pnpm %d and %d)", version, oldest, newest), "package.json", "pnpm-lock.yaml")
+		c.unread = true
+	}
+}
+
+func majorOf(version string) (major int) {
+	fmt.Sscanf(version, "%d", &major)
+	return major
+}
+
+func (c *command) RunScripts(paths []string, truncated bool) string {
+	var names, waiting []string
+	for _, path := range paths {
+		name := c.rebuilds[strings.TrimPrefix(path, "./")]
+		if name == "" || slices.Contains(names, name) {
+			continue
+		}
+		names = append(names, name)
+		if !slices.Contains(c.workspace.allowed, name) {
+			waiting = append(waiting, name)
+		}
+	}
+	slices.Sort(names)
+	line := "pnpm rebuild " + strings.Join(names, " ")
+	if c.noBuilds {
+		line += " --config.ignore-scripts=false"
+	}
+	if truncated {
+		line += " (the listed packages)"
+	}
+	if len(waiting) > 0 {
+		slices.Sort(waiting)
+		line += "; pnpm runs the scripts of a package only when allowBuilds of pnpm-workspace.yaml has it as true, which is not so for " + strings.Join(waiting, ", ")
+	}
+	return line
+}
+
+func (*command) RunOwnScripts(member string, events []string) string {
+	var lines []string
+	for _, event := range events {
+		line := "pnpm run " + event
+		if member != "" {
+			line = "pnpm -C " + member + " run " + event
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "; ")
+}
