@@ -23,7 +23,6 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 # The repo VERSION, read once. Fixtures that need the CURRENT version must
 # derive it here: hard-coding it makes every release bump a false failure.
 SAFE_REPO_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
-ZSH_BIN="$(command -v zsh)"
 TEST_ROOT="$(mktemp -d)"
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -1520,15 +1519,13 @@ write_stub_env0() {
   } > "${stub_home}/.stub-env0"
 }
 
-# The gate can mirror stderr through a separate tee process. Waiting for
-# zsh alone can close its terminal before tee has written the refusal line.
+# The gate can mirror stderr through a separate tee process. Waiting for the
+# command alone can close its terminal before tee has written the refusal line.
 # Drain stderr through a foreground pipeline and return the command status.
-# With MULTIOS off the stdout redirection replaces the pipe rather than
-# copying normal terminal output into the log as well.
-capture_zsh_stderr() {
+capture_stderr() {
   local quoted_log
   printf -v quoted_log '%q' "$2"
-  printf '%s' 'exec 3>&1; unsetopt MULTIOS; { setopt MULTIOS; '"$1"'; } 2>&1 >&3 3>&- | /usr/bin/cat >> '"$quoted_log"'; exit ${pipestatus[1]}'
+  printf '%s' 'exec 3>&1; { '"$1"'; } 2>&1 >&3 3>&- | /usr/bin/cat >> '"$quoted_log"'; exit ${PIPESTATUS[0]}'
 }
 
 # A signal that is ignored when the suite starts (nohup, a timer, a harness; SIGINT in a background run) is not ignored by the command a case runs, or a case that signals it would
@@ -1552,10 +1549,10 @@ case_harness_starts_the_command_with_default_signals_whatever_the_suite_ignores(
   pass "$FUNCNAME"
 }
 
-case_zsh_capture_drains_a_late_writer_and_preserves_status() {
+case_stderr_capture_drains_a_late_writer_and_preserves_status() {
   local log="$TEST_ROOT/late-err" out="$TEST_ROOT/late-out" script rc=0
-  script="$(capture_zsh_stderr 'print -r terminal; (sleep 0.1; print -ru2 final) & exit 102' "$log")"
-  "$ZSH_BIN" -fc "$script" >"$out" || rc=$?
+  script="$(capture_stderr 'echo terminal; (sleep 0.1; echo final >&2) & exit 102' "$log")"
+  "${CASE_SHELL[@]}" -c "$script" >"$out" || rc=$?
   [[ "$rc" == 102 && "$(<"$out")" == terminal && "$(<"$log")" == final ]] ||
     { fail "$FUNCNAME: lost output or status from a delayed stderr writer"; return; }
   pass "$FUNCNAME"
@@ -1563,31 +1560,31 @@ case_zsh_capture_drains_a_late_writer_and_preserves_status() {
 
 # Gate mode: the wrappers sit ahead of the tool stubs on PATH, so a command
 # resolves to the wrapper executable, which execs `safe gate <tool>`. Nothing
-# is sourced into the shell — that is the point of the port, and running the
-# script under `zsh -fc` proves the gate no longer depends on shell state.
+# is sourced into the shell. The name is of the shell the cases once ran in.
+CASE_SHELL=(/usr/bin/bash --norc --noprofile)
 run_zsh() {
   lane_state_guard || { STATUS=99; return 1; }
   # LANE_PTY=1 runs the command at an operator's terminal, as the repository's terminal cases do (a pty fed with the
   # operator's answers, one per line, in LANE_PTY_ANSWERS): stdin and /dev/tty are the pty, the prompts appear in OUT_FILE, and
   # stderr stays in ERR_FILE. LANE_AGENT_MARKER=1 sets a recognized agent marker in that same terminal.
-  local -a runner=("${ZSH_BIN}")
+  local -a runner=("${CASE_SHELL[@]}")
   local command_text='/usr/bin/rm -f "${HOME}/.agreement-count"; [[ "${SAFE_INSTALL_COMPOSER_HOME_UNSET:-0}" == 1 ]] && unset COMPOSER_HOME; eval "${SAFE_INSTALL_TEST_SCRIPT}"'
   [[ -z "${SAFE_TEST_PATH_MID:-}" ]] || harness_tools_dir "${SAFE_TEST_PATH_MID}" "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
   local answers_file="${CASE_DIR:-${TMPDIR:-/tmp}}/lane-pty-answers"
   if [[ "${LANE_PTY:-0}" == 1 ]]; then
     printf '%s' "${LANE_PTY_ANSWERS:-}" > "${answers_file}"
     runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE ${LANE_AGENT_MARKER:+CLAUDECODE=1}
-      bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${answers_file}"'"' bash "${ZSH_BIN}")
-    command_text="$(capture_zsh_stderr "$command_text" "$ERR_FILE")"
+      bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${answers_file}"'"' bash "${CASE_SHELL[@]}")
+    command_text="$(capture_stderr "$command_text" "$ERR_FILE")"
     if [[ -n "${LANE_PTY_DELAY:-}" ]]; then
       # the operator answers late: the answers arrive after LANE_PTY_DELAY seconds
       runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE
-        bash -c '(sleep "$1"; cat "$2") | python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:3}"' bash "${LANE_PTY_DELAY}" "${answers_file}" "${ZSH_BIN}")
+        bash -c '(sleep "$1"; cat "$2") | python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:3}"' bash "${LANE_PTY_DELAY}" "${answers_file}" "${CASE_SHELL[@]}")
     fi
     if [[ "${LANE_PTY_HOLD:-0}" == 1 ]]; then
       # the terminal stays open and gives no answer (no end of input): a prompt waits until it is cancelled
       runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE
-        bash -c '(cat "$1"; sleep 40) | python3 -c "import os,pty,sys,signal; signal.signal(signal.SIGINT, signal.SIG_DFL); sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:2}"' bash "${answers_file}" "${ZSH_BIN}")
+        bash -c '(cat "$1"; sleep 40) | python3 -c "import os,pty,sys,signal; signal.signal(signal.SIGINT, signal.SIG_DFL); sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:2}"' bash "${answers_file}" "${CASE_SHELL[@]}")
     fi
   fi
   # The one-shot cases ask about eligible refusals: an environment that names a configuration file is a start-up input and makes a
@@ -1737,7 +1734,7 @@ run_zsh() {
     NPM_LOCKDIFF_REGISTRY_CONFIG_JSON="${NPM_LOCKDIFF_REGISTRY_CONFIG_JSON:-}" \
     NPM_LOCKDIFF_CONFIG_STATUS="${NPM_LOCKDIFF_CONFIG_STATUS:-}" \
     MISE_LS_JSON="${MISE_LS_JSON:-}" \
-    "${SAFE_TEST_DEFAULT_SIGNALS[@]}" ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${command_text}"
+    "${SAFE_TEST_DEFAULT_SIGNALS[@]}" ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -c "${command_text}"
   ) >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
 }
@@ -2077,8 +2074,8 @@ case_npm_exec_parent_walk_resists_shadowing() {
   chmod +x "${WORK_DIR}/attacker/node_modules/.bin/blockme"
   SAFE_INSTALL_TEST_SCRIPT='
     cd victim
-    pwd() { print -r -- "'"${WORK_DIR}"'/attacker"; }
-    dirname() { print -r -- "'"${WORK_DIR}"'/attacker"; }
+    pwd() { echo "'"${WORK_DIR}"'/attacker"; }
+    dirname() { echo "'"${WORK_DIR}"'/attacker"; }
     npm exec blockme
   ' run_zsh
   assert_status 104 "$FUNCNAME" || return
@@ -8337,14 +8334,14 @@ case_gate_never_leaks_sources_to_the_real_tool() {
   assert_log_not_contains_fragment 'ENVLEAK' "$FUNCNAME" || return
 
   # And the credential must not reach the calling shell either.
-  SAFE_INSTALL_TEST_SCRIPT='npm install --registry https://alice:sekret@mirror.example okpkg@1.0.0; print -r -u2 -- "POST=[${SAFE_GATE_REGISTRY:-}][${SAFE_INSTALL_REGISTRY:-}]"' run_zsh
+  SAFE_INSTALL_TEST_SCRIPT='npm install --registry https://alice:sekret@mirror.example okpkg@1.0.0; echo "POST=[${SAFE_GATE_REGISTRY:-}][${SAFE_INSTALL_REGISTRY:-}]" >&2' run_zsh
   assert_err_contains_fragment 'POST=[][]' "$FUNCNAME" || return
 
   # Bash assignment preserves a pre-existing EXPORT attribute: a caller that
   # exported a scanner name must not turn the gate's overwrite into an
   # inherited credential in the delegate (delta-2 finding P2). Both routes;
   # the calling shell keeps only its original sentinel.
-  SAFE_INSTALL_TEST_SCRIPT='export SAFE_GATE_REGISTRY=sentinel SAFE_GATE_DIST_TAG=sentinel SAFE_GATE_PROJECT_DIR=sentinel SAFE_GATE_NPM_USERCONFIG=sentinel SAFE_GATE_NPM_GLOBALCONFIG=sentinel; npm install --registry https://alice:sekret@mirror.example okpkg@1.0.0; print -r -u2 -- "POSTX=[${SAFE_GATE_REGISTRY:-}]"' run_zsh
+  SAFE_INSTALL_TEST_SCRIPT='export SAFE_GATE_REGISTRY=sentinel SAFE_GATE_DIST_TAG=sentinel SAFE_GATE_PROJECT_DIR=sentinel SAFE_GATE_NPM_USERCONFIG=sentinel SAFE_GATE_NPM_GLOBALCONFIG=sentinel; npm install --registry https://alice:sekret@mirror.example okpkg@1.0.0; echo "POSTX=[${SAFE_GATE_REGISTRY:-}]" >&2' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDIT\tpackage-audit\tokpkg@1.0.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall\t--registry\thttps://alice:sekret@mirror.example' "$FUNCNAME" || return
   assert_log_not_contains_fragment 'ENVLEAK' "$FUNCNAME" || return
@@ -9827,6 +9824,7 @@ case_mise_entry_schema_is_strict() {
 }
 
 case_zsh_stub_warns_on_missing_mise_wrapper() {
+  command -v zsh >/dev/null || { pass "$FUNCNAME (skipped: no zsh, which only this file is for)"; return; }
   prepare_case "zsh-stub-warns-mise"
   # The zsh stub's full-set probe includes mise: an interactive shell with
   # every wrapper present EXCEPT mise must warn for mise by name.
@@ -26101,7 +26099,7 @@ main() {
     case_gate_manager_lookup_reads_every_path_entry_as_a_shell_does \
     case_doctor_project_lane_manager_found_through_relative_path_entry \
     case_test_harness_stub_env0_and_logs_capture_only_synthetic_inputs \
-    case_zsh_capture_drains_a_late_writer_and_preserves_status \
+    case_stderr_capture_drains_a_late_writer_and_preserves_status \
     case_harness_starts_the_command_with_default_signals_whatever_the_suite_ignores
   do
     [[ -z "${registered[$case]:-}" ]] || { fail "duplicate registration: $case"; continue; }
