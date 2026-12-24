@@ -308,6 +308,16 @@ lock 'not json'
 proj ci -- ci
 [[ "$rc" == 19 ]] || fail "an unreadable lockfile with a private name: rc=$rc $(cat "$tmp/out")"
 pass "npm project lane: every lockfile entry whose path, name or alias target (v1 and v3) is private must resolve under its origin (20 otherwise); entries without a resolved URL, bundled or unreadable ask (19); links are local"
+# A package.json over the kernel's 128 KiB for one argument (ticket 1497). The alias is in the manifest only, so the answers show that it was read.
+manifest "$(jq -cn '{name: "app", version: "1.0.0", dependencies: (([range(9000) | {key: "public-dependency-\(.)", value: "1.0.0"}] | from_entries) + {"private-alias": "npm:@p/x@1.0.0"})}')"
+(( $(wc -c < "$tmp/fix/npmproj/package.json") > 262144 )) || fail "the large manifest is not over 256 KiB"
+lock "$(jq -n --arg r "$NPM_ORIGIN/@p%2fx/-/1.0.0/x-1.0.0.tgz" '{lockfileVersion: 3, packages: {"": {}, "node_modules/private-alias": {version: "1.0.0", resolved: $r}}}')"
+proj ci -- ci
+[[ "$rc" == 18 ]] && jq -e '.private_registry_lines[0].package == "@p/x@1.0.0"' "$tmp/result.json" >/dev/null || fail "a large manifest, its alias at the origin: rc=$rc $(cat "$tmp/out")"
+lock "$(jq -n --arg r "$EVIL/x.tgz" '{lockfileVersion: 3, packages: {"": {}, "node_modules/private-alias": {version: "1.0.0", resolved: $r}}}')"
+proj ci -- ci
+[[ "$rc" == 20 && "$(decision)" == private_cross_registry ]] || fail "a large manifest, its alias resolved elsewhere: rc=$rc $(cat "$tmp/out")"
+pass "npm project lane: a package.json over 256 KiB is read like any other"
 manifest '{"name":"app","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}'
 lock '{"lockfileVersion":3,"packages":{"":{}}}'
 proj install -- install
