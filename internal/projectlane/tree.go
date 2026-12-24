@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -827,122 +829,91 @@ func isDirectPackageKey(key string, members map[string]bool) bool {
 }
 
 // computeReachable returns the set of lockfile keys reachable from
-// sel.SelectedRoots (or nil when all roots are selected).
+// sel.SelectedRoots (or nil when all roots are selected). The edges are the
+// ones of the optional set's graph (walkLockEdges), and the workspace links
+// besides: a link is what a member is reached by.
 func computeReachable(lock *judgedLock, sel Selection) map[string]bool {
 	if len(sel.SelectedRoots) == 0 {
 		return nil
 	}
-	reachable := map[string]bool{}
+	keys := slices.Clone(lock.paths)
 	linkByTarget := map[string]string{}
-	for lk, le := range lock.links {
-		linkByTarget[le.Resolved] = lk
+	for key, link := range lock.links {
+		keys = append(keys, key)
+		linkByTarget[link.Resolved] = key
 	}
-	type item struct {
-		path      string
-		entry     *lockEntry
-		isProject bool // root "" or workspace member: devDependencies apply
+	reaches := map[string][]string{}
+	walkLockEdges(lock.memberPaths, keys, func(key string, kind dirKind) []string {
+		entry := lock.entries[key]
+		switch kind {
+		case dirRoot:
+			entry = &lock.root
+		case dirMember:
+			entry = lock.members[key]
+		}
+		if entry == nil { // a link: its target has the names
+			return nil
+		}
+		names := slices.Collect(maps.Keys(entry.dependencies))
+		if kind != dirEntry && !sel.omits("dev") {
+			names = slices.AppendSeq(names, maps.Keys(entry.devDependencies))
+		}
+		if !sel.omits("optional") {
+			names = slices.AppendSeq(names, maps.Keys(entry.optionalDependencies))
+		}
+		if !sel.omits("peer") {
+			names = slices.AppendSeq(names, maps.Keys(entry.peerDependencies))
+		}
+		return names
+	}, func(from, _, to string) { reaches[from] = append(reaches[from], to) })
+
+	reachable := map[string]bool{}
+	var queue []string
+	enqueue := func(key string) {
+		if !reachable[key] {
+			reachable[key] = true
+			queue = append(queue, key)
+		}
 	}
-	var queue []item
-	visited := map[string]bool{}
-	enqueue := func(p string, e *lockEntry, isProject bool) {
-		if visited[p] {
+	member := func(path string) {
+		if _, known := lock.members[path]; !known {
 			return
 		}
-		visited[p] = true
-		reachable[p] = true
-		queue = append(queue, item{path: p, entry: e, isProject: isProject})
-	}
-	for _, r := range sel.SelectedRoots {
-		if r == "" {
-			rootCopy := lock.root
-			enqueue("", &rootCopy, true)
-			continue
+		if link, linked := linkByTarget[path]; linked {
+			reachable[link] = true
 		}
-		if me, ok := lock.members[r]; ok {
-			if lk, has := linkByTarget[r]; has {
-				reachable[lk] = true
-			}
-			enqueue(r, me, true)
+		enqueue(path)
+	}
+	for _, root := range sel.SelectedRoots {
+		if root == "" {
+			enqueue("")
+		} else {
+			member(root)
 		}
 	}
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		deps := map[string]struct{}{}
-		for name := range cur.entry.dependencies {
-			deps[name] = struct{}{}
-		}
-		if cur.isProject && !sel.omits("dev") {
-			for name := range cur.entry.devDependencies {
-				deps[name] = struct{}{}
-			}
-		}
-		if !sel.omits("optional") {
-			for name := range cur.entry.optionalDependencies {
-				deps[name] = struct{}{}
-			}
-		}
-		if !sel.omits("peer") {
-			for name := range cur.entry.peerDependencies {
-				deps[name] = struct{}{}
-			}
-		}
-		for dep := range deps {
-			hit := resolveLockDep(lock, cur.path, dep)
-			if hit == "" {
+		for _, to := range reaches[cur] {
+			if link, linked := lock.links[to]; linked {
+				reachable[to] = true
+				member(link.Resolved)
 				continue
 			}
-			if le, isLink := lock.links[hit]; isLink {
-				reachable[hit] = true
-				if me, ok := lock.members[le.Resolved]; ok {
-					enqueue(le.Resolved, me, true)
-				}
+			if reachable[to] {
 				continue
 			}
-			if target, ok := lock.entries[hit]; ok {
-				enqueue(hit, target, false)
-				prefix := hit + "/node_modules/"
-				for _, p := range lock.paths {
-					if strings.HasPrefix(p, prefix) && lock.entries[p].InBundle {
-						enqueue(p, lock.entries[p], false)
-					}
+			enqueue(to)
+			// What the archive of the entry carries comes with it.
+			below := to + "/node_modules/"
+			for i := sort.SearchStrings(lock.paths, below); i < len(lock.paths) && strings.HasPrefix(lock.paths[i], below); i++ {
+				if lock.entries[lock.paths[i]].InBundle {
+					enqueue(lock.paths[i])
 				}
 			}
 		}
 	}
 	return reachable
-}
-
-// resolveLockDep resolves depName upward from fromPath through the lockfile's
-// node_modules hierarchy (matching Node/Arborist resolution).
-func resolveLockDep(lock *judgedLock, fromPath, depName string) string {
-	tryAt := func(base string) string {
-		cand := "node_modules/" + depName
-		if base != "" {
-			cand = base + "/node_modules/" + depName
-		}
-		if _, ok := lock.entries[cand]; ok {
-			return cand
-		}
-		if _, ok := lock.links[cand]; ok {
-			return cand
-		}
-		return ""
-	}
-	cur := fromPath
-	for {
-		if hit := tryAt(cur); hit != "" {
-			return hit
-		}
-		if cur == "" {
-			return ""
-		}
-		if parent := parentEntry(cur); parent != "" {
-			cur = parent
-		} else {
-			cur = ""
-		}
-	}
 }
 
 type verifier struct {

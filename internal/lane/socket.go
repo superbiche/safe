@@ -38,9 +38,20 @@ type socketAnswer struct {
 // The seconds a reading of local files may take.
 const localReading = 120
 
-// askSocket runs the auditor's reading of Socket on a request and returns what
-// it printed. why says how the call failed, naming it as what.
-func (r *Run) askSocket(what string, seconds int, request socketRequest) (out []byte, why string) {
+func readSocketAnswer(raw []byte) (answer socketAnswer, whole bool) {
+	if strictjson.RejectRepeatedMembers(raw) != nil || json.Unmarshal(raw, &answer) != nil {
+		return socketAnswer{}, false
+	}
+	return answer, answer.SchemaVersion == projectlane.SocketSchema && answer.Roots != nil && answer.CachedBlocks != nil && answer.CacheGap != nil
+}
+
+// readSocket asks the auditor for what a request names and returns what it
+// printed. why says how the call failed.
+func (r *Run) readSocket(request socketRequest) (out []byte, why string) {
+	what, limit := "Socket cache reader", localReading
+	if calls := (len(request.Roots) + socketCall - 1) / socketCall; calls > 0 {
+		what, limit = "Socket evidence reader", calls*socketSeconds
+	}
 	raw, err := json.Marshal(request)
 	if err != nil {
 		return nil, "the " + what + " could not be asked"
@@ -48,7 +59,7 @@ func (r *Run) askSocket(what string, seconds int, request socketRequest) (out []
 	cmd := r.Gate.Auditor(context.Background(), "--scratch", r.Scratch, "package-audit", "--ecosystem", r.Manager.Ecosystem(), "--evidence-only", "--batch")
 	var said bytes.Buffer
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(raw), &said
-	switch code := r.bounded(cmd, r.Gate.AtLeast(seconds)); code {
+	switch code := r.bounded(cmd, r.Gate.AtLeast(limit)); code {
 	case 0:
 		return said.Bytes(), ""
 	case gate.TimedOut, 137:
@@ -58,13 +69,6 @@ func (r *Run) askSocket(what string, seconds int, request socketRequest) (out []
 	}
 }
 
-func readSocketAnswer(raw []byte) (answer socketAnswer, whole bool) {
-	if strictjson.RejectRepeatedMembers(raw) != nil || json.Unmarshal(raw, &answer) != nil {
-		return socketAnswer{}, false
-	}
-	return answer, answer.SchemaVersion == projectlane.SocketSchema && answer.Roots != nil && answer.CachedBlocks != nil && answer.CacheGap != nil
-}
-
 // readSocketCache asks whether the cache holds a blocking result for a public
 // artifact of the graph.
 func (r *Run) readSocketCache(target projectlane.Graph) projectlane.SocketEvidence {
@@ -72,7 +76,7 @@ func (r *Run) readSocketCache(target projectlane.Graph) projectlane.SocketEviden
 	if len(asked) == 0 {
 		return noSocketEvidence()
 	}
-	raw, why := r.askSocket("Socket cache reader", localReading, socketRequest{Roots: []identity{}, Cached: asked})
+	raw, why := r.readSocket(socketRequest{Roots: []identity{}, Cached: asked})
 	return cachedBlocks(asked, raw, why)
 }
 
@@ -241,8 +245,7 @@ func (r *Run) readScores(asked []identity) []projectlane.SocketRoot {
 	if len(asked) == 0 {
 		return []projectlane.SocketRoot{}
 	}
-	calls := (len(asked) + socketCall - 1) / socketCall
-	raw, why := r.askSocket("Socket evidence reader", calls*socketSeconds, socketRequest{Roots: asked, Cached: []identity{}})
+	raw, why := r.readSocket(socketRequest{Roots: asked, Cached: []identity{}})
 	return socketResults(asked, raw, why)
 }
 

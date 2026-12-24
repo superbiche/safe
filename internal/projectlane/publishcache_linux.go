@@ -126,7 +126,8 @@ func (c PublishCache) Get(source, name, version string) (time.Time, bool) {
 	return t.UTC(), true
 }
 
-// Put stores a time safe read, atomically. A failure is not an error: the version is read again next time.
+// Put stores a time safe read, atomically. A failure is not an error: the version is read again next time. It is not
+// synced: a power cut leaves the entry empty or cut short, which Get ignores.
 func (c PublishCache) Put(source, name, version string, published time.Time) {
 	dir, err := c.dir(source, true)
 	if err != nil {
@@ -142,7 +143,7 @@ func (c PublishCache) Put(source, name, version string, published time.Time) {
 		return
 	}
 	temp := ".new-" + random
-	if _, err := dir.createExclusive(temp, append(raw, '\n'), 0o600); err != nil {
+	if err := dir.createExclusiveScratch(temp, append(raw, '\n'), 0o600); err != nil {
 		return
 	}
 	target := entryName(name, version)

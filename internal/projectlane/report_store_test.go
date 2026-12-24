@@ -309,3 +309,45 @@ func TestReportStoreAWriterNeverRemovesItsOwnFile(t *testing.T) {
 		t.Fatalf("the oldest other was not the one removed: %s", names[1])
 	}
 }
+
+// A writer that was killed leaves its half-made file. The next writer removes
+// it once nobody can be writing it still, and touches nothing else.
+func TestReportStoreRemovesWhatAKilledWriterLeft(t *testing.T) {
+	store, data := reportData(t)
+	key, _ := ReportKey("/work/p")
+	dir := filepath.Join(data, "project-lane", "reports", key)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	put := func(name string, at time.Time) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	abandoned := put(".staged-20260101T000000.000000Z-1-00000000.json", old)
+	kept := []string{
+		put(".staged-20260101T000000.000000Z-2-00000000.json", time.Now()), // a writer that is still at it
+		put(".staged-notes", old),
+	}
+	link := filepath.Join(dir, ".staged-20260101T000000.000000Z-3-00000000.json")
+	if err := os.Symlink(kept[1], link); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := store.Write("/work/p", []byte("{}\n"), time.Now()); err != nil || result != ReportWritten {
+		t.Fatalf("Write = %q, %v", result, err)
+	}
+	if _, err := os.Lstat(abandoned); !os.IsNotExist(err) {
+		t.Fatalf("the abandoned file is still there (%v)", err)
+	}
+	for _, path := range append(kept, link) {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("%s was removed: %v", filepath.Base(path), err)
+		}
+	}
+}
