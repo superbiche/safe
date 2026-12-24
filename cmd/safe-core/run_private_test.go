@@ -100,6 +100,20 @@ func TestPrivateEdits(t *testing.T) {
 	if read(s.Policy) != policy || read(s.FollowState) != ledger {
 		t.Fatal("list or overlap changed stores")
 	}
+	// A signer list that cannot be read must not pass for an empty one: the peer's
+	// namespaces would stop being private.
+	valid := read(s.Config)
+	for _, bad := range []string{`{"follow":{"signers":"` + fp + `"}}`, `{"follow":{"signers":["typo"]}}`, "{"} {
+		write(s.Config, bad)
+		edit(1, "add", "blind", "--ecosystem", "npm", "--origin", "https://reg.test", "--namespace", "@b/two")
+		if _, msg := nativeList(t, 1, "--no-init", "private-registry", "list"); !strings.Contains(msg, "follow.signers") {
+			t.Fatal(msg)
+		}
+		if read(s.Policy) != policy {
+			t.Fatal("added a registry without the followed ones")
+		}
+	}
+	write(s.Config, valid)
 	edit(0, "forget-origin", "peer")
 	edit(1, "forget-origin", "peer")
 	if read(s.Policy) != policy || strings.Contains(read(s.FollowState), "peer") {
