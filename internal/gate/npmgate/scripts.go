@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/superbiche/safe/internal/callerenv"
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/laneredact"
@@ -28,12 +29,13 @@ func configKey(name string) string {
 // list: any value of it widens.
 var narrowing = map[string]string{"ignore-scripts": "true", "strict-allow-scripts": "true", "dangerously-allow-all-scripts": "false", "allow-scripts": ""}
 
-// dropWideningEnv takes the script policy out of the caller's environment,
-// which npm reads above every configuration file. What narrows the policy
-// stays, under one spelling, and wins over another spelling that widens it. It
-// returns the names whose value widened the policy.
-func (c *command) dropWideningEnv() (widened []string) {
-	env := c.Host.Caller
+func (c *command) dropWideningEnv() (widened []string) { return DropWidening(c.Host.Caller) }
+
+// DropWidening takes the script policy out of an environment, which npm reads
+// above every configuration file. What narrows the policy stays, under one
+// spelling, and wins over another spelling that widens it. It returns the
+// names whose value widened the policy.
+func DropWidening(env *callerenv.Env) (widened []string) {
 	keep := map[string]bool{}
 	for _, name := range env.Names() {
 		key := configKey(name)

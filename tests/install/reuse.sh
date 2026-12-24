@@ -105,7 +105,7 @@ reuse() {
     safe="$(safe_test_front "$layout")/safe"
   fi
   RC=0
-  ( cd "$dir" && "$safe" install --reuse "$@" ) > "$tmp/out.txt" 2> "$tmp/err.txt" </dev/null || RC=$?
+  ( cd "$dir" && "${SAFE_TEST_DEFAULT_SIGNALS[@]}" "$safe" install --reuse "$@" ) > "$tmp/out.txt" 2> "$tmp/err.txt" </dev/null || RC=$?
 }
 expect_refusal() {
   local code="$1" fragment="$2" label="$3"

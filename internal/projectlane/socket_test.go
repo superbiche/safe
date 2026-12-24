@@ -218,3 +218,29 @@ func TestAnUntiedOperandIsMissingEvidenceAndAnEstablishedBlockStillDecides(t *te
 		}
 	}
 }
+
+// A root the operator's settings leave out of Socket's scope is clear to the decision and was not looked at: the report says so, with the
+// setting. The lines are the auditor's.
+func TestARootNobodyAskedSocketAboutIsNotScored(t *testing.T) {
+	for line, want := range map[string]string{
+		"SKIP (outside Socket scope: release 400d old, beyond install.socket.fresh_window_days=7)": UnscoredAge,
+		"SKIP (release age beyond the Socket fresh window)":                                        UnscoredAge,
+		"SKIP (disabled by install.socket.mode=never)":                                             UnscoredMode,
+		"SKIP (outside Socket scope: npm not in install.socket.ecosystems)":                        UnscoredEcosystem,
+		"SKIP (Socket has no Maven tier)":                                                          UnscoredEcosystem,
+		"SKIP (socket CLI not available)":                                                          "",
+		"PASS (score=95); 1.0.1 outside Socket scope (release age)":                                "",
+	} {
+		root := sroot("pk", "1.0.0", SocketClear)
+		root.Line = line
+		report := decideSocket(t, nil, pkgs("pk", "1.0.0"), socketOf(root), evidenceOf(read("pk", "1.0.0")))
+		if got := report.Socket.Roots[0].Unscored; got != want || report.Outcome.Exit != 0 {
+			t.Errorf("%s: %q, exit %d", line, got, report.Outcome.Exit)
+		}
+	}
+	cached := sroot("pk", "1.0.0", SocketClear)
+	cached.Line, cached.Cached = "SKIP (release age beyond the Socket fresh window)", true
+	if got := unscored(cached); got != "" {
+		t.Errorf("a cached result is one: %q", got)
+	}
+}

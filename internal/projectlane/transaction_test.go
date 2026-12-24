@@ -269,6 +269,8 @@ func TestBindPublishesAMatchingTree(t *testing.T) {
 }
 
 func TestBindCreatesAFileThatDidNotExistWithAReadableMode(t *testing.T) {
+	// The mode of a new file is 0666 less the creation mask, so the expectation holds for one mask: the usual one is set, whatever the caller's.
+	defer syscall.Umask(syscall.Umask(0o022))
 	f := newBindFx(t)
 	if err := os.Remove(filepath.Join(f.project, "package-lock.json")); err != nil {
 		t.Fatal(err)

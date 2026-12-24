@@ -1,0 +1,2 @@
+# Every change adds an entry under Unreleased: both sides are kept.
+CHANGELOG.md merge=union
