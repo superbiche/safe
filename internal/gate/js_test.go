@@ -154,6 +154,7 @@ func TestBunMustReadTheProjectsOwnConfiguration(t *testing.T) {
 	t.Parallel()
 	for line, code := range map[string]int{
 		"add --config=x.toml a": host.Policy, "add -c=x.toml a": host.Policy, "--config=x.toml install": host.Policy,
+		"x --config=x.toml a": host.Policy, "create --config=x.toml a": host.Policy,
 		"run --config=x.toml script": 0, "add a -- --config=x.toml": 0,
 	} {
 		m := newMachine(t)
@@ -161,9 +162,11 @@ func TestBunMustReadTheProjectsOwnConfiguration(t *testing.T) {
 			t.Errorf("%s: %d", line, got)
 		}
 	}
-	m := newMachine(t)
-	if _, _, _, g := m.run("bun", "add a"); g.Selectors.Installer != "bun" {
-		t.Errorf("%+v", g.Selectors)
+	for _, line := range []string{"add a", "x a", "create a"} {
+		m := newMachine(t)
+		if m.run("bun", line); !strings.Contains(m.read("calls"), " --installer bun") {
+			t.Errorf("%s: %s", line, m.read("calls"))
+		}
 	}
 }
 

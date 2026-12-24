@@ -133,14 +133,21 @@ func (t *jsTool) check(g *Gate, args []string) int {
 	if code != 0 {
 		return code
 	}
-	if run, ok := t.runs[g.Subcommand]; ok {
+	run, runs := t.runs[g.Subcommand]
+	installs := slices.Contains(t.installs, g.Subcommand)
+	if t.name == "bun" && (runs || installs) {
+		if code := g.bunSource(args); code != 0 {
+			return code
+		}
+	}
+	if runs {
 		run.Label, run.Ecosystem = t.name+" "+g.Subcommand, "npm"
 		if g.Subcommand[0] == 'c' {
 			run.Package = func(word string) string { return t.creates(g, word) }
 		}
 		return g.ExecGate(run, after)
 	}
-	if slices.Contains(t.installs, g.Subcommand) {
+	if installs {
 		return t.install(g, g.Subcommand, args, after)
 	}
 	if asked == "install" {
@@ -148,6 +155,21 @@ func (t *jsTool) check(g *Gate, args []string) int {
 		// program, never a package.
 		g.errorf("safe: pnpm %s is set to install dependencies before it runs (verify-deps-before-run); gating it as a project install", or(g.Subcommand, "<script>"))
 		return t.projectGate(g, g.Subcommand, args)
+	}
+	return 0
+}
+
+// bunSource tells the auditor that bun installs: it reads its registry from
+// its own configuration. It must then read the one of the project.
+func (g *Gate) bunSource(args []string) int {
+	g.Selectors.Installer = "bun"
+	for _, word := range args {
+		if word == "--" {
+			break
+		}
+		if strings.HasPrefix(word, "--config=") || strings.HasPrefix(word, "-c=") {
+			return g.refuse(host.Policy, "safe: BLOCKED bun %s — --config swaps in a bunfig.toml whose install.registry can redirect the install source in ways safe cannot audit; use the project bunfig.toml or drop the flag, then retry; details: safe explain", g.Subcommand)
+		}
 	}
 	return 0
 }
@@ -191,19 +213,6 @@ func (t *jsTool) workspaces(g *Gate, args, after []string) int {
 // the words that follow the command's name.
 func (t *jsTool) install(g *Gate, command string, args, after []string) int {
 	g.Update = slices.Contains(words("update u up upgrade udpate"), command)
-	if t.name == "bun" {
-		// bun reads its registry from its own configuration, and the auditor
-		// has to know that bun is the one that installs.
-		g.Selectors.Installer = "bun"
-		for _, word := range args {
-			if word == "--" {
-				break
-			}
-			if strings.HasPrefix(word, "--config=") || strings.HasPrefix(word, "-c=") {
-				return g.refuse(host.Policy, "safe: BLOCKED bun %s — --config swaps in a bunfig.toml whose install.registry can redirect the install source in ways safe cannot audit; use the project bunfig.toml or drop the flag, then retry; details: safe explain", command)
-			}
-		}
-	}
 	if t.name != "yarn" && globalFlags[t.name].with(t.value).has(args, "-g", "--global") {
 		// A global install has no project, and no workspace that could hold a
 		// catalog.

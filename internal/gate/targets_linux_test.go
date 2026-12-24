@@ -75,6 +75,7 @@ func TestAGoBuildThatFetchesNothingIsNotRefused(t *testing.T) {
 		{"packed", "build", "GO-1", func(m *machine) { m.file("cache/cache/download/h.example/!mod/@v/v1.0.0.zip", "") }, "", 0},
 		{"absent", "test", "GO-1", func(m *machine) {}, "", 102},
 		{"malware", "test", "MAL-1", func(m *machine) { m.file("cache/h.example/!mod@v1.0.0/x.go", "") }, "", 102},
+		{"no result", "test", "", func(m *machine) { m.file("cache/h.example/!mod@v1.0.0/x.go", "") }, "", 100},
 		{"go may add modules", "test -mod=mod", "GO-1", func(m *machine) { m.file("cache/h.example/!mod@v1.0.0/x.go", "") }, "", 102},
 		{"so may the environment", "test", "GO-1", func(m *machine) { m.file("cache/h.example/!mod@v1.0.0/x.go", "") }, `"GOFLAGS":"-mod=mod",`, 102},
 		{"another go.mod", "test -modfile other.mod", "GO-1", func(m *machine) { m.file("cache/h.example/!mod@v1.0.0/x.go", "") }, "", 102},
@@ -89,7 +90,9 @@ func TestAGoBuildThatFetchesNothingIsNotRefused(t *testing.T) {
 		c.prepare(m)
 		m.program("tools/go", "#!/bin/sh\n[ \"$GOTOOLCHAIN\" = local ] && echo '{"+c.env+`"GOMOD":"`+m.root+`/work/go.mod","GOMODCACHE":"`+m.root+"/cache\"}'\n")
 		m.file("status", "0\n")
-		m.file("document", strings.Replace(finding, "%", c.id, 1))
+		if c.id != "" {
+			m.file("document", strings.Replace(finding, "%", c.id, 1))
+		}
 		null, _ := os.Open(os.DevNull)
 		stderr, _ := os.Create(m.root + "/stderr")
 		g := newGate(m.root, "PATH="+m.root+"/tools:/usr/bin:/bin").In(m.root+"/work", nil)

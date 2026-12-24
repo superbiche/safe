@@ -27,7 +27,8 @@ func (g *Gate) ScanProject(requirements ...string) int {
 }
 
 // scanProject is ScanProject. resident says that the command fetches nothing:
-// the scan is then a report, and only a malware record stops the command.
+// the scan is then a report, and only a malware record or a scan without a
+// result stops the command.
 func (g *Gate) scanProject(resident bool, requirements ...string) int {
 	if missing, code := g.AuditorMissing(); missing {
 		return code
@@ -64,12 +65,10 @@ func (g *Gate) scanProject(resident bool, requirements ...string) int {
 	}
 
 	scan, err := readScan(report)
-	if resident && !holdsMalware(report) {
+	if err == nil && resident && !holdsMalware(report) {
 		found := ""
-		if err == nil {
-			if _, critical, _, _ := scan.Preflight(g.Tool); critical > 0 {
-				found = fmt.Sprintf(" Its %d critical finding(s) do not gate the command.", critical)
-			}
+		if _, critical, _, _ := scan.Preflight(g.Tool); critical > 0 {
+			found = fmt.Sprintf(" Its %d critical finding(s) do not gate the command.", critical)
 		}
 		g.errorf("safe install: this %s %s installs nothing, every module of the project is already on this machine: the project scan is a report.%s", g.Tool, g.Subcommand, found)
 		return 0
