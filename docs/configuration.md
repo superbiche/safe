@@ -127,7 +127,11 @@ operator terminal. Signed follow checks the pinned signer. See
 `blocked.json` stores package names or patterns that should never run.
 Each check reads it once and answers from what it read. A file that is there and cannot be read as one
 blocklist (malformed, not a regular file, a link that leads nowhere) is reported
-as breakage and never taken for "not blocked".
+as breakage and never taken for "not blocked". A file that names a member twice in
+one object, at any depth, is malformed too: most JSON tools keep the last of the
+two and say nothing, so a second `packages` would empty the list.
+`safe-core repeated-members < blocked.json` prints the path of each repeated
+member.
 
 `sandbox-known.json` stores packages accepted for future sandbox execution.
 

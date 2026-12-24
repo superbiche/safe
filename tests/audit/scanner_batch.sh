@@ -422,18 +422,19 @@ case_unreadable_blocklist_fails_closed() {
 
 # A jq in front of the real one, for the blocklist cases of ticket 1885: `tear N` lets the N first readings of blocked.json through and tears the file right
 # after the Nth (a store replaced between its validation and its search), `lookup NAME` fails every lookup of NAME in it. blocklist_jq_off removes it.
+# A reading is a jq that is given the file, or the one that validates what was read of it (the reader opens the file itself since ticket 3599).
 blocklist_jq() {
   printf '%s' "${2:-}" > "$TEST_ROOT/blocklist-jq.arg"
-  printf '#!/usr/bin/bash\nhow=%q state=%q\n' "$1" "$TEST_ROOT/blocklist-jq.arg" > "$MOCKBIN/jq"
+  printf '#!/usr/bin/bash\nhow=%q state=%q file=%q\n' "$1" "$TEST_ROOT/blocklist-jq.arg" "$RUN_DIR/blocked.json" > "$MOCKBIN/jq"
   cat >> "$MOCKBIN/jq" <<'JQ'
 arg="$(<"$state")"
 [[ "$how" != lookup || " $* " != *" --arg p $arg "*packages* ]] || exit 5
 rc=0; /usr/bin/jq "$@" || rc=$?
 [[ "$how" == tear && "$arg" -gt 0 ]] || exit "$rc"
 for a in "$@"; do
-  [[ "$a" == */blocked.json ]] || continue
+  [[ "$a" == */blocked.json || "$a" == *'"not a blocklist"'* ]] || continue
   printf '%s' "$((arg - 1))" > "$state"
-  (( arg > 1 )) || printf '{ torn' > "$a"
+  (( arg > 1 )) || printf '{ torn' > "$file"
 done
 exit "$rc"
 JQ
@@ -455,7 +456,8 @@ case_blocklist_is_read_once_and_a_failed_lookup_is_breakage() {
       blocklist_jq tear "$when"
       rc=0; out=$(printf '{"packages":[{"name":"evil","version":"1.0.0"}]}' | "run_$mode" 2>"$err") || rc=$?
       blocklist_jq_off
-      if [[ "$rc" == 0 ]] && jq -e "$hit" <<<"$out" >/dev/null 2>&1; then
+      # one reading, so the file is torn after the first and never after a second
+      if [[ "$rc" == 0 && ( "$when" != 1 || "$(<"$RUN_DIR/blocked.json")" == '{ torn' ) ]] && jq -e "$hit" <<<"$out" >/dev/null 2>&1; then
         pass "$mode: a blocklist torn after reading $when still blocks what it named"
       else
         printf 'rc=%s out=%s err=%s\n' "$rc" "$out" "$(cat "$err")" >&2
@@ -472,6 +474,65 @@ case_blocklist_is_read_once_and_a_failed_lookup_is_breakage() {
       printf 'rc=%s out=%s err=%s\n' "$rc" "$out" "$(cat "$err")" >&2
       fail "$mode: a blocklist lookup that fails ends the run (exit 4, nothing on stdout)"
     fi
+  done
+}
+
+# jq keeps the last of two members with one name and says nothing: a second "packages" emptied the list, and what the first one blocks read as
+# "not blocked" (ticket 3599). A document that names a member twice, at any depth, is no blocklist, as it is for `safe run`.
+case_blocklist_that_names_a_member_twice_fails_closed() {
+  setup_case blocklist-twice
+  MOCK_BATCH_FIXTURE="$FIXDIR/batch-blocklist-twice.json"
+  printf '{"results": [{}]}\n' > "$MOCK_BATCH_FIXTURE"
+  local modes=batch mode label doc rc out err="$TEST_ROOT/blocklist-twice.err" hit
+  local input='{"packages":[{"name":"evil","version":"1.0.0"}]}'
+  (( ! SC_OK )) || modes='batch evidence'
+  for mode in $modes; do
+    while IFS='|' read -r label doc; do
+      printf '%b\n' "$doc" > "$RUN_DIR/blocked.json"
+      rc=0; out=$(printf '%s' "$input" | "run_$mode" 2>"$err") || rc=$?
+      if [[ "$rc" == 4 && -z "$out" ]] && grep -q "blocklist file unreadable (.*/run/blocked.json)" "$err"; then
+        pass "$mode: a blocklist with $label ends the run (exit 4, nothing on stdout)"
+      else
+        printf 'rc=%s out=%s err=%s\n' "$rc" "$out" "$(cat "$err")" >&2
+        fail "$mode: a blocklist with $label ends the run (exit 4, nothing on stdout)"
+      fi
+    done <<'DOCS'
+a second, empty "packages"|{"packages": {"evil": {"reason": "op-3599"}}, "packages": {}}
+"packages" twice, the entry in the second|{"packages": {}, "packages": {"evil": {"reason": "op-3599"}}}
+a second "packages" spelled with an escape|{"packages": {"evil": {"reason": "op-3599"}}, "pack\\u0061ges": {}}
+an entry that is there twice|{"packages": {"evil": {"reason": "op-3599"}, "evil": {"reason": "other"}}}
+a member twice in one entry|{"packages": {"evil": {"reason": "op-3599", "reason": ""}}}
+a member twice beside "packages"|{"packages": {"evil": {"reason": "op-3599"}}, "meta": [{"a": 1, "a": 2}]}
+a member twice after a number no float holds|{"x": 1e400, "packages": {"evil": {"reason": "op-3599"}}, "packages": {}}
+a NUL byte in a member name|{"pack\0ages": {}, "packages": {"evil": {"reason": "op-3599"}}}
+DOCS
+    # names that differ, if only in case, are two members: an ordinary list stays one
+    [[ "$mode" == batch ]] && hit='length == 1 and .[0].level == "fatal" and .[0].package == "evil"' || hit='.blocklist == [{name: "evil", reason: "op-3599"}]'
+    printf '{"x": 1e400, "Packages": {}, "packages": {"Evil": {"reason": "o"}, "evil": {"reason": "op-3599"}}, "meta": [{"a": 1}, {"a": 1}]}\n' > "$RUN_DIR/blocked.json"
+    rc=0; out=$(printf '%s' "$input" | "run_$mode" 2>"$err") || rc=$?
+    if [[ "$rc" == 0 ]] && jq -e "$hit" <<<"$out" >/dev/null 2>&1; then
+      pass "$mode: a blocklist whose member names all differ is read, and blocks what it names"
+    else
+      printf 'rc=%s out=%s err=%s\n' "$rc" "$out" "$(cat "$err")" >&2
+      fail "$mode: a blocklist whose member names all differ is read, and blocks what it names"
+    fi
+  done
+  # A core that cannot say whether a member is there twice is breakage of its own, with its own recovery: the file is not to blame.
+  (( SC_OK )) || return 0
+  local fake="$TEST_ROOT/fake-core-blocklist" answer
+  make_fake_core "$fake"
+  printf '{"packages": {"evil": {"reason": "op-3599"}}}\n' > "$RUN_DIR/blocked.json"
+  for mode in batch evidence; do
+    for answer in exit2 garbage; do
+      : > "$TEST_ROOT/fake-count"
+      rc=0; out=$(printf '%s' "$input" | BATCH_AUDIT="$(audit_with_core "$fake" fake-blocklist)" FAKE_COUNT="$TEST_ROOT/fake-count" FAKE_MODE="$answer" FAKE_OK=0 "run_$mode" 2>"$err") || rc=$?
+      if [[ "$rc" == 4 && -z "$out" ]] && grep -q "repeated-member check of safe-core is unusable" "$err" && ! grep -q "blocklist file unreadable" "$err"; then
+        pass "$mode: a blocklist check that answers '$answer' ends the run and names the core, not the file"
+      else
+        printf 'rc=%s out=%s err=%s\n' "$rc" "$out" "$(cat "$err")" >&2
+        fail "$mode: a blocklist check that answers '$answer' ends the run and names the core, not the file"
+      fi
+    done
   done
 }
 
@@ -1434,7 +1495,9 @@ case_evidence_checker_does_not_fail_open() {
     printf 'rc=%s out=%s\n' "$rc" "$out" >&2
     fail "evidence: a NaN in the batch answer is a malformed answer, not a clean reading"
   fi
-  # A checker that cannot answer is breakage (exit 4), never "no duplicate".
+  # A checker that cannot answer is breakage (exit 4), never "no duplicate". No blocklist here: it is the first document the checker is
+  # asked about (case_blocklist_that_names_a_member_twice_fails_closed), and these rows count the calls for the answers of the service.
+  rm -f -- "$RUN_DIR/blocked.json"
   local fake="$TEST_ROOT/fake-core"
   make_fake_core "$fake"
   printf '{"results":[{},{}]}\n' > "$MOCK_BATCH_FIXTURE"
@@ -2146,6 +2209,7 @@ case_severity_scoped_to_queried_package
 case_numeric_detail_id_fails_closed
 case_blocklist_entry_schema_fails_closed
 case_blocklist_is_read_once_and_a_failed_lookup_is_breakage
+case_blocklist_that_names_a_member_twice_fails_closed
 case_same_name_different_versions_stay_distinct
 case_multidoc_raw_page_fails_closed
 case_shared_advisory_scopes_per_package

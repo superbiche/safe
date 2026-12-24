@@ -3601,18 +3601,19 @@ fi
 # ---------------------------------------------------------------------------
 # A jq in front of the real one, for the blocklist cases of ticket 1885: `tear N` lets the N first readings of blocked.json through and tears the file right
 # after the Nth (a store replaced between its validation and its search), `lookup NAME` fails every lookup of NAME in it. blocklist_jq_off removes it.
+# A reading is a jq that is given the file, or the one that validates what was read of it (the reader opens the file itself since ticket 3599).
 blocklist_jq() {
   printf '%s' "${2:-}" > "$TEST_ROOT/blocklist-jq.arg"
-  printf '#!/usr/bin/bash\nhow=%q state=%q\n' "$1" "$TEST_ROOT/blocklist-jq.arg" > "$MOCKBIN/jq"
+  printf '#!/usr/bin/bash\nhow=%q state=%q file=%q\n' "$1" "$TEST_ROOT/blocklist-jq.arg" "$CASE_RUN_CONFIG/blocked.json" > "$MOCKBIN/jq"
   cat >> "$MOCKBIN/jq" <<'JQ'
 arg="$(<"$state")"
 [[ "$how" != lookup || " $* " != *" --arg p $arg "*packages* ]] || exit 5
 rc=0; /usr/bin/jq "$@" || rc=$?
 [[ "$how" == tear && "$arg" -gt 0 ]] || exit "$rc"
 for a in "$@"; do
-  [[ "$a" == */blocked.json ]] || continue
+  [[ "$a" == */blocked.json || "$a" == *'"not a blocklist"'* ]] || continue
   printf '%s' "$((arg - 1))" > "$state"
-  (( arg > 1 )) || printf '{ torn' > "$a"
+  (( arg > 1 )) || printf '{ torn' > "$file"
 done
 exit "$rc"
 JQ
@@ -3633,6 +3634,17 @@ prepare_case blocklist-torn-after-validation
 printf '{"packages": {"brace-expansion": {"reason": "op-1885"}}}\n' > "$CASE_RUN_CONFIG/blocked.json"
 blocklist_jq tear 1
 check_blocklist_once 20 "BLOCKED \(op-1885\)" "a blocklist torn right after its validation still blocks what it named"
+
+[[ "$(<"$CASE_RUN_CONFIG/blocked.json")" == '{ torn' ]] || fail "the stand-in did not tear the blocklist: the row above proves nothing"
+
+# jq keeps the last of two members with one name: a second "packages" emptied the list, and the package read as "not blocked" (ticket 3599).
+prepare_case blocklist-packages-twice
+printf '{"packages": {"brace-expansion": {"reason": "op-3599"}}, "packages": {}}\n' > "$CASE_RUN_CONFIG/blocked.json"
+check_blocklist_once 10 "blocklist file unreadable" "a blocklist that names \"packages\" twice is unreadable, not empty"
+
+prepare_case blocklist-entry-twice
+printf '{"packages": {"brace-expansion": {"reason": "op-3599"}, "x": {"reason": "a", "reason": "b"}}}\n' > "$CASE_RUN_CONFIG/blocked.json"
+check_blocklist_once 10 "blocklist file unreadable" "a blocklist that names a member twice in one entry is unreadable"
 
 prepare_case blocklist-lookup-fails
 printf '{"packages": {"brace-expansion": {"reason": "op-1885"}}}\n' > "$CASE_RUN_CONFIG/blocked.json"
