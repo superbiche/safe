@@ -722,8 +722,12 @@ if [[ "${tool}" == "npm" && "${1:-}" == "ci" && ${is_projection} -eq 0 && "${NPM
   fi
   [[ -n "${NPM_CI_MUTATE_PROJECT:-}" ]] && printf '\n' >> "${NPM_CI_MUTATE_PROJECT}"
   [[ "${NPM_CI_INTERRUPT:-0}" == "1" ]] && { kill -TERM "${PPID}"; sleep 1; }
-  # A signal to the SHELL that waits for the binder (the binder's parent).
-  [[ "${NPM_CI_SIGNAL_GATE:-0}" == "1" ]] && { kill -TERM "$(ps -o ppid= -p "${PPID}" | tr -d ' ')"; sleep 1; }
+  # A signal to the SHELL that waits for the binder (the binder's parent). The compiled dispatcher starts npm itself: it is the parent here.
+  if [[ "${NPM_CI_SIGNAL_GATE:-0}" == "1" ]]; then
+    gate_pid="${PPID}"
+    [[ "$(ps -o comm= -p "${gate_pid}")" == safe ]] || gate_pid="$(ps -o ppid= -p "${gate_pid}" | tr -d ' ')"
+    kill -TERM "${gate_pid}"; sleep 1
+  fi
   if [[ "${NPM_CI_DIAGNOSTIC:-}" == "2" ]]; then
     printf 'npm error Authorization: Bearer abc.def.ghi123456\nnpm error fetch https://h.example/x#frag-secret\nnpm error c1 \xc2\x9b31mred\nnpm error code E500\nnpm error last-line no-newline-token=abc999' >&2
   elif [[ "${NPM_CI_DIAGNOSTIC:-}" == "3" ]]; then
@@ -18941,7 +18945,8 @@ case_project_lane_routing_signalling_the_wrapper_waits_for_the_lane() {
 # attribute: the delegate's environment is the caller's, with the switch off and on a hand-over.
 case_project_lane_routing_the_delegates_environment_keeps_the_callers_values() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local state='bash -c "export SAFE_GATE_HANDOVER_STATUS=mine npm_test_family=mine lane_rc=mine; ' mode script line
+  local state='bash -c "export SAFE_GATE_HANDOVER_STATUS=mine npm_test_family=mine lane_rc=mine; ' mode script line gate_name='SAFE_GATE_HANDOVER_STATUS=mine'
+  bash_only || gate_name=""   # a compiled program hands no SAFE_GATE_* name to the delegate (internal/callerenv)
   for mode in absent false; do
     for script in 'npm view kept' 'mise --version'; do
       lane_prepare "lane-env-sentinel-${mode}-$(( ++SCRATCH_SEQ ))" kept@1.0.0
@@ -18950,7 +18955,7 @@ case_project_lane_routing_the_delegates_environment_keeps_the_callers_values() {
       : > "${LOG_FILE}"
       lane_run "${state}${script}\""
       line="$(grep '^ENVSAFE' "${LOG_FILE}" | tail -n 1)"
-      [[ "${line}" == *'SAFE_GATE_HANDOVER_STATUS=mine'* && "${line}" == *'npm_test_family=mine'* && "${line}" == *'lane_rc=mine'* ]] \
+      [[ "${line}" == *"${gate_name}"* && "${line}" == *'npm_test_family=mine'* && "${line}" == *'lane_rc=mine'* ]] \
         || { fail "$FUNCNAME: ${mode}: ${script}: a caller's exported value was replaced (${line})"; return; }
     done
   done
@@ -18961,7 +18966,7 @@ case_project_lane_routing_the_delegates_environment_keeps_the_callers_values() {
   lane_oneshot_case "$FUNCNAME: hand-over" install 'is not a version 2 or 3 lockfile' 'npm install clean@2.0.0' \
     SAFE_GATE_HANDOVER_STATUS=mine npm_test_family=mine lane_rc=mine || return
   line="$(grep '^ENVSAFE' "${LANE_ONESHOT_TRACE}" | tail -n 1)"
-  [[ "${line}" == *'SAFE_GATE_HANDOVER_STATUS=mine'* && "${line}" == *'npm_test_family=mine'* && "${line}" == *'lane_rc=mine'* ]] \
+  [[ "${line}" == *"${gate_name}"* && "${line}" == *'npm_test_family=mine'* && "${line}" == *'lane_rc=mine'* ]] \
     || { fail "$FUNCNAME: a hand-over replaced a caller's exported value (${line})"; return; }
   # the library assigns nothing when it is sourced
   [[ "$(env -i bash -c 'source "$1/lib/gate-lib.sh"; printf "%s" "${SAFE_GATE_HANDOVER_STATUS-unset}"' _ "${ROOT_DIR}" 2>/dev/null)" == unset ]] \
