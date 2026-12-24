@@ -3,4 +3,4 @@ Description=safe host-allow staleness review (digest under ~/.config/safe/audit,
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/safe-run host-allow review --digest
+ExecStart="%h/.local/bin/safe-run" host-allow review --digest

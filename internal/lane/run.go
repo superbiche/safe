@@ -356,7 +356,7 @@ func (r *Run) bounded(cmd *exec.Cmd, limit time.Duration) int {
 	if r.deferred {
 		halt = nil
 	}
-	code := runLimited(cmd, limit, halt, true)
+	code := runLimited(cmd, limit, halt)
 	r.checkpoint()
 	return code
 }

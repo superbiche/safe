@@ -103,7 +103,7 @@ func TestTheRuntimeIsTheOneTheCallersNpmWouldBe(t *testing.T) {
 			}
 			c.lay(tree{dir, t})
 			_, r, _ := newCommand(t, "install", "PATH="+strings.ReplaceAll(c.path, "@", dir))
-			rt := runtime{gate: r.Gate, child: lane.Limited}
+			rt := runtime{gate: r.Gate, child: lane.Limited(t.Context())}
 			err = rt.resolve(dir)
 			if c.fault != "" {
 				if err == nil || !strings.Contains(err.Error(), c.fault) {

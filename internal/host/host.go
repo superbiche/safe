@@ -65,7 +65,38 @@ type Host struct {
 // process and loads the roots record. On failure it has printed the refusal
 // and code is the exit status.
 func Start(name, version string) (h *Host, code int) {
-	h = begin(name, version)
+	h, code = beside(name, version)
+	if h == nil {
+		return nil, code
+	}
+	h.readDeadlines()
+	record, err := roots.Load(h.Dir)
+	if err != nil {
+		var refusal *roots.Refusal
+		if errors.As(err, &refusal) {
+			return nil, h.Refuse(Policy, "%s", refusal.Line("safe"))
+		}
+		return nil, h.Refuse(Policy, "safe: BLOCKED — %v; details: safe explain", err)
+	}
+	h.Roots = record
+	h.readNetwork()
+	h.enterToolEnv()
+	return h, 0
+}
+
+// StartInstaller is Start for the installer: it runs where there is no record
+// yet, or one that cannot be read, and chooses the roots itself.
+func StartInstaller(name, version string) (h *Host, code int) {
+	h, code = beside(name, version)
+	if h != nil {
+		h.enterToolEnv()
+	}
+	return h, code
+}
+
+// beside is begin for a program that has its siblings beside it.
+func beside(name, version string) (*Host, int) {
+	h := begin(name, version)
 	exe, err := os.Executable()
 	if err == nil {
 		exe, err = filepath.EvalSymlinks(exe)
@@ -74,17 +105,6 @@ func Start(name, version string) (h *Host, code int) {
 		return nil, h.Refuse(Policy, "safe: BLOCKED — the program cannot find its own path (%v); re-run install.sh; details: safe doctor", err)
 	}
 	h.Exe, h.Dir = exe, filepath.Dir(exe)
-	h.readDeadlines()
-	h.Roots, err = roots.Load(h.Dir)
-	if err != nil {
-		var refusal *roots.Refusal
-		if errors.As(err, &refusal) {
-			return nil, h.Refuse(Policy, "%s", refusal.Line("safe"))
-		}
-		return nil, h.Refuse(Policy, "safe: BLOCKED — %v; details: safe explain", err)
-	}
-	h.readNetwork()
-	h.enterToolEnv()
 	return h, 0
 }
 
@@ -296,10 +316,11 @@ func (h *Host) Sibling(ctx context.Context, name string, args ...string) *exec.C
 // programEnv is the environment of another program of safe.
 func (h *Host) programEnv() []string {
 	env := h.Caller.ForProgram(h.accepted)
-	if mode, _ := seam.Value("env_passthrough"); mode == "all" {
-		// A suite's stub of that program gets its parameters. Test builds only.
+	if mode, _ := seam.Value("env_passthrough"); mode != "" {
+		// A suite puts a stub in the program's place: it reads its parameters.
 		for _, name := range h.Caller.Names() {
-			if strings.HasPrefix(name, "SAFE_") && !slices.ContainsFunc(h.accepted, func(set string) bool { return strings.HasPrefix(set, name+"=") }) {
+			given := strings.HasPrefix(name, "SAFE_TEST_") || mode == "all" && strings.HasPrefix(name, "SAFE_")
+			if given && !slices.ContainsFunc(h.accepted, func(set string) bool { return strings.HasPrefix(set, name+"=") }) {
 				env = append(env, name+"="+h.Caller.Get(name))
 			}
 		}

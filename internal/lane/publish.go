@@ -397,7 +397,7 @@ func (r *Run) auditInstalled(audits []installed) {
 		cmd.Stderr = &said
 		slots <- struct{}{}
 		all.Go(func() {
-			a.code = runLimited(cmd, r.Gate.Leash(1), halt, true)
+			a.code = runLimited(cmd, r.Gate.Leash(1), halt)
 			a.diagnostic = said.Bytes()
 			<-slots
 		})
