@@ -15,14 +15,15 @@
 # deprecated, and prints the pins, so that a failure can be run again.
 #
 # For each set, in a scratch project under a scratch home:
-#   npm        real npm alone writes the lockfile, with the lane's own release-age window. A set npm refuses itself (a peer conflict) is said, and skipped.
+#   npm        real npm alone writes the lockfile, with the lane's own release-age window, and does the same for `add`. A set npm refuses itself (a peer
+#              conflict) is said, and skipped.
 #   resolve    `npm install --package-lock-only <pins>` through the gate, on a manifest with no lockfile
 #   add        `npm install --package-lock-only ms@2.1.3` through the gate, on npm's lockfile, committed
 #   ci, tree   with --full: `npm ci`, then `npm install ms@2.1.3`, through the gate, in a clone of that project
 # npm's lockfile is what `add`, `ci` and `tree` start from, so that an advisory the set carries is one that was already there and hides none of them.
 #
 # How a step ends:
-#   ok        it passed; `resolve` also wrote the lockfile npm wrote
+#   ok        it passed; `resolve` and `add` also wrote the lockfile npm wrote
 #   ruled     refused by a rule about the packages (malice, an introduced advisory, the cooldown): the report document names the class, the line the artifact
 #   evidence  a public service gave no answer: the step proves nothing, and the run does not count as a pass
 #   FAIL      anything else: an admission refusal, a failed projection, a tree that does not verify, a lockfile npm would not have written
@@ -96,6 +97,9 @@ ln -s "${node}/lib/node_modules/npm/bin/npm-cli.js" "${WORK}/bin/npm"
 RUN_PATH="${WORK}/bin:/usr/bin:/bin"
 no_socket() { lane_no_socket_check "${RUN_PATH}" "${HOME_DIR}" "${ROOT}/bin/safe-audit"; }
 no_socket || { printf 'lane_sweep: a Socket program is reachable; nothing was run\n' >&2; exit 2; }
+# the argument the lane gives its projection for this npm's remote sources
+. "${ROOT}/tests/lib/lane-npm-args.sh"
+mapfile -t remote < <(lane_args_for "${node}" install --package-lock-only)
 WINDOW=3   # install.cooldown_days when nothing configures it
 quiet=(--ignore-scripts --no-audit --no-fund)
 clean() { env -i HOME="${HOME_DIR}" PATH="${RUN_PATH}" LANG=C.UTF-8 TMPDIR="${WORK}/tmp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$@" </dev/null; }
@@ -139,6 +143,17 @@ through() {
   esac
   return 1
 }
+# alone <directory> <npm arguments…>: real npm by itself, the lockfile only, with what the lane's projection gives it
+alone() {
+  local dir="$1"
+  shift
+  ( cd "${dir}" && clean timeout --kill-after=30 900 "${WORK}/bin/npm" install --package-lock-only "${quiet[@]}" "--min-release-age=${WINDOW}" ${remote[@]+"${remote[@]}"} "$@" ) > "${dir}.out" 2>&1
+}
+# same_as_npm <set> <step> <directory of npm alone> <directory of the lane>
+same_as_npm() {
+  cmp -s "$3/package-lock.json" "$4/package-lock.json" && cmp -s "$3/package.json" "$4/package.json" \
+    || row "$1" "$2" FAIL "the lane's lockfile is not npm's: $(diff <(jq -S . "$3/package-lock.json") <(jq -S . "$4/package-lock.json") | sed -n 2,4p | paste -sd' ' | cut -c1-300)"
+}
 commit() { git -C "$1" add -A && git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q -m "$2"; }
 project() { mkdir -p "$1" && printf '{"name":"sweep","version":"1.0.0","private":true}\n' > "$1/package.json" && printf 'node_modules\n' > "$1/.gitignore" && git -C "$1" init -q -b main && commit "$1" base; }
 
@@ -150,22 +165,21 @@ sweep() { # <set>
   done < <(names_of "${name}")
   printf '# %s: %s\n' "${name}" "${pins[*]}"
   project "${dir}-npm" && project "${dir}-lane" || { row "${name}" project FAIL "the scratch project cannot be written"; return; }
-  if ! ( cd "${dir}-npm" && clean timeout --kill-after=30 900 "${WORK}/bin/npm" install --package-lock-only "${quiet[@]}" "--min-release-age=${WINDOW}" --allow-remote=all "${pins[@]}" ) > "${WORK}/${name}-npm.out" 2>&1; then
-    row "${name}" npm skipped "npm alone refuses the set: $(grep -m1 -E '^npm error code' "${WORK}/${name}-npm.out" || tail -n 1 "${WORK}/${name}-npm.out" | cut -c1-200)"
+  if ! alone "${dir}-npm" "${pins[@]}"; then
+    row "${name}" npm skipped "npm alone refuses the set: $(grep -m1 -E '^npm error code' "${dir}-npm.out" || tail -n 1 "${dir}-npm.out" | cut -c1-200)"
     return
   fi
   row "${name}" npm ok "$(entries "${dir}-npm/package-lock.json") entries"
-  if through "${name}" resolve "${dir}-lane" install --package-lock-only "${pins[@]}"; then
-    cmp -s "${dir}-npm/package-lock.json" "${dir}-lane/package-lock.json" && cmp -s "${dir}-npm/package.json" "${dir}-lane/package.json" \
-      || row "${name}" resolve FAIL "the lane's lockfile is not npm's: $(diff <(jq -S . "${dir}-npm/package-lock.json") <(jq -S . "${dir}-lane/package-lock.json") | sed -n 2,4p | paste -sd' ' | cut -c1-300)"
-  fi
+  if through "${name}" resolve "${dir}-lane" install --package-lock-only "${pins[@]}"; then same_as_npm "${name}" resolve "${dir}-npm" "${dir}-lane"; fi
   commit "${dir}-npm" lock || { row "${name}" project FAIL "npm's lockfile cannot be committed"; return; }
   if (( full )); then
     git clone -q "${dir}-npm" "${dir}-clone" || { row "${name}" project FAIL "the project cannot be cloned"; return; }
     if through "${name}" ci "${dir}-clone" ci; then through "${name}" tree "${dir}-clone" install ms@2.1.3; fi
     rm -rf -- "${dir}-clone"
   fi
-  through "${name}" add "${dir}-npm" install --package-lock-only ms@2.1.3
+  cp -R -- "${dir}-npm" "${dir}-alone"
+  alone "${dir}-alone" ms@2.1.3 || { row "${name}" add FAIL "npm alone does not add ms@2.1.3: $(tail -n 1 "${dir}-alone.out" | cut -c1-200)"; return; }
+  if through "${name}" add "${dir}-npm" install --package-lock-only ms@2.1.3; then same_as_npm "${name}" add "${dir}-alone" "${dir}-npm"; fi
 }
 
 printf '# npm %s, pins older than %s days, %s\n' "${want_npm}" "${days}" "$( (( full )) && printf 'with the installation' || printf 'lockfiles only')"
