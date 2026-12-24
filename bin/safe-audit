@@ -8287,12 +8287,14 @@ private_npm_scope_registry() {
   (( rc == 0 )) || return 46
   # npm checks for its own update beside `config get` too, at the default registry the context names, whose URL can hold the value of
   # a caller's variable (`registry=https://host/${NAME}` in a project's .npmrc): this question asks the network nothing (ticket 3632).
-  local -a args=(config get "${scope}:registry" --update-notifier=false)
+  local -a args=(config get "${scope}:registry")
   for tok in ${CHECK_REGISTRY:-}; do
     [[ "$tok" == "${scope}:registry="* ]] && args+=("--${tok}")
   done
   [[ -n "${CHECK_NPM_USERCONFIG:-}" ]] && args+=("--userconfig=${CHECK_NPM_USERCONFIG}")
   [[ -n "${CHECK_NPM_GLOBALCONFIG:-}" ]] && args+=("--globalconfig=${CHECK_NPM_GLOBALCONFIG}")
+  # last, so that no argument above it can turn the check on again
+  args+=(--update-notifier=false)
   out=$(cd -- "${CHECK_PROJECT_DIR:-.}" 2>/dev/null && safe_as_caller_node_safe timeout 30 "$npm_bin" "${args[@]}" 2>/dev/null) || return 42
   out=$(printf '%s' "$out" | tail -n 1 | tr -d '[:space:]')
   [[ "$out" == undefined || "$out" == null ]] && out=""

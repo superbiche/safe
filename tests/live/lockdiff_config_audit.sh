@@ -153,7 +153,8 @@ setup_case() {
   mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
 
   # Deterministic stand-in safe-audit:
-  # - package-audit exits 0 (GO) for any artifact.
+  # - package-audit exits 0 (GO) for any artifact, or 20 (BLOCK) once the case
+  #   has put a file named block-packages beside it.
   # - repo-audit reports 1 critical whenever package-lock.json holds fixme@1.0.0,
   #   else 0 criticals (with complete scanner + npm-audit coverage).
   cat > "${LAYOUT}/safe-audit" <<'STUB'
@@ -163,7 +164,7 @@ RESULT_OUT=""
 while [[ "${1:-}" == --* ]]; do
   case "$1" in
     --result-out) RESULT_OUT="$2"; shift 2 ;;
-    --socket-budget|--fresh-budget|--scratch) shift 2 ;;
+    --socket-budget|--fresh-budget|--scratch|--artifact-lockfile) shift 2 ;;
     *) shift ;;
   esac
 done
@@ -177,6 +178,10 @@ while [[ $# -gt 0 ]]; do
 done
 case "${cmd}" in
   package-audit)
+    if [[ -e "${0%/*}/block-packages" ]]; then
+      printf 'VERDICT: BLOCK\n'
+      exit 20
+    fi
     printf 'VERDICT: GO\n'
     exit 0
     ;;
@@ -311,6 +316,26 @@ run_gate() {
       "${LAYOUT}/safe" gate npm -- "$@"
   ) >"${CASE}/stdout" 2>"${CASE}/stderr" </dev/null || rc=$?
   LAST_RC="${rc}"
+}
+
+# Turn the project lane on and put ${PROJ} on the one-shot route, as the
+# operator does at a terminal (a pty here, in the case's own scratch store).
+pin_project() {
+  printf '{"install":{"project_lane":true,"cooldown_days":0}}\n' > "${RUN_CFG}/config.json"
+  printf 'y\n' > "${CASE}/pin-answer"
+  (
+    cd "${PROJ}" || exit 125
+    env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE HOME="${STUB_HOME}" PATH=/usr/bin:/bin \
+      python3 -I -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
+      "${LAYOUT}/safe" run one-shot-project add < "${CASE}/pin-answer"
+  ) > "${CASE}/pin.out" 2>&1
+  jq -e --arg p "$(cd "${PROJ}" && pwd -P)" '.projects | length == 1 and .[0].path == $p' "${RUN_CFG}/one-shot-projects.json" >/dev/null 2>&1
+}
+
+# The requests of npm's update check in the log: it asks its registry for `npm`
+# (twice here: the fixture answers 404, and npm then asks for the full document).
+update_checks() {
+  jq -s '[.[] | select(.decoded_path | endswith("/npm"))] | length' "${REQ_LOG}" 2>/dev/null || printf 'unreadable'
 }
 
 # Watch live /proc/<pid>/cmdline and every file under ${CASE} while running safe gate npm.
@@ -548,6 +573,86 @@ run_for_npm() {
       fi
     done
   done
+
+  # --- Ticket 3632, review 1, F1: a command that asks for the check itself (`--update-notifier=true`) wins over a setting given
+  # before it, so safe's comes after. On a project the operator put on the one-shot route, `npm prefix` and `npm root` are asked with
+  # the command's arguments before any configuration is audited: the refusal of the registry comes after them, and nothing was sent.
+  # The control is that question without safe, in the same directory (npm 11 may end it before its check has left, as above).
+  local pin_args
+  for pin_args in "--update-notifier=true" "--update-notifier true" "--update-notifier=true --fetch-retries" "--update-notifier=true -- --extra" "--browser -- --update-notifier=true"; do
+    setup_case "${tag}_update_check_pin" || exit 1
+    write_dedupe_project ""
+    if ! pin_project; then
+      fail "${ver}: L_pin_question_update_check: the project was not pinned: $(cat "${CASE}/pin.out")"
+      break
+    fi
+    printf 'registry=http://127.0.0.1:%s/api/packages/pub/npm/${LEAK_VALUE_VAR}/\n' "${PORT2}" > "${PROJ}/.npmrc"
+    local -a pin_words
+    read -r -a pin_words <<<"${pin_args}"
+    reset_req_log
+    ( cd "${PROJ}" && env HOME="${STUB_HOME}" PATH="${l_bin}:/usr/bin:/bin" CI=false LEAK_VALUE_VAR="${leak_value}" \
+        npm_config_cache="${CASE}/control/_cache" "${l_bin}/npm" prefix "${pin_words[@]}" ) >/dev/null 2>&1
+    if ! jq -se --arg v "${leak_value}" 'any(.[]; .decoded_path | endswith("/" + $v + "/npm"))' "${REQ_LOG}" >/dev/null 2>&1; then
+      if (( ${ver%%.*} >= 12 )); then
+        fail "${ver}: L_pin_question_update_check (${pin_args}) control: npm prefix sent no update check: $(format_req_log)"
+        continue
+      fi
+      printf '# %s: this npm ends prefix before its update check leaves (%s); the row below cannot tell a leak\n' "${ver}" "${pin_args}"
+    fi
+    reset_req_log
+    run_gate "${l_bin}" "LEAK_VALUE_VAR=${leak_value}" -- dedupe "${pin_words[@]}"
+    if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
+      && grep -qF '[lane: one-shot, the operator put this project on the one-shot route' "${CASE}/stderr" \
+      && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe'* ]] \
+      && ! grep -Fq "${leak_value}" "${CASE}/stderr"; then
+      pass "${ver}: L_pin_question_update_check_sends_nothing_before_the_refusal (${pin_args})"
+    else
+      fail "${ver}: L_pin_question_update_check_sends_nothing_before_the_refusal (${pin_args}) rc=${LAST_RC} err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
+    fi
+  done
+
+  # The projections too, when they succeed. dedupe: the artifact it introduces is refused AFTER the projection resolved it (the
+  # request for shared), so everything in the log is safe's own. The same command let through then sends the check, beside the
+  # operator's command: that is what shows the check was on, and that the command kept its argument.
+  # With `--json --update-notifier=true --fetch-retries`, a setting put at the end would be the value of --fetch-retries, and the
+  # command's own --json keeps safe's configuration questions readable: nothing refuses it before the projection.
+  local projection_mode projection_args="--update-notifier=true"
+  for projection_mode in refused-after let-through refused-after-dangling; do
+    [[ "${projection_mode}" != refused-after-dangling ]] || projection_args="--json --update-notifier=true --fetch-retries"
+    local -a projection_words
+    read -r -a projection_words <<<"${projection_args}"
+    setup_case "${tag}_update_check_projection_${projection_mode}" || exit 1
+    write_dedupe_project "${ORIGIN2}/"
+    [[ "${projection_mode}" == let-through ]] || : > "${LAYOUT}/block-packages"
+    reset_req_log
+    run_gate "${l_bin}" -- dedupe "${projection_words[@]}"
+    if [[ "${projection_mode}" == refused-after* ]]; then
+      if (( LAST_RC == 104 )) && [[ "$(update_checks)" == 0 ]] \
+        && jq -se 'any(.[]; .status == 200 and (.decoded_path | endswith("/shared")))' "${REQ_LOG}" >/dev/null 2>&1; then
+        pass "${ver}: L_lockdiff_projection_sends_no_update_check (dedupe ${projection_args})"
+      else
+        fail "${ver}: L_lockdiff_projection_sends_no_update_check (dedupe ${projection_args}) rc=${LAST_RC} checks=$(update_checks) reqs=$(format_req_log) err=$(cat "${CASE}/stderr")"
+      fi
+    elif (( LAST_RC == 0 )) && [[ "$(update_checks)" =~ ^[1-9][0-9]*$ ]]; then
+      pass "${ver}: L_lockdiff_the_operators_command_keeps_its_update_check (dedupe ${projection_args})"
+    else
+      fail "${ver}: L_lockdiff_the_operators_command_keeps_its_update_check (dedupe ${projection_args}) rc=${LAST_RC} checks=$(update_checks) reqs=$(format_req_log) err=$(cat "${CASE}/stderr")"
+    fi
+  done
+  # The lockfile-only route publishes what its projection resolved and runs no other npm: no check at all.
+  if (( run_lock_only )); then
+    setup_case "${tag}_update_check_projection_lock_only" || exit 1
+    write_lock_only_project "${ORIGIN2}/"
+    reset_req_log
+    run_gate "${l_bin}" -- install --package-lock-only --update-notifier=true
+    if (( LAST_RC == 0 )) && [[ "$(update_checks)" == 0 ]] \
+      && jq -se 'any(.[]; .status == 200 and (.decoded_path | endswith("/fixme")))' "${REQ_LOG}" >/dev/null 2>&1 \
+      && jq -e '.packages["node_modules/fixme"].version == "1.0.1"' "${PROJ}/package-lock.json" >/dev/null 2>&1; then
+      pass "${ver}: L_lockdiff_projection_sends_no_update_check (lock-only --update-notifier=true)"
+    else
+      fail "${ver}: L_lockdiff_projection_sends_no_update_check (lock-only --update-notifier=true) rc=${LAST_RC} checks=$(update_checks) reqs=$(format_req_log) err=$(cat "${CASE}/stderr")"
+    fi
+  fi
 
   # --- Positive case (R4 & R8): user ~/.npmrc takes token from env, both runs send exact Bearer header ---
   setup_case "${tag}_pos_dedupe" || exit 1

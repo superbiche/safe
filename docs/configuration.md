@@ -567,7 +567,9 @@ pass and warnings under `environment.release_follow`.
   replaced>`): nothing precedes them, so no option of the command can take one as its value and no terminator (`--`, `---`) can
   turn them into operands, and no argument boundary is computed. An option of the command later on the line still wins, as it does for the
   command itself: when the command's own line names a cache or a logs directory, npm writes there as the command itself would (an
-  environment variable naming one loses to the question's options and receives nothing). `--logs-dir` is harmless where a version does
+  environment variable naming one loses to the question's options and receives nothing). The update check is the exception (ticket
+  3632): the question comes before the configuration audit, so `--update-notifier=false` is repeated right after each word of the
+  command that names that option, and the check stays off whatever the command says. `--logs-dir` is harmless where a version does
   not define it (npm 8.1.0 keeps its logs under the cache). The question runs in the environment the delegate gets: the same scrub of
   the caller's script policy and the same preparation of the delegate's environment (one function, shared with the exec), in a
   subshell. What only becomes known after today's gate has judged the command is the accepted window: the scripts-allow injection
@@ -1138,13 +1140,20 @@ pass and warnings under `environment.release_follow`.
   can refuse, so on npm 12 a project's `registry=https://host/${NAME}` sent the
   value of the caller's variable to that host. Every configuration probe now ends
   with `--update-notifier=false`, after the command's own arguments, so that no
-  argument, environment variable or npmrc turns the check on again; the
-  projections carry it too, and an option terminator in any spelling (`--`,
-  `---`) is refused, or leaves the lockfile-only route, before npm runs. The
+  argument, environment variable or npmrc turns the check on again; an option
+  terminator in any spelling (`--`, `---`) is refused, or leaves the
+  lockfile-only route, before npm runs. The projections, and the two questions
+  about a project on the one-shot route (`npm prefix`, `npm root`), carry the
+  setting before the command's arguments and once more right after each word
+  that names the option (`--update-notifier=true`, `--update-notifier true`, a
+  negated or shortened spelling). npm keeps the last setting of an option, and
+  at that place no other option can take safe's as its value; at the end of the
+  line, a `--fetch-retries` given no value would. No other argument moves. The
   setting is an argument and never a variable of npm's environment, which a
   configuration file could expand. The auditor's own npm runs (`npm config get`
   for a private scope, the project scan's `npm audit`) carry it as well. The real
-  `npm dedupe` or `npm prune` keeps the operator's setting.
+  `npm dedupe` or `npm prune` keeps the command's arguments and the operator's
+  setting.
   **One runtime on these two routes (ticket 2881).** Before their first npm run,
   they resolve once, in the project, the npm the lane would run there (the same
   resolver, with the same refusals and the same lines), and every npm run whose

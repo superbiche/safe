@@ -5928,32 +5928,54 @@ case_npm_lockdiff_effective_config_oracle() {
 # npm asks the registry of the configuration it loads whether a newer npm exists, beside every command and `config list` too. The
 # probes run before the configuration is audited, so a project's `registry=https://host/${NAME}` sent the variable's value there
 # before the refusal (ticket 3632). Every one of them ends with safe's own `--update-notifier=false`: after the command's arguments,
-# so that neither those, nor the environment, nor a file turns the check on again. The real npm's requests are counted by
+# so that neither those, nor the environment, nor a file turns the check on again. In the projection, which succeeds here, the setting
+# leads the line and is repeated after each word of the command that names the option (review 1, F1): at the end, a `--fetch-retries`
+# with no value would take it, and nothing refuses that command when it says `--json` itself. The command npm finally runs is the
+# caller's, its own `--update-notifier` in place and nothing of safe's added. The real npm's requests are counted by
 # tests/live/lockdiff_config_audit.sh; here, what each run is started with.
 case_npm_probes_never_let_npm_check_for_its_own_update() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"}}}' verb probes want
+  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"}}}' verb probes want row asked words quiet projection invariants
   for verb in dedupe prune 'install --package-lock-only'; do
-    if [[ "${verb}" == install* ]]; then
-      prepare_lock_only_case "npm-probes-update-check-lock-only"
-      # effective configuration, registry hosts, copy, and the projection's own settings
-      want=4
-      npm_config_update_notifier=true SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" \
-        SAFE_INSTALL_TEST_SCRIPT="npm ${verb} --update-notifier" run_zsh
-    else
-      prepare_lockdiff_case "npm-probes-update-check-${verb}"
-      lane_off
-      printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
-      printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
-      want=3
-      npm_config_update_notifier=true NPM_LOCK_MUTATION_JSON="${lock}" SAFE_INSTALL_TEST_SCRIPT="npm ${verb} --update-notifier" run_zsh
-    fi
-    assert_status 0 "$FUNCNAME (${verb})" || return
-    probes="$(grep -P '^REAL\tnpm\tconfig\t' "${LOG_FILE}")"
-    [[ "$(grep -c . <<<"${probes}")" -eq "${want}" ]] && ! grep -qvP '\t--update-notifier\t--json\t--update-notifier=false$' <<<"${probes}" \
-      || { printf 'probes (want %s):\n%s\n' "${want}" "${probes}" >&2; fail "$FUNCNAME (${verb}): a configuration probe lets npm check for its own update"; return 1; }
-    grep -P '^PROJECTION\tnpm\t' "${LOG_FILE}" | grep -qF $'\t--no-fund\t--update-notifier=false\t' \
-      || { grep -P '^PROJECTION' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): the projection does not turn the check off"; return 1; }
+    # <the command's arguments>|<the projection's, OFF for the repeated setting>
+    for row in '--update-notifier|--update-notifier OFF' '--update-notifier=true|--update-notifier=true OFF' \
+        '--update-notifier true|--update-notifier true OFF' '--no-update-notifier false|--no-update-notifier false OFF' \
+        '--json --update-notifier=true --fetch-retries|--json --update-notifier=true OFF --fetch-retries' '--no-save|--no-save'; do
+      asked="${row%%|*}"; quiet="${row#*|}"
+      words="${asked// /$'\t'}"
+      quiet="${quiet//OFF/--update-notifier=false}"; quiet="${quiet// /$'\t'}"
+      invariants=$'--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--update-notifier=false'
+      if [[ "${verb}" == install* ]]; then
+        prepare_lock_only_case "npm-probes-update-check-lock-only-$(( ++SCRATCH_SEQ ))"
+        # effective configuration, registry hosts, copy, and the projection's own settings
+        want=4
+        invariants+=$'\t--git=/bin/false\t--allow-git=none'
+        npm_config_update_notifier=true SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" \
+          SAFE_INSTALL_TEST_SCRIPT="npm ${verb} ${asked}" run_zsh
+      else
+        prepare_lockdiff_case "npm-probes-update-check-${verb}-$(( ++SCRATCH_SEQ ))"
+        lane_off
+        printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+        printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
+        want=3
+        npm_config_update_notifier=true NPM_LOCK_MUTATION_JSON="${lock}" SAFE_INSTALL_TEST_SCRIPT="npm ${verb} ${asked}" run_zsh
+      fi
+      assert_status 0 "$FUNCNAME (${verb} ${asked})" || return
+      probes="$(grep -P '^REAL\tnpm\tconfig\t' "${LOG_FILE}")"
+      [[ "$(grep -c . <<<"${probes}")" -eq "${want}" ]] && ! grep -qvF "${words}"$'\t--json\t--update-notifier=false' <<<"${probes}" \
+        && ! grep -qvP '\t--json\t--update-notifier=false$' <<<"${probes}" \
+        || { printf 'probes (want %s):\n%s\n' "${want}" "${probes}" >&2; fail "$FUNCNAME (${verb} ${asked}): a configuration probe lets npm check for its own update"; return 1; }
+      projection="$(grep -P '^PROJECTION\tnpm\t' "${LOG_FILE}")"
+      [[ "${projection}" == $'PROJECTION\tnpm\t'"${invariants}"$'\t'"${verb// /$'\t'}"$'\t'"${quiet}" ]] \
+        || { printf 'projection:\n%s\n' "${projection}" >&2; fail "$FUNCNAME (${verb} ${asked}): the command turns the check on again in the projection"; return 1; }
+      if [[ "${verb}" == install* ]]; then
+        # this route publishes the projection's lockfile: the prefix question is its one other npm run with the command's arguments
+        grep -qP '^REAL\tnpm\t--cache=\S+\t--logs-dir=\S+\t--update-notifier=false\tprefix\t--package-lock-only\t'"${quiet}"'$' "${LOG_FILE}" \
+          || { grep -P '\tprefix' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb} ${asked}): the command turns the check on again in the prefix question"; return 1; }
+      else
+        assert_log_contains $'REAL\tnpm\t'"${verb}"$'\t'"${words}" "$FUNCNAME (${verb} ${asked}): the operator's own command changed" || return
+      fi
+    done
   done
 
   # nopt takes `---` for `--`: what the probes add after it would be operands, so it is refused as `--` is, before npm runs.
@@ -5967,11 +5989,18 @@ case_npm_probes_never_let_npm_check_for_its_own_update() {
   assert_err_contains_fragment ' --- disables the lock-diff projection invariant' "$FUNCNAME (---)" || return
   assert_log_not_contains_fragment $'REAL\tnpm\t' "$FUNCNAME (---)" || return
 
-  # No probe is written past the helper: each `npm config`/`npm audit` safe starts itself carries the setting.
+  # No probe is written past the helper: each `npm config`/`npm audit` safe starts itself carries the setting (the auditor's
+  # `config get` as the last word it adds to its list), and none puts it before a command's arguments as they are, which would win
+  # over it: those go through safe_gate_npm_quiet_argv.
   local stray
   stray="$(grep -nE '^[^#]*(_run|\}"|npm) (config (list|get)|audit --json)|^[^#]*args=\(config get' "${ROOT_DIR}/lib/gate-lib.sh" "${ROOT_DIR}/bin/safe" "${ROOT_DIR}/bin/safe-run" "${ROOT_DIR}/bin/safe-audit" \
-    | grep -vF -e '--update-notifier=false' -e '"${common_args[@]}"')"
+    | grep -vF -e '--update-notifier=false' -e '"${common_args[@]}"' -e 'args=(config get "${scope}:registry")')"
   [[ -z "${stray}" ]] || { printf '%s\n' "${stray}" >&2; fail "$FUNCNAME: an npm question without --update-notifier=false"; return 1; }
+  grep -A1 -E '^ *args\+=\(--update-notifier=false\)$' "${ROOT_DIR}/bin/safe-audit" | grep -qF '"$npm_bin" "${args[@]}"' \
+    || { fail "$FUNCNAME: the auditor's config get does not end with --update-notifier=false"; return 1; }
+  stray="$(grep -nE -- '^[^#]*(--update-notifier=false|"\$\{invariants\[@\]\}").*"\$(@|\{(argv|args)\[@\]\})"' "${ROOT_DIR}/lib/gate-lib.sh" "${ROOT_DIR}/bin/safe" "${ROOT_DIR}/bin/safe-run" "${ROOT_DIR}/bin/safe-audit" \
+    | grep -vF 'safe_gate_npm_config_list ')"
+  [[ -z "${stray}" ]] || { printf '%s\n' "${stray}" >&2; fail "$FUNCNAME: a command's arguments come after --update-notifier=false"; return 1; }
   pass "$FUNCNAME"
 }
 
@@ -23002,6 +23031,63 @@ case_project_lane_standing_the_question_leaves_the_callers_environment_alone() {
   pass "$FUNCNAME"
 }
 
+# 14b. (ticket 3632, review 1, F1) The question is put before the configuration is audited, so npm's check for its own update stays off
+# whatever the command says of it: safe's setting is repeated right after each word that can name the option, past a terminator too (an
+# option that takes a word, `--browser --`, takes the terminator, and npm goes on reading options). Everything else on the line is where
+# the command has it, and the command itself runs as it was typed.
+case_project_lane_standing_the_question_never_lets_npm_check_for_its_own_update() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  lane_prepare "lane-standing-update-check" kept@1.0.0
+  lane_safe_run_stub
+  standing_add || return
+  local off=$'\t--update-notifier=false' row typed asked word got
+  # <the command's arguments>|<the question's, WORD for the command word, OFF for the repeated setting>
+  local -a rows=(
+    'install clean@2.0.0 --update-notifier=true|WORD clean@2.0.0 --update-notifier=true OFF'
+    'install clean@2.0.0 --update-notifier|WORD clean@2.0.0 --update-notifier OFF'
+    'install --update-notifier true clean@2.0.0|WORD --update-notifier true OFF clean@2.0.0'
+    '--update-notifier=true install clean@2.0.0|--update-notifier=true OFF WORD clean@2.0.0'
+    '--update-notifier install clean@2.0.0|--update-notifier OFF WORD clean@2.0.0'
+    'install clean@2.0.0 --no-update-notifier=false|WORD clean@2.0.0 --no-update-notifier=false OFF'
+    'install clean@2.0.0 --update-notifier=true --update-notifier -- --update-notifier=true|WORD clean@2.0.0 --update-notifier=true OFF --update-notifier OFF -- --update-notifier=true OFF'
+    'install clean@2.0.0 --update-notifier=true --- --extra|WORD clean@2.0.0 --update-notifier=true OFF --- --extra'
+    'install clean@2.0.0 --update-notifier=true --fetch-retries|WORD clean@2.0.0 --update-notifier=true OFF --fetch-retries'
+    'install clean@2.0.0 --browser -- --update-notifier=true|WORD clean@2.0.0 --browser -- --update-notifier=true OFF'
+  )
+  for row in "${rows[@]}"; do
+    typed="${row%%|*}"; asked="${row#*|}"
+    asked="${asked// OFF/${off}}"; asked="${asked// /$'\t'}"
+    : > "${LOG_FILE}"
+    SAFE_INSTALL_REAL_STATUS=7 lane_run "npm ${typed}"
+    unset SAFE_INSTALL_REAL_STATUS
+    assert_status 7 "$FUNCNAME: ${typed}" || return
+    for word in prefix root; do
+      got="$(grep -P "^REAL\\tnpm\\t--cache=\\S+\\t--logs-dir=\\S+/_logs\\t(.*\\t)?${word}(\\t|\$)" "${LOG_FILE}" | cut -f5-)"
+      [[ "${got}" == "--update-notifier=false"$'\t'"${asked/WORD/${word}}" ]] \
+        || { printf 'got:  %s\nwant: %s\n' "${got}" "--update-notifier=false"$'\t'"${asked/WORD/${word}}" >&2; fail "$FUNCNAME: ${typed}: the ${word} question"; return; }
+    done
+    assert_log_contains $'REAL\tnpm\t'"${typed// /$'\t'}" "$FUNCNAME: ${typed}: the command itself changed" || return
+  done
+
+  # The spellings the front door may keep from this question, and words that only look like the option, put to the helper itself.
+  while IFS='|' read -r typed asked; do
+    got="$(GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}"; safe_gate_npm_quiet_argv "$@"; printf "%s\n" "${SAFE_GATE_NPM_QUIET_ARGV[*]}"' bash ${typed})"
+    [[ "${got}" == "${asked//OFF/--update-notifier=false}" ]] || { printf 'got:  %s\nwant: %s\n' "${got}" "${asked}" >&2; fail "$FUNCNAME: ${typed}"; return; }
+  done <<'ROWS'
+root --update-notif=true x|root --update-notif=true OFF x
+root -update-notifier true x|root -update-notifier true OFF x
+root --NO-no-update-notifier true x|root --NO-no-update-notifier true OFF x
+root --no-update-notifier false false|root --no-update-notifier false OFF false
+root --update-notifier=true true|root --update-notifier=true OFF true
+root --update-notifier null|root --update-notifier OFF null
+root --update-notifier -- true|root --update-notifier OFF -- true
+root --browser --- x --update-notifier|root --browser --- x --update-notifier OFF
+root --userconfig --update-notifier true|root --userconfig --update-notifier true OFF
+root update-notifier --update-notifier-x=true --user-agent=x --no- - -g|root update-notifier --update-notifier-x=true --user-agent=x --no- - -g
+ROWS
+  pass "$FUNCNAME"
+}
+
 # 15. The pin is looked up before any lane-specific refusal: a command the lane would refuse (a project location spelled out) on a
 # pinned project reaches today's gate.
 case_project_lane_standing_the_pin_is_read_before_the_lane_refuses() {
@@ -24813,6 +24899,7 @@ main() {
     case_project_lane_standing_dedupe_prune_and_mise_exec_follow_the_pin \
     case_project_lane_standing_the_prefix_answer_tells_global_from_local \
     case_project_lane_standing_the_question_leaves_the_callers_environment_alone \
+    case_project_lane_standing_the_question_never_lets_npm_check_for_its_own_update \
     case_project_lane_standing_the_pin_is_read_before_the_lane_refuses \
     case_project_lane_standing_a_node_modules_link_is_not_honoured \
     case_project_lane_standing_an_npm_that_never_answers_is_bounded \
