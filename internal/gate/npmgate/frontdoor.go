@@ -91,6 +91,23 @@ func (t *Table) FrontDoor(args []string) *Refusal {
 	return t.VariantCheck(args)
 }
 
+// decisive is what two readings of a command line must agree on: the command,
+// with the initializer of init, whose further words belong to the program it
+// runs, and every word of config. strict: the packages are what the gate
+// audits, and an uncertain option refuses the command.
+func decisive(r Reading) (words string, strict bool) {
+	word := r.CommandWord()
+	switch SubcommandClass(word) {
+	case ClassNone:
+		return fmt.Sprintf("%q", word), false
+	case ClassInit:
+		return fmt.Sprintf("%q", r.Remain[:min(len(r.Remain), 2)]), false
+	case ClassConfig:
+		return fmt.Sprintf("%q", r.Remain), false
+	}
+	return fmt.Sprintf("%q", word), true
+}
+
 // unknownReadings reads each `=` value of an option the gate does not know
 // exactly both ways (the option's, or an argument): a later npm may define the
 // name Boolean, and versions disagree about abbreviations. Every combination
@@ -123,11 +140,11 @@ func (t *Table) unknownReadings(args []string, unknown []Unknown) *Refusal {
 		}
 		// the readings are made with exact names only: the option is the one
 		// written, never one of the names it abbreviates
-		word := t.Parse(apart, true).CommandWord()
+		words, strict := decisive(t.Parse(apart, true))
 		if mask == 0 {
-			first = word
+			first = words
 		}
-		if word != first || word != "" && SubcommandClass(word) != ClassNone {
+		if words != first || strict {
 			ok = false
 		}
 	}
@@ -265,7 +282,11 @@ func (t *Table) VariantCheck(args []string) *Refusal {
 		if word := p.CommandWord(); word != "" && SubcommandClass(word) != ClassNone {
 			gated = true
 		}
-		sig := fmt.Sprintf("%q|%t|%d|%d|%d|%d", p.Remain, p.Global, len(p.Loose), len(p.Cluster), len(p.Negated), len(p.Unstable))
+		words := p.Remain
+		if SubcommandClass(p.CommandWord()) == ClassInit {
+			words = words[:min(len(words), 2)]
+		}
+		sig := fmt.Sprintf("%q|%t|%d|%d|%d|%d", words, p.Global, len(p.Loose), len(p.Cluster), len(p.Negated), len(p.Unstable))
 		if mask == 0 {
 			first = sig
 		} else if sig != first {
@@ -289,11 +310,11 @@ func (t *Table) VariantCheck(args []string) *Refusal {
 // extractor, a package to npm), a package padded with white space (npm trims
 // it), and the two option forms the gate cannot tell the meaning of. at is
 // the 1-based position of the command word in args. After the terminator of
-// npm exec only the first operand names a package: the rest are the child's
-// own arguments.
+// npm exec and npm init only the first operand names a package: the rest are
+// the child's own arguments.
 func Hygiene(args []string, class Class, at int) *Refusal {
 	lineBreak := refuse("an argument holds a line break, which the gate's extractors read as two arguments and npm as one; to allow: pass one package or value per argument, without line breaks, then retry")
-	exec := class == ClassExec
+	exec := class == ClassExec || class == ClassInit
 	for _, arg := range args {
 		if exec && arg == "--" {
 			break
