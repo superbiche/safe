@@ -7,7 +7,7 @@ import (
 	"github.com/superbiche/safe/internal/auditmachine"
 )
 
-func auditBundle(args []string, in io.Reader, out io.Writer) int {
+func auditBundle(args []string, in io.Reader, out, errOut io.Writer) int {
 	var err error
 	switch {
 	case len(args) == 2 && args[0] == "create":
@@ -19,7 +19,9 @@ func auditBundle(args []string, in io.Reader, out io.Writer) int {
 		for i := 2; i < len(f); i += 3 {
 			tools = append(tools, auditmachine.BundleTool{Name: f[i], Source: f[i+1], Version: f[i+2]})
 		}
-		err = auditmachine.CreateBundle(args[1], f[0], f[1], tools)
+		if err = auditmachine.CreateBundle(args[1], f[0], f[1], tools); err != nil {
+			fmt.Fprintf(errOut, "safe-core: scanner bundle: %v\n", err)
+		}
 	case len(args) == 3 && (args[0] == "install" || args[0] == "prepare"):
 		err = auditmachine.InstallBundle(args[1], args[2], args[0] == "prepare")
 	default:
