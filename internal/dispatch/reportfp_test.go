@@ -1,20 +1,17 @@
-package main
+package dispatch
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/superbiche/safe/internal/roots"
 )
 
 func TestReportFPArguments(t *testing.T) {
 	for _, args := range [][]string{nil, {"--source"}, {"--ecosystem", "--stdout", "demo"}, {"a", "b"}, {"--gate"}, {"demo\nbad"}, {"https://example.invalid"}} {
-		var out, diagnostic bytes.Buffer
-		if code := reportFP(args, &out, &diagnostic); code != 2 || out.Len() != 0 || diagnostic.Len() == 0 {
+		h, out, diagnostic := testHost(t)
+		if code := ReportFP(h, args); code != 2 || out() != "" || diagnostic() == "" {
 			t.Fatal(args, code)
 		}
 	}
@@ -25,9 +22,9 @@ func TestReportFPArguments(t *testing.T) {
 }
 
 func TestReportFPDelivery(t *testing.T) {
-	t.Setenv("FIBERY_API_BASE_URL", "https://example.invalid")
-	t.Setenv("FIBERY_ROUTE_TOKEN", "fixture")
-	r := roots.Roots{Home: t.TempDir(), Cache: t.TempDir()}
+	api := tracker{"https://example.invalid", "fixture"}
+	first, _, _ := testHost(t)
+	r := first.Roots
 	dir := r.Home + "/.local/bin"
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -51,10 +48,11 @@ func TestReportFPDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		var out, diagnostic bytes.Buffer
-		code := deliverFP(context.Background(), r, fpOptions{spec: "demo"}, note, &out, &diagnostic)
-		if code != tc.code || out.String() != tc.want || strings.Contains(diagnostic.String(), "private-marker") {
-			t.Fatal(code, out.Len())
+		h, out, diagnostic := testHost(t)
+		h.Roots = r
+		code := deliverFP(context.Background(), h, api, fpOptions{spec: "demo"}, note)
+		if code != tc.code || out() != tc.want || strings.Contains(diagnostic(), "private-marker") {
+			t.Fatal(code, len(out()))
 		}
 		if tc.script != "" {
 			got, err := os.ReadFile(r.Home + "/body")
@@ -72,9 +70,10 @@ func TestReportFPDelivery(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	var out, diagnostic bytes.Buffer
-	rc := deliverFP(ctx, r, fpOptions{spec: "demo"}, note, &out, &diagnostic)
-	if rc != 1 || ctx.Err() != context.DeadlineExceeded || out.String() != note || !strings.Contains(diagnostic.String(), "unconfirmed") {
+	h, out, diagnostic := testHost(t)
+	h.Roots = r
+	rc := deliverFP(ctx, h, api, fpOptions{spec: "demo"}, note)
+	if rc != 1 || ctx.Err() != context.DeadlineExceeded || out() != note || !strings.Contains(diagnostic(), "unconfirmed") {
 		t.Fatal(rc, ctx.Err())
 	}
 }

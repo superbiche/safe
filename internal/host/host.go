@@ -188,7 +188,7 @@ func (h *Host) ToolEnv() []string {
 // fixtureEnv gives a suite's stub tools their parameters. Test builds only.
 func (h *Host) fixtureEnv(mode string, env []string) []string {
 	for _, name := range h.Caller.Names() {
-		if name == "PATH" || name == "LC_ALL" || name == "TMPDIR" ||
+		if name == "PATH" || name == "LC_ALL" || name == "TMPDIR" || name == "GIT_DIR" ||
 			mode != "all" && strings.HasPrefix(name, "SAFE_") && !strings.HasPrefix(name, "SAFE_TEST_") {
 			continue
 		}
