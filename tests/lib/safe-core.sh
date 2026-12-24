@@ -109,10 +109,13 @@ safe_test_env_passthrough_all() {
 # safe_test_program <repo root> <dir> <name>: lays out one program (safe, safe-run or safe-audit), with nothing beside it.
 # A program is the Bash file of the checkout until it is ported, then the built core under that name: a copy, so that a suite can overwrite it with a stub.
 # SAFE_TEST_PORT names the programs being ported ("safe-audit", or several with spaces): <dir> then gets the built core, which runs the commands its port covers and hands the others to the
-# Bash beside it, <name>.bash (cmd/safe-core/programs_safetest.go).
+# Bash beside it, <name>.bash (cmd/safe-core/programs_safetest.go). A suite that built no core gets one of its own, in <dir>.core.
 safe_test_program() {
-  local root="$1" dir="$2" prog="$3" core="${SAFE_TEST_CORE:-}"
+  local root="$1" dir="$2" prog="$3"
   mkdir -p "$dir" && rm -f -- "$dir/$prog.bash" || return 1
+  if [[ -z "${SAFE_TEST_CORE:-}" && ( ! -f "$root/bin/$prog" || " ${SAFE_TEST_PORT:-} " == *" $prog "* ) ]]; then
+    safe_core_test_prepare "$root" "${dir%/}.core" || return 1
+  fi
   if [[ -f "$root/bin/$prog" ]]; then
     if [[ " ${SAFE_TEST_PORT:-} " != *" $prog "* ]]; then
       install -m 0755 "$root/bin/$prog" "$dir/$prog"
@@ -120,7 +123,7 @@ safe_test_program() {
     fi
     install -m 0755 "$root/bin/$prog" "$dir/$prog.bash" || return 1
   fi
-  install -m 0755 "${core:?build the core first (safe_core_test_prepare)}" "$dir/$prog"
+  install -m 0755 "$SAFE_TEST_CORE" "$dir/$prog"
 }
 
 safe_test_layout() {

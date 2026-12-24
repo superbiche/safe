@@ -44,6 +44,10 @@ type Reading struct {
 	// IgnoreScripts is the last value of --ignore-scripts: "", "0" or "1".
 	IgnoreScripts                           string
 	Usage, DryRun, AllowScriptsPending, All bool
+	// PackageLockOnly is the last value of --package-lock-only.
+	PackageLockOnly bool
+	// Location is the last value of --location, "" when none is one of npm's.
+	Location string
 	// Prefix is the value of the last --prefix.
 	Prefix string
 }
@@ -261,6 +265,8 @@ func (t *Table) Parse(args []string, exactOnly bool) Reading {
 				r.AllowScriptsPending = val
 			case "all":
 				r.All = val
+			case "package-lock-only":
+				r.PackageLockOnly = val
 			}
 			i += 1 + btoi(consume)
 			continue
@@ -317,6 +323,9 @@ func (t *Table) Parse(args []string, exactOnly bool) Reading {
 		r.Unstable = append(r.Unstable, "global mode")
 	}
 	r.Global = gval == 1
+	if lval == "global" || lval == "user" || lval == "project" {
+		r.Location = lval
+	}
 	if lval == "global" {
 		r.LocationGlobal = true
 	}
