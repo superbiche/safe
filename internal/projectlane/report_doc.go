@@ -31,7 +31,7 @@ const MaxReportBytes = 8 << 20
 
 // The closed lists.
 var (
-	reportVerbs  = map[string]bool{"install": true, "ci": true, "update": true, "dedupe": true, "prune": true}
+	reportVerbs  = map[string]bool{"install": true, "add": true, "remove": true, "ci": true, "update": true, "dedupe": true, "prune": true}
 	reportEnds   = map[string]bool{"published": true, "published_lockfile": true, "dry_run": true, "refused": true, "declined": true, "unread_answer": true, "stopped": true, "bind_refused": true, "install_failed": true, "verification_failed": true, "inputs_changed": true, "interrupted": true, "publication_failed": true, "install_unsettled": true, "bind_unreadable": true}
 	bindOutcomes = map[string]int{"published": 0, "refused": 30, "install_failed": 31, "verification_failed": 32, "inputs_changed": 33, "interrupted": 34, "publication_failed": 35, "install_unsettled": 36}
 	promptEnded  = map[string]bool{"accepted": true, "declined": true, "unread": true}
