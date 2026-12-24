@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -415,6 +416,29 @@ func (g groups) of(i importer) (edges []edge) {
 		edges = append(edges, i.optional...)
 	}
 	return edges
+}
+
+// installed reports whether a lockfile pnpm keeps of an installed tree is this
+// one, less what a command for these groups leaves out. It says nothing of a
+// package that is missing from it.
+func (l *lockfile) installed(tree *lockfile, g groups) bool {
+	all := groups{prod: true, dev: true, optional: true}
+	for dir := range tree.importers {
+		if _, known := l.importers[dir]; !known {
+			return false
+		}
+	}
+	for dir, i := range l.importers {
+		if !slices.EqualFunc(g.of(i), all.of(tree.importers[dir]), func(a, b edge) bool { return a == b }) {
+			return false
+		}
+	}
+	for key, s := range tree.snapshots {
+		if !reflect.DeepEqual(l.snapshots[key], s) || !reflect.DeepEqual(l.packages[s.pkg], tree.packages[s.pkg]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (l *lockfile) reached(g groups) map[string]bool {

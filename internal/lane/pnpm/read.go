@@ -25,7 +25,9 @@ var hooks = []string{".pnpmfile.cjs", ".pnpmfile.mjs"}
 
 // Read establishes what the plan rests on. Everything that is read from a file
 // comes before the first pnpm in a copy of the project.
-func (c *command) Read(r *lane.Run) *lane.Stop {
+func (c *command) Read(r *lane.Run) *lane.Stop { return c.ungated(r, c.readAll(r)) }
+
+func (c *command) readAll(r *lane.Run) *lane.Stop {
 	policy, err := lane.Cooldown(r.Config)
 	if err != nil {
 		return lane.Refuse(host.Policy, "the configuration key install.cooldown_days is "+laneredact.Text(err.Error())+", which the lane cannot honour (a whole number of days from 0 to 36500)",
@@ -55,14 +57,10 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 	if stop := c.admit(r, c.names, true); stop != nil {
 		return stop
 	}
-	if len(c.line.widened) > 0 {
-		r.Say("the whole workspace is installed: the lane does not install a selection of it (%s)", laneredact.Text(strings.Join(c.line.widened, " ")))
-	}
 	return nil
 }
 
-// decide ends the routing. pnpm remove names nothing to install, and the
-// ordinary gate has always let it through: it goes there for any cause.
+// decide ends the routing. pnpm remove goes to the ordinary gate for any cause.
 func (c *command) decide(r *lane.Run) *lane.Stop {
 	stop := r.Decide(c.snapshot, ".npmrc")
 	if stop != nil && stop.Route == lane.Refused && c.line.verb == "remove" {
@@ -85,7 +83,12 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 				return c.decide(r)
 			}
 		}
-		return r.Unsupported("a project without a package.json").As(lane.ProjectShape)
+		// pnpm add writes the manifest, and a workspace can do without one at
+		// its root.
+		if c.line.verb != "add" && !lane.Exists(at("pnpm-workspace.yaml")) {
+			return r.OneShot("without a package.json pnpm " + r.Verb + " installs nothing")
+		}
+		c.bare = true
 	}
 	for _, name := range append([]string{"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"}, hooks...) {
 		c.live[name] = "absent"
@@ -103,10 +106,8 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 	if c.live["pnpm-lock.yaml"] != "absent" {
 		r.Plan.Before = c.snapshot + "/pnpm-lock.yaml"
 	}
-	if !r.Plan.LockOnly {
-		if info, err := os.Lstat(at("node_modules")); err == nil && !info.IsDir() {
-			return r.Unsupported("a node_modules that is a symbolic link or not a directory")
-		}
+	if info, err := os.Lstat(at("node_modules")); err == nil && !info.IsDir() {
+		c.place("a node_modules that is a symbolic link")
 	}
 	if stop := c.npmrc(r); stop != nil {
 		return stop
@@ -179,16 +180,34 @@ func (c *command) workspaces(r *lane.Run) *lane.Stop {
 		return nil
 	}
 	c.workspace = workspace
+	for _, why := range workspace.placed {
+		c.place(why)
+	}
 	for _, doubt := range workspace.doubts {
 		r.Collect(laneredact.Text(doubt), "pnpm-workspace.yaml")
 	}
 	c.require(r, "pnpm-workspace.yaml", workspace.specs)
+	if c.line.alone {
+		c.place("--ignore-workspace in a project that has workspaces")
+		return nil
+	}
 	list, bad := patterns(workspace.patterns)
 	if bad != "" {
 		r.Collect("the workspace pattern "+laneredact.Text(bad), "pnpm-workspace.yaml")
 		return nil
 	}
-	return c.walk(r, list, "")
+	if stop := c.walk(r, list, ""); stop != nil {
+		return stop
+	}
+	if c.within != "" && !slices.Contains(c.members, c.within) && lane.Exists(r.Project+"/"+c.within+"/package.json") {
+		// Some versions of pnpm take it for a project of its own.
+		file := c.within + "/package.json"
+		if stop := c.copyFile(r, file); stop != nil {
+			return stop
+		}
+		r.Collect("a directory of the workspace that is no member of it ("+laneredact.Text(c.within)+")", file, "pnpm-workspace.yaml")
+	}
+	return nil
 }
 
 // walk finds the workspaces. It goes into no installed tree and through no
@@ -247,6 +266,9 @@ func (c *command) walk(r *lane.Run, list []pattern, dir string) *lane.Stop {
 func (c *command) manifests(r *lane.Run) *lane.Stop {
 	for _, dir := range append([]string{""}, c.members...) {
 		file := path.Join(dir, "package.json")
+		if dir == "" && c.bare {
+			continue
+		}
 		m, err := readManifest(c.read(file))
 		if err != nil {
 			return lane.Refuse(host.Policy, "the "+laneredact.Text(file)+" cannot be read ("+laneredact.Text(err.Error())+")", "repair the manifest and retry")
@@ -298,10 +320,7 @@ func (c *command) arguments(r *lane.Run) *lane.Stop {
 			}
 			continue
 		}
-		name, value, versioned := cutKey(arg)
-		if !versioned {
-			name, value = arg, "*"
-		}
+		name, value := named(arg)
 		names, ok := spec{"argument", name, value}.registry()
 		if !projectlane.ValidPackageName(name) || !ok {
 			return r.Unsupported("the argument " + arg + ", which names no registry package").As(lane.CommandForm)
@@ -309,6 +328,16 @@ func (c *command) arguments(r *lane.Run) *lane.Stop {
 		c.names = append(c.names, names...)
 	}
 	return nil
+}
+
+// named reads a package of the command line. npm:name@version is a package
+// under its own name.
+func named(arg string) (name, value string) {
+	arg = strings.TrimPrefix(arg, "npm:")
+	if name, value, versioned := cutKey(arg); versioned {
+		return name, value
+	}
+	return arg, "*"
 }
 
 // --- the lockfiles there are ------------------------------------------------------
@@ -392,12 +421,29 @@ func (c *command) admit(r *lane.Run, names []string, inEffect bool) *lane.Stop {
 				text += " (" + refusal.Text + ")"
 			}
 			if code == 0 {
+				if inEffect && !c.asked("registry") && len(c.chosen(r)) == 0 {
+					// The user's own mirror is there for every command.
+					r.Collect("a registry of the user's configuration, "+laneredact.Text(text), shape...)
+					return c.decide(r)
+				}
 				return r.Unsupported(laneredact.Text(text)).As(lane.ManagerSetting)
 			}
 			return lane.Refuse(code, text, "map the scope to its registered private origin in ~/.npmrc or the project's .npmrc (or remove a stale registry via safe run private-registry remove), then retry")
 		}
 	}
 	return nil
+}
+
+// shape are the files that make a project established for a cause that is in
+// none of them.
+var shape = []string{"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"}
+
+// asked reports whether the command or its environment gives a setting: the
+// user's own files do for the others.
+func (c *command) asked(key string) bool {
+	return slices.Contains(c.rt.asked, key) || slices.ContainsFunc(c.line.settings, func(setting string) bool {
+		return strings.HasPrefix(setting, "--config."+kebab(key)+"=")
+	})
 }
 
 func (c *command) exclude(names ...string) {
@@ -442,21 +488,25 @@ func (c *command) settings(r *lane.Run) *lane.Stop {
 		return fmt.Sprint(value)
 	}
 	for _, key := range slices.Sorted(maps.Keys(effective)) {
-		if value := text(key); !follows(key) && !laneDecides(key) && !(key == "ignoreWorkspace" && c.line.alone) && value != "" && value != "[]" && value != "map[]" {
-			return r.Unsupported("the pnpm setting " + key + ", in the environment or in the user's configuration").As(lane.ManagerSetting)
+		allowed, limited := values[key]
+		switch value := text(key); {
+		case value == "" || value == "[]" || value == "map[]" || laneDecides(key) || key == "ignoreWorkspace" && c.line.alone:
+		case placing(key) || layouts[key] == value:
+			if len(c.placed) == 0 {
+				c.place("the pnpm setting " + key + ": " + value)
+			}
+		case follows(key) && (!limited || slices.Contains(allowed, value)):
+		case c.asked(key):
+			return r.Unsupported("the pnpm setting " + key + ": " + laneredact.Text(value) + ", from the command or the environment,").As(lane.ManagerSetting)
+		default:
+			// The user's own configuration is there for every command.
+			r.Collect("the setting "+key+" of the user's pnpm configuration", shape...)
 		}
 	}
-	for key, allowed := range values {
-		if value := text(key); value != "" && !slices.Contains(allowed, value) {
-			return r.Unsupported("the pnpm setting " + key + ": " + value).As(lane.ManagerSetting)
-		}
+	if stop := c.decide(r); stop != nil {
+		return stop
 	}
 	c.linker = text("nodeLinker")
-	if c.live["pnpm-workspace.yaml"] == "absent" || c.line.alone {
-		if len(c.members) > 0 {
-			return lane.Broken("the workspaces of the project cannot be told", "retry from the project root")
-		}
-	}
 	for key, to := range map[string]any{"minimumReleaseAge": &c.window, "minimumReleaseAgeExclude": &c.exempt} {
 		// The lane passes on both, so it must have read them.
 		if raw := effective[key]; raw != nil && json.Unmarshal(raw, to) != nil {

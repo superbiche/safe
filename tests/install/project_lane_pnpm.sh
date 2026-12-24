@@ -95,7 +95,7 @@ LANE
   printf '{}' > "${CASE}/packages.json"
   printf '{"advisories":{},"blocklist":[],"socket":{},"gaps":[]}' > "${AUDIT}"
   {
-    printf '#!/usr/bin/bash\nknown=%q\nlog=%q\n' "${AUDIT}" "${CASE}/audit.log"
+    printf '#!/usr/bin/bash\nknown=%q\nlog=%q\ngiven=("$@")\n' "${AUDIT}" "${CASE}/audit.log"
     cat <<'STUB'
 while :; do case "${1:-}" in --no-init|--socket-consent) shift ;; --result-out|--artifact-lockfile|--scratch|--socket-budget|--fresh-budget) shift 2 ;; *) break ;; esac; done
 printf '%s\n' "$*" >> "${log}"
@@ -105,7 +105,18 @@ case "$1" in
       blocklist: [.blocklist_names[]? as $n | $k.blocklist[] | select(. == $n) | {name: ., reason: "blocked by the operator"}],
       identities: [.packages[] | (.name + "@" + .version) as $id | {name, version, advisories: ($k.advisories[$id] // []),
         coverage: (if ($k.gaps | index($id)) then "incomplete" else "complete" end), gap: (if ($k.gaps | index($id)) then "the advisory database did not answer" else "" end)}]}' ;;
+  repo-audit)
+    # The scan of a project, as the ordinary gate reads it and as the lane reports it: no finding.
+    out=""
+    for word in "${given[@]}"; do [[ "${out}" != next ]] || out="${word}"; [[ "${word}" != --result-out ]] || out=next; done
+    /usr/bin/jq -n '{machine: "local", date: "2026-11-28", timestamp: "2026-11-28T00:00:00+00:00", target: ".", strategy: "local-direct", scan_mode: "deps", sbom: "/dev/null",
+      summary: {packages_total: 0, ecosystems: {npm: 0, python: 0, php: 0, rust: 0, go: 0}}, cve_scan: {critical: 0, high: 0, medium: 0, low: 0, findings: []},
+      audit_totals: {critical: 0, high: 0, medium: 0, low: 0, unknown: 0, cve_scan: {critical: 0, high: 0, medium: 0, low: 0}, ecosystem: [], by_ecosystem: {}, deduplicated: false},
+      tool_status: {"osv-scanner": {status: "ok", note: null}, syft: {status: "ok", note: null}, grype: {status: "ok", note: null}}, ecosystem_audits: [],
+      source_scan: {status: "skipped", note: "", scanned_files: 0, total: 0, findings: []}, verdict: "GO", delta: {previous_scan: null, packages_added: 0, packages_removed: 0, new_cves: []}}' > "${out:-/dev/null}" ;;
   package-audit)
+    # The ordinary gate asks for one package. A source that is no registry package resolves to no version, which is a WARN.
+    if [[ "$*" == *" --gate install"* ]]; then [[ "$2" != *:* && "$2" != *//* && "$2" != [./]* ]] || exit 10; exit 0; fi
     /usr/bin/jq -c --slurpfile known "${known}" '$known[0].socket as $s | {schema_version: 1,
       roots: [.roots[] | {name, version, outcome: "clear", gate_exit: 0, line: "PASS (score=95)", causes: [], cached: false}],
       cached_blocks: [.cached[]? | select($s[.name + "@" + .version]) | {name, version, line: "BLOCK (critical supply-chain-risk alert)"}], cache_gap: ""}' ;;
@@ -195,6 +206,26 @@ case_frozen() {
   lane install
   expect "a plain install keeps a lockfile that fits" 0
   same "the lockfile is still unchanged" "$(sha256sum "${PROJ}/pnpm-lock.yaml")" "${before}"
+  cp -a "${PROJ}/node_modules" "${CASE}/before"
+  lane install
+  expect "a second install has nothing to put down" 0 "nothing was installed"
+  holds "the tree was not touched" diff -r --no-dereference "${CASE}/before" "${PROJ}/node_modules"
+  mv "${PROJ}/node_modules/.pnpm/stays@2.0.0" "${CASE}/gone"
+  lane install
+  expect "a tree that lost a package is installed again" 0
+  same "with the package" "$(version_of node_modules/stays)" 2.0.0
+  lane install --prod --force
+  expect "--force installs" 0
+  fails "it is not skipped" grep -q "nothing was installed" <<<"${OUT}"
+  printf 'publicHoistPattern:\n  - "*"\n' > "${PROJ}/pnpm-workspace.yaml"
+  lane install
+  expect "another setting installs again" 0
+  fails "it is not skipped either" grep -q "nothing was installed" <<<"${OUT}"
+  audit '.advisories["stays@2.0.0"] = '"${MALWARE}"
+  lane install
+  expect "malice blocks where there is nothing to install too" 104 "stays"
+  audit '.advisories = {}'
+  git -C "${PROJ}" clean -fdq pnpm-workspace.yaml
   lane ci
   expect "ci" 0
   MORE_ENV=(CLAUDECODE=1)
@@ -343,6 +374,48 @@ case_words() {
   expect "the operator's switch turns the lane off, and the command says so" "${LEFT}" "install.project_lane is false"
 }
 
+# The updates are chosen at pnpm's own prompt, in the lane's copy of the project.
+case_interactive() {
+  setup interactive
+  packages '{"a":{"1.0.0":{},"1.1.0":{}},"c":{"1.0.0":{},"1.2.0":{}}}'
+  manifest '{"name":"app","version":"1.0.0","dependencies":{"a":"1.0.0","c":"1.0.0"}}'
+  plain install --lockfile-only >/dev/null || fail "the first lockfile"
+  commit_all
+  local before; before="$(cat "${PROJ}/package.json" "${PROJ}/pnpm-lock.yaml")"
+  lane update -i --latest
+  # pnpm 12 refuses to ask without a terminal; pnpm 11 takes it as nothing chosen.
+  same "without a terminal nothing changes" "$(cat "${PROJ}/package.json" "${PROJ}/pnpm-lock.yaml")" "${before}"
+  OUT="$(cd "${PROJ}" && caller TERM=xterm python3 -I - "${LAYOUT}/safe" gate pnpm -- update -i --latest <<'PTY' 2>&1
+import os, pty, select, sys, time
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+said, answered, end = b"", False, time.time() + 90
+while time.time() < end:
+    if select.select([terminal], [], [], 0.3)[0]:
+        try:
+            some = os.read(terminal, 65536)
+        except OSError:
+            break
+        if not some:
+            break
+        said += some
+    elif not answered and b"Choose" in said:
+        answered = True
+        for key in (b"a", b"\r"):
+            os.write(terminal, key)
+            time.sleep(0.5)
+else:
+    os.kill(pid, 15)
+print(said.decode(errors="replace"))
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+PTY
+)"
+  RC=$?
+  expect "at a terminal pnpm asks, and what is chosen is judged" 0 "project lane: pnpm update"
+  same "it is installed" "$(version_of node_modules/a) $(version_of node_modules/c)" "1.1.0 1.2.0"
+}
+
 # The compiled safe, as a release will have it: the gate of pnpm has the lane in front of it.
 case_compiled() {
   SAFE_TEST_PORT="safe" setup compiled && repair_project
@@ -354,6 +427,215 @@ case_compiled() {
   expect "and refuses there" 100 "[lane: project]" "right"
   lane --version
   expect "a command that installs nothing is pnpm's" 0 "${VERSION}"
+}
+
+# Every form of a pnpm command that the ordinary gate takes, on one established project: once through that gate, with the lane off, and once
+# through the lane. What the gate lets through goes through the lane too, with the same files and the same packages, or the form is in the
+# list with the reason the lane refuses it for. {S} is a directory of the run, and @ before a form runs it in that workspace.
+FORMS='install
+i
+install --frozen-lockfile
+install --no-frozen-lockfile
+install --prefer-frozen-lockfile
+install --lockfile-only
+install --prod
+install --dev
+install --no-optional
+install --force
+install --offline
+install --prefer-offline
+install --store-dir {S}
+install --store-dir={S} --frozen-lockfile
+install --virtual-store-dir {S}
+install --modules-dir nm
+install --state-dir {S}
+install --cache-dir {S}
+install --node-linker hoisted
+install --config.node-linker=hoisted
+install --config.store-dir={S}
+install --config.auto-install-peers=false
+install --shamefully-hoist
+install --public-hoist-pattern b
+install --package-import-method copy
+install --cpu arm64 --os darwin
+install --ignore-scripts
+install --ignore-scripts=false
+install --allow-build b
+install --registry https://registry.npmjs.org/
+install --config.registry=https://registry.npmjs.org/
+install --@acme:registry=https://npm.acme.test/npm/
+install --config.@acme:registry=https://npm.acme.test/npm/
+install --filter one
+install --filter ...one
+install --filter [HEAD~1]
+install --recursive
+install --trust-lockfile
+install --fix-lockfile
+install --update-checksums
+install --resolution-only
+install --dry-run
+install --lockfile-dir .
+install --no-lockfile
+install --reporter append-only --loglevel warn
+install --network-concurrency 4 --child-concurrency 2 --fetch-timeout 60000
+install --ignore-workspace
+install --userconfig {S}/npmrc
+install --npmrc-auth-file {S}/npmrc
+install --https-proxy {P}
+install --dir packages/one
+install-test
+it
+ci
+ci --prod
+ci --store-dir {S}
+clean-install
+prune
+prune --prod
+dedupe
+dedupe --check
+dedupe --store-dir {S}
+fetch
+add b@2.0.0 -w
+add b@2.0.0 --filter one
+add b@2.0.0 --filter [HEAD~1]
+add b@2.0.0 -r
+add b -w
+add b@^1.0.0 -w
+add -D b@2.0.0 -w
+add --save-exact b@2.0.0 -w
+add --save-catalog b@2.0.0 -w
+add --workspace two --filter one
+add --allow-build=b b@2.0.0 -w
+add --store-dir {S} b@2.0.0 -w
+add --offline b@2.0.0 -w
+add --virtual-store-dir {S} b@2.0.0 -w
+add --registry https://registry.npmjs.org/ b@2.0.0 -w
+add --lockfile-only b@2.0.0 -w
+add npm:b@2.0.0 -w
+add x@npm:b@2.0.0 -w
+add ./packages/one -w
+add https://registry.npmjs.org/b/-/b-2.0.0.tgz -w
+add --config b@2.0.0
+add -g b@2.0.0
+install b@2.0.0 -w
+@packages/one add b@2.0.0
+@packages/one install
+@packages/one/src add b@2.0.0
+@docs add b@2.0.0
+update
+up a
+update a --latest -r
+update --latest --filter two
+update --latest --filter [HEAD~1]
+update a@1.1.0 -r
+update --prod
+update --interactive
+update --depth 0
+update --no-save -r
+update --workspace -r
+remove c -w
+remove a --filter one
+remove a --filter [HEAD~1]
+remove c -w --store-dir {S}
+remove c -w --lockfile-dir .
+remove c -w --config.unknown-setting=1
+rm c -w
+recursive install
+recursive update
+m add b@2.0.0
+import
+rebuild
+run say
+exec true
+list
+outdated'
+
+# Why the lane refuses a form that the gate lets through.
+refusal_of() {
+  case "$1" in
+    *--lockfile-dir*) printf 'the lockfile of another directory' ;;
+    *--no-lockfile*) printf 'keeps no lockfile' ;;
+    'add --config '*) printf 'code that pnpm loads' ;;
+  esac
+}
+
+# What a run left: the files of the project, and each package with its version, without the records pnpm keeps of its own run.
+left_by() {
+  (cd "$1" && find . -path ./.git -prune -o -type f \( -name package.json -o -name pnpm-lock.yaml -o -name pnpm-workspace.yaml \) -print | sort | while IFS= read -r file; do
+    printf '%s %s\n' "${file}" "$(sha256sum < "${file}")"
+  done)
+}
+
+# form <number> <words>: both runs of one form. Prints the two statuses and what differs.
+form() {
+  local number="$1" words="$2" side dir="" word
+  local -A code=() out=() left=()
+  local -a line=()
+  if [[ "${words}" == @* ]]; then dir="${words%% *}" dir="${dir#@}" words="${words#* }"; fi
+  for side in gate lane; do
+    # shellcheck source=/dev/null
+    . "${WORK}/forms.${side}"
+    mkdir -p "${CASE}/runs/${number}" "${CASE}/dirs/${number}"
+    PROJ="${CASE}/runs/${number}/project"
+    cp -a "${WORK}/forms.project" "${PROJ}"
+    printf '@acme:registry=https://npm.acme.test/npm/\n' > "${CASE}/dirs/${number}/npmrc"
+    line=()
+    for word in ${words}; do word="${word//\{S\}/${CASE}/dirs/${number}}"; line+=("${word//\{P\}/http://127.0.0.1:$(cat "${CASE}/front.port")}"); done
+    IN="${dir}" lane "${line[@]}"
+    code[${side}]="${RC}" out[${side}]="${OUT}" left[${side}]="$(left_by "${PROJ}")"
+  done
+  local why; why="$(refusal_of "${words}")"
+  if [[ "${code[gate]}" != 0 ]]; then
+    if [[ "${code[lane]}" == 0 ]]; then pass "form '$2': gate ${code[gate]}, lane 0"; else pass "form '$2': gate ${code[gate]}, lane ${code[lane]}"; fi
+  elif [[ -n "${why}" && "${code[lane]}" == 100 && "${out[lane]}" == *"${why}"* ]]; then pass "form '$2': gate 0, lane refuses (${why})"
+  elif [[ "${code[lane]}" != 0 ]]; then fail "form '$2': gate 0, lane ${code[lane]}: ${out[lane]}"
+  elif [[ "${left[gate]}" != "${left[lane]}" && -z "$(comm -23 <(sort <<<"${left[gate]}") <(sort <<<"${left[lane]}"))" ]]; then
+    # pnpm put down the part the command is about, and the lane the whole workspace. The project's own files are the same.
+    pass "form '$2': the same files, and the lane installs the rest of the workspace too"
+  elif [[ "${left[gate]}" != "${left[lane]}" ]] && ! (cd "${WORK}/forms/gate/runs/${number}/project" && caller "${PNPM}" install --frozen-lockfile </dev/null >/dev/null 2>&1); then
+    pass "form '$2': pnpm leaves a lockfile its own frozen install refuses, and the lane one that fits"
+  elif [[ "${left[gate]}" != "${left[lane]}" ]]; then fail "form '$2': both go through, and leave something else: $(diff <(printf '%s\n' "${left[gate]}") <(printf '%s\n' "${left[lane]}") | head -n 12) :: ${out[lane]}"
+  else pass "form '$2': the same$(sed -n 's/.*\[lane: one-shot, \([^]]*\)\].*/, one-shot: \1/p' <<<"${out[lane]}" | head -n 1)$([[ "${out[lane]}" != *"pnpm itself installs"* ]] || printf ', judged and then installed by pnpm')"; fi
+}
+
+case_forms() {
+  local side number=0 words
+  for side in gate lane; do
+    SAFE_TEST_PORT="safe" setup "forms/${side}"
+    packages '{"a":{"1.0.0":{},"1.1.0":{}},"b":{"1.0.0":{"manifest":{"dependencies":{"a":"^1.0.0"}}},"2.0.0":{}},"c":{"1.0.0":{}}}'
+    [[ "${side}" == lane ]] || printf '{"install":{"cooldown_days":3,"project_lane":false}}\n' > "${CONFIG}"
+    declare -p CASE LAYOUT USER_HOME CONFIG AUDIT > "${WORK}/forms.${side}"
+  done
+  workspace_project
+  mkdir -p "${PROJ}/packages/one/src" "${PROJ}/docs"
+  manifest '{"name":"docs","version":"1.0.0"}' docs/package.json
+  manifest '{"name":"one","version":"1.0.1","bin":{"one":"bin/one.sh"},"dependencies":{"a":"1.0.0"}}' packages/one/package.json
+  touch "${PROJ}/packages/one/src/x"
+  commit_all
+  cp -a "${PROJ}" "${WORK}/forms.project"
+  # Each side has the packages in the store of its user, as for a project that is in use: --offline needs them.
+  for side in gate lane; do
+    # shellcheck source=/dev/null
+    . "${WORK}/forms.${side}"
+    PROJ="${CASE}/warm"
+    cp -a "${WORK}/forms.project" "${PROJ}"
+    plain install >/dev/null && plain add b@2.0.0 -w >/dev/null || fail "the store of the ${side} side"
+  done
+  local -a runs=()
+  while IFS= read -r words; do
+    number=$((number + 1))
+    [[ -z "${ONLY_FORM:-}" || "${words}" == ${ONLY_FORM} ]] || continue
+    # The servers of the two sides are jobs of this shell too.
+    while (( $(jobs -rp | wc -l) >= ${#SERVERS[@]} + 4 )); do wait -n; done
+    (form "${number}" "${words}") > "${WORK}/forms.${number}" 2>&1 &
+    runs+=("$!")
+  done <<<"${FORMS}"
+  wait "${runs[@]}"
+  for (( side = 1; side <= number; side++ )); do
+    [[ -e "${WORK}/forms.${side}" ]] || continue
+    cat "${WORK}/forms.${side}"
+    if grep -q '^ok - ' "${WORK}/forms.${side}"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+  done
 }
 
 case_patch() {
@@ -447,7 +729,6 @@ case_settings() {
 configDependencies|configDependencies:\n  a: 1.0.0+sha512-aaaa\n
 python|python:\n  enabled: true\n
 pnpmfile|pnpmfile: hooks.cjs\n
-enableGlobalVirtualStore|enableGlobalVirtualStore: true\n
 SETTINGS
   : > "${PROJ}/pnpm-workspace.yaml"; commit_all
   MORE_ENV=(pnpm_config_global_pnpmfile="${CASE}/x.cjs")
@@ -456,9 +737,111 @@ SETTINGS
   MORE_ENV=(pnpm_config_python_enabled=true)
   lane install
   expect "so is a setting the lane does not know" 100 "python_enabled"
+  # The same setting in the user's own configuration is there for every command: the committed project takes the one-shot route.
+  MORE_ENV=()
+  mkdir -p "${USER_HOME}/.config/pnpm"
+  printf 'globalPnpmfile: %s/x.cjs\n' "${CASE}" > "${USER_HOME}/.config/pnpm/config.yaml"
+  lane install
+  expect "from the user's own configuration it takes the one-shot route" "${LEFT}" "globalPnpmfile"
+  manifest '{"name":"app","version":"1.0.1","dependencies":{"a":"1.0.0"}}'
+  lane install
+  expect "but not from an uncommitted project" 100 "uncommitted"
+  rm "${USER_HOME}/.config/pnpm/config.yaml"
+  commit_all
+  printf 'registry=https://npm.acme.test/npm/\n' > "${USER_HOME}/.npmrc"
+  lane install
+  expect "so does a mirror of the user's" "${LEFT}" "a registry of the user's configuration"
+  : > "${USER_HOME}/.npmrc"
+  lane add a@1.0.0 --registry https://npm.acme.test/npm/
+  expect "one that the command names is refused" 100 "npm.acme.test"
+  # A file of credentials the caller names.
+  printf '@acme:registry=https://npm.acme.test/npm/\n//npm.acme.test/npm/:_authToken=plain\n' > "${CASE}/npmrc"
   MORE_ENV=(npm_config_userconfig="${CASE}/npmrc")
   lane install
-  expect "so is another file of credentials" 100 "npm_config_userconfig"
+  expect "another file of credentials is read as pnpm reads it" 0
+  printf '//npm.acme.test/npm/:_authToken=${TOKEN}\n' > "${CASE}/npmrc"
+  lane install
+  expect "a variable is taken from the user's own files only" 100 "npmrc" "the user's own files only"
+  printf '//npm.acme.test/npm/:tokenHelper=%s/helper\n' "${CASE}" > "${CASE}/npmrc"
+  lane install
+  expect "and so is a program" 100 "tokenHelper"
+  MORE_ENV=(NODE_OPTIONS="--require ${CASE}/x.cjs")
+  lane install
+  expect "an option of NODE_OPTIONS that loads code does not reach the lane's pnpm" 0 "do without"
+}
+
+# What says only where or how packages are put down: the lane judges, and pnpm itself installs the judged lockfile.
+case_placed() {
+  setup placed
+  packages '{"a":{"1.0.0":{}},"bad":{"1.0.0":{}},"native":{"1.0.0":{"manifest":{"scripts":{"postinstall":"echo ran > ran.txt"}}}}}'
+  audit '.advisories = {"bad@1.0.0":'"${HIGH}"'}'
+  manifest '{"name":"app","version":"1.0.0","dependencies":{"a":"1.0.0"}}'
+  plain install --lockfile-only >/dev/null || fail "the first lockfile"
+  printf 'node_modules\nnm\n' > "${PROJ}/.gitignore"
+  commit_all
+  lane install --store-dir "${CASE}/store"
+  expect "another store" 0 "pnpm itself installs" "--store-dir"
+  holds "it is filled" compgen -G "${CASE}/store/*"
+  same "the package is installed" "$(version_of node_modules/a)" 1.0.0
+  local before; before="$(state)"
+  lane add bad@1.0.0 --store-dir "${CASE}/store"
+  expect "an option does not take a command out of the judgement" 100 "bad" "GHSA-high" "[lane: project]"
+  same "the project is as it was" "$(state)" "${before}"
+  # An uncommitted project is judged as well: nothing here depends on its state.
+  manifest '{"name":"app","version":"1.0.0","dependencies":{"a":"1.0.0","bad":"1.0.0"}}'
+  lane install --modules-dir nm
+  expect "nor an uncommitted dependency" 100 "bad" "GHSA-high"
+  git -C "${PROJ}" checkout -q .
+  local text
+  for text in 'enableGlobalVirtualStore: true' 'virtualStoreDir: vs' 'nodeLinker: pnp' 'symlink: false'; do
+    printf '%s\n' "${text}" > "${PROJ}/pnpm-workspace.yaml"
+    lane add bad@1.0.0
+    expect "a project with ${text} is judged" 100 "bad" "GHSA-high"
+  done
+  printf 'enableGlobalVirtualStore: true\n' > "${PROJ}/pnpm-workspace.yaml"
+  # pnpm makes the tree anew for another virtual store, and asks for that unless it runs in CI.
+  MORE_ENV=(CI=true)
+  lane install
+  expect "and installed by pnpm" 0 "pnpm itself installs" "enableGlobalVirtualStore"
+  same "the package is there" "$(version_of node_modules/a)" 1.0.0
+  printf 'allowBuilds:\n  native: true\n' > "${PROJ}/pnpm-workspace.yaml"
+  lane add native@1.0.0 --virtual-store-dir "${CASE}/vs"
+  expect "scripts stay off" 0 "with scripts off"
+  MORE_ENV=()
+  fails "none ran" test -e "${PROJ}/node_modules/native/ran.txt"
+  lane install --ignore-scripts=false --force
+  expect "unless the command asks for them" 0 "with the scripts the project allows"
+  holds "pnpm runs what the project allows" test -e "${PROJ}/node_modules/native/ran.txt"
+}
+
+# The packages whose scripts a command allows, and a project without a manifest.
+case_allow() {
+  setup allow
+  packages '{"a":{"1.0.0":{}},"native":{"1.0.0":{"manifest":{"scripts":{"postinstall":"echo ran > ran.txt"}}}}}'
+  lane install
+  expect "without a package.json nothing is installed" "${LEFT}" "installs nothing"
+  lane add a@1.0.0
+  expect "the first package writes the manifest" 0
+  same "it is installed" "$(version_of node_modules/a)" 1.0.0
+  holds "the manifest has it" grep -q '"a"' "${PROJ}/package.json"
+  lane add --allow-build=native native@1.0.0
+  expect "a package whose script the command allows" 0 "pnpm rebuild native"
+  fails "the script does not run in the lane" test -e "${PROJ}/node_modules/native/ran.txt"
+  holds "the permission is in the project" grep -q "native: true" "${PROJ}/pnpm-workspace.yaml"
+  plain rebuild native >/dev/null
+  holds "pnpm rebuild runs it" test -e "${PROJ}/node_modules/native/ran.txt"
+  # A workspace can do without a manifest at its root.
+  git -C "${PROJ}" rm -rq --cached . && git -C "${PROJ}" clean -fdxq
+  mkdir -p "${PROJ}/packages/one"
+  printf 'packages:\n  - packages/*\n' > "${PROJ}/pnpm-workspace.yaml"
+  manifest '{"name":"one","version":"1.0.0","dependencies":{"a":"1.0.0"}}' packages/one/package.json
+  lane install
+  expect "a workspace without a manifest at its root" 0
+  same "its workspace has the package" "$(version_of packages/one/node_modules/a)" 1.0.0
+  fails "no manifest was made" test -e "${PROJ}/package.json"
+  printf '@acme:registry=https://npm.acme.test/npm/\n' > "${PROJ}/packages/one/auth"
+  IN=packages/one lane install --userconfig auth
+  expect "a file named from the directory of the command" 0
 }
 
 # Another version of pnpm, another manager, another lockfile.
@@ -498,6 +881,14 @@ case_shapes() {
   commit_all
   lane add https://x.test/a.tgz
   expect "an argument that is no registry package is refused" 100
+  # A script of the project has node_modules/.bin first on PATH.
+  mkdir -p "${PROJ}/node_modules/.bin"
+  printf '#!/bin/sh\ntouch %q\n' "${CASE}/own-pnpm-ran" > "${PROJ}/node_modules/.bin/pnpm"
+  chmod +x "${PROJ}/node_modules/.bin/pnpm"
+  MORE_ENV=(PATH="${PROJ}/node_modules/.bin:${CASE}/bin:${NODE_DIR}:/usr/bin:/bin")
+  lane install
+  expect "a pnpm of the project is passed over" 0
+  fails "it did not run" test -e "${CASE}/own-pnpm-ran"
 }
 
 private_project() {
@@ -541,6 +932,32 @@ case_private() {
   printf '//npm.acme.test/npm/:_authToken=${ACME_TOKEN}\nstore-dir=${HOME}/x\n' > "${USER_HOME}/.npmrc"
   lane install
   expect "a variable for anything else is refused by its name" 100 "store-dir"
+}
+
+# A private package that no file of the project names: a public one brings it.
+case_transitive() {
+  setup transitive && private_project
+  packages '{"a":{"1.0.0":{}},"pub":{"1.0.0":{"manifest":{"dependencies":{"@acme/lib":"^1.0.0"}}}},"@acme/lib":{"auth":"tok-very-secret","1.0.0":{}}}'
+  MORE_ENV=(ACME_TOKEN=tok-very-secret)
+  : > "${CASE}/front.log"
+  lane add pub@1.0.0
+  expect "a private package that a public one brings" 0
+  same "it is installed" "$(version_of node_modules/.pnpm/pub@1.0.0/node_modules/@acme/lib)" 1.0.0
+  holds "it comes from its own origin, with the credential" grep -q "^npm.acme.test .*lib.* auth" "${CASE}/front.log"
+  fails "no public registry hears its name" grep -q "^registry.npmjs.org.*acme" "${CASE}/front.log"
+  fails "nor the auditor" grep -q "acme" "${CASE}/audit.log"
+  commit_all
+  lane install --frozen-lockfile
+  expect "a frozen install of the two" 0
+  git -C "${PROJ}" checkout -q HEAD~1 -- package.json pnpm-lock.yaml
+  : > "${PROJ}/.npmrc"
+  commit_all
+  local before; before="$(state)"
+  # Without the mapping pnpm asks the public registry for the name, where anybody can publish it.
+  packages '{"a":{"1.0.0":{}},"pub":{"1.0.0":{"manifest":{"dependencies":{"@acme/lib":"^1.0.0"}}}},"@acme/lib":{"1.0.0":{}}}'
+  lane add pub@1.0.0
+  expect "from the public registry it is a violation, though no file of the project names it" 104 "@acme" "private_scope"
+  same "the project is as it was" "$(state)" "${before}"
 }
 
 # The archive and the tree that are installed are the judged ones.

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -53,11 +54,7 @@ func (c *command) verify(r *lane.Run) func(context.Context, map[string]string) (
 				return report, err
 			}
 		}
-		on := machine()
-		if c.workspace.foreign {
-			on = platform{}
-		}
-		plan := c.plan.plan(c.line.groups(), on)
+		plan := c.plan.plan(c.line.groups(), c.platform())
 		result, err := plan.Verify(trees)
 		if err != nil {
 			return report, err
@@ -80,10 +77,50 @@ func (c *command) verify(r *lane.Run) func(context.Context, map[string]string) (
 	}
 }
 
-// userStore is the store pnpm uses here without the lane, and whether a
-// setting chose it. The tree is made of copies and depends on no store, but
-// pnpm refuses to change a tree whose record names another one.
-func (c *command) userStore(r *lane.Run) (store string, chosen bool) {
+// Settled reports whether the installed tree is already the one of the plan,
+// as after a second install: pnpm finds nothing to do for the lockfile and the
+// settings, and the tree holds every package of the plan where Node looks.
+func (c *command) Settled(r *lane.Run) bool {
+	if c.line.verb != "install" || len(c.changed) > 0 || !c.untouched(r) || c.live["pnpm-lock.yaml"] == "absent" || slices.Contains(c.line.quiet, "--force") {
+		return false
+	}
+	// pnpm keeps the lockfile it installed, without what the command left out.
+	raw, err := lane.ReadFile(r.Project + "/" + c.TreeRecord())
+	if err != nil {
+		return false
+	}
+	installed, err := readLockfile(raw)
+	if err != nil || !c.plan.installed(installed, c.line.groups()) {
+		return false
+	}
+	user := c.user(r)
+	// The lane turns this check off for the scripts it could start.
+	user.env = slices.DeleteFunc(user.env, func(entry string) bool { return strings.HasPrefix(entry, settingPrefix+"verify_deps_before_run=") })
+	if _, code := user.output(r.Project, answerLimit, "--config.verify-deps-before-run=error", "exec", "/usr/bin/true"); code != 0 {
+		return false
+	}
+	trees := map[string]string{}
+	for _, dir := range append([]string{""}, c.members...) {
+		if tree := path.Join(r.Project, dir, "node_modules"); lane.Exists(tree) {
+			trees[dir] = tree
+		}
+	}
+	result, err := c.plan.plan(c.line.groups(), c.platform()).Verify(trees)
+	return err == nil && len(result.Problems) == 0
+}
+
+// platform is the machine the optional packages are for: any, when the
+// project asks for other ones too.
+func (c *command) platform() platform {
+	if c.workspace.foreign {
+		return platform{}
+	}
+	return machine()
+}
+
+// user is pnpm as the user runs it here, without the settings the lane
+// decides about its store and its release-age filter.
+func (c *command) user(r *lane.Run) runtime {
 	user := c.rt
 	user.env = slices.DeleteFunc(slices.Clone(c.rt.env), func(entry string) bool { return strings.HasPrefix(entry, settingPrefix+"store_dir=") })
 	for _, name := range r.Gate.Host.Caller.Names() {
@@ -91,6 +128,14 @@ func (c *command) userStore(r *lane.Run) (store string, chosen bool) {
 			user.env = append(user.env, name+"="+r.Gate.Host.Caller.Get(name))
 		}
 	}
+	return user
+}
+
+// userStore is the store pnpm uses here without the lane, and whether a
+// setting chose it. The tree is made of copies and depends on no store, but
+// pnpm refuses to change a tree whose record names another one.
+func (c *command) userStore(r *lane.Run) (store string, chosen bool) {
+	user := c.user(r)
 	answer, code := user.output(r.Project, answerLimit, "store", "path")
 	path := strings.TrimSpace(string(answer))
 	if code != 0 || !filepath.IsAbs(path) || strings.ContainsAny(path, "\n\"\\") {

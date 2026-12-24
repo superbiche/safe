@@ -62,6 +62,11 @@ type command struct {
 	bins                 []string
 	names                []string // the registry packages the files name
 	unread               bool     // a cause for which no pnpm may run here
+	bare                 bool     // the project has no package.json of its own
+	// placed is why pnpm itself installs the judged lockfile after the lane:
+	// the options and settings that say where or how, or which part.
+	placed []string
+	hands  bool
 
 	// window is the project's own release-age window in minutes, and exempt
 	// what it lets through. excludes are what the lane lets through.
@@ -88,7 +93,29 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 	if line.verb == "" || line.global {
 		return gate.LaneResult{HandOver: true}
 	}
-	return lane.Do(g, &command{line: line}, line.verb)
+	c := &command{line: line}
+	result := lane.Do(g, c, line.verb)
+	if c.hands && !result.HandOver && result.Code == 0 {
+		result.Code = g.Exec("pnpm", line.install()...)
+	}
+	return result
+}
+
+// place notes why the installation is pnpm's own.
+func (c *command) place(why string) {
+	if !slices.Contains(c.placed, why) {
+		c.placed = append(c.placed, why)
+	}
+}
+
+// ungated ends a refusal of pnpm remove that is about the form of the command
+// or of the project. It names nothing to install, and the ordinary gate has
+// always let it through: it goes there.
+func (c *command) ungated(r *lane.Run, stop *lane.Stop) *lane.Stop {
+	if stop != nil && stop.Route == lane.Refused && stop.Kind != "" && c.line.verb == "remove" {
+		return r.OneShot(stop.Stake)
+	}
+	return stop
 }
 
 func (*command) Tool() string                { return "pnpm" }
@@ -108,15 +135,37 @@ func (*command) CoveredProject() string {
 	return fmt.Sprintf("registry packages and workspaces, a version 9 lockfile, no pnpmfile and no configDependencies, pnpm %d or %d", oldest, newest)
 }
 
-// StartupInput: pnpm would load a file, or write somewhere, of the caller's
-// choice before the lane can look at it.
-func (*command) StartupInput(r *lane.Run) bool {
-	env := r.Gate.Host.Caller
-	return env.Get("NODE_OPTIONS") != "" || elsewhere(env) != ""
+// StartupInput: pnpm would load a file of the caller's choice before the lane
+// can look at it.
+func (c *command) StartupInput(r *lane.Run) bool {
+	_, dropped := gate.NodeOptions(r.Gate.Host.Caller.Get("NODE_OPTIONS"))
+	return dropped || len(c.chosen(r)) > 0
+}
+
+// chosen are the files of credentials and registries the caller names in place
+// of the user's own.
+func (c *command) chosen(r *lane.Run) (files []string) {
+	for _, file := range append(elsewhere(r.Gate.Host.Caller), c.line.auth) {
+		if file != "" {
+			files = append(files, absolute(r.Gate, file))
+		}
+	}
+	return files
+}
+
+// absolute is a file the caller names, for a pnpm that runs somewhere else.
+func absolute(g *gate.Gate, file string) string {
+	if file = g.Path(file); !filepath.IsAbs(file) {
+		here, _ := syscall.Getwd()
+		file = filepath.Join(here, file)
+	}
+	return file
 }
 
 // Route decides from the words, the environment and the pnpm that would run.
-func (c *command) Route(r *lane.Run) *lane.Stop {
+func (c *command) Route(r *lane.Run) *lane.Stop { return c.ungated(r, c.route(r)) }
+
+func (c *command) route(r *lane.Run) *lane.Stop {
 	if stop := c.locate(r); stop != nil {
 		return stop
 	}
@@ -127,12 +176,11 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	if stop := r.Prepare(); stop != nil {
 		return stop
 	}
-	if name := elsewhere(r.Gate.Host.Caller); name != "" {
-		return r.Unsupported("the environment variable " + name + ", which selects where pnpm reads its configuration from; unset it and retry")
-	}
 	switch {
 	case c.line.verb == "install-test":
 		return r.OneShot("its test phase runs project code")
+	case c.line.fruitless != "":
+		return r.OneShot(c.line.fruitless)
 	case r.Gate.AuditOnly:
 		return lane.Refuse(host.Policy, "mise exec -- pnpm "+r.Verb+" is not covered by the project lane: mise would run the original command after an audit that binds nothing",
 			"run pnpm in the project directory instead (the mise shims select the same tools), then retry").As(lane.CommandForm)
@@ -190,22 +238,38 @@ func (c *command) start(r *lane.Run) *lane.Stop {
 	case err == errNoPnpm:
 		return &lane.Stop{Code: 127, Line: "safe: gate: pnpm: command not found (" + err.Error() + ")"}
 	case err != nil:
-		return r.Unsupported(err.Error())
+		return r.Unsupported(err.Error()).As(lane.ManagerCapability)
 	}
 	if r.Storage.Prepare("pnpm-store", "pnpm-cache", "pnpm-state", "state") != nil {
 		return lane.Broken("safe's lane storage cannot be established as private", "fix the safe data directory and retry — safe doctor")
 	}
-	if err := c.rt.environment(r); err != nil {
-		return r.Unsupported(err.Error())
+	files := c.chosen(r)
+	if err := c.rt.environment(r, c.line.auth); err != nil {
+		return r.Unsupported(err.Error()).As(lane.ManagerSetting)
 	}
-	if text := c.rt.credentials(); text != "" {
+	for _, name := range c.rt.placed {
+		c.place("the variable " + name)
+	}
+	if text := c.rt.credentials(files); text != "" {
 		return r.Unsupported(text).As(lane.ManagerSetting)
 	}
+	for _, setting := range c.line.settings {
+		if name, value, _ := strings.Cut(setting, "="); strings.Contains(name, "//") {
+			c.rt.secrets = append(c.rt.secrets, value)
+		}
+	}
 	r.Conceal(c.rt.secrets...)
+	if len(c.line.placed) > 0 {
+		c.place(strings.Join(c.line.placed, " "))
+	}
+	if c.line.offline && selecting(c.line.verb) {
+		r.Say("--offline: the lane asks the registry for what the command introduces, and the evidence about it")
+	}
 	if stop := r.OpenScratch(); stop != nil {
 		return stop
 	}
-	c.snapshot, c.projection = r.Scratch+"/snapshot", r.Scratch+"/projection"
+	// pnpm names a new manifest after its directory.
+	c.snapshot, c.projection = r.Scratch+"/snapshot", r.Scratch+"/projection/"+filepath.Base(r.Project)
 	if lane.WriteFile(r.Scratch+"/neutral/package.json", []byte("{}\n")) != nil {
 		return lane.Broken("cannot prepare lane storage", "fix temporary storage and retry")
 	}
@@ -218,6 +282,7 @@ func (c *command) start(r *lane.Run) *lane.Stop {
 	if c.rt.ask(r.Scratch+"/neutral") != nil {
 		return &lane.Stop{Code: 127, Line: "safe: gate: pnpm: command not found (" + errNoPnpm.Error() + ")"}
 	}
+	c.rt.settings = c.line.settings
 	return nil
 }
 

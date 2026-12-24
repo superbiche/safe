@@ -32,6 +32,12 @@ type runtime struct {
 	path, version string
 	major         int
 	env           []string
+	// settings are the options of the command that every run gets.
+	settings []string
+	// asked are the settings of the caller's environment, by their name in a
+	// file, and placed the variables among them that only say where or how
+	// packages are put down.
+	asked, placed []string
 	// secrets are the values the environment carries for the operator's own
 	// npmrc. No output of pnpm is shown with one.
 	secrets []string
@@ -68,10 +74,19 @@ func (rt *runtime) program(name, project string) (string, error) {
 	if err != nil {
 		return "", errNoPnpm
 	}
-	if !shim {
-		if !filepath.IsAbs(path) || lane.Inside(path, project) {
-			return "", unfit{"a " + name + " that PATH finds in the project or through a relative entry"}
+	if !shim && (!filepath.IsAbs(path) || lane.Inside(path, project)) {
+		// A script of the project has node_modules/.bin first on PATH. The
+		// lane starts no program of the project, and takes the next one.
+		caller := rt.gate.Host.Caller.Clone()
+		caller.Set("PATH", strings.Join(slices.DeleteFunc(filepath.SplitList(caller.Get("PATH")), func(dir string) bool {
+			return !filepath.IsAbs(dir) || lane.Inside(dir, project)
+		}), ":"))
+		path, shim, err = rt.gate.In(rt.gate.Dir, caller).Lookup(name)
+		if err != nil || !shim && (!filepath.IsAbs(path) || lane.Inside(path, project)) {
+			return "", unfit{"a " + name + " that PATH finds in the project or through a relative entry, and no other,"}
 		}
+	}
+	if !shim {
 		return path, nil
 	}
 	installs, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(path), "../installs"))
@@ -134,7 +149,9 @@ func (rt *runtime) adopt(version, scratch string) bool {
 		found, _ := filepath.Glob(data + "/pnpm/package-manager-store/v*/links/@pnpm/" + name + "/" + version + "/*/node_modules/@pnpm/" + name + "/pnpm")
 		for _, path := range found {
 			other := *rt
+			other.settings = nil
 			if other.path = path; host.Executable(path) && other.ask(scratch) == nil && other.version == version {
+				other.settings = rt.settings
 				*rt = other
 				return true
 			}
@@ -180,7 +197,8 @@ func laneDecides(key string) bool {
 
 // environment builds the environment. A setting of pnpm in the caller's is
 // carried, and judged with the others in effect.
-func (rt *runtime) environment(r *lane.Run) error {
+// auth is the file of credentials the command names.
+func (rt *runtime) environment(r *lane.Run, auth string) error {
 	caller := rt.gate.Host.Caller
 	path := "/usr/local/bin:/usr/bin:/bin"
 	if node, err := rt.program("node", r.Project); err == nil {
@@ -195,17 +213,29 @@ func (rt *runtime) environment(r *lane.Run) error {
 		if strings.HasPrefix(key, "lc_") {
 			rt.carry(name)
 		}
-		if setting, ok := strings.CutPrefix(key, settingPrefix); ok && !slices.Contains(decided, setting) {
-			// pnpm lists the settings in effect without some it does read.
-			if !follows(camel(setting)) {
-				return unfit{"the environment variable " + name + ", a pnpm setting the lane does not know"}
+		if setting, ok := strings.CutPrefix(key, settingPrefix); ok && !slices.Contains(decided, setting) && !slices.Contains(authNames, key) && caller.Get(name) != "" {
+			known := camel(setting)
+			if placing(known) {
+				rt.placed = append(rt.placed, name)
+				continue
 			}
+			// pnpm lists the settings in effect without some it does read.
+			if !follows(known) {
+				return unfit{"the environment variable " + name + ", a pnpm setting the lane does not know and which can change what is installed,"}
+			}
+			rt.asked = append(rt.asked, known)
 			rt.carry(name)
 		}
+		if slices.Contains(authNames, key) && auth == "" && caller.Get(name) != "" {
+			rt.env = append(rt.env, name+"="+absolute(rt.gate, caller.Get(name)))
+		}
+	}
+	if auth != "" {
+		rt.env = append(rt.env, "npm_config_userconfig="+absolute(rt.gate, auth))
 	}
 	options, dropped := gate.NodeOptions(caller.Get("NODE_OPTIONS"))
 	if dropped {
-		return unfit{"NODE_OPTIONS has an option that cannot be carried to the pnpm runs of the lane"}
+		r.Say("the pnpm runs of the lane do without an option of NODE_OPTIONS that can load code or that safe does not know")
 	}
 	if options != "" {
 		rt.env = append(rt.env, "NODE_OPTIONS="+options)
@@ -221,18 +251,18 @@ func (rt *runtime) carry(name string) {
 	}
 }
 
-// elsewhere is a variable that has pnpm read its credentials and registries
-// from a file the caller chooses.
-func elsewhere(env *callerenv.Env) string {
+// authNames are the variables that have pnpm read its credentials and
+// registries from a file the caller chooses.
+var authNames = []string{"npm_config_userconfig", "npm_config_globalconfig", "pnpm_config_userconfig", "pnpm_config_npmrc_auth_file", "pnpm_config_globalconfig"}
+
+// elsewhere are the files they name.
+func elsewhere(env *callerenv.Env) (files []string) {
 	for _, name := range env.Names() {
-		switch strings.ReplaceAll(strings.ToLower(name), "-", "_") {
-		case "npm_config_userconfig", "npm_config_globalconfig", "pnpm_config_userconfig", "pnpm_config_npmrc_auth_file", "pnpm_config_globalconfig":
-			if env.Get(name) != "" {
-				return name
-			}
+		if slices.Contains(authNames, strings.ReplaceAll(strings.ToLower(name), "-", "_")) {
+			files = append(files, env.Get(name))
 		}
 	}
-	return ""
+	return files
 }
 
 // --- the operator's credentials ----------------------------------------------
@@ -246,15 +276,16 @@ var (
 
 // credentials carries the variables that the operator's own files take a
 // registry credential from. Only pnpm's expansion of those files makes a
-// variable carried: never a file of the project. text is a setting the lane
-// cannot carry, by its name.
-func (rt *runtime) credentials() (text string) {
+// variable carried: never a file of the project, nor one of chosen, the files
+// the caller names. text is a setting the lane cannot carry, by its name.
+func (rt *runtime) credentials(chosen []string) (text string) {
 	home := rt.gate.Host.Caller.Get("HOME")
 	config := rt.gate.Host.Caller.Get("XDG_CONFIG_HOME")
 	if !filepath.IsAbs(config) {
 		config = home + "/.config"
 	}
-	for _, file := range []string{home + "/.npmrc", config + "/pnpm/auth.ini", config + "/pnpm/rc"} {
+	own := []string{home + "/.npmrc", config + "/pnpm/auth.ini", config + "/pnpm/rc"}
+	for _, file := range slices.Concat(own, chosen) {
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			continue
@@ -268,6 +299,16 @@ func (rt *runtime) credentials() (text string) {
 			key = strings.TrimSpace(key)
 			if found := reference.FindStringSubmatch(key); found != nil {
 				return "a setting of " + filepath.Base(file) + " whose name expands ${" + found[1] + "}"
+			}
+			if !slices.Contains(own, file) {
+				if strings.Contains(strings.ToLower(key), "tokenhelper") || reference.MatchString(value) && takes(key) {
+					return "the setting " + key + " of " + filepath.Base(file) + ", a file the command or the environment names in place of the user's own: the lane takes a variable or a program from the user's own files only; put the setting in ~/.npmrc, or unset what names that file"
+				}
+				continue
+			}
+			// Since pnpm 11 the other settings of these files have no effect.
+			if !takes(key) {
+				continue
 			}
 			for _, found := range reference.FindAllStringSubmatch(value, -1) {
 				if !credential.MatchString(key) || control.MatchString(found[1]) {
@@ -283,6 +324,12 @@ func (rt *runtime) credentials() (text string) {
 	return ""
 }
 
+// takes reports whether pnpm reads a setting from an npmrc: registries,
+// credentials, and how to reach them.
+func takes(key string) bool {
+	return strings.Contains(key, ":") || slices.Contains([]string{"registry", "ca", "cafile", "cert", "key", "proxy", "http-proxy", "https-proxy", "no-proxy", "noproxy", "local-address", "strict-ssl"}, strings.ToLower(key))
+}
+
 func (rt *runtime) conceal(said []byte) []byte {
 	for _, secret := range rt.secrets {
 		said = bytes.ReplaceAll(said, []byte(secret), []byte("[credential]"))
@@ -293,7 +340,7 @@ func (rt *runtime) conceal(said []byte) []byte {
 // --- running it ----------------------------------------------------------------
 
 func (rt *runtime) command(dir string, extra []string, args ...string) *exec.Cmd {
-	return &exec.Cmd{Path: rt.path, Args: append([]string{rt.path}, args...), Dir: dir, Env: slices.Concat(rt.env, extra)}
+	return &exec.Cmd{Path: rt.path, Args: slices.Concat([]string{rt.path}, rt.settings, args), Dir: dir, Env: slices.Concat(rt.env, extra)}
 }
 
 // run is one pnpm command, with what it said on both outputs.
