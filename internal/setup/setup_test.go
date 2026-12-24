@@ -314,7 +314,11 @@ func TestDisplacedToolComesBack(t *testing.T) {
 	for _, name := range displaced {
 		m.write(m.bin(name), real)
 	}
+	m.link(m.bin("safe-run"), m.bin(wrapper.Runners[1]))
 	m.install()
+	if got, want := m.read(m.config("runner-links")), strings.Join(wrapper.Runners, "\n")+"\n"; got != want {
+		t.Errorf("the order of runner-links depends on how each link was made: %q", got)
+	}
 	for _, name := range displaced {
 		if m.read(m.bin(name)+".original") != real || m.read(m.bin(name)) == real {
 			t.Errorf("%s was not moved aside", name)

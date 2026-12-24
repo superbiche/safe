@@ -7466,7 +7466,7 @@ case_loose_marker_is_not_ownership() {
   [[ -L "${HOME_DIR}/.local/bin/go" ]] || { fail "$FUNCNAME"; return; }
   grep -Fq 'tool=go' "${HOME_DIR}/marked-target" || { fail "$FUNCNAME"; return; }
   grep -Fq 'binary' "${HOME_DIR}/.local/bin/bun" || { fail "$FUNCNAME"; return; }
-  assert_err_contains_fragment 'gating NOT active for:' "$FUNCNAME" || return
+  assert_err_contains_fragment 'gating NOT active for (remove them and rerun to gate these tools): yarn bun cargo go' "$FUNCNAME" || return
   # R1: the ownership probe must not narrate about binary neighbours.
   assert_err_not_contains_fragment 'null byte' "$FUNCNAME" || return
   assert_err_not_contains_fragment 'warning:' "$FUNCNAME" || return

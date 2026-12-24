@@ -115,7 +115,10 @@ func (s *session) installRunners() (failed []string) {
 		}
 	}
 	manifest := r.Config + "/runner-links"
-	if owned := slices.Concat(o.done, o.moved, o.kept); len(owned) == 0 {
+	owned := slices.DeleteFunc(slices.Clone(wrapper.Runners), func(name string) bool {
+		return !slices.Contains(slices.Concat(o.done, o.moved, o.kept), name)
+	})
+	if len(owned) == 0 {
 		s.remove(manifest)
 	} else if err := replaceFile(manifest, 0o644, strings.Join(owned, "\n")+"\n"); err != nil {
 		s.warn("%v", err)
