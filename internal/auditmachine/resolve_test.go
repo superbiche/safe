@@ -1,6 +1,10 @@
 package auditmachine
 
 import (
+	"bytes"
+	"debug/elf"
+	"debug/macho"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,13 +13,63 @@ import (
 	"testing"
 )
 
+// The bytes of a program: a bundle takes no script and no cut file. This is
+// an ELF header, one loaded segment, and a payload of its own.
+func fixtureBytes(name string) string {
+	payload := "fixture " + name
+	var b bytes.Buffer
+	b.WriteString("\x7fELF\x02\x01\x01" + strings.Repeat("\x00", 9))
+	for _, field := range []any{
+		uint16(elf.ET_EXEC), uint16(elf.EM_X86_64), uint32(1),
+		uint64(0x400078), uint64(64), uint64(0), // entry, program headers, section headers
+		uint32(0), uint16(64), uint16(56), uint16(1), uint16(64), uint16(0), uint16(0),
+		uint32(elf.PT_LOAD), uint32(elf.PF_R | elf.PF_X), uint64(120), uint64(0x400078), uint64(0x400078),
+		uint64(len(payload)), uint64(len(payload)), uint64(1),
+	} {
+		if err := binary.Write(&b, binary.LittleEndian, field); err != nil {
+			panic(err)
+		}
+	}
+	return b.String() + payload
+}
+
+// The same for macOS: a 64-bit Mach-O with one segment, and a universal file
+// that holds it.
+func fixtureMachO() string {
+	const payload = "fixture"
+	var b bytes.Buffer
+	for _, field := range []any{
+		uint32(macho.Magic64), uint32(macho.CpuArm64), uint32(0), uint32(macho.TypeExec),
+		uint32(1), uint32(72), uint32(0), uint32(0), // commands, their size, flags
+		uint32(macho.LoadCmdSegment64), uint32(72), [16]byte{'_', '_', 'T', 'E', 'X', 'T'},
+		uint64(0x100000000), uint64(0x4000), uint64(104), uint64(len(payload)),
+		uint32(5), uint32(5), uint32(0), uint32(0),
+	} {
+		if err := binary.Write(&b, binary.LittleEndian, field); err != nil {
+			panic(err)
+		}
+	}
+	return b.String() + payload
+}
+
+func fixtureUniversal() string {
+	inner := fixtureMachO()
+	var b bytes.Buffer
+	for _, field := range []uint32{macho.MagicFat, 1, uint32(macho.CpuArm64), 0, 28, uint32(len(inner)), 0} {
+		if err := binary.Write(&b, binary.BigEndian, field); err != nil {
+			panic(err)
+		}
+	}
+	return b.String() + inner
+}
+
 func fixtureTool(t *testing.T, dir, name string) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(dir, name)
-	if err := os.WriteFile(p, []byte("fixture "+name), 0700); err != nil {
+	if err := os.WriteFile(p, []byte(fixtureBytes(name)), 0700); err != nil {
 		t.Fatal(err)
 	}
 	return p
