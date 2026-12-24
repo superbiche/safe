@@ -48,11 +48,10 @@ safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 
 shim="$tmp/bin"
 mkdir -p "$shim"
-cp "$ROOT/bin/safe" "$shim/safe"
+safe_test_program "$ROOT" "$shim" safe || fail "lay out the dispatcher"
 safe_test_env_passthrough "$shim/safe" || fail "the copy of the dispatcher takes no fixture variables"   # the stub auditor reads its parameters from the environment (SAFE_TEST_*)
 mkdir -p "$tmp/lib"
 cp "$ROOT/lib/gate-lib.sh" "$tmp/lib/gate-lib.sh"
-chmod +x "$shim/safe"
 cp "$ROOT/lib/gate-lib.sh" "$shim/safe-gate-lib.sh"   # installed-shaped: the library beside the dispatcher
 safe_test_write_roots "$shim" "$tmp/shim-roots" || fail "record for the shim directory"
 SHIMF="$(safe_test_front "$shim")"   # the cases name their stores per command (test parameters): the front binds them into the record
@@ -156,7 +155,7 @@ ln -s npm "$shim/composer"
 # Help and sandbox dispatch do not depend on the host gate library.
 nolib="$tmp/no-gate-lib"
 mkdir -p "$nolib/bin"
-cp "$ROOT/bin/safe" "$nolib/bin/safe"
+safe_test_program "$ROOT" "$nolib/bin" safe || fail "lay out the dispatcher with no gate library"
 cp "$shim/safe-run" "$nolib/bin/safe-run"
 safe_test_write_roots "$nolib/bin" "$nolib/roots" || fail "record for the layout with no gate library"   # the record is not the gate library: help and sandbox dispatch still need it
 SAFE_CONFIG_DIR="$nolib/config" "$nolib/bin/safe" install --help >/dev/null || fail "install help requires gate-lib"
@@ -374,7 +373,8 @@ grep -Fq 'cargo-audit' "$PROJECT_OUT" || fail "project summary does not name the
 PROJECT_ARGS=()
 # (a dispatcher with no auditor beside it: the one on PATH, the stub above, is never looked at)
 mkdir -p "$tmp/noaudit/bin" "$tmp/noaudit/lib"
-cp "$ROOT/bin/safe" "$tmp/noaudit/bin/safe"; cp "$ROOT/lib/gate-lib.sh" "$tmp/noaudit/bin/safe-gate-lib.sh"; chmod +x "$tmp/noaudit/bin/safe"
+safe_test_program "$ROOT" "$tmp/noaudit/bin" safe || fail "lay out the dispatcher with no auditor"
+cp "$ROOT/lib/gate-lib.sh" "$tmp/noaudit/bin/safe-gate-lib.sh"
 safe_test_write_roots "$tmp/noaudit/bin" "$tmp/noaudit/roots" || fail "record for the layout with no auditor"
 PROJECT_SAFE="$(safe_test_front "$tmp/noaudit/bin")/safe" project_case audit-missing 100 "$project_dir" env
 grep -Fq 'safe: BLOCKED project audit' "$PROJECT_ERR" || fail "missing safe audit did not use the BLOCKED contract"
@@ -572,8 +572,7 @@ pass "doctor missing dependency readiness"
 
 doctor_fail_dir="$doctor_tmp/fail-capabilities"
 mkdir -p "$doctor_fail_dir"
-cp "$ROOT/bin/safe" "$doctor_fail_dir/safe"
-chmod +x "$doctor_fail_dir/safe"
+safe_test_program "$ROOT" "$doctor_fail_dir" safe || fail "lay out the dispatcher with a failing auditor"
 safe_test_write_roots "$doctor_fail_dir" "$doctor_tmp/fail-roots" || fail "record for the failing-capabilities layout"
 cat > "$doctor_fail_dir/safe-run" <<'SH'
 #!/usr/bin/env bash
@@ -633,7 +632,7 @@ for dep in bash jq sha256sum readlink date awk head mkdir true env dirname basen
 done
 set +e
 PATH="$cleanbin" SAFE_DATA_DIR="$vendor_tmp/data" \
-  bash "$SAFE" vendor update --preset gh --reason x -- true 2>"$vendor_tmp/nopath.err"
+  "$SAFE" vendor update --preset gh --reason x -- true 2>"$vendor_tmp/nopath.err"
 rc=$?
 set -e
 [[ "$rc" -ne 0 ]] || fail "preset with missing binary was not refused"
