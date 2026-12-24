@@ -1031,6 +1031,10 @@ else
 fi
 
 # --- Case 12 (Q3): safe_gate_project_lane_private_names defense-in-depth guard ---
+# The stand-in edits what one program of the Bash lane answers to another. The compiled lane has no such answer.
+if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
+  printf '# c12_private_names_guard: held by TestAPrivateNameNeverReachesAPublicRequest (internal/lane)\n'
+else
 setup_case c12_private_names_guard || exit 1
 "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
   --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
@@ -1074,6 +1078,7 @@ if (( LAST_RC == 100 )) \
   pass "c12_private_names_guard: defense-in-depth guard refuses 100 on leaked private name before any public evidence call or write"
 else
   fail "c12_private_names_guard: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr") log=$(cat "${LOG}")"
+fi
 fi
 
 # --- Case 13: a namespace query that fails, or answers another shape, fails the filtered scan ---
