@@ -287,7 +287,17 @@ a bare `npm ci` in an unchanged tree costs a cache hit rather than a full
 scanner run. The source-level risk scan a `--full` scan performs is not part of
 the preflight; run `safe audit repo-audit .` for that.
 
-If `safe audit` is missing, wrappers warn once and continue. If package checks are available, package install checks fail closed: `WARN`, `BLOCK`, timeouts, and audit failures stop before the real install command runs.
+If the auditor is missing although the installation recorded it, the installation
+is broken: the gate asks at the operator's terminal and refuses with exit 102
+elsewhere. When only the wrappers were installed, they say once that there is no
+check and continue. With an auditor, package install checks fail closed: `WARN`,
+`BLOCK`, timeouts, and audit failures stop before the real install command runs.
+
+When an audit ends with no result at all (the auditor broke, or ran out of time),
+a session without an operator is refused with exit 100. At the operator's
+terminal the gate says what is missing and how to repair it, then asks whether
+to install this once without an audit. A yes is written to the audit log as
+`NO_AUDIT_TTY_OVERRIDE` and is not reused by a later install.
 
 Project scans are stricter for critical findings. The preflight reads the
 scan's **result document**, not its exit code — a scan that finds a critical
@@ -775,7 +785,8 @@ The npm verbs that can rebuild or reinstall a dependency without being a gated
 install route — `rebuild` (`rb`), `edit`, `link` (`ln`), `patch`, `uninstall`
 (`un`, `remove`, `rm`, `r`, `unlink`), and `audit`, plus their camel-case and
 abbreviated spellings — are routed through the gate for script-policy
-enforcement only (no audit, no project scan, no project lane).
+enforcement only (no audit, no project scan, no project lane). The hold is for
+npm alone: `pnpm`, `yarn` and `bun` keep their own policy on install scripts.
 
 - **By construction:** the gate asks the delegate `npm` once (from an empty
   scratch directory of the gate's own holding a minimal `package.json`, with
@@ -991,6 +1002,10 @@ and agent markers again. If the read fails or the reply cannot be confirmed,
 the gate stops with exit 102. Retry at an operator terminal. If the helper
 is missing or incompatible, run `install.sh` to restore it. A lost answer
 cannot authorize an install without a Socket score.
+
+A question waits five minutes. Then the command ends with exit 102 and says to
+run it again: a tool can start a command with a terminal at which nobody sits,
+and what waits for that command must not hang.
 
 A fresh npm/Python release inside the Socket window (default 7 days) is not
 scored automatically (2026-09-22 scope ruling): in the wrapper lane the audit
