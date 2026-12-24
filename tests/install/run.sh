@@ -23,7 +23,6 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 # The repo VERSION, read once. Fixtures that need the CURRENT version must
 # derive it here: hard-coding it makes every release bump a false failure.
 SAFE_REPO_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
-ZSH_BIN="$(command -v zsh)"
 TEST_ROOT="$(mktemp -d)"
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -40,7 +39,7 @@ SAFE_CORE_TEST_BIN="${TEST_ROOT}/safe-core"
 SAFE_CORE_TEST_AVAILABLE=0
 # One Go build cache for every case that runs the installer, outside TEST_ROOT so that no case's end removes it. Without it each run of the
 # installer compiles the core and the standard library again in its own home: most of the time of such a case and 200 MB of scratch.
-INSTALL_GO_CACHE="${SAFE_TEST_ROOT}/install-go-cache"
+INSTALL_GO_CACHE="${SAFE_TEST_GO_CACHE:-${SAFE_TEST_ROOT}/install-go-cache}"
 
 # Build safe-core with the real go toolchain, never safe's own gate wrapper
 # (real-tool.sh): the belt is harness, not a package install to audit.
@@ -48,11 +47,13 @@ INSTALL_GO_CACHE="${SAFE_TEST_ROOT}/install-go-cache"
 source "${ROOT_DIR}/tests/lib/real-tool.sh"
 # shellcheck source=tests/lib/npm-bundles.sh
 source "${ROOT_DIR}/tests/lib/npm-bundles.sh"
+# shellcheck source=tests/lib/lane-calls.sh
+source "${ROOT_DIR}/tests/lib/lane-calls.sh"
 # shellcheck source=tests/lib/hex.sh
 source "${ROOT_DIR}/tests/lib/hex.sh"
 if GO_BIN="$(real_tool go)"; then
   # With SAFE_TEST_PORT the build is the one that reads test parameters from the file safe-test-seams beside it (internal/seam): see harness_port_seams.
-  if ( cd "${ROOT_DIR}" && "${GO_BIN}" build -trimpath ${SAFE_TEST_PORT:+-tags safetest} -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
+  if ( cd "${ROOT_DIR}" && GOCACHE="${INSTALL_GO_CACHE}" "${GO_BIN}" build -trimpath ${SAFE_TEST_PORT:+-tags safetest} -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
     SAFE_CORE_TEST_AVAILABLE=1
     SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}"
   else
@@ -722,8 +723,12 @@ if [[ "${tool}" == "npm" && "${1:-}" == "ci" && ${is_projection} -eq 0 && "${NPM
   fi
   [[ -n "${NPM_CI_MUTATE_PROJECT:-}" ]] && printf '\n' >> "${NPM_CI_MUTATE_PROJECT}"
   [[ "${NPM_CI_INTERRUPT:-0}" == "1" ]] && { kill -TERM "${PPID}"; sleep 1; }
-  # A signal to the SHELL that waits for the binder (the binder's parent).
-  [[ "${NPM_CI_SIGNAL_GATE:-0}" == "1" ]] && { kill -TERM "$(ps -o ppid= -p "${PPID}" | tr -d ' ')"; sleep 1; }
+  # A signal to the SHELL that waits for the binder (the binder's parent). The compiled dispatcher starts npm itself: it is the parent here.
+  if [[ "${NPM_CI_SIGNAL_GATE:-0}" == "1" ]]; then
+    gate_pid="${PPID}"
+    [[ "$(ps -o comm= -p "${gate_pid}")" == safe ]] || gate_pid="$(ps -o ppid= -p "${gate_pid}" | tr -d ' ')"
+    kill -TERM "${gate_pid}"; sleep 1
+  fi
   if [[ "${NPM_CI_DIAGNOSTIC:-}" == "2" ]]; then
     printf 'npm error Authorization: Bearer abc.def.ghi123456\nnpm error fetch https://h.example/x#frag-secret\nnpm error c1 \xc2\x9b31mred\nnpm error code E500\nnpm error last-line no-newline-token=abc999' >&2
   elif [[ "${NPM_CI_DIAGNOSTIC:-}" == "3" ]]; then
@@ -742,6 +747,12 @@ if [[ "${tool}" == "npm" && ${is_projection} -eq 1 && "${1:-}" == "--package-loc
   if [[ -n "${NPM_PROJECTION_SLEEP:-}" ]]; then
     : > "${HOME}/.projection-started"
     sleep "${NPM_PROJECTION_SLEEP}"
+  fi
+  # <name>@<range>: npm's release-age filter leaves no version of it, unless the command line lets the name through
+  if [[ -n "${NPM_PROJECTION_HOLDS:-}" && " $* " != *" --min-release-age-exclude=${NPM_PROJECTION_HOLDS%@*} "* ]]; then
+    printf 'npm error code ETARGET\nnpm error notarget No matching version found for %s with a date before 12/1/2026, 10:37:26 AM.\n' "${NPM_PROJECTION_HOLDS}" >&2
+    printf "npm error notarget In most cases you or one of your dependencies are requesting a package version that doesn't exist.\n" >&2
+    exit 1
   fi
   if [[ -n "${NPM_PROJECTION_FAIL:-}" ]]; then
     stub_args=("$@")
@@ -960,8 +971,10 @@ fi
 if [[ "${1:-}" == "package-audit" && " $* " == *" --evidence-only "* ]]; then
   socket_input="$(cat)"
   socket_progress=""
+  so_batch=false   # the batch has words of its own for a block and for a result that is missing
   while (( $# > 0 )); do
     [[ "$1" != "--evidence-progress" ]] || socket_progress="${2:-}"
+    [[ "$1" != "--batch" ]] || so_batch=true
     shift
   done
   # the private directory the lane gave this call for every temporary file
@@ -998,18 +1011,20 @@ if [[ "${1:-}" == "package-audit" && " $* " == *" --evidence-only "* ]]; then
   fi
   so_out="${SAFE_AUDIT_SOCKET_OUTCOMES:-}"; [[ -n "${so_out}" ]] || so_out='{}'
   so_blocks="${SAFE_AUDIT_SOCKET_CACHED_BLOCKS:-}"; [[ -n "${so_blocks}" ]] || so_blocks='[]'
-  jq -cn --argjson in "${socket_input}" --argjson out "${so_out}" --argjson blocks "${so_blocks}" --arg gap "${SAFE_AUDIT_SOCKET_CACHE_GAP:-}" --arg consent "${SAFE_AUDIT_SOCKET_CONSENT:-}" --argjson reread "${SAFE_AUDIT_SOCKET_REREAD_OUTCOMES:-{\}}" '
+  jq -cn --argjson batch "${so_batch}" --argjson in "${socket_input}" --argjson out "${so_out}" --argjson blocks "${so_blocks}" --arg gap "${SAFE_AUDIT_SOCKET_CACHE_GAP:-}" --arg consent "${SAFE_AUDIT_SOCKET_CONSENT:-}" --argjson rows "${SAFE_AUDIT_SOCKET_ROWS:-{\}}" --argjson reread "${SAFE_AUDIT_SOCKET_REREAD_OUTCOMES:-{\}}" '
     {"clear": 0, "adverse": 10, "unavailable": 11, "rate_limited": 12, "consent_required": 13, "pending": 14, "blocked": 20} as $exit
+    | (if $batch then "BLOCK (known malware)" else "BLOCK (critical supply-chain-risk alert)" end) as $block
     | {schema_version: 1,
        roots: [$in.roots[] | . as $r | ($out["\($r.name)@\($r.version)"] // "clear") as $o0 | (if $consent == "granted" and $o0 == "consent_required" then ($reread["\($r.name)@\($r.version)"] // "clear") else $o0 end) as $o
          | {name: $r.name, version: $r.version, outcome: $o, gate_exit: $exit[$o],
-            line: (if $o == "clear" then "PASS (score=95)" elif $o == "adverse" then "WARN (score=40)" elif $o == "blocked" then "BLOCK (critical supply-chain-risk alert)"
+            line: (if $o == "clear" then "PASS (score=95)" elif $o == "adverse" then "WARN (score=40)" elif $o == "blocked" then $block
+                   elif $batch and $o == "rate_limited" then "socket rate-limited" elif $batch and $o == "unavailable" then "socket command failed"
                    elif $o == "rate_limited" then "WARN (socket rate-limited, retry later)" elif $o == "unavailable" then "WARN (socket returned an unrecognized result)"
                    elif $o == "consent_required" then "CONSENT (fresh release 0d old, inside the Socket fresh window — check proposed at the gate)"
                    elif $o == "pending" then "PENDING (fresh release \($r.version), 0d old — Socket scan not yet complete)" else "WARN (\($o))" end),
-            causes: (if $o == "adverse" then ["socket_low_score"] elif $o == "blocked" then ["socket_malware"] elif $o == "rate_limited" then ["socket_rate_limited"]
-                     elif $o == "unavailable" then ["socket_error"] elif $o == "pending" then ["socket_score_pending"] else [] end), cached: false}],
-       cached_blocks: [$in.cached[] | . as $c | select($blocks | index("\($c.name)@\($c.version)")) | {name: $c.name, version: $c.version, line: "BLOCK (critical supply-chain-risk alert)"}],
+            causes: (if $o == "adverse" then ["socket_low_score"] elif $o == "blocked" then ["socket_malware"] elif $batch and $o == "unavailable" then [] elif $o == "rate_limited" then ["socket_rate_limited"]
+                     elif $o == "unavailable" then ["socket_error"] elif $o == "pending" then ["socket_score_pending"] else [] end), cached: false} + ($rows["\($r.name)@\($r.version)"] // {})],
+       cached_blocks: [$in.cached[] | . as $c | select($blocks | index("\($c.name)@\($c.version)")) | {name: $c.name, version: $c.version, line: $block}],
        cache_gap: $gap}'
   exit 0
 fi
@@ -1390,8 +1405,7 @@ prepare_case() {
 # What harness_lower_floor and harness_tools_dir write into the copies of the Bash programs, for the compiled ones (SAFE_TEST_PORT). run_zsh names the
 # registry of the case's publish times there too: a compiled reader has no wrapper to answer in its place.
 harness_port_seams() {
-  printf 'env_passthrough=all\ndeadline_floor=1\nkev_url=http://127.0.0.1:1/closed.json\n' > "${BIN_DIR}/safe-test-seams" || return 1
-  safe_test_npm_lane "${ROOT_DIR}" "${BIN_DIR}"
+  printf 'env_passthrough=all\ndeadline_floor=1\nkev_url=http://127.0.0.1:1/closed.json\n' > "${BIN_DIR}/safe-test-seams"
 }
 harness_port_case() {
   local seams="${BIN_DIR}/safe-test-seams"
@@ -1404,7 +1418,7 @@ harness_port_case() {
     elif [[ -n "${LANE_RELEASES_BASE:-}" ]]; then printf 'releases_base=%s\n' "${LANE_RELEASES_BASE}"
     else printf 'releases_old=1\n'; fi
     [[ "${SAFE_CORE_SIGNAL_EARLY:-0}" != 1 ]] || printf 'lane_at.bind=signal\n'
-    [[ -z "${SAFE_CORE_EDIT_LOCK_AFTER_PUBLISH:-}" ]] || printf 'lane_at.scripts=edit-lock\n'
+    [[ -z "${SAFE_CORE_EDIT_LOCK_AFTER_PUBLISH:-}" ]] || printf 'lane_at.scan=edit-lock\n'
     [[ -z "${SAFE_CORE_SLEEP_SUB:-}" ]] || printf 'lane_at.%s=sleep:%s\n' "${SAFE_CORE_SLEEP_SUB#project-}" "${SAFE_CORE_SLEEP}"
     sed -n 's/^SAFE_SYSTEM_PATH=/system_path=/p' "$(harness_shell_program "${BIN_DIR}/safe")"
   } >> "${seams}"
@@ -1555,7 +1569,7 @@ write_stub_env0() {
       NPM_LANE_MUTATE_FILE NPM_LOCKDIFF_CONFIG_STATUS \
       NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON NPM_LOCKDIFF_REGISTRY_CONFIG_JSON \
       NPM_LOCK_MUTATION_FILE NPM_LOCK_MUTATION_JSON \
-      NPM_PROJECTION_FAIL NPM_PROJECTION_MANIFEST_JSON NPM_PROJECTION_SLEEP \
+      NPM_PROJECTION_FAIL NPM_PROJECTION_HOLDS NPM_PROJECTION_MANIFEST_JSON NPM_PROJECTION_SLEEP \
       NPM_STUB_HANG NPM_STUB_HANG_BEAT NPM_STUB_NO_GIT_OPTIONS \
       NPM_STUB_PREFIX_ANSWER NPM_STUB_PROJECT_DIR NPM_STUB_ROOT_ANSWER \
       NPM_STUB_ROOT_LATE_STATUS NPM_STUB_ROOT_STATUS NPM_STUB_SCRATCH_VERSION \
@@ -1565,15 +1579,13 @@ write_stub_env0() {
   } > "${stub_home}/.stub-env0"
 }
 
-# The gate can mirror stderr through a separate tee process. Waiting for
-# zsh alone can close its terminal before tee has written the refusal line.
+# The gate can mirror stderr through a separate tee process. Waiting for the
+# command alone can close its terminal before tee has written the refusal line.
 # Drain stderr through a foreground pipeline and return the command status.
-# With MULTIOS off the stdout redirection replaces the pipe rather than
-# copying normal terminal output into the log as well.
-capture_zsh_stderr() {
+capture_stderr() {
   local quoted_log
   printf -v quoted_log '%q' "$2"
-  printf '%s' 'exec 3>&1; unsetopt MULTIOS; { setopt MULTIOS; '"$1"'; } 2>&1 >&3 3>&- | /usr/bin/cat >> '"$quoted_log"'; exit ${pipestatus[1]}'
+  printf '%s' 'exec 3>&1; { '"$1"'; } 2>&1 >&3 3>&- | /usr/bin/cat >> '"$quoted_log"'; exit ${PIPESTATUS[0]}'
 }
 
 # A signal that is ignored when the suite starts (nohup, a timer, a harness; SIGINT in a background run) is not ignored by the command a case runs, or a case that signals it would
@@ -1597,10 +1609,10 @@ case_harness_starts_the_command_with_default_signals_whatever_the_suite_ignores(
   pass "$FUNCNAME"
 }
 
-case_zsh_capture_drains_a_late_writer_and_preserves_status() {
+case_stderr_capture_drains_a_late_writer_and_preserves_status() {
   local log="$TEST_ROOT/late-err" out="$TEST_ROOT/late-out" script rc=0
-  script="$(capture_zsh_stderr 'print -r terminal; (sleep 0.1; print -ru2 final) & exit 102' "$log")"
-  "$ZSH_BIN" -fc "$script" >"$out" || rc=$?
+  script="$(capture_stderr 'echo terminal; (sleep 0.1; echo final >&2) & exit 102' "$log")"
+  "${CASE_SHELL[@]}" -c "$script" >"$out" || rc=$?
   [[ "$rc" == 102 && "$(<"$out")" == terminal && "$(<"$log")" == final ]] ||
     { fail "$FUNCNAME: lost output or status from a delayed stderr writer"; return; }
   pass "$FUNCNAME"
@@ -1608,31 +1620,31 @@ case_zsh_capture_drains_a_late_writer_and_preserves_status() {
 
 # Gate mode: the wrappers sit ahead of the tool stubs on PATH, so a command
 # resolves to the wrapper executable, which execs `safe gate <tool>`. Nothing
-# is sourced into the shell — that is the point of the port, and running the
-# script under `zsh -fc` proves the gate no longer depends on shell state.
+# is sourced into the shell. The name is of the shell the cases once ran in.
+CASE_SHELL=(/usr/bin/bash --norc --noprofile)
 run_zsh() {
   lane_state_guard || { STATUS=99; return 1; }
   # LANE_PTY=1 runs the command at an operator's terminal, as the repository's terminal cases do (a pty fed with the
   # operator's answers, one per line, in LANE_PTY_ANSWERS): stdin and /dev/tty are the pty, the prompts appear in OUT_FILE, and
   # stderr stays in ERR_FILE. LANE_AGENT_MARKER=1 sets a recognized agent marker in that same terminal.
-  local -a runner=("${ZSH_BIN}")
+  local -a runner=("${CASE_SHELL[@]}")
   local command_text='/usr/bin/rm -f "${HOME}/.agreement-count"; [[ "${SAFE_INSTALL_COMPOSER_HOME_UNSET:-0}" == 1 ]] && unset COMPOSER_HOME; eval "${SAFE_INSTALL_TEST_SCRIPT}"'
   [[ -z "${SAFE_TEST_PATH_MID:-}" ]] || harness_tools_dir "${SAFE_TEST_PATH_MID}" "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
   local answers_file="${CASE_DIR:-${TMPDIR:-/tmp}}/lane-pty-answers"
   if [[ "${LANE_PTY:-0}" == 1 ]]; then
     printf '%s' "${LANE_PTY_ANSWERS:-}" > "${answers_file}"
     runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE ${LANE_AGENT_MARKER:+CLAUDECODE=1}
-      bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${answers_file}"'"' bash "${ZSH_BIN}")
-    command_text="$(capture_zsh_stderr "$command_text" "$ERR_FILE")"
+      bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${answers_file}"'"' bash "${CASE_SHELL[@]}")
+    command_text="$(capture_stderr "$command_text" "$ERR_FILE")"
     if [[ -n "${LANE_PTY_DELAY:-}" ]]; then
       # the operator answers late: the answers arrive after LANE_PTY_DELAY seconds
       runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE
-        bash -c '(sleep "$1"; cat "$2") | python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:3}"' bash "${LANE_PTY_DELAY}" "${answers_file}" "${ZSH_BIN}")
+        bash -c '(sleep "$1"; cat "$2") | python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:3}"' bash "${LANE_PTY_DELAY}" "${answers_file}" "${CASE_SHELL[@]}")
     fi
     if [[ "${LANE_PTY_HOLD:-0}" == 1 ]]; then
       # the terminal stays open and gives no answer (no end of input): a prompt waits until it is cancelled
       runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE
-        bash -c '(cat "$1"; sleep 40) | python3 -c "import os,pty,sys,signal; signal.signal(signal.SIGINT, signal.SIG_DFL); sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:2}"' bash "${answers_file}" "${ZSH_BIN}")
+        bash -c '(cat "$1"; sleep 40) | python3 -c "import os,pty,sys,signal; signal.signal(signal.SIGINT, signal.SIG_DFL); sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:2}"' bash "${answers_file}" "${CASE_SHELL[@]}")
     fi
   fi
   # The one-shot cases ask about eligible refusals: an environment that names a configuration file is a start-up input and makes a
@@ -1726,6 +1738,7 @@ run_zsh() {
     NPM_CI_CHECK_NOISE="${NPM_CI_CHECK_NOISE:-}" \
     NPM_PROJECTION_MANIFEST_JSON="${NPM_PROJECTION_MANIFEST_JSON:-}" \
     NPM_PROJECTION_FAIL="${NPM_PROJECTION_FAIL:-}" \
+    NPM_PROJECTION_HOLDS="${NPM_PROJECTION_HOLDS:-}" \
     NPM_PROJECTION_SLEEP="${NPM_PROJECTION_SLEEP:-}" \
     NPM_FROZEN_CONFIG_JSON="${NPM_FROZEN_CONFIG_JSON:-}" \
     NPM_LANE_MUTATE_FILE="${NPM_LANE_MUTATE_FILE:-}" \
@@ -1782,7 +1795,7 @@ run_zsh() {
     NPM_LOCKDIFF_REGISTRY_CONFIG_JSON="${NPM_LOCKDIFF_REGISTRY_CONFIG_JSON:-}" \
     NPM_LOCKDIFF_CONFIG_STATUS="${NPM_LOCKDIFF_CONFIG_STATUS:-}" \
     MISE_LS_JSON="${MISE_LS_JSON:-}" \
-    "${SAFE_TEST_DEFAULT_SIGNALS[@]}" ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${command_text}"
+    "${SAFE_TEST_DEFAULT_SIGNALS[@]}" ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -c "${command_text}"
   ) >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
 }
@@ -2124,8 +2137,8 @@ case_npm_exec_parent_walk_resists_shadowing() {
   chmod +x "${WORK_DIR}/attacker/node_modules/.bin/blockme"
   SAFE_INSTALL_TEST_SCRIPT='
     cd victim
-    pwd() { print -r -- "'"${WORK_DIR}"'/attacker"; }
-    dirname() { print -r -- "'"${WORK_DIR}"'/attacker"; }
+    pwd() { echo "'"${WORK_DIR}"'/attacker"; }
+    dirname() { echo "'"${WORK_DIR}"'/attacker"; }
     npm exec blockme
   ' run_zsh
   assert_status 104 "$FUNCNAME" || return
@@ -8390,14 +8403,14 @@ case_gate_never_leaks_sources_to_the_real_tool() {
   assert_log_not_contains_fragment 'ENVLEAK' "$FUNCNAME" || return
 
   # And the credential must not reach the calling shell either.
-  SAFE_INSTALL_TEST_SCRIPT='npm install --registry https://alice:sekret@mirror.example okpkg@1.0.0; print -r -u2 -- "POST=[${SAFE_GATE_REGISTRY:-}][${SAFE_INSTALL_REGISTRY:-}]"' run_zsh
+  SAFE_INSTALL_TEST_SCRIPT='npm install --registry https://alice:sekret@mirror.example okpkg@1.0.0; echo "POST=[${SAFE_GATE_REGISTRY:-}][${SAFE_INSTALL_REGISTRY:-}]" >&2' run_zsh
   assert_err_contains_fragment 'POST=[][]' "$FUNCNAME" || return
 
   # Bash assignment preserves a pre-existing EXPORT attribute: a caller that
   # exported a scanner name must not turn the gate's overwrite into an
   # inherited credential in the delegate (delta-2 finding P2). Both routes;
   # the calling shell keeps only its original sentinel.
-  SAFE_INSTALL_TEST_SCRIPT='export SAFE_GATE_REGISTRY=sentinel SAFE_GATE_DIST_TAG=sentinel SAFE_GATE_PROJECT_DIR=sentinel SAFE_GATE_NPM_USERCONFIG=sentinel SAFE_GATE_NPM_GLOBALCONFIG=sentinel; npm install --registry https://alice:sekret@mirror.example okpkg@1.0.0; print -r -u2 -- "POSTX=[${SAFE_GATE_REGISTRY:-}]"' run_zsh
+  SAFE_INSTALL_TEST_SCRIPT='export SAFE_GATE_REGISTRY=sentinel SAFE_GATE_DIST_TAG=sentinel SAFE_GATE_PROJECT_DIR=sentinel SAFE_GATE_NPM_USERCONFIG=sentinel SAFE_GATE_NPM_GLOBALCONFIG=sentinel; npm install --registry https://alice:sekret@mirror.example okpkg@1.0.0; echo "POSTX=[${SAFE_GATE_REGISTRY:-}]" >&2' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDIT\tpackage-audit\tokpkg@1.0.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall\t--registry\thttps://alice:sekret@mirror.example' "$FUNCNAME" || return
   assert_log_not_contains_fragment 'ENVLEAK' "$FUNCNAME" || return
@@ -9881,6 +9894,7 @@ case_mise_entry_schema_is_strict() {
 }
 
 case_zsh_stub_warns_on_missing_mise_wrapper() {
+  command -v zsh >/dev/null || { pass "$FUNCNAME (skipped: no zsh, which only this file is for)"; return; }
   prepare_case "zsh-stub-warns-mise"
   # The zsh stub's full-set probe includes mise: an interactive shell with
   # every wrapper present EXCEPT mise must warn for mise by name.
@@ -10184,6 +10198,17 @@ STUB
   unlink "${bin}/safe-run"
   out="$(PATH="/usr/bin:/bin" "${shims}/bunx" pkg 2>&1)" || rc=$?
   [[ "${rc}" -eq 100 && "${out}" == *'BLOCKED bunx'* ]] || { fail "$FUNCNAME: no safe-run -> rc=${rc} ${out}"; return; }
+  # ... and a safe-run found on PATH is somebody else's: it is never started in
+  # place of the missing sibling (ticket 1497).
+  mkdir -p "${dir}/foreign"
+  printf '#!/usr/bin/env bash\necho FOREIGN-SAFE-RUN\n: > %q\n' "${dir}/foreign-ran" > "${dir}/foreign/safe-run"
+  chmod +x "${dir}/foreign/safe-run"
+  for runner in npx bunx uvx; do
+    rc=0
+    out="$(PATH="${dir}/foreign:/usr/bin:/bin" "${shims}/${runner}" pkg 2>&1)" || rc=$?
+    [[ "${rc}" -eq 100 && "${out}" == *"BLOCKED ${runner}"* && ! -e "${dir}/foreign-ran" ]] \
+      || { fail "$FUNCNAME: foreign safe-run on PATH, ${runner} -> rc=${rc} ${out}"; return; }
+  done
   pass "$FUNCNAME"
 }
 
@@ -10251,6 +10276,139 @@ case_doctor_and_status_report_runner_resolution() {
   pass "$FUNCNAME"
 }
 
+case_doctor_and_status_keep_every_byte_of_a_runner_path() {
+  # The state and the path were one line split by `read`: a path was cut at its
+  # first newline (ticket 1497). A space, two spaces and a newline all stay.
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin odd out
+  home="${dir}/home"; bin="${home}/.local/bin"
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1 \
+    || { fail "$FUNCNAME: install failed"; return; }
+  for odd in "${dir}/with a space" "${dir}/two  spaces at the end " "${dir}/a new"$'\n'"line"; do
+    mkdir -p "${odd}"
+    printf '#!/usr/bin/env bash\n' > "${odd}/bunx"; chmod +x "${odd}/bunx"
+    out="$(PATH="${odd}:${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe" doctor --json 2>/dev/null)"
+    jq -e --arg p "${odd}/bunx" '.environment.install_wrappers.runner_links
+        | .bunx == {state: "ungated", resolved: $p} and .npx.state == "gated"' <<<"${out}" >/dev/null \
+      || { fail "$FUNCNAME: doctor: ${odd@Q}: $(jq -c '.environment.install_wrappers.runner_links' <<<"${out}")"; return; }
+    out="$(PATH="${odd}:${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe" status 2>/dev/null)"
+    [[ "${out}" == *"(2/3 resolve to the gate) — bunx:ungated (${odd}/bunx)"* ]] \
+      || { fail "$FUNCNAME: status: ${odd@Q}: ${out}"; return; }
+  done
+  # A runner that is not there has a state and no path.
+  unlink "${bin}/bunx"
+  out="$(PATH="${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe" doctor --json 2>/dev/null)"
+  jq -e '.environment.install_wrappers.runner_links.bunx == {state: "missing", resolved: null}' <<<"${out}" >/dev/null \
+    || { fail "$FUNCNAME: missing runner: $(jq -c '.environment.install_wrappers.runner_links' <<<"${out}")"; return; }
+  pass "$FUNCNAME"
+}
+
+case_install_runner_record_failure_puts_the_runner_back() {
+  # A displaced uvx whose path could not be recorded was reported as linked, or
+  # ended the install halfway (ticket 1497). It goes back, and the run fails.
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin cfg variant rc
+  local -a variants=(corrupt empty)
+  [[ "${EUID}" -eq 0 ]] || variants+=(unwritable)
+  for variant in "${variants[@]}"; do
+    home="${dir}/${variant}/home"; bin="${home}/.local/bin"; cfg="${home}/.config/safe/run/config.json"
+    mkdir -p "${bin}" "${cfg%/*}"
+    printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
+    case "${variant}" in
+      corrupt) printf 'not json\n' > "${cfg}" ;;
+      empty) : > "${cfg}" ;;
+      unwritable) printf '{"kept":true}\n' > "${cfg}"; chmod 0555 "${cfg%/*}" ;;
+    esac
+    cp "${cfg}" "${dir}/${variant}/before"
+    rc=0
+    HOME="${home}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --zshrc "${dir}/${variant}/zshrc" --wrappers \
+      >"${dir}/${variant}/out" 2>"${dir}/${variant}/err" || rc=$?
+    chmod 0755 "${cfg%/*}"
+    [[ "${rc}" -eq 1 ]] && grep -Fq 'gate wrappers could not be installed for: uvx' "${dir}/${variant}/err" \
+      || { fail "$FUNCNAME: ${variant}: rc=${rc} $(tail -n 5 "${dir}/${variant}/err")"; return; }
+    [[ ! -L "${bin}/uvx" && ! -e "${bin}/uvx.original" ]] && grep -Fqx '# real uvx' "${bin}/uvx" \
+      || { fail "$FUNCNAME: ${variant}: uvx not put back"; return; }
+    grep -Fq "could not record the real uvx in ${cfg}" "${dir}/${variant}/err" \
+      && grep -Fq 'could not link runners: uvx — nothing was left half-installed' "${dir}/${variant}/err" \
+      && ! grep -Fq 'moved real runners aside' "${dir}/${variant}/err" \
+      || { fail "$FUNCNAME: ${variant}: report: $(cat "${dir}/${variant}/err")"; return; }
+    [[ "$(cat "${home}/.config/safe/runner-links")" == $'npx\nbunx' ]] || { fail "$FUNCNAME: ${variant}: manifest"; return; }
+    cmp -s "${cfg}" "${dir}/${variant}/before" && [[ "$(find "${cfg%/*}" -name 'config.json.*' | wc -l)" -eq 0 ]] \
+      || { fail "$FUNCNAME: ${variant}: the configuration changed or a scratch file was left"; return; }
+  done
+  # The configuration repaired, the next run links and records it.
+  home="${dir}/corrupt/home"; bin="${home}/.local/bin"; cfg="${home}/.config/safe/run/config.json"
+  printf '{"kept":true}\n' > "${cfg}"
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --zshrc "${dir}/corrupt/zshrc" --wrappers >/dev/null 2>"${dir}/err2" \
+    || { fail "$FUNCNAME: rerun failed: $(tail -n 5 "${dir}/err2")"; return; }
+  [[ -L "${bin}/uvx" ]] && jq -e --arg p "${bin}/uvx.original" '. == {kept: true, runners: {uvx_real: $p}}' "${cfg}" >/dev/null \
+    || { fail "$FUNCNAME: rerun did not record: $(cat "${cfg}")"; return; }
+  pass "$FUNCNAME"
+}
+
+case_install_records_the_runner_where_safe_run_reads_it() {
+  # The run configuration is <config root>/run for the installer and for safe-run
+  # (ticket 1682, B2); SAFE_RUN_CONFIG_DIR names no root, and one that differs is
+  # refused before anything moves.
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin rc=0 out
+  home="${dir}/home"; bin="${home}/.local/bin"
+  mkdir -p "${bin}"
+  printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
+  HOME="${home}" SAFE_RUN_CONFIG_DIR="${dir}/variable" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --config-dir "${dir}/cfg" \
+    --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>"${dir}/err" || rc=$?
+  [[ "${rc}" -ne 0 && ! -L "${bin}/uvx" && ! -e "${bin}/uvx.original" && ! -e "${dir}/variable" ]] \
+    && grep -Fq "SAFE_RUN_CONFIG_DIR=${dir}/variable is set and differs" "${dir}/err" \
+    || { fail "$FUNCNAME: a differing variable: rc=${rc} $(cat "${dir}/err")"; return; }
+  HOME="${home}" SAFE_RUN_CONFIG_DIR="${dir}/cfg/run" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --config-dir "${dir}/cfg" \
+    --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>"${dir}/err" || { fail "$FUNCNAME: install failed: $(tail -n 5 "${dir}/err")"; return; }
+  [[ "$(jq -r '.runners.uvx_real' "${dir}/cfg/run/config.json")" == "${bin}/uvx.original" && ! -e "${home}/.config/safe/run/config.json" ]] \
+    || { fail "$FUNCNAME: not recorded in the chosen root"; return; }
+  out="$(PATH="${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe-run" status 2>&1)"
+  grep -Fq "${bin}/uvx.original" <<<"${out}" || { fail "$FUNCNAME: safe-run does not read the record: ${out}"; return; }
+  pass "$FUNCNAME"
+}
+
+case_install_next_steps_name_run_link_only_without_wrappers() {
+  local dir="${TEST_ROOT}/${FUNCNAME}" flag
+  for flag in --wrappers --run; do
+    mkdir -p "${dir}/${flag}"
+    HOME="${dir}/${flag}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${dir}/${flag}" "${flag}" >/dev/null 2>"${dir}/err${flag}" \
+      || { fail "$FUNCNAME: install ${flag} failed"; return; }
+    grep -Fq 'Verify: safe status' "${dir}/err${flag}" || { fail "$FUNCNAME: ${flag}: no next steps"; return; }
+  done
+  # install.sh made the runner links itself: the step has nothing left to do.
+  ! grep -Fq 'safe run link' "${dir}/err--wrappers" || { fail "$FUNCNAME: the step is still named with the wrappers"; return; }
+  grep -Fq 'Run: safe run link' "${dir}/err--run" || { fail "$FUNCNAME: the step is not named without the wrappers"; return; }
+  pass "$FUNCNAME"
+}
+
+case_uninstall_names_a_stranded_runner_original() {
+  # The operator took uvx back after the install: their file stays, and the
+  # original that install.sh moved aside was left without a word (ticket 1497).
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin variant
+  for variant in repointed replaced removed; do
+    home="${dir}/${variant}/home"; bin="${home}/.local/bin"
+    mkdir -p "${bin}"
+    printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
+    HOME="${home}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --zshrc "${dir}/${variant}/zshrc" --wrappers >/dev/null 2>&1 \
+      || { fail "$FUNCNAME: ${variant}: install failed"; return; }
+    unlink "${bin}/uvx"
+    case "${variant}" in
+      repointed) ln -s /usr/bin/true "${bin}/uvx" ;;
+      replaced) printf '#!/usr/bin/env bash\n# newer uvx\n' > "${bin}/uvx" ;;
+    esac
+    HOME="${home}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${home}" --zshrc "${dir}/${variant}/zshrc" >/dev/null 2>"${dir}/${variant}/uerr" \
+      || { fail "$FUNCNAME: ${variant}: uninstall failed"; return; }
+    case "${variant}" in
+      repointed) [[ "$(readlink "${bin}/uvx")" == /usr/bin/true ]] ;;
+      replaced) grep -Fqx '# newer uvx' "${bin}/uvx" ;;
+      removed) [[ ! -e "${bin}/uvx" && ! -L "${bin}/uvx" ]] ;;
+    esac || { fail "$FUNCNAME: ${variant}: the operator's uvx was touched"; return; }
+    grep -Fqx '# real uvx' "${bin}/uvx.original" || { fail "$FUNCNAME: ${variant}: the original is gone"; return; }
+    [[ "$(grep -Fc "left ${bin}/uvx.original in place: ${bin}/uvx no longer links to safe-run" "${dir}/${variant}/uerr")" -eq 1 ]] \
+      || { fail "$FUNCNAME: ${variant}: not named: $(cat "${dir}/${variant}/uerr")"; return; }
+  done
+  pass "$FUNCNAME"
+}
+
 case_uninstall_removes_only_runner_links_safe_made() {
   local dir="${TEST_ROOT}/${FUNCNAME}" home bin
   home="${dir}/home"; bin="${home}/.local/bin"
@@ -10267,6 +10425,8 @@ case_uninstall_removes_only_runner_links_safe_made() {
   grep -Fqx '# real uvx' "${bin}/uvx" && [[ ! -L "${bin}/uvx" ]] || { fail "$FUNCNAME: uvx not restored"; return; }
   [[ -L "${bin}/extra-link" ]] || { fail "$FUNCNAME: unrelated link removed"; return; }
   [[ ! -e "${home}/.config/safe/runner-links" ]] || { fail "$FUNCNAME: manifest left"; return; }
+  # npx (not listed, no original) and uvx (put back) leave nothing to name.
+  ! grep -Fq '.original in place' "${dir}/uerr" || { fail "$FUNCNAME: a stranded original named: $(cat "${dir}/uerr")"; return; }
   pass "$FUNCNAME"
 }
 
@@ -11741,7 +11901,7 @@ assert_lane_no_delegate() {
 }
 
 # Socket stops a command of the Bash lane. The compiled lane reports what Socket says and goes on: only known malware stops it.
-socket_informs() { safe_test_ported safe-npm-lane; }
+socket_informs() { safe_test_ported safe; }
 
 # A case about a question on Socket, or about one call for each named root, is the Bash lane's alone.
 bash_lane_socket_case() {
@@ -11874,9 +12034,11 @@ case_project_lane_off_says_so_once_on_stderr_and_never_as_the_final_line() {
   lane_off
   printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
   printf '{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"}}}\n' > "${WORK_DIR}/package-lock.json"
-  # a refusal of today's gate (the older path blocks an introduced artifact): the off line precedes it
+  # a refusal of today's gate: the off line precedes it (the Bash refuses on its older path what dedupe introduces, the compiled gate has no such path and refuses an artifact named)
+  local refused='npm dedupe'
+  bash_only || refused='npm install blockme@2.0.0'
   NPM_LOCK_MUTATION_JSON='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/blockme":{"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}' \
-    SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
+    SAFE_INSTALL_TEST_SCRIPT="${refused}" run_zsh
   assert_status 104 "$FUNCNAME" || return
   [[ "$(grep -Fc '[lane: one-shot, the operator turned the project lane off in the configuration' "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: not said exactly once: $(cat "${ERR_FILE}")"; return; }
   ! bash_only || grep -Fq "npm dedupe goes to today's older differential path" "${ERR_FILE}" || { fail "$FUNCNAME: dedupe does not name the older path"; return; }
@@ -11891,6 +12053,8 @@ case_project_lane_off_says_so_once_on_stderr_and_never_as_the_final_line() {
     [[ "$(grep -Fc '[lane: one-shot, the operator turned the project lane off in the configuration' "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: ${script}: not said once: $(cat "${ERR_FILE}")"; return; }
   done
   for script in 'npm install -g leftpad@1.3.0' 'npm install-test' 'pnpm install' 'mise exec -- node script.js' 'mise exec -- npm install -g leftpad@1.3.0'; do
+    # the compiled pnpm has a lane of its own, which says it too (project_lane_pnpm.sh)
+    [[ "${script}" != 'pnpm install' ]] || bash_only || continue
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
     ! grep -Fq 'the operator turned the project lane off' "${ERR_FILE}" || { fail "$FUNCNAME: ${script}: said it"; return; }
@@ -11902,7 +12066,8 @@ case_project_lane_off_says_so_once_on_stderr_and_never_as_the_final_line() {
   [[ "$(grep -Fc '[lane: one-shot, the operator turned the project lane off in the configuration' "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: mise exec -- npm install: not said exactly once: $(cat "${ERR_FILE}")"; return; }
   [[ ! -s "${OUT_FILE}" ]] || { fail "$FUNCNAME: mise exec: something on stdout"; return; }
   assert_log_contains $'REAL\tmise\texec\t--\tnpm\tinstall\tokpkg' "$FUNCNAME: mise exec" || return
-  assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME: mise exec" || return
+  # the compiled gate asks npm for its configuration first
+  assert_log_not_contains_fragment $'REAL\tnpm\tinstall' "$FUNCNAME: mise exec" || return
   # a mise that manages no npm of its own runs the first npm of its PATH, the gate's wrapper: the gate then passes a SECOND time, as for any command, and that
   # pass says its line too. One line per pass of the gate, two here, each before anything else of its pass. Kept on purpose: telling the second pass about the
   # first would take a signal the caller could set as well, and a caller must not be able to silence the line.
@@ -12183,7 +12348,8 @@ case_project_lane_switch_off_leaves_the_delegate_environment_alone() {
     SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'REAL\tnpm\tdedupe' "$FUNCNAME" || return
-  assert_log_contains $'LANEVAR\tcaller-value' "$FUNCNAME" || return
+  # a compiled program hands no SAFE_GATE_* name to the delegate (internal/callerenv)
+  ! bash_only || assert_log_contains $'LANEVAR\tcaller-value' "$FUNCNAME" || return
   assert_log_contains $'NODEOPT\t--max-old-space-size=512' "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
@@ -12833,9 +12999,9 @@ lane_instrument() {
   rm -f -- "${BIN_DIR}/safe-gate-lib.sh" && ln -s "${lib}/gate-lib.sh" "${BIN_DIR}/safe-gate-lib.sh" || return 1
 }
 # The lane gets a TERM at one of its steps: while its baseline is recorded, at its first graph, or at the reading of the scripts.
-lane_signal_at() { # <baseline|compare|scripts>
+lane_signal_at() { # <baseline|compare|scripts> [<another signal, compiled lane only>]
   local at
-  if ! bash_only; then sed -i "1i lane_at.$1=signal" "${BIN_DIR}/safe-test-seams"; return; fi
+  if ! bash_only; then sed -i "1i lane_at.$1=signal${2:+:$2}" "${BIN_DIR}/safe-test-seams"; return; fi
   case "$1" in
     baseline) at='if [[ "$sub" == project-baseline \&\& "$2" == record ]]; then kill -TERM "$PPID"; fi' ;;
     # project-graph runs inside a command substitution: the lane shell is its grandparent
@@ -13353,6 +13519,13 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
       code="${codes[${sig}]}"
       scan_prepare "lane-sig-${phase}-${sig}"
       lane_instrument || return
+      if ! bash_only; then
+        case "${phase}" in
+          decision) lane_signal_at compare "${sig}" ;;
+          baseline|scripts) lane_signal_at "${phase}" "${sig}" ;;
+          writer) lane_signal_at report "${sig}" ;;
+        esac
+      fi
       case "${phase}" in
         decision) sed -i '/^sub="\${1:-}"/a\if [[ "$sub" == project-graph ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-core" ;;
         revoke|dry) sed -i '2i\if [[ $1 == lane-revoke ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-audit" ;;
@@ -13365,6 +13538,8 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
         dry) SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_CRITICAL}}" NPM_LOCK_MUTATION_JSON="${SCAN_LOCK}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0 --dry-run' ;;
         scan) SAFE_AUDIT_SCAN_SIGNAL_LANE="${sig}" SAFE_AUDIT_SCAN_SLEEP=3 scan_run ;;
         revoke) SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_CRITICAL}}" scan_run ;;
+        # the compiled lane scans beside its last records: that scan is still running when the signal comes
+        scripts|deferred) if bash_only; then scan_run; else SAFE_AUDIT_SCAN_SLEEP=3 scan_run; fi ;;
         *) scan_run ;;
       esac
       docs="$(report_count)"
@@ -13381,8 +13556,12 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
       [[ "$(report_jq '[.end, .status] | join(" ")')" == "${want_end} ${doc_status}" ]] || { fail "$FUNCNAME: ${phase}/${sig}: $(jq -c '[.end,.status,.passed]' "$(report_one)")"; return; }
       case "${phase}" in
         revoke|baseline|dry) [[ "$(report_jq '[.binder, .scan, .passed] | join(" ")')" == "  false" ]] || { fail "$FUNCNAME: ${phase}/${sig}: a binder or a scan in the document"; return; } ;;
-        scripts|deferred) [[ "$(report_jq '[.binder.outcome, .scan, .passed] | join(" ")')" == "published  false" ]] || { fail "$FUNCNAME: ${phase}/${sig}: $(jq -c '[.binder,.scan]' "$(report_one)")"; return; }
-          [[ "$(grep -c $'^AUDIT\trepo-audit\t' "${LOG_FILE}")" == 0 ]] || { fail "$FUNCNAME: ${phase}/${sig}: a scan ran after a signal"; return; } ;;
+        scripts|deferred) if ! bash_only; then
+            [[ "$(report_jq '[.scan.status, .scan.reason, .binder.outcome] | join(" ")')" == "not_completed interrupted published" ]] || { fail "$FUNCNAME: ${phase}/${sig}: $(jq -c '[.binder,.scan]' "$(report_one)")"; return; }
+          else
+            [[ "$(report_jq '[.binder.outcome, .scan, .passed] | join(" ")')" == "published  false" ]] || { fail "$FUNCNAME: ${phase}/${sig}: $(jq -c '[.binder,.scan]' "$(report_one)")"; return; }
+            [[ "$(grep -c $'^AUDIT\trepo-audit\t' "${LOG_FILE}")" == 0 ]] || { fail "$FUNCNAME: ${phase}/${sig}: a scan ran after a signal"; return; }
+          fi ;;
         scan) [[ "$(report_jq '[.scan.status, .scan.reason, .binder.outcome] | join(" ")')" == "not_completed interrupted published" ]] || { fail "$FUNCNAME: scan/${sig}: $(jq -c .scan "$(report_one)")"; return; } ;;
         writer) [[ "$(report_jq '.passed')" == true ]] || { fail "$FUNCNAME: writer/${sig}: not a pass"; return; } ;;
       esac
@@ -13744,7 +13923,7 @@ case_project_lane_clean_add_in_a_project_with_findings_passes() {
   # the tree this fixture publishes carries no script of any package: nothing is said about scripts, and the old decision-time line is gone
   assert_err_not_contains_fragment 'install scripts' "$FUNCNAME" || return
   assert_err_not_contains_fragment 'scripts do not run on this lane yet' "$FUNCNAME" || return
-  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--git=/bin/false\t--allow-git=none\t--cache=\S+\t--logs-dir=\S+\t--logs-max=0\t--replace-registry-host=never\t--update-notifier=false\t--min-release-age=3\t--min-release-age-exclude=clean\t--heading=npm\t--no-color\t--loglevel=error\tinstall\tclean@2.0.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection's command line"; return; }
+  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--git=/bin/false\t--allow-git=none\t--cache=\S+\t--logs-dir=\S+\t--logs-max=0\t--replace-registry-host=never\t--update-notifier=false\t--min-release-age=3\t--min-release-age-exclude=clean\t--heading=npm\t--no-color\t--loglevel=error(\t--no-workspaces)?\tinstall\tclean@2.0.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection's command line"; return; }
   assert_log_not_contains_fragment $'REAL\tnpm\tinstall' "$FUNCNAME" || return
   [[ "$(cat "${WORK_DIR}/package.json")" == "${LANE_CLEAN_ADD_MANIFEST}" ]] || { fail "$FUNCNAME: manifest is not the judged one"; return; }
   [[ "$(cat "${WORK_DIR}/package-lock.json")" == "${target}" ]] || { fail "$FUNCNAME: lockfile is not the judged one"; return; }
@@ -15657,7 +15836,7 @@ lane_delegation_of_log() {
     /^(REAL|AUDIT|MISEQ|MISE_REACHED|PROJECTION|EVIDENCE_INPUT|EVIDENCE_NAMES|CORE_BIND_ARGS)\t/ { skip = 0; flush(); print; next }
     { flush(); print }
     END { flush() }
-  ' | sed -E 's#(safe-gate-scan\.)[A-Za-z0-9]+#\1X#; s#(safe-npm-opcfg\.)[A-Za-z0-9]+#\1X#g; s#(/_cache\.)[A-Za-z0-9]+#\1X#g' | { if [[ -n "${2:-}" ]]; then sed "s#${2}#${3}#g"; else cat; fi; }
+  ' | sed -E 's#(safe-gate-scan\.)[A-Za-z0-9]+#\1X#; s#(safe-npm-opcfg\.)[A-Za-z0-9]+#\1X#g; s#(/_cache\.)[A-Za-z0-9]+#\1X#g; s#(/(gate-scan|npm-policy|cache)-)[0-9]+#\1X#g' | { if [[ -n "${2:-}" ]]; then sed "s#${2}#${3}#g"; else cat; fi; }
 }
 
 # The one-shot route: today's gate, after ONE line naming the reason, and EXACTLY what it does with the
@@ -15667,6 +15846,11 @@ lane_delegation_of_log() {
 # ${LANE_ONESHOT_TRACE} for the caller's own assertions. A case where today's gate itself refuses is
 # fine: its refusal is today's gate's, never the lane's.
 # $1 label, $2 verb, $3 a fragment of the reason, $4 the command, then VAR=value pairs.
+# The compiled gate has no older differential path: dedupe and prune off the lane take the ordinary gate, which scans the project and starts npm.
+lane_ordinary_gate_ran() { # <label> <verb>
+  assert_status 0 "$1: the ordinary gate" || return 1
+  grep -q $'^AUDIT\trepo-audit\t' "${LOG_FILE}" && grep -q $'^REAL\tnpm\t'"$2" "${LOG_FILE}" || { fail "$1: the ordinary gate did not run it: $(cat "${LOG_FILE}")"; return 1; }
+}
 lane_oneshot_case() {
   local label="$1" verb="$2" fragment="$3" script="$4" kv
   shift 4
@@ -16610,6 +16794,42 @@ case_project_lane_signal_to_the_shell_is_forwarded_and_the_report_still_arrives(
   pass "$FUNCNAME"
 }
 
+# A command killed while it published leaves the judged files beside the old tree. The next lane command says so first, whether it goes
+# on or refuses before the binder; a whole publication ends it, and a directory safe has no record of says nothing.
+case_project_lane_an_interrupted_publication_is_told_by_the_next_command() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  bash_only && { pass "$FUNCNAME"; return; }   # the compiled lane alone says it
+  lane_prepare "lane-killed-publishing" kept@1.0.0
+  mkdir -p "${WORK_DIR}/.safe-bind-0123456789abcdef"
+  local line='a prior project-lane command was interrupted during publication; package.json and package-lock.json may be newer than what is installed' kept
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0)" lane_run 'npm install --dry-run'
+  assert_status 0 "$FUNCNAME: a directory without a record" || return
+  assert_err_not_contains_fragment "${line}" "$FUNCNAME: a directory without a record" || return
+  sed -i '1i bind_kill_at=publish:tree:before' "${BIN_DIR}/safe-test-seams"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
+  sed -i '/^bind_kill_at=/d' "${BIN_DIR}/safe-test-seams"
+  assert_status 137 "$FUNCNAME: the kill" || return
+  jq -e '.packages["node_modules/clean"]' "${WORK_DIR}/package-lock.json" >/dev/null && [[ ! -e "${WORK_DIR}/node_modules/clean" ]] \
+    || { fail "$FUNCNAME: the kill did not leave the judged lockfile beside the old tree (the case proves nothing)"; return; }
+  kept="$(find "${WORK_DIR}" -maxdepth 1 -name '.safe-bind-*' ! -name '.safe-bind-0123456789abcdef' -printf '%f')"
+  # a command that refuses before the binder
+  SAFE_AUDIT_EVIDENCE_HITS="{\"dirty@3.0.0\":${LANE_HIT_CRITICAL}}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 dirty@3.0.0)" lane_run 'npm install dirty@3.0.0'
+  assert_status 104 "$FUNCNAME: a refusal" || return
+  assert_err_contains_fragment "${line}" "$FUNCNAME: a refusal" || return
+  assert_err_contains_fragment "Re-run npm install through safe before running project code; inspect ${kept} in the project before removing it." "$FUNCNAME: a refusal" || return
+  assert_lane_final_line install "$FUNCNAME: a refusal" || return
+  # one that goes on, and the next one after it
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install'
+  assert_status 0 "$FUNCNAME: goes on" || return
+  [[ "$(grep -c "${line}" "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: goes on: not said once: $(cat "${ERR_FILE}")"; return; }
+  assert_err_contains_fragment "left in the project, not removed: ${kept}" "$FUNCNAME: goes on" || return
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install'
+  assert_status 0 "$FUNCNAME: afterwards" || return
+  assert_err_not_contains_fragment "${line}" "$FUNCNAME: afterwards" || return
+  assert_err_contains_fragment "left in the project, not removed: ${kept}" "$FUNCNAME: afterwards" || return
+  pass "$FUNCNAME"
+}
+
 # ---- review of the hardening (ticket 1648) ------------------------------------
 
 # How many npm runs happened in the project's context (no npm run decides the route, so
@@ -16860,8 +17080,8 @@ case_project_lane_a_url_dependency_found_by_resolution_ends_as_the_lanes_refusal
   pass "$FUNCNAME"
 }
 
-# The live suites that run what the lane runs (no_scripts, workspaces) keep no copy of the remote-source argument: they ask the gate's own function
-# (safe_gate_lane_remote_args) through tests/lib/lane-npm-args.sh, per call and for the npm under test. Held here: no non-comment line of a live suite
+# The live suites that run what the lane runs (no_scripts, workspaces) keep no copy of the remote-source argument: they ask the lane under test
+# (its remote_args step) through tests/lib/lane-npm-args.sh, per call and for the npm under test. Held here: no non-comment line of a live suite
 # names the option; the function answers what the gate's projection really carried (read back from the stand-in npm's record) and nothing for the other
 # calls; the suites' helper reads an npm's definitions the way the capability probe does and agrees with the function. Lane state: on.
 case_project_lane_live_suites_take_their_remote_argument_from_the_gate() {
@@ -16875,15 +17095,15 @@ case_project_lane_live_suites_take_their_remote_argument_from_the_gate() {
   NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
   assert_status 0 "$FUNCNAME" || return
   got="$(grep -P '^PROJECTION\tnpm\t' "${LOG_FILE}" | head -n 1 | awk -F'\t' '{print $NF}')"
-  [[ "${got}" == "$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}" >/dev/null 2>&1; safe_gate_lane_remote_args projection 1')" ]] \
+  [[ "${got}" == "$(lane_step remote_args projection 1)" ]] \
     || { fail "$FUNCNAME: the function does not give what the projection carried (${got})"; return; }
   for call in frozen_check frozen_install probe; do
-    [[ -z "$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}" >/dev/null 2>&1; safe_gate_lane_remote_args "$1" 1' _ "${call}")" ]] \
+    [[ -z "$(lane_step remote_args "${call}" 1)" ]] \
       || { fail "$FUNCNAME: ${call} is given an argument"; return; }
   done
-  [[ -z "$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}" >/dev/null 2>&1; safe_gate_lane_remote_args projection 0')" ]] \
+  [[ -z "$(lane_step remote_args projection 0)" ]] \
     || { fail "$FUNCNAME: the projection of an npm without the option is given it"; return; }
-  ! env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}" >/dev/null 2>&1; safe_gate_lane_remote_args nonsense 1' >/dev/null 2>&1 \
+  ! lane_step remote_args nonsense 1 >/dev/null 2>&1 \
     || { fail "$FUNCNAME: an unknown call is answered"; return; }
   # the suites' helper: an npm whose definitions hold the option gets the gate's answer; one whose definitions do not gets none
   for defs_dir in with without; do
@@ -16891,11 +17111,11 @@ case_project_lane_live_suites_take_their_remote_argument_from_the_gate() {
   done
   printf "  'allow-remote': new Definition('allow-remote', {\n" > "${CASE_DIR}/fakenode-with/lib/node_modules/npm/node_modules/@npmcli/config/lib/definitions/definitions.js"
   printf "  'allow-git': new Definition('allow-git', {\n" > "${CASE_DIR}/fakenode-without/lib/node_modules/npm/node_modules/@npmcli/config/lib/definitions/definitions.js"
-  [[ "$(env ROOT="${ROOT_DIR}" HOME="${HOME_DIR}" bash -c 'source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "$1" install --package-lock-only x' _ "${CASE_DIR}/fakenode-with")" == "${got}" ]] \
+  [[ "$(ROOT="${ROOT_DIR}"; source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "${CASE_DIR}/fakenode-with" install --package-lock-only x)" == "${got}" ]] \
     || { fail "$FUNCNAME: the suites' helper does not give the gate's answer for an npm that defines the option"; return; }
-  [[ -z "$(env ROOT="${ROOT_DIR}" HOME="${HOME_DIR}" bash -c 'source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "$1" install --package-lock-only x' _ "${CASE_DIR}/fakenode-without")" ]] \
+  [[ -z "$(ROOT="${ROOT_DIR}"; source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "${CASE_DIR}/fakenode-without" install --package-lock-only x)" ]] \
     || { fail "$FUNCNAME: the suites' helper gives an npm without the option the argument"; return; }
-  [[ -z "$(env ROOT="${ROOT_DIR}" HOME="${HOME_DIR}" bash -c 'source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "$1" ci --ignore-scripts' _ "${CASE_DIR}/fakenode-with")" ]] \
+  [[ -z "$(ROOT="${ROOT_DIR}"; source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "${CASE_DIR}/fakenode-with" ci --ignore-scripts)" ]] \
     || { fail "$FUNCNAME: the suites' helper gives a frozen call the argument"; return; }
   pass "$FUNCNAME"
 }
@@ -18512,7 +18732,7 @@ case_project_lane_routing_a_probe_that_fails_to_load_is_a_refusal_never_missing_
   printf '{"name":"npm","version":"11.20.0"}\n' > "${npm_dir}/package.json"
   printf 'exports.valid = (v) => v; exports.gte = () => true\n' > "${npm_dir}/node_modules/semver/index.js"
   printf 'throw new Error("cannot load")\n' > "${npm_dir}/node_modules/@npmcli/config/lib/definitions.js"
-  ( source "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${script}" ) || { fail "$FUNCNAME: cannot write the probe"; return; }
+  lane_step write_probe_script "${script}" || { fail "$FUNCNAME: cannot write the probe"; return; }
   out="$(printf '{"floor":"11.12.1","options":["allow-git"]}' | "${real_node}" "${script}" "${npm_dir}" capability 2>/dev/null)"
   local rc=$?
   [[ "${rc}" == 3 && -z "${out}" ]] || { fail "$FUNCNAME: a definitions module that throws answered (rc ${rc}: ${out})"; return; }
@@ -18595,7 +18815,7 @@ case_project_lane_routing_capability_metadata_that_is_malformed_is_a_failed_prob
   local npm_dir="${CASE_DIR}/fake-npm" script="${CASE_DIR}/lane-probe.cjs" out rc
   mkdir -p "${npm_dir}/node_modules/@npmcli/config/lib" "${npm_dir}/node_modules/semver"
   printf 'exports.valid = (v) => /^[0-9]+\.[0-9]+\.[0-9]+$/.test(v) ? v : null; exports.gte = () => true\n' > "${npm_dir}/node_modules/semver/index.js"
-  ( source "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${script}" ) || { fail "$FUNCNAME: probe"; return; }
+  lane_step write_probe_script "${script}" || { fail "$FUNCNAME: probe"; return; }
   printf 'exports.definitions = { git: {} }\n' > "${npm_dir}/node_modules/@npmcli/config/lib/definitions.js"
   printf '{"name":"npm","version":"banana"}\n' > "${npm_dir}/package.json"
   out="$(printf '{"floor":"11.12.1","options":["allow-git"]}' | "${REAL_NODE_BIN}" "${script}" "${npm_dir}" capability 2>/dev/null)"; rc=$?
@@ -18738,7 +18958,8 @@ case_project_lane_routing_with_the_switch_off_the_delegate_environment_is_untouc
       : > "${LOG_FILE}"
       lane_run "${state}${script}\""
       line="$(grep '^ENVSAFE' "${LOG_FILE}" | tail -n 1)"
-      [[ "${line}" == *'SAFE_GATE_MISE_EXTRA_OPT=keep'*  && "${line}" == *'SAFE_GATE_LANE_FOREIGN=theirs'* && "${line}" == *'BASH_FUNC_g%%'* ]] \
+      # a compiled program hands no SAFE_GATE_* name to the delegate (internal/callerenv)
+      [[ "${line}" == *'BASH_FUNC_g%%'* ]] && { ! bash_only || [[ "${line}" == *'SAFE_GATE_MISE_EXTRA_OPT=keep'* && "${line}" == *'SAFE_GATE_LANE_FOREIGN=theirs'* ]]; } \
         || { fail "$FUNCNAME: ${mode}: ${script}: the delegate's environment changed (${line})"; return; }
       assert_err_not_contains_fragment 'project lane' "$FUNCNAME: ${mode}: ${script}" || return
     done
@@ -18947,7 +19168,8 @@ case_project_lane_routing_signalling_the_wrapper_waits_for_the_lane() {
 # attribute: the delegate's environment is the caller's, with the switch off and on a hand-over.
 case_project_lane_routing_the_delegates_environment_keeps_the_callers_values() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local state='bash -c "export SAFE_GATE_HANDOVER_STATUS=mine npm_test_family=mine lane_rc=mine; ' mode script line
+  local state='bash -c "export SAFE_GATE_HANDOVER_STATUS=mine npm_test_family=mine lane_rc=mine; ' mode script line gate_name='SAFE_GATE_HANDOVER_STATUS=mine'
+  bash_only || gate_name=""   # a compiled program hands no SAFE_GATE_* name to the delegate (internal/callerenv)
   for mode in absent false; do
     for script in 'npm view kept' 'mise --version'; do
       lane_prepare "lane-env-sentinel-${mode}-$(( ++SCRATCH_SEQ ))" kept@1.0.0
@@ -18956,7 +19178,7 @@ case_project_lane_routing_the_delegates_environment_keeps_the_callers_values() {
       : > "${LOG_FILE}"
       lane_run "${state}${script}\""
       line="$(grep '^ENVSAFE' "${LOG_FILE}" | tail -n 1)"
-      [[ "${line}" == *'SAFE_GATE_HANDOVER_STATUS=mine'* && "${line}" == *'npm_test_family=mine'* && "${line}" == *'lane_rc=mine'* ]] \
+      [[ "${line}" == *"${gate_name}"* && "${line}" == *'npm_test_family=mine'* && "${line}" == *'lane_rc=mine'* ]] \
         || { fail "$FUNCNAME: ${mode}: ${script}: a caller's exported value was replaced (${line})"; return; }
     done
   done
@@ -18967,7 +19189,7 @@ case_project_lane_routing_the_delegates_environment_keeps_the_callers_values() {
   lane_oneshot_case "$FUNCNAME: hand-over" install 'is not a version 2 or 3 lockfile' 'npm install clean@2.0.0' \
     SAFE_GATE_HANDOVER_STATUS=mine npm_test_family=mine lane_rc=mine || return
   line="$(grep '^ENVSAFE' "${LANE_ONESHOT_TRACE}" | tail -n 1)"
-  [[ "${line}" == *'SAFE_GATE_HANDOVER_STATUS=mine'* && "${line}" == *'npm_test_family=mine'* && "${line}" == *'lane_rc=mine'* ]] \
+  [[ "${line}" == *"${gate_name}"* && "${line}" == *'npm_test_family=mine'* && "${line}" == *'lane_rc=mine'* ]] \
     || { fail "$FUNCNAME: a hand-over replaced a caller's exported value (${line})"; return; }
   # the library assigns nothing when it is sourced
   [[ "$(env -i bash -c 'source "$1/lib/gate-lib.sh"; printf "%s" "${SAFE_GATE_HANDOVER_STATUS-unset}"' _ "${ROOT_DIR}" 2>/dev/null)" == unset ]] \
@@ -19365,7 +19587,8 @@ case_project_lane_routing_ci_dedupe_and_prune_follow_the_routing_rule() {
     lane_run "npm ${verb}"
     assert_err_contains_fragment '[lane: one-shot, the committed lockfile is not a version 2 or 3 lockfile' "$FUNCNAME: ${verb}" || return
     ! bash_only || assert_err_contains_fragment "npm ${verb} goes to today's older differential path" "$FUNCNAME: ${verb}" || return
-    assert_err_contains_fragment "BLOCKED npm ${verb} —" "$FUNCNAME: ${verb}: the older path's own refusal" || return
+    if bash_only; then assert_err_contains_fragment "BLOCKED npm ${verb} —" "$FUNCNAME: ${verb}: the older path's own refusal" || return
+    else lane_ordinary_gate_ran "$FUNCNAME: ${verb}" "${verb}" || return; fi
     ! grep -q '\[lane: project\]' "${ERR_FILE}" || { fail "$FUNCNAME: ${verb}: a lane refusal"; return; }
     assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME: ${verb}" || return
   done
@@ -19410,9 +19633,15 @@ case_project_lane_routing_the_lane_never_enters_the_old_differential_path_the_on
     rm -rf "${WORK_DIR}/node_modules"
     : > "${LOG_FILE}"
     lane_run "npm ${verb}"
-    assert_status 100 "$FUNCNAME: ${verb} off" || return
-    assert_err_contains_fragment 'node_modules is absent' "$FUNCNAME: ${verb} off" || return
     assert_err_not_contains_fragment '[lane: project]' "$FUNCNAME: ${verb} off" || return
+    if bash_only; then
+      assert_status 100 "$FUNCNAME: ${verb} off" || return
+      assert_err_contains_fragment 'node_modules is absent' "$FUNCNAME: ${verb} off" || return
+    else   # the compiled gate has no older path: the ordinary gate, which says that it does not judge the closure
+      assert_status 0 "$FUNCNAME: ${verb} off" || return
+      assert_err_contains_fragment "npm ${verb} [lane: one-shot, the operator turned the project lane off" "$FUNCNAME: ${verb} off" || return
+      grep -q $'^AUDIT\trepo-audit\t' "${LOG_FILE}" || { fail "$FUNCNAME: ${verb} off: the project was not scanned"; return; }
+    fi
   done
   # global: refused by the old code at once, whatever the switch says
   lane_prepare "lane-oldpath-global" kept@1.0.0
@@ -19531,7 +19760,7 @@ case_project_lane_routing_a_token_npm_does_not_resolve_is_left_to_npm() {
     local npm_dir script="${CASE_DIR}/lane-probe.cjs" out
     npm_dir="$(cd -- "$(dirname -- "${REAL_NODE_BIN}")/../lib/node_modules/npm" 2>/dev/null && pwd -P)" || npm_dir=""
     if [[ -f "${npm_dir}/lib/utils/cmd-list.js" ]]; then
-      ( source "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${script}" ) || { fail "$FUNCNAME: probe script"; return; }
+      lane_step write_probe_script "${script}" || { fail "$FUNCNAME: probe script"; return; }
       for token in clean install-c ic ddp dedupe; do
         out="$(printf '{"token":"%s"}' "${token}" | "${REAL_NODE_BIN}" "${script}" "${npm_dir}" deref 2>/dev/null)"
         case "${token}" in
@@ -19792,7 +20021,7 @@ case_project_lane_ci_error_survives_the_callers_presentation_settings() {
   NPM_PROJECTION_FAIL=1 lane_run 'npm install clean@2.0.0'
   unset npm_config_heading
   assert_err_contains_fragment 'npm: code E404' "$FUNCNAME: projection" || return
-  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t.*\t--heading=npm\t--no-color\t--loglevel=error\tinstall\tclean@2.0.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection does not carry its own presentation flags"; return; }
+  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t.*\t--heading=npm\t--no-color\t--loglevel=error(\t--no-workspaces)?\tinstall\tclean@2.0.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection does not carry its own presentation flags"; return; }
   # no error line to read: the end of npm's output is shown, and the final line says so; nothing printed is said too
   lane_prepare "lane-ci-nolines" kept@1.0.0
   lane_consistent_graph kept@1.0.0
@@ -20487,6 +20716,34 @@ CONFIGS
 }
 
 # A version the caller names, published yesterday: refused 100 with the date it becomes installable; nothing is written.
+# A dependency that only a version inside the cooldown satisfies: npm calls the version missing. The lane says that it is the cooldown and
+# until when, and the operator's answer is the one for any version inside the window.
+case_project_lane_cooldown_a_dependency_with_no_older_version_waits_with_the_date() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  bash_only && { pass "$FUNCNAME"; return; }   # the compiled lane alone reads npm's error
+  lane_prepare "lane-cooldown-train" kept@1.0.0
+  cooldown_registry_start "${CASE_DIR}" "part@2.0.0=20" "clean@2.0.0=2400" "kept@1.0.0=2400"
+  local want
+  want="$(date -u -d "20 hours ago + 3 days" +%Y-%m-%dT%H)"
+  NPM_PROJECTION_HOLDS='part@^2.0.0' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 part@2.0.0)" lane_run 'npm install clean@2.0.0'
+  cooldown_registry_stop
+  assert_status 100 "$FUNCNAME" || return
+  assert_lane_final_line install "$FUNCNAME" || return
+  assert_err_contains_fragment 'part@2.0.0 was published ' "$FUNCNAME" || return
+  assert_err_contains_fragment "is inside the 3-day cooldown; it becomes installable on ${want}" "$FUNCNAME" || return
+  assert_err_not_contains_fragment "doesn't exist" "$FUNCNAME: npm's own words" || return
+  assert_err_not_contains_fragment 'fix the cause npm printed' "$FUNCNAME" || return
+  grep -qP '^PROJECTION\tnpm\t.*\t--min-release-age-exclude=part\t' "${LOG_FILE}" || { fail "$FUNCNAME: npm was not asked again"; return; }
+  assert_log_not_contains_fragment $'REAL\tnpm\tci\t--ignore-scripts' "$FUNCNAME" || return
+  # a name the filter cannot let through: still the cooldown, and one line
+  lane_prepare "lane-cooldown-train-held" kept@1.0.0
+  NPM_PROJECTION_HOLDS='par!t@^2.0.0' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  assert_status 102 "$FUNCNAME: held" || return
+  assert_lane_final_line install "$FUNCNAME: held" || return
+  assert_err_contains_fragment 'the cooldown holds back every version of par!t@^2.0.0 that this command can take' "$FUNCNAME: held" || return
+  pass "$FUNCNAME"
+}
+
 case_project_lane_cooldown_named_young_version_waits_with_the_date() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-cooldown-named-young" kept@1.0.0
@@ -21006,8 +21263,8 @@ case_project_lane_socket_informs_about_all_that_is_introduced_and_only_malware_s
       'rate_limited|0|1 have none, which holds nothing back: Socket is rate-limited (%s)' \
       'consent_required|0|1 have none, which holds nothing back: Socket has not read them (%s)' \
       'pending|0|1 have none, which holds nothing back: Socket has not read them (%s)' \
-      'unavailable|0|1 have none, which holds nothing back: WARN (socket returned an unrecognized result) (%s)' \
-      'blocked|104|Socket BLOCK on %s' \
+      'unavailable|0|1 have none, which holds nothing back: socket command failed (%s)' \
+      'blocked|104|%s is BLOCKED: a known-malware record' \
       'clear|0|socket: 2 of the 2 package(s) the command introduces or names have a score (0 from the cache)'; do
     IFS='|' read -r outcome want said <<<"${row}"
     for package in clean@2.0.0 other@1.0.0; do
@@ -21018,18 +21275,45 @@ case_project_lane_socket_informs_about_all_that_is_introduced_and_only_malware_s
       assert_status "${want}" "$FUNCNAME: ${label}" || return
       want_said="${said//%s/${package}}"
       assert_err_contains_fragment "${want_said}" "$FUNCNAME: ${label}" || return
-      [[ "${want}" == 104 ]] || assert_no_prompt "$FUNCNAME: ${label}" || return
+      if [[ "${want}" == 104 ]]; then
+        [[ "$(lane_tty_out)" == *"${package} carries: socket_block: BLOCK (known malware)"*"Socket's page https://socket.dev/npm/package/${who}/overview/${package#*@}"* ]] \
+          || { fail "$FUNCNAME: ${label}: the terminal: $(lane_tty_out)"; return; }
+      else
+        assert_no_prompt "$FUNCNAME: ${label}" || return
+      fi
       [[ "$(grep -c $'^SOCKET_REQUEST\t{"roots":\\["clean@2.0.0","other@1.0.0"\\]' "${LOG_FILE}")" == 1 && "$(grep -c '^SOCKET_REQUEST' "${LOG_FILE}")" == 2 ]] \
         || { fail "$FUNCNAME: ${label}: Socket was not asked once about both packages"; return; }
       assert_no_per_root_audit "$FUNCNAME: ${label}" || return
     done
   done
+  # a session with no operator is refused with the same words
+  lane_prepare "lane-socket-informs-agent" kept@1.0.0
+  SAFE_AUDIT_SOCKET_OUTCOMES='{"other@1.0.0":"blocked"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0'
+  assert_status 104 "$FUNCNAME: agent" || return
+  assert_err_contains_fragment 'Socket BLOCK on other@1.0.0 (BLOCK (known malware), https://socket.dev/npm/package/other/overview/1.0.0)' "$FUNCNAME: agent" || return
   # what a dependency's score says is in the report too, and a result that is missing is counted
   lane_prepare "lane-socket-informs-report" kept@1.0.0
   SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"pending","other@1.0.0":"adverse"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0'
   assert_status 0 "$FUNCNAME: report" || return
   [[ "$(report_jq '.decision.socket | map([.name, .outcome, (.dependency // false)] | join(" ")) | join(",")')" == 'clean pending false,other adverse true' ]] \
     || { fail "$FUNCNAME: report: $(report_jq '.decision.socket')"; return; }
+  pass "$FUNCNAME"
+}
+
+# A root nobody asked Socket about is not one Socket found clear: the report line and the document say which it is, and why.
+case_project_lane_socket_a_root_left_out_is_not_said_to_be_scored() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  scan_prepare "lane-socket-left-out"
+  local file rows
+  rows='{"clean@2.0.0":{"line":"SKIP (outside Socket scope: release 400d old, beyond install.socket.fresh_window_days=7)"},"other@1.0.0":{"cached":true}}'
+  SAFE_AUDIT_SOCKET_ROWS="${rows}" NPM_PROJECTION_MANIFEST_JSON="${LANE_TWO_DEPS_MANIFEST}" \
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0 other@1.0.0'
+  assert_status 0 "$FUNCNAME" || return
+  file="$(report_one)" || { fail "$FUNCNAME: the document"; return; }
+  [[ "$(jq -r '[.decision.socket[] | "\(.name) \(.unscored // "-")"] | join("|")' "${file}")" == "clean older than the fresh window|other -" ]] \
+    || { fail "$FUNCNAME: the document's roots: $(jq -c '.decision.socket' "${file}")"; return; }
+  # the Bash lane's line does not tell them apart
+  bash_only || assert_err_contains_fragment 'socket: 1 of the 2 package(s) the command introduces or names have a score (1 from the cache); 1 have none, which holds nothing back: older than the fresh window (clean@2.0.0)' "$FUNCNAME: the line" || return
   pass "$FUNCNAME"
 }
 
@@ -21205,7 +21489,8 @@ case_project_lane_socket_scores_the_root_the_projection_holds() {
   assert_lane_final_line install "$FUNCNAME: untied" || return
   assert_err_contains_fragment 'clean@2.0.0 names no package the projected lockfile holds - the named operand could not be tied to the package npm resolved' "$FUNCNAME: untied" || return
   assert_err_not_contains_fragment 'advisory evidence is missing' "$FUNCNAME: untied (not mislabelled)" || return
-  ! grep -qP '^SOCKET_REQUEST\t\{"roots":\["' "${LOG_FILE}" || { fail "$FUNCNAME: a version the projection does not hold was scored"; return; }
+  if socket_informs; then assert_log_contains $'SOCKET_REQUEST\t{"roots":["clean@3.0.0"],"cached":[]}' "$FUNCNAME: what is introduced is the only package asked about" || return
+  else ! grep -qP '^SOCKET_REQUEST\t\{"roots":\["' "${LOG_FILE}" || { fail "$FUNCNAME: a version the projection does not hold was scored"; return; }; fi
   assert_lane_untouched "${before}" "$FUNCNAME: untied" || return
   assert_log_not_contains_fragment $'REAL\tnpm\tci\t--ignore-scripts' "$FUNCNAME: untied: nothing was materialised" || return
   assert_no_per_root_audit "$FUNCNAME: untied" || return
@@ -23481,7 +23766,8 @@ case_project_lane_oneshot_dedupe_and_prune_go_to_the_older_differential_path() {
     assert_no_lane_operation "$FUNCNAME: ${verb}" || return
     assert_err_contains_fragment "[lane: one-shot, confirmed at the operator's terminal:" "$FUNCNAME: ${verb}" || return
     # the older path ran it (and refused on its own terms, with no override of its own): its own BLOCKED line, not the lane's
-    assert_err_contains_fragment "BLOCKED npm ${verb} —" "$FUNCNAME: ${verb}: the older path did not run" || return
+    if bash_only; then assert_err_contains_fragment "BLOCKED npm ${verb} —" "$FUNCNAME: ${verb}: the older path did not run" || return
+    else lane_ordinary_gate_ran "$FUNCNAME: ${verb}" "${verb}" || return; fi
     ! grep -q "\[lane: project\]" "${ERR_FILE}" || { fail "$FUNCNAME: ${verb}: a lane refusal line"; return; }
   done
   pass "$FUNCNAME"
@@ -24296,11 +24582,13 @@ case_project_lane_standing_the_question_gets_the_environment_the_delegate_gets()
   unset SAFE_INSTALL_REAL_STATUS
   [[ -s "${LOG_FILE}.env.question" && -s "${LOG_FILE}.env.command" ]] || { fail "$FUNCNAME: no environment was recorded (question: $(wc -c < "${LOG_FILE}.env.question" 2>/dev/null), command: $(wc -c < "${LOG_FILE}.env.command" 2>/dev/null))"; return; }
   grep -q '^AUBE_SECURITY_SCANNER=' "${LOG_FILE}.env.command" || { fail "$FUNCNAME: the delegate did not get the scanner adapter (the case proves nothing)"; return; }
-  ! grep -qi "^npm_config_ignore_scripts=" "${LOG_FILE}.env.command" || { fail "$FUNCNAME: the delegate kept the caller's script policy (the case proves nothing)"; return; }
+  ! grep -qi "^npm_config_ignore_scripts=false" "${LOG_FILE}.env.command" || { fail "$FUNCNAME: the delegate kept the caller's script policy (the case proves nothing)"; return; }
   ! grep -qi '^npm_config_ignore_scripts=' "${LOG_FILE}.env.question" || { fail "$FUNCNAME: the question kept the caller's script policy"; return; }
   grep -q '^AUBE_SECURITY_SCANNER=' "${LOG_FILE}.env.question" || { fail "$FUNCNAME: the question lacked the scanner adapter"; return; }
   # no grant is stored in this case: nothing may differ (with a scripts-allow grant, only the injected npm_config_{ignore,allow,strict_allow}_scripts)
   local differ
+  # The compiled gate also holds the operator's own ignore-scripts when something can stand above it (the harness names npm's files in the environment): known only once the command is judged.
+  bash_only || sed -i '/^npm_config_ignore_scripts=true$/d' "${LOG_FILE}.env.command"
   # (the harness hands the lane's own four variables to every run as empty strings; they are not in a caller's environment)
   differ="$(diff <(grep -v '^SAFE_GATE_LANE_\(EXTRA_ENV\|LOCKFD\|NPM\|SCRATCH\)=$\|^NODE_OPTIONS=' "${LOG_FILE}.env.question") <(grep -v '^SAFE_GATE_LANE_\(EXTRA_ENV\|LOCKFD\|NPM\|SCRATCH\)=$\|^NODE_OPTIONS=' "${LOG_FILE}.env.command") | grep '^[<>]' | sed 's/^[<>] //; s/=.*//' | sort -u || true)"
   [[ -z "${differ}" ]] || { fail "$FUNCNAME: the question and the delegate differ in: ${differ}"; return; }
@@ -25828,6 +26116,7 @@ main() {
     case_project_lane_selection_comes_from_the_selected_node_exactly \
     case_project_lane_frozen_diagnostics_are_cleaned_and_npms_status_kept \
     case_project_lane_signal_to_the_shell_is_forwarded_and_the_report_still_arrives \
+    case_project_lane_an_interrupted_publication_is_told_by_the_next_command \
     case_project_lane_project_npmrc_is_admitted_as_text_before_any_npm_run \
     case_project_lane_every_npm_command_line_fixes_its_destinations \
     case_project_lane_projection_carries_allow_remote_only_where_the_npm_defines_it \
@@ -25891,6 +26180,7 @@ main() {
     case_project_lane_cooldown_sets_npms_release_age_filter_on_every_run \
     case_project_lane_cooldown_cannot_be_widened_by_configuration \
     case_project_lane_cooldown_named_young_version_waits_with_the_date \
+    case_project_lane_cooldown_a_dependency_with_no_older_version_waits_with_the_date \
     case_project_lane_cooldown_judges_what_the_command_introduces_not_the_baseline \
     case_project_lane_cooldown_catches_another_young_version_and_a_young_entry_on_disk \
     case_project_lane_cooldown_a_version_without_its_own_time_is_judged_by_the_last_modified_time \
@@ -25899,6 +26189,7 @@ main() {
     case_project_lane_no_component_is_chosen_by_the_environment \
     case_project_lane_socket_every_outcome_keeps_todays_exit_and_wording \
     case_project_lane_socket_informs_about_all_that_is_introduced_and_only_malware_stops_it \
+    case_project_lane_socket_a_root_left_out_is_not_said_to_be_scored \
     case_project_lane_socket_scores_the_roots_only_with_one_call \
     case_project_lane_socket_a_cached_block_anywhere_in_the_graph_is_malice \
     case_project_lane_socket_a_reader_that_fails_is_breakage_never_clear \
@@ -26219,6 +26510,11 @@ main() {
     case_mise_wrapper_routes_runner_argv0_to_safe_run \
     case_install_runner_links_adopt_keep_and_never_clobber \
     case_doctor_and_status_report_runner_resolution \
+    case_doctor_and_status_keep_every_byte_of_a_runner_path \
+    case_install_runner_record_failure_puts_the_runner_back \
+    case_install_records_the_runner_where_safe_run_reads_it \
+    case_install_next_steps_name_run_link_only_without_wrappers \
+    case_uninstall_names_a_stranded_runner_original \
     case_uninstall_removes_only_runner_links_safe_made \
     case_uninstall_restores_mise_shims \
     case_uninstall_mise_shims_refuses_relative_path_entry \
@@ -26245,7 +26541,7 @@ main() {
     case_gate_manager_lookup_reads_every_path_entry_as_a_shell_does \
     case_doctor_project_lane_manager_found_through_relative_path_entry \
     case_test_harness_stub_env0_and_logs_capture_only_synthetic_inputs \
-    case_zsh_capture_drains_a_late_writer_and_preserves_status \
+    case_stderr_capture_drains_a_late_writer_and_preserves_status \
     case_harness_starts_the_command_with_default_signals_whatever_the_suite_ignores
   do
     [[ -z "${registered[$case]:-}" ]] || { fail "duplicate registration: $case"; continue; }

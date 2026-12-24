@@ -13,7 +13,7 @@ sig = "eabbb0c056fe84d1"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "install.sh"
-sig = "a9a358a54e25171c"
+sig = "7c0b3ddfb1d06a0b"
 
 [[bindings]]
 doc = "docs/command-reference.md"
@@ -23,7 +23,7 @@ sig = "b85258ccc1afcfc2"
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-audit"
-sig = "8f511e708768d9ed"
+sig = "1991c24926c3ee2f"
 
 [[bindings]]
 doc = "docs/configuration.md"
@@ -33,17 +33,17 @@ sig = "f320a19811bd1042"
 [[bindings]]
 doc = "docs/dependencies.md"
 target = "bin/safe-audit"
-sig = "8f511e708768d9ed"
+sig = "1991c24926c3ee2f"
 
 [[bindings]]
 doc = "docs/index.md"
 target = "install.sh"
-sig = "a9a358a54e25171c"
+sig = "7c0b3ddfb1d06a0b"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "install.sh"
-sig = "a9a358a54e25171c"
+sig = "7c0b3ddfb1d06a0b"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
@@ -53,17 +53,17 @@ sig = "27f5e15cb086f9a4"
 [[bindings]]
 doc = "docs/installation.md"
 target = "install.sh"
-sig = "a9a358a54e25171c"
+sig = "7c0b3ddfb1d06a0b"
 
 [[bindings]]
 doc = "docs/installation.md"
 target = "uninstall.sh"
-sig = "01559a61226879a2"
+sig = "92cab5e9f6c81979"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "install.sh"
-sig = "a9a358a54e25171c"
+sig = "7c0b3ddfb1d06a0b"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
@@ -78,7 +78,7 @@ sig = "f320a19811bd1042"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-audit"
-sig = "8f511e708768d9ed"
+sig = "1991c24926c3ee2f"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -108,7 +108,7 @@ sig = "27f5e15cb086f9a4"
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "bin/safe-audit"
-sig = "8f511e708768d9ed"
+sig = "1991c24926c3ee2f"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
