@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Security: safe's own npm questions no longer let npm check for its own update. With npm 12 and the npm project lane off, `npm dedupe`, `npm prune` and `npm install|update --package-lock-only` asked `npm config list` before they had audited the configuration, and npm sent its update check to the registry of the project's `.npmrc`: with `registry=https://host/${NAME}` the value of that variable left in the URL, although the command was then refused. The private-registry question (`npm config get`) and the project scan's `npm audit` sent the same extra request. All of them now turn the check off, whatever the command, the environment or an npmrc says. So do `npm prefix` and `npm root`, which the lane asks about a project on the one-shot route before anything is audited, and the projections: there a `--update-notifier=true` of the command's own still turned the check on. The command npm finally runs keeps its arguments. `---`, which npm reads as `--`, is refused on these routes as `--` already was.
+
+- Security: a `blocked.json` that names a member twice is no longer read by its last one. The auditor read the file with jq, which keeps the last of two members with one name: with a second, empty `packages` it saw an empty blocklist, and a package the operator had blocked was reported as not blocked. Such a file, at any depth, is now unreadable for the auditor, as it already was for `safe run`: the install gate warns instead of passing, and `safe audit scanner-batch` ends with exit 4. `safe-core repeated-members < blocked.json` names the member to repair.
+
+- The npm project lane sees a workspace root whose `package.json` holds a number too large for a float, such as `1e400`. That is valid JSON and npm reads it, but the lane took the file for "not JSON". A member of that workspace was then treated as a standalone project, instead of being refused with the name of its root.
+
+- `safe explain` works with jq 1.7 when it renders the text itself (an install whose native core is missing or does not match the contract). It ended with a jq error and exit 5, because jq 1.7 reads one expression of the word wrap in another way.
+
 - `install.sh` works when it is started through a symlink to the script, as `uninstall.sh` already did. Both now check the system tools before they read the roots, so a machine without `realpath` or `dirname` gets the one refusal line that names the package. Before, it got raw shell errors, and `uninstall.sh --purge` refused for a wrong reason. When the uninstaller cannot read a `mise` on `PATH`, it no longer points the mise shims at it: it leaves them alone and names the file. A `PATH` entry that ends in `/` no longer shows as `//` in the gate's messages.
 
 - The install preflight now names at most 20 scanners in its coverage line and counts the rest as `other`, as the npm project lane already did. The same scan result gives the same line on both gates.

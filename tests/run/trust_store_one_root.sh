@@ -123,6 +123,10 @@ grep -q "cannot read the blocklist" "$tmp/n2.err" && grep -q "not a package verd
 [[ "$(audit_probe 'blocklist_authority_readable && echo READABLE || echo UNREADABLE')" == UNREADABLE ]] || fail "the auditor's validity gate must flag a malformed blocklist"
 printf '{"packages":{}}\n' > "$STORE/blocked.json"
 [[ "$(audit_probe 'blocklist_authority_readable && echo READABLE || echo UNREADABLE')" == READABLE ]] || fail "the auditor must read a valid blocklist as readable"
+# A member named twice: jq keeps the last one, so the auditor read an empty list where the runner's core refuses the file (ticket 3599).
+printf '{"packages":{"malice-pkg":{"reason":"known-bad"}},"packages":{}}\n' > "$STORE/blocked.json"
+[[ "$(audit_probe 'blocklist_authority_readable && echo READABLE || echo UNREADABLE; rc=0; blocked_entry_reason malice-pkg || rc=$?; echo "$rc"' | tr '\n' ' ')" == "UNREADABLE 2 " ]] \
+  || fail "the auditor must refuse a blocklist that names \"packages\" twice"
 rm -f "$STORE/blocked.json"; mkdir -p "$STORE/blocked.json"
 [[ "$(audit_probe 'blocklist_authority_readable && echo READABLE || echo UNREADABLE')" == UNREADABLE ]] || fail "a non-regular blocklist member must fail closed (lane parity)"
 rmdir "$STORE/blocked.json"
@@ -137,7 +141,8 @@ pass "a malformed, non-regular or unreadable blocklist is breakage (exit 100, fr
 
 # One read validates and answers, in both lanes (ticket 1885): a file torn right after it was validated still blocks, and a lookup that fails is
 # breakage (100 in the runner, status 2 in the auditor), never "not blocked".
-torn_jq='jq() { local rc=0 a; command jq "$@" || rc=$?; for a in "$@"; do [[ "$a" != */blocked.json ]] || printf "{ torn" > "$a"; done; return "$rc"; }'
+# The tear comes after the jq that is given the file (the runner), or that validates what was read of it (the auditor, since ticket 3599).
+torn_jq='jq() { local rc=0 a; command jq "$@" || rc=$?; for a in "$@"; do [[ "$a" != */blocked.json && "$a" != *"not a blocklist"* ]] || printf "{ torn" > "'"$STORE"'/blocked.json"; done; return "$rc"; }'
 fail_jq='jq() { [[ " $* " != *" --arg p malice-pkg "* ]] || return 5; command jq "$@"; }'
 printf '{"packages":{"malice-pkg":{"reason":"known-bad"}}}\n' > "$STORE/blocked.json"
 once_fixture='set -- version; source "$SAFE_TEST_RUN" >/dev/null; eval "$JQ_STANDIN"; if in_blocked malice-pkg; then echo BLOCKED; else echo CLEAR; fi'
@@ -149,6 +154,7 @@ set -e
 [[ "$o" == BLOCKED ]] || fail "run lane: a blocklist torn after its validation must still block what it named (got: $o)"
 [[ -z "$o2" && "$once_rc" -eq 100 ]] && grep -q "cannot read the blocklist" "$tmp/once.err" || fail "run lane: a failed blocklist lookup must refuse (rc=$once_rc, got: $o2)"
 [[ "$(audit_probe "$torn_jq; blocklist_authority_readable; blocked_entry_reason malice-pkg")" == known-bad ]] || fail "the auditor must search the blocklist it validated"
+[[ "$(<"$STORE/blocked.json")" == "{ torn" ]] || fail "the stand-in did not tear the blocklist: the check above proves nothing"
 printf '{"packages":{"malice-pkg":{"reason":"known-bad"}}}\n' > "$STORE/blocked.json"
 [[ "$(audit_probe "$fail_jq; rc=0; blocked_entry_reason malice-pkg || rc=\$?; blocked_entry_reason fine-pkg || echo \"\$rc \$?\"")" == "2 1" ]] || fail "the auditor's lookup must tell a failure (2) from a miss (1)"
 printf '{"packages":{}}\n' > "$STORE/blocked.json"

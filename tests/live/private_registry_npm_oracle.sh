@@ -31,6 +31,11 @@ safe_test_bind_npm_node "$real_npm" || { printf 'FAIL: could not bind the npm in
 npm_version="$("$real_npm" --version)" || { printf 'FAIL: npm could not start\n' >&2; exit 1; }
 printf '# npm oracle target: %s (%s)\n' "$real_npm" "$npm_version"
 
+# The npm of the update-check row: 11 ends `config get` before its check has left, 12 sends it every time.
+# shellcheck source=tests/lib/node-by-npm-version.sh
+source "$ROOT/tests/lib/node-by-npm-version.sh"
+npm12_dir="$(safe_test_newest_npm_of_major 12 2>/dev/null | cut -f2)" || npm12_dir=""
+
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-private-npm.XXXXXX")" || exit 1
 server_pid=""
 cleanup() { [[ -z "$server_pid" ]] || kill "$server_pid" 2>/dev/null; rm -rf -- "$tmp"; }
@@ -59,6 +64,7 @@ sri = "sha512-" + base64.b64encode(hashlib.sha512(tgz).digest()).decode()
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
+        with open(os.path.join(root, "requests"), "a") as log: log.write(self.path + "\n")
         port = self.server.server_address[1]
         base = f"http://127.0.0.1:{port}/npm"
         if self.path.rstrip("/") in ("/npm/@p%2fx", "/npm/@p%2Fx", "/npm/@p/x"):
@@ -107,6 +113,36 @@ rc=0
   --npm-userconfig "$tmp/elsewhere.npmrc" > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" == 20 ]] || fail "real npm with a userconfig mapping the scope to npmjs: rc=$rc $(cat "$tmp/out")"
 pass "the spec lane reads the real npm client's scope mapping (18 at the origin, 20 with a --userconfig mapping it elsewhere)"
+
+# The scope question asks npm nothing but its configuration (ticket 3632). npm looks for its own update beside every command, at the
+# default registry of the directory it runs in: with `registry=<host>/${NAME}` in a project's .npmrc the variable's value left in that
+# request's URL. The control is the same question asked of the same npm without safe: it must send the value, or the row shows nothing.
+# (CI=false: npm does not check at all where it recognizes a CI service.)
+update_check_row() {
+  local rc=0
+  mkdir -p "$tmp/hostile"
+  printf '{"name":"app","version":"1.0.0"}\n' > "$tmp/hostile/package.json"
+  printf 'registry=http://127.0.0.1:%s/leak/${LEAK_PROBE_3632}/\n' "$port" > "$tmp/hostile/.npmrc"
+  ask_hostile control "$npm12_dir/bin/npm" config get @p:registry || fail "the control question failed: $(cat "$tmp/out")"
+  grep -q '^/leak/value-3632/npm' "$tmp/requests" || fail "the control sent no update check, so the row below would show nothing: $(cat "$tmp/requests")"
+  ask_hostile asked "$LAYOUT/safe-audit" --result-out "$tmp/result.json" package-audit @p/x@1.0.0 --ecosystem npm --gate install || rc=$?
+  [[ "$rc" == 18 ]] || fail "spec audit in a directory with a hostile .npmrc: rc=$rc $(cat "$tmp/out")"
+  if grep -q -e leak -e value-3632 "$tmp/requests"; then fail "the scope question sent a variable's value to the project's registry: $(cat "$tmp/requests")"; fi
+  pass "the scope question makes no request to the project's default registry, whose URL expands a variable"
+}
+ask_hostile() { # <name of the npm cache> <command...>: a cache of its own, so that no earlier check counts as done this week
+  local cache="$tmp/$1/_cache"; shift
+  : > "$tmp/requests"
+  (cd "$tmp/hostile" && env -u npm_config_update_notifier -u npm_config_registry PATH="$npm12_dir/bin:$PATH" CI=false \
+    npm_config_cache="$cache" LEAK_PROBE_3632=value-3632 "$@") > "$tmp/out" 2>&1
+}
+if [[ -n "$npm12_dir" ]]; then
+  update_check_row
+elif [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then
+  fail "no npm 12 installation under SAFE_TEST_STRICT=1: the update-check row cannot run"
+else
+  printf 'SKIP: no npm 12 installation; the update-check row needs one\n'
+fi
 
 proj() {
   rm -f "$tmp/result.json"; rc=0

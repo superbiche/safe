@@ -1529,6 +1529,22 @@ case_section_g_h_i_j() {
     fail "G2 failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
   fi
 
+  # G2b (ticket 3598): a number no float64 holds is valid JSON (JSON.parse reads Infinity), so the root that carries it is still a
+  # workspace root -> exit 100, names root, npm never called. It was taken for "not JSON" and the member for a standalone project.
+  local number
+  for number in 1e400 -1e400; do
+    make_ws_repo "${ws}"
+    printf '{"name":"ws-root","version":"1.0.0","config":{"limit":%s},"workspaces":["packages/*"]}\n' "${number}" > "${ws}/package.json"
+    ws_commit_all "${ws}" "${number}"
+    reset_stub_state; set_default_ws_map
+    run_gate_npm "${ws}/packages/alpha" install clean@2.0.0
+    if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws}" "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/frozen.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
+      pass "G2b: member under a workspace root whose manifest holds ${number} refuses 100 naming workspace root (npm never called)"
+    else
+      fail "G2b (${number}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
+    fi
+  done
+
   # G3: standalone project with its own .git directory under workspace root, outside patterns -> served (2123) with --no-workspaces
   make_ws_repo "${ws}"
   printf '{"name":"subproj","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"subproj","version":"1.0.0"}}}\n' > "${ws}/subproj/package-lock.json"

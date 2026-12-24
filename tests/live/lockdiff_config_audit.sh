@@ -153,7 +153,8 @@ setup_case() {
   mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
 
   # Deterministic stand-in safe-audit:
-  # - package-audit exits 0 (GO) for any artifact.
+  # - package-audit exits 0 (GO) for any artifact, or 20 (BLOCK) once the case
+  #   has put a file named block-packages beside it.
   # - repo-audit reports 1 critical whenever package-lock.json holds fixme@1.0.0,
   #   else 0 criticals (with complete scanner + npm-audit coverage).
   cat > "${LAYOUT}/safe-audit" <<'STUB'
@@ -163,7 +164,7 @@ RESULT_OUT=""
 while [[ "${1:-}" == --* ]]; do
   case "$1" in
     --result-out) RESULT_OUT="$2"; shift 2 ;;
-    --socket-budget|--fresh-budget|--scratch) shift 2 ;;
+    --socket-budget|--fresh-budget|--scratch|--artifact-lockfile) shift 2 ;;
     *) shift ;;
   esac
 done
@@ -177,6 +178,10 @@ while [[ $# -gt 0 ]]; do
 done
 case "${cmd}" in
   package-audit)
+    if [[ -e "${0%/*}/block-packages" ]]; then
+      printf 'VERDICT: BLOCK\n'
+      exit 20
+    fi
     printf 'VERDICT: GO\n'
     exit 0
     ;;
@@ -287,6 +292,8 @@ JSON
 
 # Run safe gate npm in ${PROJ} with optional extra env pairs (passed as K=V
 # before `--` so non-identifier names like npm_config_//host/:_authToken work!).
+# CI=false: npm skips its update check where it recognizes a CI service, and a
+# row that expects no request must not pass for that reason (ticket 3632).
 run_gate() {
   local node_bin_dir="$1"; shift
   local -a extra_env=()
@@ -302,12 +309,33 @@ run_gate() {
       -u npm_config_prefix -u NPM_CONFIG_PREFIX \
       HOME="${STUB_HOME}" \
       PATH="${node_bin_dir}:/usr/local/bin:/usr/bin:/bin" \
+      CI=false \
       npm_config_cache="${NPM_CACHE}" \
       ${LIVE_AGENT:+CLAUDECODE=1} \
       ${extra_env[@]+"${extra_env[@]}"} \
       "${LAYOUT}/safe" gate npm -- "$@"
   ) >"${CASE}/stdout" 2>"${CASE}/stderr" </dev/null || rc=$?
   LAST_RC="${rc}"
+}
+
+# Turn the project lane on and put ${PROJ} on the one-shot route, as the
+# operator does at a terminal (a pty here, in the case's own scratch store).
+pin_project() {
+  printf '{"install":{"project_lane":true,"cooldown_days":0}}\n' > "${RUN_CFG}/config.json"
+  printf 'y\n' > "${CASE}/pin-answer"
+  (
+    cd "${PROJ}" || exit 125
+    env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE HOME="${STUB_HOME}" PATH=/usr/bin:/bin \
+      python3 -I -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
+      "${LAYOUT}/safe" run one-shot-project add < "${CASE}/pin-answer"
+  ) > "${CASE}/pin.out" 2>&1
+  jq -e --arg p "$(cd "${PROJ}" && pwd -P)" '.projects | length == 1 and .[0].path == $p' "${RUN_CFG}/one-shot-projects.json" >/dev/null 2>&1
+}
+
+# The requests of npm's update check in the log: it asks its registry for `npm`
+# (twice here: the fixture answers 404, and npm then asks for the full document).
+update_checks() {
+  jq -s '[.[] | select(.decoded_path | endswith("/npm"))] | length' "${REQ_LOG}" 2>/dev/null || printf 'unreadable'
 }
 
 # Watch live /proc/<pid>/cmdline and every file under ${CASE} while running safe gate npm.
@@ -498,6 +526,132 @@ run_for_npm() {
     pass "${ver}: L_lockdiff_d2_visible_project_registry_expansion"
   else
     fail "${ver}: L_lockdiff_d2_visible_project_registry_expansion rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
+  fi
+
+  # --- Ticket 3632: npm's check for its own update, beside the configuration probes, asks the registry of the configuration it has
+  # loaded: the value of a variable in a project's registry URL left in that request before the refusal. No request at all, on every
+  # route, and also when the command, the environment and the project's file each ask for the check.
+  # The control asks the same npm the probes' question in the same directory without safe. npm 12 sends the check every time and it
+  # must carry the value, or the rows would show nothing; npm 11 ends `config list` before its check has left (0 of 6 runs, 11.21.3),
+  # so on 11 the rows hold the outcome and the control says that it could not show the leak.
+  local leak_value="leak-value-3632" leak_mode
+  for route in "${routes[@]}"; do
+    for leak_mode in plain check-asked-for; do
+      setup_case "${tag}_update_check_${route}_${leak_mode}" || exit 1
+      case "${route}" in
+        dedupe) write_dedupe_project ""; cmd=(dedupe) ;;
+        prune) write_prune_project ""; cmd=(prune) ;;
+        lock-only) write_lock_only_project ""; cmd=(install --package-lock-only) ;;
+      esac
+      printf 'registry=http://127.0.0.1:%s/api/packages/pub/npm/${LEAK_VALUE_VAR}/\n' "${PORT2}" > "${PROJ}/.npmrc"
+      local -a leak_env=("LEAK_VALUE_VAR=${leak_value}")
+      if [[ "${leak_mode}" == check-asked-for ]]; then
+        printf 'update-notifier=true\n' >> "${PROJ}/.npmrc"
+        leak_env+=(npm_config_update_notifier=true)
+        cmd+=(--update-notifier)
+      fi
+      if [[ "${leak_mode}" == plain ]]; then
+        reset_req_log
+        ( cd "${PROJ}" && env HOME="${STUB_HOME}" PATH="${l_bin}:/usr/bin:/bin" CI=false LEAK_VALUE_VAR="${leak_value}" \
+            npm_config_cache="${CASE}/control/_cache" "${l_bin}/npm" config list --json ) >/dev/null 2>&1
+        if ! jq -se --arg v "${leak_value}" 'any(.[]; .decoded_path | endswith("/" + $v + "/npm"))' "${REQ_LOG}" >/dev/null 2>&1; then
+          if (( ${ver%%.*} >= 12 )); then
+            fail "${ver}: L_lockdiff_update_check (${route}) control: npm config list sent no update check: $(format_req_log)"
+            continue
+          fi
+          printf '# %s: this npm ends config list before its update check leaves (%s); the rows below cannot tell a leak\n' "${ver}" "${route}"
+        fi
+      fi
+      reset_req_log
+      run_gate "${l_bin}" "${leak_env[@]}" -- "${cmd[@]}"
+      if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
+        && [[ "$(final_err_line)" == *'npm setting registry in the project configuration expands ${LEAK_VALUE_VAR}, which cannot be verified on this route'* ]] \
+        && ! grep -Fq "${leak_value}" "${CASE}/stderr"; then
+        pass "${ver}: L_lockdiff_update_check_sends_nothing_before_the_refusal (${route}, ${leak_mode})"
+      else
+        fail "${ver}: L_lockdiff_update_check_sends_nothing_before_the_refusal (${route}, ${leak_mode}) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
+      fi
+    done
+  done
+
+  # --- Ticket 3632, review 1, F1: a command that asks for the check itself (`--update-notifier=true`) wins over a setting given
+  # before it, so safe's comes after. On a project the operator put on the one-shot route, `npm prefix` and `npm root` are asked with
+  # the command's arguments before any configuration is audited: the refusal of the registry comes after them, and nothing was sent.
+  # The control is that question without safe, in the same directory (npm 11 may end it before its check has left, as above).
+  local pin_args
+  for pin_args in "--update-notifier=true" "--update-notifier true" "--update-notifier=true --fetch-retries" "--update-notifier=true -- --extra" "--browser -- --update-notifier=true"; do
+    setup_case "${tag}_update_check_pin" || exit 1
+    write_dedupe_project ""
+    if ! pin_project; then
+      fail "${ver}: L_pin_question_update_check: the project was not pinned: $(cat "${CASE}/pin.out")"
+      break
+    fi
+    printf 'registry=http://127.0.0.1:%s/api/packages/pub/npm/${LEAK_VALUE_VAR}/\n' "${PORT2}" > "${PROJ}/.npmrc"
+    local -a pin_words
+    read -r -a pin_words <<<"${pin_args}"
+    reset_req_log
+    ( cd "${PROJ}" && env HOME="${STUB_HOME}" PATH="${l_bin}:/usr/bin:/bin" CI=false LEAK_VALUE_VAR="${leak_value}" \
+        npm_config_cache="${CASE}/control/_cache" "${l_bin}/npm" prefix "${pin_words[@]}" ) >/dev/null 2>&1
+    if ! jq -se --arg v "${leak_value}" 'any(.[]; .decoded_path | endswith("/" + $v + "/npm"))' "${REQ_LOG}" >/dev/null 2>&1; then
+      if (( ${ver%%.*} >= 12 )); then
+        fail "${ver}: L_pin_question_update_check (${pin_args}) control: npm prefix sent no update check: $(format_req_log)"
+        continue
+      fi
+      printf '# %s: this npm ends prefix before its update check leaves (%s); the row below cannot tell a leak\n' "${ver}" "${pin_args}"
+    fi
+    reset_req_log
+    run_gate "${l_bin}" "LEAK_VALUE_VAR=${leak_value}" -- dedupe "${pin_words[@]}"
+    if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
+      && grep -qF '[lane: one-shot, the operator put this project on the one-shot route' "${CASE}/stderr" \
+      && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe'* ]] \
+      && ! grep -Fq "${leak_value}" "${CASE}/stderr"; then
+      pass "${ver}: L_pin_question_update_check_sends_nothing_before_the_refusal (${pin_args})"
+    else
+      fail "${ver}: L_pin_question_update_check_sends_nothing_before_the_refusal (${pin_args}) rc=${LAST_RC} err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
+    fi
+  done
+
+  # The projections too, when they succeed. dedupe: the artifact it introduces is refused AFTER the projection resolved it (the
+  # request for shared), so everything in the log is safe's own. The same command let through then sends the check, beside the
+  # operator's command: that is what shows the check was on, and that the command kept its argument.
+  # With `--json --update-notifier=true --fetch-retries`, a setting put at the end would be the value of --fetch-retries, and the
+  # command's own --json keeps safe's configuration questions readable: nothing refuses it before the projection.
+  local projection_mode projection_args="--update-notifier=true"
+  for projection_mode in refused-after let-through refused-after-dangling; do
+    [[ "${projection_mode}" != refused-after-dangling ]] || projection_args="--json --update-notifier=true --fetch-retries"
+    local -a projection_words
+    read -r -a projection_words <<<"${projection_args}"
+    setup_case "${tag}_update_check_projection_${projection_mode}" || exit 1
+    write_dedupe_project "${ORIGIN2}/"
+    [[ "${projection_mode}" == let-through ]] || : > "${LAYOUT}/block-packages"
+    reset_req_log
+    run_gate "${l_bin}" -- dedupe "${projection_words[@]}"
+    if [[ "${projection_mode}" == refused-after* ]]; then
+      if (( LAST_RC == 104 )) && [[ "$(update_checks)" == 0 ]] \
+        && jq -se 'any(.[]; .status == 200 and (.decoded_path | endswith("/shared")))' "${REQ_LOG}" >/dev/null 2>&1; then
+        pass "${ver}: L_lockdiff_projection_sends_no_update_check (dedupe ${projection_args})"
+      else
+        fail "${ver}: L_lockdiff_projection_sends_no_update_check (dedupe ${projection_args}) rc=${LAST_RC} checks=$(update_checks) reqs=$(format_req_log) err=$(cat "${CASE}/stderr")"
+      fi
+    elif (( LAST_RC == 0 )) && [[ "$(update_checks)" =~ ^[1-9][0-9]*$ ]]; then
+      pass "${ver}: L_lockdiff_the_operators_command_keeps_its_update_check (dedupe ${projection_args})"
+    else
+      fail "${ver}: L_lockdiff_the_operators_command_keeps_its_update_check (dedupe ${projection_args}) rc=${LAST_RC} checks=$(update_checks) reqs=$(format_req_log) err=$(cat "${CASE}/stderr")"
+    fi
+  done
+  # The lockfile-only route publishes what its projection resolved and runs no other npm: no check at all.
+  if (( run_lock_only )); then
+    setup_case "${tag}_update_check_projection_lock_only" || exit 1
+    write_lock_only_project "${ORIGIN2}/"
+    reset_req_log
+    run_gate "${l_bin}" -- install --package-lock-only --update-notifier=true
+    if (( LAST_RC == 0 )) && [[ "$(update_checks)" == 0 ]] \
+      && jq -se 'any(.[]; .status == 200 and (.decoded_path | endswith("/fixme")))' "${REQ_LOG}" >/dev/null 2>&1 \
+      && jq -e '.packages["node_modules/fixme"].version == "1.0.1"' "${PROJ}/package-lock.json" >/dev/null 2>&1; then
+      pass "${ver}: L_lockdiff_projection_sends_no_update_check (lock-only --update-notifier=true)"
+    else
+      fail "${ver}: L_lockdiff_projection_sends_no_update_check (lock-only --update-notifier=true) rc=${LAST_RC} checks=$(update_checks) reqs=$(format_req_log) err=$(cat "${CASE}/stderr")"
+    fi
   fi
 
   # --- Positive case (R4 & R8): user ~/.npmrc takes token from env, both runs send exact Bearer header ---

@@ -237,16 +237,19 @@ func DiscoverWorkspaceAncestor(ancestorDir, snapshotDir string, strict bool, lim
 
 	// Non-strict (for N): match @npmcli/config loadLocalPrefix + json-parse-even-better-errors.
 	// Strip optional leading UTF-8 BOM before checking whether standard JSON parses.
+	// The values stay raw: only the syntax and the member names are asked here. Decoding them would
+	// fail on a number no float64 holds (1e400), which JSON.parse reads as Infinity, and the ancestor
+	// would pass for "not JSON", so for no workspace root at all (ticket 3598).
 	bomStripped := bytes.TrimPrefix(rootRaw, []byte{0xEF, 0xBB, 0xBF})
-	var parsed any
+	var parsed json.RawMessage
 	if err := json.Unmarshal(bomStripped, &parsed); err != nil {
 		if strings.Contains(err.Error(), "exceeded max depth") {
 			return refuse(ReasonWorkspaceMalformed, fmt.Sprintf("ancestor package.json: %v", err))
 		}
 		return skip(SkippedNotJSON)
 	}
-	obj, isObj := parsed.(map[string]any)
-	if !isObj {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(parsed, &obj); err != nil || obj == nil {
 		return skip(SkippedNotObject)
 	}
 	if _, hasKey := obj["workspaces"]; !hasKey {

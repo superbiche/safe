@@ -1991,7 +1991,8 @@ run_npm_audit_dir() {
     return 0
   fi
   local rc=0
-  (cd "$dir" && npm audit --json) > "$output.raw" 2>"$output.stderr" || rc=$?
+  # its one question is the advisories: npm's check for its own update would be a second request to the same registry (ticket 3632)
+  (cd "$dir" && npm audit --json --update-notifier=false) > "$output.raw" 2>"$output.stderr" || rc=$?
   normalize_ecosystem_audit npm-audit "$output" "$rc"
 }
 
@@ -3484,7 +3485,8 @@ run_npm_audit_dir() {
     return 0
   fi
   local rc=0
-  (cd "$dir" && npm audit --json) > "$output.raw" 2>"$output.stderr" || rc=$?
+  # its one question is the advisories: npm's check for its own update would be a second request to the same registry (ticket 3632)
+  (cd "$dir" && npm audit --json --update-notifier=false) > "$output.raw" 2>"$output.stderr" || rc=$?
   # npm audit exits 1 when it finds something, so only the shape can tell a
   # result from a failure.
   if ! jq -e '(.metadata.vulnerabilities | type) == "object"' "$output.raw" >/dev/null 2>&1; then
@@ -4463,20 +4465,21 @@ blocklist_authority_files() {
 # Returns 1 when a member is there and cannot be read as one document of the right shape, or is not a regular file (a dangling link
 # included, as the run lane's in_blocked), and names it in BLOCKLIST_UNREADABLE_FILE (#87 N2). Load it in the parent shell before a $(…)
 # lookup: a substitution loads its own copy otherwise.
+# A document that names a member twice is not readable either (ticket 3599). jq keeps the last of the two and says nothing, so a second
+# "packages" emptied the list: every package the first one blocks read as "not blocked". safe-core looks for it in the bytes jq is
+# given, as it does when `safe run` reads this file. A core that cannot answer sets BLOCKLIST_CHECKER_UNUSABLE: nothing is read then.
 BLOCKLIST_SNAPSHOT=""
 BLOCKLIST_SNAPSHOT_STATE=""
+BLOCKLIST_CHECKER_UNUSABLE=0
 blocklist_snapshot_load() {
   local f doc
   [[ -z "$BLOCKLIST_SNAPSHOT_STATE" ]] || { [[ "$BLOCKLIST_SNAPSHOT_STATE" == read ]]; return; }
   BLOCKLIST_SNAPSHOT_STATE=unreadable
+  BLOCKLIST_CHECKER_UNUSABLE=0
   blocklist_authority_files
   for f in "${BLOCKLIST_AUTHORITY_FILES[@]}"; do
     [[ -e "$f" || -L "$f" ]] || continue
-    if [[ ! -f "$f" ]] || ! doc=$(jq -ces '
-        if length == 1 then .[0] else error("not one document") end
-        | if (type == "object") and ((.packages // {}) | type == "object")
-             and ((.packages // {}) | [.[] | type == "object"] | all)
-          then . else error("not a blocklist") end' "$f" 2>/dev/null) || [[ -z "$doc" ]]; then
+    if ! blocklist_document_read "$f"; then
       BLOCKLIST_SNAPSHOT=""
       BLOCKLIST_UNREADABLE_FILE="$f"
       return 1
@@ -4484,6 +4487,26 @@ blocklist_snapshot_load() {
     BLOCKLIST_SNAPSHOT+="$doc"$'\n'
   done
   BLOCKLIST_SNAPSHOT_STATE=read
+}
+
+# The one reading of the member $1: sets the caller's doc to its compact document, or returns 1.
+blocklist_document_read() {
+  local raw="" paths rc=0
+  [[ -f "$1" ]] || return 1
+  # `read` returns 0 when it meets a NUL byte, which no JSON document holds, and 1 at the end of the file. A file that cannot be
+  # opened leaves nothing in raw, which is no document.
+  ! { IFS= read -r -d '' raw < "$1"; } 2>/dev/null || return 1
+  doc=$(jq -ces '
+      if length == 1 then .[0] else error("not one document") end
+      | if (type == "object") and ((.packages // {}) | type == "object")
+           and ((.packages // {}) | [.[] | type == "object"] | all)
+        then . else error("not a blocklist") end' <<<"$raw" 2>/dev/null) && [[ -n "$doc" ]] || return 1
+  paths=$("$CORE_EXE" repeated-members <<<"$raw" 2>/dev/null) || rc=$?
+  case "$rc:$paths" in
+    "0:[]") return 0 ;;
+    1:* | 3:*) return 1 ;;
+    *) BLOCKLIST_CHECKER_UNUSABLE=1; return 1 ;;
+  esac
 }
 
 # Fail-closed validity: 1 (with BLOCKLIST_UNREADABLE_FILE) demotes to WARN in the decision layer, never "not blocked".
@@ -8262,12 +8285,16 @@ private_npm_scope_registry() {
   npm_bin=$(private_real_tool npm "${CHECK_PROJECT_DIR:-.}") || rc=$?
   (( rc != 3 )) || return 47
   (( rc == 0 )) || return 46
+  # npm checks for its own update beside `config get` too, at the default registry the context names, whose URL can hold the value of
+  # a caller's variable (`registry=https://host/${NAME}` in a project's .npmrc): this question asks the network nothing (ticket 3632).
   local -a args=(config get "${scope}:registry")
   for tok in ${CHECK_REGISTRY:-}; do
     [[ "$tok" == "${scope}:registry="* ]] && args+=("--${tok}")
   done
   [[ -n "${CHECK_NPM_USERCONFIG:-}" ]] && args+=("--userconfig=${CHECK_NPM_USERCONFIG}")
   [[ -n "${CHECK_NPM_GLOBALCONFIG:-}" ]] && args+=("--globalconfig=${CHECK_NPM_GLOBALCONFIG}")
+  # last, so that no argument above it can turn the check on again
+  args+=(--update-notifier=false)
   out=$(cd -- "${CHECK_PROJECT_DIR:-.}" 2>/dev/null && safe_as_caller_node_safe timeout 30 "$npm_bin" "${args[@]}" 2>/dev/null) || return 42
   out=$(printf '%s' "$out" | tail -n 1 | tr -d '[:space:]')
   [[ "$out" == undefined || "$out" == null ]] && out=""
@@ -11010,6 +11037,7 @@ scanner_batch_withdrawal_state() { # prints: absent | withdrawn | malformed
 
 # The one line of a batch (either mode) that ends because the blocklist could not be read or searched.
 scanner_batch_blocklist_unreadable() {
+  (( ! BLOCKLIST_CHECKER_UNUSABLE )) || { scanner_batch_checker_unusable; return; }
   printf 'safe audit: scanner-batch: blocklist file unreadable (%s) — local audit-infrastructure breakage, not a package finding; repair or remove the file\n' "${BLOCKLIST_UNREADABLE_FILE:-$SAFE_RUN_BLOCKED_FILE}" >&2
 }
 

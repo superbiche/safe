@@ -3345,18 +3345,26 @@ safe_gate_npm_lockdiff_subcommand() {
   [[ "${class}" == "lockdiff" ]]
 }
 
-# A bare -- terminates npm's option parsing, so it neutralizes the projection
-# invariants appended before the user's argv.
-safe_gate_npm_lockdiff_unsafe_argv() {
+# Does one of the arguments end npm's option parsing? nopt takes any word made of two dashes or more (`--`, `---`), and nothing
+# after it is an option any more. Sets SAFE_GATE_NPM_TERMINATOR to the word.
+safe_gate_npm_terminator_in() {
   local arg
-  SAFE_GATE_LOCKDIFF_OFFENDING_TOKEN=""
+  SAFE_GATE_NPM_TERMINATOR=""
   for arg in "$@"; do
-    if [[ "${arg}" == "--" ]]; then
-      SAFE_GATE_LOCKDIFF_OFFENDING_TOKEN="--"
+    if [[ "${arg}" =~ ^-{2,}$ ]]; then
+      SAFE_GATE_NPM_TERMINATOR="${arg}"
       return 0
     fi
   done
   return 1
+}
+
+# A terminator neutralizes the projection invariants and the options the
+# configuration probes add after the user's argv.
+safe_gate_npm_lockdiff_unsafe_argv() {
+  SAFE_GATE_LOCKDIFF_OFFENDING_TOKEN=""
+  safe_gate_npm_terminator_in "$@" || return 1
+  SAFE_GATE_LOCKDIFF_OFFENDING_TOKEN="${SAFE_GATE_NPM_TERMINATOR}"
 }
 
 # npm is the authority for config precedence, boolean parsing, quoting, and
@@ -3405,11 +3413,10 @@ safe_gate_npm_lockdiff_effective_config() {
     cd -- "${project_dir}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
     # Invariant flags FIRST (user argv may legitimately override them — that
-    # is what this probe measures), but `--json` LAST: it is the probe's own
-    # transport, and a user's ordinary `--json=false`/`--no-json` disabled it
-    # and made every such command unreadable (PR#70 delta-4 F2).
-    safe_gate_npm_probe_run config list \
-      --package-lock-only --ignore-scripts --no-audit --no-fund "$@" --json 2>/dev/null
+    # is what this probe measures); the probe's own options come after it
+    # (safe_gate_npm_config_list).
+    safe_gate_npm_config_list safe_gate_npm_probe_run \
+      --package-lock-only --ignore-scripts --no-audit --no-fund "$@" 2>/dev/null
   )"; then
     :
   else
@@ -3939,15 +3946,17 @@ safe_gate_npm_lockdiff_config_audit() {
       exit 100
     fi
 
+    # The projection's exact command line, its own quiet arguments included.
+    safe_gate_npm_quiet_argv "$@"
     if [[ "${route}" == "lock-only" ]]; then
-      proj_argv=(--package-lock-only --ignore-scripts --no-audit --no-fund --git=/bin/false --allow-git=none "$@")
-      ignore_json='["package-lock-only","packageLockOnly","ignore-scripts","ignoreScripts","audit","fund","git","allow-git","allowGit"]'
+      proj_argv=(--package-lock-only --ignore-scripts --no-audit --no-fund --update-notifier=false --git=/bin/false --allow-git=none "${SAFE_GATE_NPM_QUIET_ARGV[@]}")
+      ignore_json='["package-lock-only","packageLockOnly","ignore-scripts","ignoreScripts","audit","fund","update-notifier","updateNotifier","git","allow-git","allowGit"]'
       if [[ -n "${SAFE_DIR:-}" && -f "${SAFE_DIR}/safe-scanner.mjs" ]]; then
         proj_env="$(jq -cn --arg v "${SAFE_DIR}/safe-scanner.mjs" '{AUBE_SECURITY_SCANNER: $v}')"
       fi
     else
-      proj_argv=(--package-lock-only --ignore-scripts --no-audit --no-fund "$@")
-      ignore_json='["package-lock-only","packageLockOnly","ignore-scripts","ignoreScripts","audit","fund","allow-scripts","allowScripts","dangerously-allow-all-scripts","dangerouslyAllowAllScripts","strict-allow-scripts","strictAllowScripts"]'
+      proj_argv=(--package-lock-only --ignore-scripts --no-audit --no-fund --update-notifier=false "${SAFE_GATE_NPM_QUIET_ARGV[@]}")
+      ignore_json='["package-lock-only","packageLockOnly","ignore-scripts","ignoreScripts","audit","fund","update-notifier","updateNotifier","allow-scripts","allowScripts","dangerously-allow-all-scripts","dangerouslyAllowAllScripts","strict-allow-scripts","strictAllowScripts"]'
       if ! scrub_json="$(safe_gate_npm_lockdiff_scrub_delta)"; then
         safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot inspect script-policy environment delta for the configuration audit (audit-infrastructure breakage, not a package finding); rerun install.sh and retry; details: safe explain"
         exit 100
@@ -4087,8 +4096,8 @@ safe_gate_npm_lockdiff_config_parity() {
   if scratch_json="$(
     cd -- "${scratch}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
-    safe_gate_npm_probe_run config list \
-      --package-lock-only --ignore-scripts --no-audit --no-fund "$@" --json 2>/dev/null
+    safe_gate_npm_config_list safe_gate_npm_probe_run \
+      --package-lock-only --ignore-scripts --no-audit --no-fund "$@" 2>/dev/null
   )"; then
     :
   else
@@ -4350,7 +4359,7 @@ safe_gate_npm_lockdiff_registry_hosts() {
   if registry_json="$(
     cd -- "${project_dir}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
-    safe_gate_npm_delegate_run config list "$@" --json 2>/dev/null
+    safe_gate_npm_config_list safe_gate_npm_delegate_run "$@" 2>/dev/null
   )"; then
     :
   else
@@ -4640,11 +4649,14 @@ safe_gate_npm_lockdiff_preflight() {
   # precedence, and existed ONLY in this lane — which is what made a
   # ${npm_config_package_lock}-class reference resolve differently here than
   # for the delegate.
+  # An --update-notifier of the command's own is for the command npm finally
+  # runs, not for this projection (safe_gate_npm_quiet_argv, ticket 3632).
+  safe_gate_npm_quiet_argv "$@"
   (
     cd -- "${scratch}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
     SAFE_GATE_LOCKDIFF_PROJECTION=1 \
-      safe_gate_npm_delegate_run --package-lock-only --ignore-scripts --no-audit --no-fund "$@"
+      safe_gate_npm_delegate_run --package-lock-only --ignore-scripts --no-audit --no-fund --update-notifier=false "${SAFE_GATE_NPM_QUIET_ARGV[@]}"
   ) >"${scratch}/npm-projection.log" 2>&1 || rc=$?
   if (( rc != 0 )); then
     safe_gate_scratch_keeper_done "${scratch}"
@@ -4847,8 +4859,8 @@ safe_gate_npm_lock_only_route_candidate() {
   [[ "${SAFE_GATE_NO_EXEC:-}" != "1" ]] || return 1
   [[ -z "${SAFE_GATE_PROJECT_DIR:-}" ]] || return 1
   ! safe_gate_project_lane_enabled || return 1
+  ! safe_gate_npm_terminator_in "$@" || return 1
   for arg in "$@"; do
-    [[ "${arg}" != "--" ]] || return 1
     [[ "${arg}" == "--package-lock-only" || "${arg}" == "--package-lock-only=true" ]] && seen=1
   done
   (( seen )) || return 1
@@ -4917,8 +4929,9 @@ safe_gate_npm_lock_only_route_in() {
   local graph_doc="" unbound=""
   # The projection's own settings, first on its command line (the user's arguments follow and are checked not to undo them): no
   # lockfile-only, no scripts, and no git at all — the project lane's pair (an unusable git binary and no git source allowed), so
-  # no resolution step can clone, prepare or run a configured git, whatever the project's .npmrc names.
-  local -a invariants=(--package-lock-only --ignore-scripts --no-audit --no-fund --git=/bin/false --allow-git=none)
+  # no resolution step can clone, prepare or run a configured git, whatever the project's .npmrc names. The update check is held off
+  # in the arguments themselves (safe_gate_npm_quiet_argv, ticket 3632): a command that asks for it is not refused for that.
+  local -a invariants=(--package-lock-only --ignore-scripts --no-audit --no-fund --update-notifier=false --git=/bin/false --allow-git=none)
   local had_oldpwd=0 ambient_oldpwd=""
   if [[ -n "${OLDPWD+x}" ]]; then
     had_oldpwd=1
@@ -4997,7 +5010,7 @@ safe_gate_npm_lock_only_route_in() {
   route_config="$(
     cd -- "${proj}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
-    safe_gate_npm_delegate_run config list "${invariants[@]}" "$@" --json 2>/dev/null
+    safe_gate_npm_config_list safe_gate_npm_delegate_run "${invariants[@]}" "$@" 2>/dev/null
   )" || rc=$?
   if (( rc != 0 )) || ! jq -e 'type == "object"' <<<"${route_config}" >/dev/null 2>&1; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — npm's configuration for the projection cannot be read (audit-infrastructure breakage, not a package finding); fix npm configuration and retry — safe doctor; details: safe explain"
@@ -5062,10 +5075,11 @@ safe_gate_npm_lock_only_route_in() {
 
   # No SAFE_GATE_LOCKDIFF_PROJECTION marker here (only the test stub reads it): the projection's environment is the probes' own.
   rc=0
+  safe_gate_npm_quiet_argv "$@"
   (
     cd -- "${proj}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
-    safe_gate_npm_delegate_run "${invariants[@]}" "$@"
+    safe_gate_npm_delegate_run "${invariants[@]}" "${SAFE_GATE_NPM_QUIET_ARGV[@]}"
   ) >"${scratch}/npm-projection.log" 2>&1 || rc=$?
   if (( rc != 0 )); then
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — npm could not write the lockfile in the projection (exit ${rc}; nothing was written to the project); fix the manifest and retry; details: safe explain"
@@ -5538,24 +5552,84 @@ safe_gate_npm_delegate_run() {
   )
 }
 
+# npm's effective configuration, as JSON, in the current directory: $1 the launcher (safe_gate_npm_probe_run or
+# safe_gate_npm_delegate_run), then the options and the command's own arguments it is asked for.
+#
+# npm looks for its own update beside every command it runs, `config list` included: a request for `npm` to the registry of the
+# configuration it has just loaded. The older paths ask this question BEFORE the configuration is audited, so a project whose
+# .npmrc says `registry=https://host/${NAME}` got the value of the caller's variable in that request's URL, whatever the gate
+# decided next (ticket 3632). Nothing else in `config list` goes to the network. The check is turned off here, for every caller.
+#
+# Both of the probe's own options come LAST, after the command's arguments: a `--json=false` or an `--update-notifier` of the
+# command's (or of its environment or .npmrc) does not win over them. `--json` stays the first of the two: an option of the command
+# that takes a value and has none takes the next word, and then the answer is not JSON and the caller refuses, as before. An option
+# terminator would turn both into operands: the callers refuse it first (safe_gate_npm_terminator_in).
+# The setting travels as an argument only. In npm's environment it would also be a variable a configuration file can expand
+# (`${NPM_CONFIG_UPDATE_NOTIFIER}`), which the command npm finally runs does not have.
+safe_gate_npm_config_list() {
+  local run="$1"
+  shift
+  "${run}" config list "$@" --json --update-notifier=false
+}
+
+# 0 when npm can read the word $1 as its `update-notifier` option: any number of leading dashes, any run of `no-`, with or without
+# `=<value>`, and any beginning of the name (npm up to 11 completes an abbreviation; a word it does not complete is an option it
+# does not know, and what is added after it changes nothing).
+safe_gate_npm_names_update_check() {
+  local name="$1"
+  [[ "${name}" == -* ]] || return 1
+  name="${name%%=*}"
+  name="${name#"${name%%[!-]*}"}"
+  while [[ "${name,,}" == no-* ]]; do name="${name:3}"; done
+  [[ -n "${name}" && update-notifier == "${name}"* ]]
+}
+
+# The command's arguments ($@) for an npm run of safe's own (a question or a projection), with npm's check for its own update off
+# whatever they say (ticket 3632): sets SAFE_GATE_NPM_QUIET_ARGV. The caller gives `--update-notifier=false` before them, which
+# beats the environment and every file; but npm keeps the last setting of an option, so a `--update-notifier=true` of the command's
+# undoes it. The setting is therefore repeated right after each word of the command that can name the option (and after the separate
+# `true` or `false` npm reads as its value), and nowhere else. There no other option can take it as a value. Once at the end it could
+# be lost: `--fetch-retries`, given no value, takes the next word whatever it is. A terminator (`--`, `---`) does not end the search:
+# an option that takes a word (`--browser --`) takes a terminator too, and what follows is still read as options. After a real
+# terminator the repeated setting is one more operand beside the command's own. No other argument moves or is read differently, and a
+# command that does not name the option is passed as it is. The command npm finally runs never goes through here.
+safe_gate_npm_quiet_argv() {
+  local word
+  SAFE_GATE_NPM_QUIET_ARGV=()
+  while (( $# )); do
+    word="$1"
+    shift
+    SAFE_GATE_NPM_QUIET_ARGV+=("${word}")
+    safe_gate_npm_names_update_check "${word}" || continue
+    if [[ "${word}" != *=* && ( "${1-}" == true || "${1-}" == false ) ]]; then
+      SAFE_GATE_NPM_QUIET_ARGV+=("$1")
+      shift
+    fi
+    SAFE_GATE_NPM_QUIET_ARGV+=(--update-notifier=false)
+  done
+}
+
 # One answer of npm: $1 the command word to put in place of the command's own (prefix or root), $2 the scratch directory, then the
 # command's arguments. The question's own options are the FIRST arguments npm gets, each with its value attached
 # (`--cache=<scratch> --logs-dir=<scratch>/_logs --update-notifier=false`): nothing precedes them, so no option of the command can
 # take one as its value and no option terminator can turn them into operands; an option of the command later on the line still wins,
-# as it does for the command itself. They point npm's cache and logs at the scratch directory, so npm neither writes nor cleans
-# anything of the operator's (a debug log, an update-check stamp, a cache), and the update check stays off. No argument boundary is
-# computed. The environment is the delegate's (safe_gate_prepare_delegate_env after the same scrub as the exec), in a subshell, so
-# nothing leaks into the lane. Sets SAFE_GATE_PIN_ANSWER to npm's exact standard output (every byte) and returns npm's own status.
+# as it does for the command itself, except one: the update check stays off whatever the command says of it
+# (safe_gate_npm_quiet_argv), because a question is asked before the configuration has been audited and the check would go to the
+# registry that configuration names. The first two point npm's cache and logs at the scratch directory, so npm neither writes nor
+# cleans anything of the operator's (a debug log, an update-check stamp, a cache). The environment is the delegate's
+# (safe_gate_prepare_delegate_env after the same scrub as the exec), in a subshell, so nothing leaks into the lane. Sets
+# SAFE_GATE_PIN_ANSWER to npm's exact standard output (every byte) and returns npm's own status.
 safe_gate_project_lane_pin_npm_line() {
   local word="$1" scratch="$2" out rc
   shift 2
-  local -a argv=("$@")
+  local -a argv=("$@") SAFE_GATE_NPM_QUIET_ARGV=()
   SAFE_GATE_PIN_ANSWER=""
   (( SAFE_GATE_SUBCMD_IDX >= 1 && SAFE_GATE_SUBCMD_IDX <= ${#argv[@]} )) || return 125
   argv[SAFE_GATE_SUBCMD_IDX-1]="${word}"
+  safe_gate_npm_quiet_argv "${argv[@]}"
   out="$(
     safe_node_options_prepare_step_env
-    safe_gate_npm_delegate_run "--cache=${scratch}" "--logs-dir=${scratch}/_logs" --update-notifier=false "${argv[@]}" </dev/null 2>/dev/null | head -c 4097
+    safe_gate_npm_delegate_run "--cache=${scratch}" "--logs-dir=${scratch}/_logs" --update-notifier=false "${SAFE_GATE_NPM_QUIET_ARGV[@]}" </dev/null 2>/dev/null | head -c 4097
     printf 'x%d' "${PIPESTATUS[0]}"
   )"
   rc="${out##*x}"
