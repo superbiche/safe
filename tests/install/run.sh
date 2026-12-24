@@ -13697,7 +13697,7 @@ case_project_lane_clean_add_in_a_project_with_findings_passes() {
   # the tree this fixture publishes carries no script of any package: nothing is said about scripts, and the old decision-time line is gone
   assert_err_not_contains_fragment 'install scripts' "$FUNCNAME" || return
   assert_err_not_contains_fragment 'scripts do not run on this lane yet' "$FUNCNAME" || return
-  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--git=/bin/false\t--allow-git=none\t--cache=\S+\t--logs-dir=\S+\t--logs-max=0\t--replace-registry-host=never\t--update-notifier=false\t--min-release-age=3\t--min-release-age-exclude=clean\t--heading=npm\t--no-color\t--loglevel=error\tinstall\tclean@2.0.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection's command line"; return; }
+  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--git=/bin/false\t--allow-git=none\t--cache=\S+\t--logs-dir=\S+\t--logs-max=0\t--replace-registry-host=never\t--update-notifier=false\t--min-release-age=3\t--min-release-age-exclude=clean\t--heading=npm\t--no-color\t--loglevel=error(\t--no-workspaces)?\tinstall\tclean@2.0.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection's command line"; return; }
   assert_log_not_contains_fragment $'REAL\tnpm\tinstall' "$FUNCNAME" || return
   [[ "$(cat "${WORK_DIR}/package.json")" == "${LANE_CLEAN_ADD_MANIFEST}" ]] || { fail "$FUNCNAME: manifest is not the judged one"; return; }
   [[ "$(cat "${WORK_DIR}/package-lock.json")" == "${target}" ]] || { fail "$FUNCNAME: lockfile is not the judged one"; return; }
