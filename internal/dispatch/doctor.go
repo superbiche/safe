@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/seam"
@@ -22,7 +23,14 @@ import (
 )
 
 // Doctor reports what of safe works on this machine and what is missing.
-func Doctor(h *host.Host, args []string) int {
+func Doctor(g *gate.Gate, args []string) int {
+	h := g.Host
+	if len(args) > 0 && args[0] == laneProbe {
+		return probeLane(g, args[1:])
+	}
+	if len(args) == 1 && args[0] == trustProbe {
+		return printReading(h, trustOf(context.Background(), g))
+	}
 	asJSON := false
 	for _, arg := range args {
 		switch {
@@ -238,16 +246,18 @@ type laneCause struct {
 // managerTrust is what the version manager runs of a project that nobody
 // decided to trust. Its paths are the manager's own strings, unchanged.
 type managerTrust struct {
-	Manager     string  `json:"manager"`
-	ManagerPath *string `json:"manager_path"`
-	Read        bool    `json:"read"`
-	Reason      *string `json:"reason"`
-	Yes         *bool   `json:"yes"`
-	YesFrom     *string `json:"yes_from"`
-	Trusted     []struct {
-		Path string `json:"path"`
-		From string `json:"from"`
-	} `json:"trusted_config_paths"`
+	Manager     string        `json:"manager"`
+	ManagerPath *string       `json:"manager_path"`
+	Read        bool          `json:"read"`
+	Reason      *string       `json:"reason"`
+	Yes         *bool         `json:"yes"`
+	YesFrom     *string       `json:"yes_from"`
+	Trusted     []trustedPath `json:"trusted_config_paths"`
+}
+
+type trustedPath struct {
+	Path string `json:"path"`
+	From string `json:"from"`
 }
 
 // The probes that start the operator's version manager have a deadline: one
@@ -577,7 +587,7 @@ func readReadinessWithin(ctx context.Context, h *host.Host, seconds int) laneRea
 		return failed
 	}
 	defer os.RemoveAll(scratch)
-	out, err := probe(ctx, h, seconds, "--lane-readiness-probe", scratch)
+	out, err := probe(ctx, h, seconds, laneProbe, scratch)
 	if errors.Is(err, errLimit) {
 		return not("readiness_timeout", "npm", fmt.Sprintf("the npm project lane readiness check did not finish within %ds (a version manager or npm probe may be hanging)", seconds),
 			"run mise which npm (or npm --version) in this directory to see what hangs")
@@ -593,7 +603,7 @@ func readReadinessWithin(ctx context.Context, h *host.Host, seconds int) laneRea
 func readManagerTrust(ctx context.Context, h *host.Host) managerTrust {
 	unread := func(manager, reason string) managerTrust { return managerTrust{Manager: manager, Reason: &reason} }
 	seconds := limit(h, "SAFE_DOCTOR_MANAGER_TRUST_TIMEOUT", trustLimit)
-	out, err := probe(ctx, h, seconds, "--manager-trust-probe")
+	out, err := probe(ctx, h, seconds, trustProbe)
 	if errors.Is(err, errLimit) {
 		return unread("found", fmt.Sprintf("the version manager did not answer within %ds", seconds))
 	}
