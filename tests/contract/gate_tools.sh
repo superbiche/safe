@@ -649,7 +649,7 @@ else fail "a missing tool of the roots' own rules:$u2950_bad"; fi
 # a stub `mise` in the layout's system directory, and a planted one first on the caller's PATH. `safe audit repo-audit` over a project that needs every scanner: the stub answers, the planted one
 # never runs.
 MPLANT="$TEST_ROOT/mplant"; MSTUB="$TEST_ROOT/mstub-sys"; MLINKS="$TEST_ROOT/mlinks"; mkdir -p "$MPLANT" "$MSTUB" "$MLINKS" "$TEST_ROOT/ophome-empty"
-printf '#!/usr/bin/bash -p\nprintf "PLANTED-MISE as %%s\\n" "${0##*/}" >> %q\n' "$MARK/mise" > "$MPLANT/mise"; printf '#!/usr/bin/bash -p\nprintf "STUB-MISE as %%s\\n" "${0##*/}" >> %q\n' "$MARK/mise" > "$MSTUB/mise"; printf '#!/usr/bin/bash -p\nexit 0\n' > "$MPLANT/npm"; chmod +x "$MPLANT/mise" "$MSTUB/mise" "$MPLANT/npm"   # (the project's own npm, the caller's: a project audit needs one)
+printf '#!/usr/bin/bash -p\nprintf "PLANTED-MISE as %%s\\n" "${0##*/}" >> %q\n' "$MARK/mise" > "$MPLANT/mise"; printf '#!/usr/bin/bash -p\nprintf "STUB-MISE %%s\\n" "$*" >> %q\nprintf "%%s\\n" %q\n' "$MARK/mise" '{"components":[],"metadata":{"tools":[{"name":"syft"}]},"results":[],"matches":[],"dependencies":[],"vulnerabilities":{"list":[]}}' > "$MSTUB/mise"; printf '#!/usr/bin/bash -p\nexit 0\n' > "$MPLANT/npm"; chmod +x "$MPLANT/mise" "$MSTUB/mise" "$MPLANT/npm"   # (the project's own npm, the caller's: a project audit needs one)
 mkdir -p "$TEST_ROOT/scanproj"; printf '{"name":"scan-project","version":"1.0.0","lockfileVersion":3}\n' > "$TEST_ROOT/scanproj/package.json"
 for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do ln -sf "$BIN/mise" "$MLINKS/$t"; done
 ML="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-mise" --tools-dir "$MSTUB" --probe-dir "$MLINKS" --operator-home "$TEST_ROOT/ophome-empty")"
@@ -657,8 +657,17 @@ mkdir -p "$TEST_ROOT/miseproj"; cp "$TEST_ROOT/scanproj/package.json" "$TEST_ROO
 printf 'requests==2.32.0\n' > "$TEST_ROOT/miseproj/requirements.txt"; printf 'module example.test/m\n\ngo 1.22\n' > "$TEST_ROOT/miseproj/go.mod"
 printf '[package]\nname = "m"\nversion = "1.0.0"\n' > "$TEST_ROOT/miseproj/Cargo.toml"; printf 'version = 3\n\n[[package]]\nname = "m"\nversion = "1.0.0"\n' > "$TEST_ROOT/miseproj/Cargo.lock"
 : > "$MARK/mise"
-( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C "$ML/safe-audit" repo-audit "$TEST_ROOT/miseproj" --allow-missing-tools </dev/null >"$TEST_ROOT/mise-ra.out" 2>&1 ) || true
-mise_missing=""; for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do grep -qx "STUB-MISE as $t" "$MARK/mise" || mise_missing+=" $t"; done
+( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/mise-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/mise-data" "$ML.front/safe-audit" repo-audit "$TEST_ROOT/miseproj" --allow-missing-tools </dev/null >"$TEST_ROOT/mise-ra.out" 2>&1 ) || true
+# (the wrapper starts a script by its path, so each scanner is known by its arguments)
+mise_missing=""
+while read -r t words; do grep -q -- "^STUB-MISE $words" "$MARK/mise" || mise_missing+=" $t"; done <<'EOF_WORDS'
+osv-scanner scan source
+syft dir:
+grype sbom:
+pip-audit .*-f json$
+govulncheck -json ./\.\.\.$
+cargo-audit audit --json --file Cargo.lock$
+EOF_WORDS
 if [[ -z "$mise_missing" ]] && ! grep -q PLANTED "$MARK/mise"; then pass "safe audit repo-audit with each scanner behind safe's mise wrapper: the stub mise answered for every one, the planted one first on the caller's PATH never ran"
 else fail "repo-audit: scanners that did not run:$mise_missing; mise that ran: $(sort -u "$MARK/mise" | paste -sd' '); $(tail -n 4 "$TEST_ROOT/mise-ra.out" | cut -c1-200)"; fi
 
