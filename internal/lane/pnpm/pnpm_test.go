@@ -331,11 +331,16 @@ func TestLockfileDoubts(t *testing.T) {
 	}
 	for name, text := range map[string]string{
 		"no package behind a snapshot": change("  c@2.0.0: {}\n", "  c@2.0.0: {}\n\n  d@1.0.0: {}\n"), "no snapshot of a package": change("  c@2.0.0: {}\n", ""),
-		"a dependency of nothing": change("p: 2.0.0", "p: 3.0.0"), "no project": change("  .:", "  packages/y:"), "nothing": "",
+		"a dependency of nothing": change("p: 2.0.0", "p: 3.0.0"), "nothing": "",
 	} {
 		if _, err := readLockfile([]byte(text)); err == nil {
 			t.Errorf("%s: it is read", name)
 		}
+	}
+	// A workspace can do without a manifest at its root: the lane compares the
+	// projects with those it found.
+	if l, err := readLockfile([]byte(change("  .:", "  packages/y:"))); err != nil || slices.Contains(l.projects(), "") || !slices.Contains(l.projects(), "packages/y") {
+		t.Error("a lockfile without the root project:", err)
 	}
 	if _, err := readLockfile([]byte(change("'9.0'", "'6.0'"))); !errors.Is(err, errLockVersion) {
 		t.Error(err)

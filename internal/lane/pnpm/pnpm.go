@@ -71,6 +71,7 @@ type command struct {
 	// window is the project's own release-age window in minutes, and exempt
 	// what it lets through. excludes are what the lane lets through.
 	window   int
+	windowed bool // somebody set one: 0 turns the filter off, no setting does not
 	exempt   []string
 	excludes []string
 	// age holds the project's settings of that filter as pnpm says them.

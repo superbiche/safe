@@ -701,6 +701,16 @@ case_age() {
   : > "${PROJ}/pnpm-workspace.yaml"
   lane add b
   expect "without either it goes through" 0
+  # pnpm has a window of a day of its own, which gives way when nothing older fits.
+  local hour; hour="$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+  packages '{"a":{"1.0.0":{}},"b":{"1.0.0":{}},"d":{"1.0.0":{},"1.1.0":{"published":"'"${hour}"'"}},"e":{"1.0.0":{"published":"'"${hour}"'"}}}'
+  local name of
+  for of in lane plain; do
+    git -C "${PROJ}" checkout -q . && git -C "${PROJ}" clean -fdxq
+    "${of}" add d e >/dev/null || true
+    name+="${of} $(jq -r '[.dependencies.d, .dependencies.e] | join(" ")' "${PROJ}/package.json");"
+  done
+  same "the lane chooses what pnpm chooses then" "${name}" "lane ^1.0.0 ^1.0.0;plain ^1.0.0 ^1.0.0;"
 }
 
 # No command of the lane loads project code, and what brings some leaves the lane.

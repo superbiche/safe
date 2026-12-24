@@ -154,7 +154,12 @@ func (c *command) ages(choosing bool, days ...int) []string {
 		window = max(window, days[0]*24*60)
 	}
 	list, _ := json.Marshal(slices.Concat([]string{}, c.exempt, c.excludes))
-	return []string{settingPrefix + "minimum_release_age=" + strconv.Itoa(window), settingPrefix + "minimum_release_age_exclude=" + string(list)}
+	settings := []string{settingPrefix + "minimum_release_age_exclude=" + string(list)}
+	if choosing && window == 0 && !c.windowed {
+		// Nobody set a window: pnpm's own of a day chooses, as without safe.
+		return settings
+	}
+	return append(settings, settingPrefix+"minimum_release_age="+strconv.Itoa(window))
 }
 
 // heldBackLimit is how many times one command resolves again because every

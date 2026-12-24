@@ -253,9 +253,6 @@ func (l *lockfile) readSnapshots(n *yamlsubset.Node) error {
 }
 
 func (l *lockfile) readImporters(n *yamlsubset.Node) error {
-	if n.Get(".") == nil {
-		return errors.New("the project itself is not among the importers")
-	}
 	return each(n, "importers", func(key string, i *yamlsubset.Node) error {
 		dir := path.Clean(key)
 		if dir == "." {

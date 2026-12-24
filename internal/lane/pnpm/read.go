@@ -509,6 +509,7 @@ func (c *command) settings(r *lane.Run) *lane.Stop {
 		return stop
 	}
 	c.linker = text("nodeLinker")
+	c.windowed = effective["minimumReleaseAge"] != nil
 	for key, to := range map[string]any{"minimumReleaseAge": &c.window, "minimumReleaseAgeExclude": &c.exempt} {
 		// The lane passes on both, so it must have read them.
 		if raw := effective[key]; raw != nil && json.Unmarshal(raw, to) != nil {
