@@ -45,6 +45,8 @@ SAFE_CORE_TEST_AVAILABLE=0
 source "${ROOT_DIR}/tests/lib/real-tool.sh"
 # shellcheck source=tests/lib/npm-bundles.sh
 source "${ROOT_DIR}/tests/lib/npm-bundles.sh"
+# shellcheck source=tests/lib/hex.sh
+source "${ROOT_DIR}/tests/lib/hex.sh"
 if GO_BIN="$(real_tool go)"; then
   if ( cd "${ROOT_DIR}" && "${GO_BIN}" build -trimpath -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
     SAFE_CORE_TEST_AVAILABLE=1
@@ -11029,9 +11031,7 @@ case_pnpm_run_verbs_cannot_auto_install() {
 # ---------------------------------------------------------------------------
 
 # A sha512 integrity token that is a function of its seed.
-lane_integrity() {
-  printf 'sha512-%s' "$(printf '%s' "$1" | sha512sum | cut -d' ' -f1 | xxd -r -p | base64 -w0)"
-}
+lane_integrity() { sha512_integrity "$1"; }
 
 # A lockfileVersion 3 document with canonical registry entries for the
 # name@version arguments. A "name@version:flag" argument adds a lockfile flag
@@ -13351,7 +13351,7 @@ case_project_lane_a_bundled_entry_is_held_to_the_tarball_that_carries_it() {
         assert_err_contains_fragment 'bundles: 1 of 1 bundled entries are what the tarball that carries them holds' "${label}" || return
       else
         assert_status 102 "${label}" || return
-        assert_lane_final_line "${cmd#npm }" "${label}" 2>/dev/null || assert_lane_final_line "$([[ "${verb}" == ci ]] && echo ci || echo install)" "${label}" || return
+        assert_lane_final_line "$([[ "${verb}" == ci ]] && echo ci || echo install)" "${label}" || return
         assert_err_contains_fragment "${fragment}" "${label}" || return
         assert_lane_untouched "${before}" "${label}" || return
       fi
@@ -13764,7 +13764,7 @@ case_project_lane_input_changed_since_judging_is_never_overwritten() {
   assert_status 100 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
   assert_err_contains_fragment 'a project input changed since it was judged (package.json)' "$FUNCNAME" || return
-  [[ "$(tail -c 1 "${WORK_DIR}/package.json" | xxd -p)" == "0a" && "$(wc -l < "${WORK_DIR}/package.json")" -ge 2 ]] || { fail "$FUNCNAME: the concurrent edit was lost"; return; }
+  [[ "$(tail -c 1 "${WORK_DIR}/package.json" | od -An -tx1)" == " 0a" && "$(wc -l < "${WORK_DIR}/package.json")" -ge 2 ]] || { fail "$FUNCNAME: the concurrent edit was lost"; return; }
   [[ "$(sha256sum "${WORK_DIR}/package-lock.json" | cut -d' ' -f1)" == "${before_lock}" ]] || { fail "$FUNCNAME: lockfile written"; return; }
   [[ ! -e "${WORK_DIR}/node_modules" ]] || { fail "$FUNCNAME: tree published"; return; }
   assert_lane_no_leftover "$FUNCNAME" || return
@@ -17434,7 +17434,7 @@ lane_commit_with_raw_mode() { # <raw mode> -- commits package-lock.json under a 
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
     blob="$(git hash-object -w package-lock.json)"
     manifest="$(git hash-object -w package.json)"
-    tree="$( { printf '%s package-lock.json\0' "${mode}"; printf '%s' "${blob}" | xxd -r -p; printf '100644 package.json\0'; printf '%s' "${manifest}" | xxd -r -p; } \
+    tree="$( { printf '%s package-lock.json\0' "${mode}"; hex_bytes "${blob}"; printf '100644 package.json\0'; hex_bytes "${manifest}"; } \
       | git hash-object -w -t tree --literally --stdin)"
     commit="$(git -c user.name=l -c user.email=l@example.invalid commit-tree "${tree}" -p HEAD -m rawmode)"
     git update-ref HEAD "${commit}"

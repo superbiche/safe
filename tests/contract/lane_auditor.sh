@@ -46,6 +46,8 @@ TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
+# shellcheck source=tests/lib/hex.sh
+. "$ROOT/tests/lib/hex.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
 # The components are COPIES laid out with the built core beside them (ticket 1682: each finds its siblings from its own resolved location and from
 # nothing else): the real auditor and runner of every case, the library the gate functions are sourced from, and SAFE_DIR for the functions that
@@ -167,7 +169,7 @@ collect() { mkdir -p "$REAL_DIR/$1"; cp -- "$3" "$REAL_DIR/$1/$2.json"; }
 # a lockfile of public identities for the decision to read
 lockfile_of() { # <file> <name@version>...
   local file="$1" integrity spec; shift
-  integrity="sha512-$(printf 'x' | sha512sum | cut -d' ' -f1 | xxd -r -p | base64 -w0)"
+  integrity="$(sha512_integrity x)" || return 1
   { printf '{"name":"p","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"p","version":"1.0.0","dependencies":{'
     local first=1
     for spec in "$@"; do (( first )) || printf ','; first=0; printf '"%s":"%s"' "${spec%@*}" "${spec##*@}"; done
