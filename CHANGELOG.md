@@ -18,7 +18,7 @@
 
 - Security: an OSV answer that names a member twice is no longer read by its last one, which could hide advisories. It counts as a failed reading.
 
-- A CVSS v3 vector without its scope (`S:`) has an unknown severity, which warns. It was scored as if the scope were unchanged.
+- Package audits also read a CVSS v3 vector without its scope (`S:`) as an unknown severity, which warns.
 
 - `safe audit package-audit torch==2.4.1 --ecosystem python` reads the version. The whole text was taken for the name of the package.
 - Project scans read a Cargo advisory whose CVSS v3 vector has no scope (`S:`) as one of unknown severity. Such a vector is invalid; it was scored as if the scope were unchanged.
