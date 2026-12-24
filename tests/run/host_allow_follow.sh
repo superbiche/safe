@@ -35,8 +35,8 @@ ln -s "$GNUPGHOME" "$HOME/.gnupg" || exit 1
 export PATH="$tmp/bin:$PATH"
 # the core is built once for the layout: a statement that carries closure_allowances is read through its repeated-key checker (ticket 1711)
 safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail 'the core could not be built'
-# a copy of safe-run that looks for its plain tools (the stub hostname and curl) in $tmp/bin first: the programs read no PATH of the caller's
-SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin" --seam SAFE_RUN_NO_INIT)")/safe-run"
+# safe_test_signed_runner puts the stub curl, with its parameters, in the place of the system's: the layout names no directory of stubs, which would be found first
+SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --seam SAFE_RUN_NO_INIT)")/safe-run"
 cat > "$tmp/bin/hostname" <<'STUB'
 #!/usr/bin/env bash
 printf 'rainbow\n'
