@@ -276,6 +276,23 @@ if (( ${#mask_targets[@]} )); then
   mask_out="$(env -u SAFE_TEST_MANAGER_MASKED -u SAFE_TEST_ISOLATION_KEEP_TOOLS SAFE_TEST_REAL_MANAGER=1 SAFE_TEST_NAMESPACE_PROBE=/usr/bin/false /usr/bin/bash -c "$mask_probe" _ "$ROOT/tests/lib/test-isolation.sh" 2>&1)"
   [[ "$mask_out" == 'rc=0' ]] && pass 'no user namespace and SAFE_TEST_REAL_MANAGER=1: the run goes on, on that word' || fail "SAFE_TEST_REAL_MANAGER=1 without a namespace: $mask_out"
 fi
+# The scanners a machine has in a system directory are hidden from a `status` suite (ticket 2949), so that no scan of a scratch project starts a real one. The names are the `probed` rows of
+# share/tools.list: a copy of the isolation beside a list that names a program every machine has shows it, whatever scanners this one has.
+case_status_isolation_hides_the_system_scanners() {
+  local tree="$SAFE_TEST_ROOT/hidden-scanners" out tool=pathchk
+  [[ -x "/usr/bin/$tool" ]] || { fail "the hidden-scanner case needs /usr/bin/$tool"; return 0; }
+  mkdir -p "$tree/tests/lib" "$tree/share"
+  cp "$ROOT/tests/lib/test-isolation.sh" "$tree/tests/lib/"
+  printf 'cat\tplain\tx\tx\tstart\tx\tx\n%s\tprobed\tx\tx\tuse\tx\tx\n' "$tool" > "$tree/share/tools.list"
+  # shellcheck disable=SC2016 # the child shell expands its own parameters
+  local probe='. "$1"; safe_test_setup_isolation $2 || exit 1; [[ -f "/usr/bin/$3" ]] && printf "%s:" present; [[ -x "/usr/bin/$3" ]] && printf "executable" || printf "hidden"'
+  out="$(env -u SAFE_TEST_MANAGER_MASKED /usr/bin/bash -c "$probe" _ "$tree/tests/lib/test-isolation.sh" status "$tool" 2>&1)"
+  if [[ "$out" == *'REFUSED: no user namespace'* && "${SAFE_TEST_STRICT:-}" != 1 ]]; then printf '# SKIP: no user namespace here: hidden scanners\n'; return 0; fi
+  out+=" $(env -u SAFE_TEST_MANAGER_MASKED /usr/bin/bash -c "$probe" _ "$tree/tests/lib/test-isolation.sh" "" "$tool" 2>&1)"
+  [[ "$out" == 'present:hidden present:executable' && -x "/usr/bin/$tool" && -x /usr/bin/cat ]] && pass 'a status suite sees a scanner of a system directory as not installed; another suite and the machine keep it' \
+    || fail "the system scanners are not hidden from a status suite: $out"
+}
+case_status_isolation_hides_the_system_scanners
 grep -Eq '^safe_test_setup_isolation aggregate \|\| exit 1$' "$ROOT/tests/run-all.sh" && pass 'the aggregate is not masked: a live suite it starts can keep the real manager' || fail 'the aggregate does not pass `aggregate` to the isolation'
 grep -Eq '^SAFE_TEST_REAL_MANAGER=1$' "$ROOT/tests/live/lane_manager_answer.sh" && pass 'the live probe of the manager opts out of the mask' || fail 'tests/live/lane_manager_answer.sh does not opt out of the mask'
 
@@ -365,7 +382,9 @@ if [[ -z "$default_homedirs" ]]; then pass 'no suite gives GNUPGHOME the default
 
 # Regression (ticket 2240): ambient caller credentials and exported functions
 # are scrubbed to a non-secret allowlist by safe_test_setup_isolation, while
-# recognized agent markers and safe test-control vars are preserved.
+# recognized agent markers and safe test-control vars are preserved. The caller's
+# certificate bundle goes too: a program of safe names it on stderr, one line more
+# than a suite expects (ticket 2949).
 case_ambient_env_scrub_preserves_agent_markers() {
   local probe_out sentinel_a sentinel_b sentinel_c sentinel_fn
   sentinel_a='synth-cred-alpha-2240'
@@ -386,6 +405,7 @@ case_ambient_env_scrub_preserves_agent_markers() {
       SYNTHETIC_API_TOKEN="$sentinel_a" \
       FIBERY_API_TOKEN="$sentinel_b" \
       AWS_SECRET_ACCESS_KEY="$sentinel_c" \
+      SSL_CERT_FILE="/$sentinel_a/bundle.pem" SSL_CERT_DIR="/$sentinel_a" NODE_OPTIONS="--title=$sentinel_a" \
       "BASH_FUNC_synth_leak%%=() { printf '%s\n' '$sentinel_fn'; }" \
       /usr/bin/bash -c '
         set -euo pipefail

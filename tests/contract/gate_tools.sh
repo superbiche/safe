@@ -606,6 +606,42 @@ else
   fail "uninstall.sh missing/empty tools list:$u2940_nolist_bad"
 fi
 
+# Ticket 2950: the roots' own rules run realpath and dirname. With one of them missing, the installer and the uninstaller say the start-tool refusal and nothing else: no "command
+# not found", no roots refusal decided on two empty answers; nothing is removed or written. The uninstaller also with only the installed list, and with --purge.
+for _tool in realpath dirname; do
+  mkdir -p "$U2940/farm-no$_tool"
+  for _b in /usr/bin/*; do [[ "${_b##*/}" == "$_tool" ]] || ln -s "$_b" "$U2940/farm-no$_tool/${_b##*/}" 2>/dev/null || true; done
+done
+u2950_one_refusal() { # <err file> <prefix> <tool> <tail>: the one line of the refusal, the colour of its label apart
+  local line; line="$(sed $'s/\033\\[[0-9;]*m//g' "$1")"
+  [[ "$(grep -c . "$1")" == 1 && "$line" == "$2: missing system tools (safe looks for them only in $U2940/farm-no$3): $3 (coreutils"*"install the packages, then rerun; $4" ]]
+}
+u2950_bad=""
+for _tool in realpath dirname; do
+  for _has_list in yes no; do
+    for _flag in "" --purge; do
+      _th="$U2940/th-2950-$_tool-$_has_list$_flag"; _uc="$U2940/uc-2950"
+      u2940_mk_target "$_th" "$_has_list"
+      safe_test_installer_copy "$ROOT" "$_uc" "$_th" || { fail "u2950 installer copy failed"; break 3; }
+      sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=$U2940/farm-no$_tool#" "$_uc/uninstall.sh" "$_uc/install.sh"
+      _before="$(u2940_digest "$_th")"
+      # the list beside the script on one half of the runs, the installed copy on the other
+      [[ "$_has_list" == no ]] || rm -f "$_uc/share/tools.list"
+      _rc=0; ( cd "$U2940" && env -i HOME="$_th" PATH="/usr/bin:/bin" /usr/bin/bash "$_uc/uninstall.sh" $_flag ) >"$U2940/out" 2>"$U2940/err" || _rc=$?
+      if [[ "$_rc" != 1 || "$(u2940_digest "$_th")" != "$_before" ]] || ! u2950_one_refusal "$U2940/err" uninstall "$_tool" 'nothing was removed'; then
+        u2950_bad+=" [uninstall $_tool/list=$_has_list/${_flag:-default}: rc=$_rc err=$(tr '\n' ' ' < "$U2940/err" | cut -c1-220)]"
+      fi
+      [[ "$_has_list" == no && -z "$_flag" ]] || continue
+      _rc=0; ( cd "$U2940" && env -i HOME="$_th" PATH="/usr/bin:/bin" /usr/bin/bash "$_uc/install.sh" --wrappers ) >"$U2940/out" 2>"$U2940/err" || _rc=$?
+      if [[ "$_rc" != 1 || "$(u2940_digest "$_th")" != "$_before" ]] || ! u2950_one_refusal "$U2940/err" install "$_tool" 'nothing was installed'; then
+        u2950_bad+=" [install $_tool: rc=$_rc err=$(tr '\n' ' ' < "$U2940/err" | cut -c1-220)]"
+      fi
+    done
+  done
+done
+if [[ -z "$u2950_bad" ]]; then pass "install.sh and uninstall.sh without realpath or without dirname: the start-tool refusal is the one line, before the roots are read, and nothing changes"
+else fail "a missing tool of the roots' own rules:$u2950_bad"; fi
+
 # a scanner's child never gets a PATH that starts with the caller's. A scanner that is a version manager's shim (here: a link to safe's own mise wrapper) resolves to the first `mise` on its PATH:
 # a stub `mise` in the layout's system directory, and a planted one first on the caller's PATH. Over every scanner function of the auditor, and over `safe audit repo-audit`: the stub answers,
 # the planted one never runs.
@@ -795,9 +831,9 @@ rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=
 # install.sh checks the list before it installs anything
 NOLIST="$TEST_ROOT/nolist-repo"; mkdir -p "$TEST_ROOT/inst-nolist"
 safe_test_installer_copy "$ROOT" "$NOLIST" "$TEST_ROOT/inst-nolist" || exit 1
-sed -i 's#\[\[ -x "/usr/bin/\$_tool" \&\& ! -d "/usr/bin/\$_tool" \]\] || \[\[ -x "/bin/\$_tool" \&\& ! -d "/bin/\$_tool" \]\]#[[ -x "/nonexistent/$_tool" ]]#' "$NOLIST/install.sh"
+sed -i 's#^SAFE_SYSTEM_PATH=/usr/bin:/bin$#SAFE_SYSTEM_PATH=/nonexistent#' "$NOLIST/install.sh"
 rc=0; ( cd "$NOLIST" && env -i HOME="$TEST_ROOT/inst-nolist" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --home-dir "$TEST_ROOT/inst-nolist" --run --audit --wrappers ) >"$TEST_ROOT/nolist.log" 2>&1 || rc=$?
-if (( rc != 0 )) && grep -q 'missing system tools (safe looks for them only in /usr/bin and /bin): jq (jq);' "$TEST_ROOT/nolist.log" && grep -q 'nothing was installed' "$TEST_ROOT/nolist.log" && [[ ! -e "$TEST_ROOT/inst-nolist/.local/bin/safe" ]]; then pass "install.sh with plain tools missing refuses before installing, naming each tool and its package"; else fail "install.sh missing tools: rc=$rc; $(tail -n 2 "$TEST_ROOT/nolist.log")"; fi
+if (( rc != 0 )) && grep -q 'missing system tools (safe looks for them only in /nonexistent): jq (jq);' "$TEST_ROOT/nolist.log" && grep -q 'nothing was installed' "$TEST_ROOT/nolist.log" && [[ ! -e "$TEST_ROOT/inst-nolist/.local/bin/safe" ]]; then pass "install.sh with plain tools missing refuses before installing, naming each tool and its package"; else fail "install.sh missing tools: rc=$rc; $(tail -n 2 "$TEST_ROOT/nolist.log")"; fi
 rm -rf "$NOLIST"
 # a row a FEATURE needs is a warning at install, not a refusal; a row the gate cannot start without is the refusal. A made-up tool in each position (the list is the copy's own).
 for kind in use start; do
@@ -829,6 +865,22 @@ else
   fail "install.sh bare missing start tool: rc=$rc err=$(tail -n 2 "$TEST_ROOT/inst-bare-miss.err")"
 fi
 rm -rf "$IBARE" "$IBHOME"
+# Ticket 2950: install.sh started through a link to the script (absolute, relative, a link to a link) finds its checkout, as uninstall.sh does; and so does its --uninstall.
+ILINK="$TEST_ROOT/inst-link-copy"; ILHOME="$TEST_ROOT/inst-link-home"; ILDIR="$TEST_ROOT/inst-link-dir"; mkdir -p "$ILHOME" "$ILDIR"
+safe_test_installer_copy "$ROOT" "$ILINK" "$ILHOME" || fail "install.sh link copy"
+ln -s "$ILINK/install.sh" "$ILDIR/abs"; ln -s ../inst-link-copy/install.sh "$ILDIR/rel"; ln -s rel "$ILDIR/chain"
+for _l in abs rel chain; do
+  rc=0; ( cd "$ILDIR" && env -i HOME="$ILHOME" PATH="$GO_DIR:/usr/bin:/bin" /usr/bin/bash "$_l" --print-record ) >"$TEST_ROOT/inst-link.out" 2>"$TEST_ROOT/inst-link.err" || rc=$?
+  if [[ "$rc" == 0 && ! -s "$TEST_ROOT/inst-link.err" ]] && grep -qx "home=$ILHOME" "$TEST_ROOT/inst-link.out"; then pass "install.sh through a link to the script ($_l): finds share/tools.list of its checkout"
+  else fail "install.sh through a link ($_l): rc=$rc err=$(tail -n 2 "$TEST_ROOT/inst-link.err")"; fi
+done
+rc=0; ( cd "$TEST_ROOT" && env -i HOME="$ILHOME" PATH="$GO_DIR:/usr/bin:/bin" "$ILDIR/chain" --wrappers ) >"$TEST_ROOT/inst-link.log" 2>&1 || rc=$?
+if [[ "$rc" == 0 && -x "$ILHOME/.local/bin/safe" ]] && grep -qF '# safe-gate-wrapper v1 tool=npm' "$ILHOME/.local/bin/npm" && cmp -s "$ILHOME/.local/bin/safe-tools.list" "$ROOT/share/tools.list"; then pass "install.sh through a link to the script installs from its own checkout"
+else fail "install through a link: rc=$rc $(tail -n 2 "$TEST_ROOT/inst-link.log")"; fi
+rc=0; ( cd "$TEST_ROOT" && env -i HOME="$ILHOME" PATH="/usr/bin:/bin" "$ILDIR/abs" --uninstall ) >"$TEST_ROOT/inst-link.log" 2>&1 || rc=$?
+if [[ "$rc" == 0 && ! -e "$ILHOME/.local/bin/safe" && ! -e "$ILHOME/.local/bin/npm" ]]; then pass "install.sh --uninstall through a link to the script runs the uninstaller of its own checkout"
+else fail "install.sh --uninstall through a link: rc=$rc $(tail -n 2 "$TEST_ROOT/inst-link.log")"; fi
+rm -rf "$ILINK" "$ILHOME" "$ILDIR"
 
 # the deadlines: the real floor on the real installation
 floor_case() { # <value> <expect line: yes|no>

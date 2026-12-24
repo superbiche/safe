@@ -49,6 +49,8 @@ prose already covers the change). Bypass once, if you must, with
 ## Running the full test suite
 
 Run `bash tests/run-all.sh` to execute each suite in its own scratch directory.
+A run that is killed leaves that directory behind, as `safe-test-env.*` in the
+temporary directory. The next run removes it, unless a process still uses it.
 The install suite runs its cases sequentially by default. To split that suite
 across six isolated processes, use the following command.
 

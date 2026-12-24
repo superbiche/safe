@@ -148,7 +148,7 @@ The installer also writes `safe-components` beside the record, in the same unit:
   `--all` and `--purge` both remove the config, data and cache roots with everything in them: when one of them is not the default of the record's home for its key, the run lists every directory it removes and asks for the typed phrase `remove roots` at an operator terminal (102 anywhere else, nothing removed first; the message names the flag given). Default roots are removed unattended.
   A record that is there and cannot be read is never a fallback to the defaults: the uninstaller refuses (100, nothing removed) unless every root is given as an argument, and the installer treats writing a record
   over it as a change of roots (the typed confirmation, 102 elsewhere).
-  `install.sh --print-record` prints the record the arguments name and exits 0 whatever the installation there holds (it writes nothing), but it refuses arguments the installer itself would refuse (a config, data or cache root that is not a directory of safe's own); when the roots differ from that installation's it says on one stderr line that an install would need the typed confirmation.
+  `install.sh --print-record` prints the record the arguments name and exits 0 whatever the installation there holds (it writes nothing), but it refuses where the installer itself would (a missing `start` tool, or arguments such as a config, data or cache root that is not a directory of safe's own); when the roots differ from that installation's it says on one stderr line that an install would need the typed confirmation.
 - **Changing the roots of an installation that is there** (a record that names other roots, or a dispatcher with no record while the arguments are not the passwd home's
   defaults) needs a typed confirmation at an operator terminal that names the old and the new roots, and is refused with exit 102 anywhere else (an agent
   session holding a terminal is not the operator). Nothing is moved or copied by it. A fresh install into an empty bin directory with arguments is unattended.
@@ -173,9 +173,9 @@ resolved by the core. When the build fails the installer says it runs offline wi
 `/usr/bin/bash --norc --noprofile -p` before they do anything, which drops an exported function and `SHELLOPTS`. What a re-start cannot undo is a `BASH_ENV` file that already ran: run `./install.sh`. The release updater
 starts the installer as `"$BASH" --norc --noprofile -p install.sh`.
 
-`share/tools.list` is installed beside the dispatcher as `~/.local/bin/safe-tools.list`. Before it installs anything, `install.sh` checks the plain
+`share/tools.list` is installed beside the dispatcher as `~/.local/bin/safe-tools.list`. Before it reads the roots or installs anything, `install.sh` checks the plain
 tools of the list in `/usr/bin` and `/bin`: one the gate cannot start without (a `start` row) is a refusal, naming the tool and its packages (Fedora and Debian), and nothing is installed;
-one a feature needs (`podman`, `gpg`, `systemctl`, `ps`, `ssh` ...) is a warning that names the feature, which refuses with the same line when it is used. `uninstall.sh` runs the same `start`-tool check before removing anything, from `share/tools.list` beside the script (resolved for every form of the call, including bare `bash uninstall.sh` and symlinks) or `$BIN_DIR/safe-tools.list`, and refuses on one line naming both checked lists when neither is readable or holds any `start` row (nothing is removed). The programs look for those tools only in the two directories; see
+one a feature needs (`podman`, `gpg`, `systemctl`, `ps`, `ssh` ...) is a warning that names the feature, which refuses with the same line when it is used. `uninstall.sh` runs the same `start`-tool check before it reads the roots or removes anything, from `share/tools.list` beside the script or `$BIN_DIR/safe-tools.list`, and refuses on one line naming both checked lists when neither is readable or holds any `start` row (nothing is removed). Both scripts find their own directory for every form of the call, including bare `bash install.sh` and a symlink to the script. The programs look for those tools only in the two directories; see
 [configuration](configuration.md#what-the-gate-looks-up-and-where) for the four classes, the missing-tool refusal and the deadlines.
 
 ## The interpreter
@@ -225,8 +225,11 @@ including an empty PATH — and without a command substitution that would drop a
 trailing newline), so removing the gate does not uninstall the tools it was
 gating and never binds shims to a relative path. If no such `mise` resolves, or
 if the first non-wrapper `mise` came through an empty or relative PATH entry,
-the symlinks are left in place and the uninstaller says so with the `mise
-reshim` hint — it never skips to a later candidate and never deletes a shim.
+or if a `mise` before it could not be read (so it may be safe's own wrapper; the
+line names the file), the symlinks are left in place and the uninstaller says so
+with the `mise reshim` hint — it never skips to a later candidate and never
+deletes a shim. An execute-only `mise` counts as the real one, as it does for the
+gate.
 
 ## First Run
 

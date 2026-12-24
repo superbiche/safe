@@ -765,8 +765,11 @@ old_updater_case() { # <pin> <equal|relocated>
   cfg="$H/.config/safe"; data="$H/.local/share/safe"
   local -a reloc=()
   if [[ "$kind" == relocated ]]; then cfg="$t/reloc-config"; reloc=(SAFE_CONFIG_DIR="$cfg"); fi
-  # the old installation, by its own installer, under the old rules (a variable names the root)
-  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" GOCACHE="$tmp/gocache-old" SAFE_RELEASE_FOLLOW_CHECKOUT="$checkout" "${reloc[@]}" \
+  # the old installation, by its own installer, under the old rules (a variable names the root). GOFLAGS: v1.76.0 builds its core without it, and Go then asks git about the first directory
+  # above the tree that holds a .git, the scratch directory's own surroundings; where git cannot answer, the build stops with "error obtaining VCS status: exit status 128" (ticket 2564).
+  # The empty .git is such a place, so the case holds the flag on every machine. The core reads no VCS stamp.
+  mkdir "$t/.git"
+  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" GOCACHE="$tmp/gocache-old" GOFLAGS=-buildvcs=false SAFE_RELEASE_FOLLOW_CHECKOUT="$checkout" "${reloc[@]}" \
     bash "$t/tree/install.sh" --run >"$t/install.log" 2>&1 || fail "$pin: the old installation failed: $(tail -n 3 "$t/install.log")"
   printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" > "$cfg/run/config.json"
   # the updater of those releases reads its signers from the CANONICAL run store, under the passwd home, whatever root the installation was relocated to

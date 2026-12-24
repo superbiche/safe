@@ -56,30 +56,10 @@ EMPTY_OP_HOME="${WORK}/empty-op-home"
 mkdir -p "${EMPTY_OP_HOME}" "${WORK}/reg" "${WORK}/marks"
 MARKS="${WORK}/marks/marks.log"
 REQ_LOG="${WORK}/req.jsonl"
-ROW_START_EPOCH=""
+# shellcheck source=tests/lib/live-request-log.sh
+source "${ROOT}/tests/lib/live-request-log.sh"
 : > "${MARKS}"
 : > "${REQ_LOG}"
-
-reset_req_log() {
-  : > "${REQ_LOG}"
-  ROW_START_EPOCH="${EPOCHREALTIME/,/.}"
-}
-
-format_req_log() {
-  if [[ ! -s "${REQ_LOG}" ]]; then
-    printf 'empty'
-    return 0
-  fi
-  local -a args=(--format-log "${REQ_LOG}")
-  [[ -z "${ROW_START_EPOCH}" ]] || args+=(--since "${ROW_START_EPOCH}")
-  python3 -I "${ROOT}/tests/live/fixture_registry.py" "${args[@]}" 2>/dev/null \
-    || printf '[format error; %s bytes]' "$(wc -c < "${REQ_LOG}" 2>/dev/null || echo '?')"
-}
-
-unexpected_reqs_detail() {
-  [[ -s "${REQ_LOG}" ]] || return 0
-  printf '\n  unexpected requests:\n  %s' "$(format_req_log)"
-}
 
 # Fake bearer value with text npm would expand or parse if it were
 # serialized to a new npmrc. The fixture compares the hash of the wire header.
@@ -242,7 +222,7 @@ case "${cmd}" in
   lane-acceptances) printf '{"schema_version":1,"acceptances":[]}\n'; exit 0 ;;
   lane-revoke) printf '{"revoked":[]}\n'; exit 0 ;;
   repo-audit)
-    npm_config_registry="http://127.0.0.1:${PORT2}/" exec "${0}.real" "${ORIG_ARGS[@]}"
+    npm_config_registry="http://127.0.0.1:${PORT2}/" npm_config_update_notifier=false exec "${0}.real" "${ORIG_ARGS[@]}"
     ;;
   *) exit 0 ;;
 esac

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `install.sh` works when it is started through a symlink to the script, as `uninstall.sh` already did. Both now check the system tools before they read the roots, so a machine without `realpath` or `dirname` gets the one refusal line that names the package. Before, it got raw shell errors, and `uninstall.sh --purge` refused for a wrong reason. When the uninstaller cannot read a `mise` on `PATH`, it no longer points the mise shims at it: it leaves them alone and names the file. A `PATH` entry that ends in `/` no longer shows as `//` in the gate's messages.
+
+- The install preflight now names at most 20 scanners in its coverage line and counts the rest as `other`, as the npm project lane already did. The same scan result gives the same line on both gates.
+
 - A JSON document that names one field twice is now refused when the second spelling differs only by Unicode case folding (the long s `ſ` for `s`, the Kelvin sign for `k`), as it already was for upper and lower case. Go reads both spellings as the same field and keeps the last one, so `"block_ſeverities":[]` after `"block_severities":["critical"]` emptied the policy without a word. This covers the package verdict, the private-registry policy and statements, and the scan artifacts.
 
 - On the npm project lane, `"workspaces": false`, `""` and `0` now declare no workspaces, as `null` and an absent field already did, so a workspace root below such a `package.json` installs instead of being refused as malformed. A value npm takes for a declaration but cannot read (`true`, a non-zero number, a bare string) is still refused. In a project's own manifest npm itself stops on a falsy value (`EWORKSPACESCONFIG`); you now see npm's error instead of the lane's refusal.

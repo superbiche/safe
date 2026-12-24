@@ -19,6 +19,30 @@ PATH="$SAFE_SYSTEM_PATH"
 export PATH
 safe_caller_path() { printf -v "$1" '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
 
+# BEGIN script-dir (the same text in install.sh and uninstall.sh; tests/contract/drift.sh holds the two copies identical)
+# The directory of this script, for every form of the call: a path, a bare `bash <script>` with no slash, and a link to the script, resolved with the system's readlink (tickets 2940, 2950).
+# It runs before the start tools are checked, so everything but that readlink is a builtin. The directory goes into the variable named by $1.
+script_dir_into() {
+  local _sd_src="${BASH_SOURCE[0]}" _sd_rest="${SAFE_SYSTEM_PATH}:" _sd_resolved="" _sd_dir=""
+  if [[ -L "$_sd_src" ]]; then
+    while [[ -n "$_sd_rest" ]]; do
+      _sd_dir="${_sd_rest%%:*}"
+      _sd_rest="${_sd_rest#*:}"
+      [[ -n "$_sd_dir" && -x "$_sd_dir/readlink" && ! -d "$_sd_dir/readlink" ]] || continue
+      _sd_resolved="$("$_sd_dir/readlink" -f -- "$_sd_src" 2>/dev/null || true)"
+      break
+    done
+    [[ -z "$_sd_resolved" ]] || _sd_src="$_sd_resolved"
+  fi
+  if [[ "$_sd_src" == */* ]]; then
+    _sd_dir="${_sd_src%/*}"
+    printf -v "$1" '%s' "${_sd_dir:-/}"
+  else
+    printf -v "$1" '%s' .
+  fi
+}
+# END script-dir
+
 ARG_HOME="" ARG_BIN="" ARG_CONFIG="" ARG_DATA="" ARG_COMPLETIONS="" ARG_ZSHRC="" ARG_CACHE=""
 ARG_SKILL_DIRS=()
 
@@ -246,6 +270,46 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
+# Every plain tool the uninstaller runs is a row of the tools list (share/tools.list beside this script, or the installed copy), checked with builtins BEFORE anything is removed:
+# a half-removed installation is worse than a refusal. It is checked before the roots are read too: the roots' own rules run realpath and dirname, and a missing one must be this
+# refusal, not a comparison of two empty answers (ticket 2950). The installed copy is looked for where roots_define will put the bin directory: the argument, or the chosen home's
+# default. Refuse before removing anything if no readable tools list can be found (ticket 2940).
+script_dir_into _uninstall_dir
+_uninstall_bin="$ARG_BIN"
+[[ -n "$_uninstall_bin" ]] || _uninstall_bin="${ARG_HOME:-$(safe_installer_passwd_home)}/.local/bin"
+_uninstall_list_script="${_uninstall_dir%/}/share/tools.list"
+_uninstall_list_installed="$_uninstall_bin/safe-tools.list"
+_uninstall_list=""
+for _c in "$_uninstall_list_script" "$_uninstall_list_installed"; do
+  [[ -f "$_c" && -r "$_c" ]] && { _uninstall_list="$_c"; break; }
+done
+if [[ -z "$_uninstall_list" ]]; then
+  printf 'uninstall: no readable tools list (checked %s and %s): run uninstall.sh from a safe checkout with share/tools.list or restore safe-tools.list in %s; nothing was removed\n' \
+    "$_uninstall_list_script" "$_uninstall_list_installed" "$_uninstall_bin" >&2
+  exit 1
+fi
+_missing=""
+_uninstall_checked=0
+while IFS=$'\t' read -r _t _class _pkg _pkgdeb _when _by _rep; do
+  [[ "$_class" == plain && "$_when" == start ]] || continue
+  _uninstall_checked=$((_uninstall_checked + 1))
+  _found=0
+  _sp_rest="${SAFE_SYSTEM_PATH}:"
+  while [[ -n "$_sp_rest" ]]; do
+    _d="${_sp_rest%%:*}"
+    _sp_rest="${_sp_rest#*:}"
+    [[ -n "$_d" && -x "$_d/$_t" && ! -d "$_d/$_t" ]] && { _found=1; break; }
+  done
+  (( _found )) || _missing+=" $_t ($_pkg${_pkgdeb:+, Debian: $_pkgdeb});"
+done < "$_uninstall_list"
+if (( _uninstall_checked == 0 )); then
+  printf 'uninstall: tools list %s has no start-tool entries: run uninstall.sh from a safe checkout with share/tools.list or restore safe-tools.list in %s; nothing was removed\n' \
+    "$_uninstall_list" "$_uninstall_bin" >&2
+  exit 1
+fi
+[[ -z "$_missing" ]] || { printf 'uninstall: missing system tools (safe looks for them only in %s):%s install the packages, then rerun; nothing was removed\n' "${SAFE_SYSTEM_PATH//:/ and }" "$_missing" >&2; exit 1; }
+unset _uninstall_dir _uninstall_bin _uninstall_list_script _uninstall_list_installed _uninstall_list _c _missing _uninstall_checked _found _sp_rest _d _t _class _pkg _pkgdeb _when _by _rep
+
 # What is removed is what the record names (or the arguments), never what the environment or HOME names; the same rules as install.sh (the roots, the refusals, the confirmation).
 roots_define uninstall
 # --all and --purge both remove the config, data and cache roots recursively: a root that is not the default of the record's home for its key is listed and typed for, at an operator terminal
@@ -272,62 +336,6 @@ LEGACY_SAFE_RUN_CONFIG_DIR="$ROOT_home/.config/safe-run"
 LEGACY_SAFE_AUDIT_CONFIG_DIR="$ROOT_home/.config/safe-audit"
 LEGACY_SAFE_RUN_DATA_DIR="$ROOT_home/.local/share/safe-run"
 LEGACY_SAFE_AUDIT_DATA_DIR="$ROOT_home/.local/share/safe-audit"
-# Every plain tool the uninstaller runs is a row of the tools list (share/tools.list beside this script, or the installed copy), checked with builtins BEFORE anything is removed:
-# a half-removed installation is worse than a refusal. Resolve the script's directory for every form of the call (including bare `bash uninstall.sh` with no slash, and symlinks when readlink is present); refuse before removing anything if no readable tools list can be found (ticket 2940).
-_uninstall_src="${BASH_SOURCE[0]}"
-if [[ -L "$_uninstall_src" ]]; then
-  _uninstall_resolved=""
-  _sp_rest="${SAFE_SYSTEM_PATH}:"
-  while [[ -n "$_sp_rest" ]]; do
-    _d="${_sp_rest%%:*}"
-    _sp_rest="${_sp_rest#*:}"
-    if [[ -n "$_d" && -x "$_d/readlink" && ! -d "$_d/readlink" ]]; then
-      _uninstall_resolved="$("$_d/readlink" -f -- "$_uninstall_src" 2>/dev/null || true)"
-      break
-    fi
-  done
-  [[ -n "$_uninstall_resolved" ]] && _uninstall_src="$_uninstall_resolved"
-  unset _uninstall_resolved _sp_rest _d
-fi
-if [[ "$_uninstall_src" == */* ]]; then
-  _uninstall_dir="${_uninstall_src%/*}"
-  [[ -n "$_uninstall_dir" ]] || _uninstall_dir="/"
-else
-  _uninstall_dir="."
-fi
-_uninstall_list_script="${_uninstall_dir%/}/share/tools.list"
-_uninstall_list_installed="$BIN_DIR/safe-tools.list"
-_uninstall_list=""
-for _c in "$_uninstall_list_script" "$_uninstall_list_installed"; do
-  [[ -f "$_c" && -r "$_c" ]] && { _uninstall_list="$_c"; break; }
-done
-if [[ -z "$_uninstall_list" ]]; then
-  printf 'uninstall: no readable tools list (checked %s and %s): run uninstall.sh from a safe checkout with share/tools.list or restore safe-tools.list in %s; nothing was removed\n' \
-    "$_uninstall_list_script" "$_uninstall_list_installed" "$BIN_DIR" >&2
-  exit 1
-fi
-_missing=""
-_uninstall_checked=0
-while IFS=$'\t' read -r _t _class _pkg _pkgdeb _when _by _rep; do
-  [[ "$_class" == plain && "$_when" == start ]] || continue
-  _uninstall_checked=$((_uninstall_checked + 1))
-  _found=0
-  _sp_rest="${SAFE_SYSTEM_PATH}:"
-  while [[ -n "$_sp_rest" ]]; do
-    _d="${_sp_rest%%:*}"
-    _sp_rest="${_sp_rest#*:}"
-    [[ -n "$_d" && -x "$_d/$_t" && ! -d "$_d/$_t" ]] && { _found=1; break; }
-  done
-  (( _found )) || _missing+=" $_t ($_pkg${_pkgdeb:+, Debian: $_pkgdeb});"
-done < "$_uninstall_list"
-if (( _uninstall_checked == 0 )); then
-  printf 'uninstall: tools list %s has no start-tool entries: run uninstall.sh from a safe checkout with share/tools.list or restore safe-tools.list in %s; nothing was removed\n' \
-    "$_uninstall_list" "$BIN_DIR" >&2
-  exit 1
-fi
-[[ -z "$_missing" ]] || { printf 'uninstall: missing system tools (safe looks for them only in %s):%s install the packages, then rerun; nothing was removed\n' "${SAFE_SYSTEM_PATH//:/ and }" "$_missing" >&2; exit 1; }
-unset _uninstall_src _uninstall_dir _uninstall_list_script _uninstall_list_installed _uninstall_list _c _missing _uninstall_checked _found _sp_rest _d _t _class _pkg _pkgdeb _when _by _rep
-
 if [[ -x "$BIN_DIR/safe-run" ]]; then
   if ! "$BIN_DIR/safe-run" unlink >/dev/null 2>&1; then
     warn "safe run unlink failed; PATH may still contain linked runner shims"
@@ -385,6 +393,25 @@ gate_wrapper_marked() {
     | LC_ALL=C grep -qxF -- "# safe-gate-wrapper v1 tool=${tool}"
 }
 
+# Whether $1 is one of safe's wrappers, by the gate's own rule and reading (safe_gate_is_wrapper in lib/gate-lib.sh, ticket 2938): the marker in the first two lines, read with
+# builtins, at most 4096 bytes, up to a NUL. Returns 0 = wrapper; 1 = not a wrapper (absent, a directory, no marker, or an execute-only program: a script that cannot be read
+# cannot run, so that is no wrapper); 2 = could not be read, so nothing is known. tests/contract/wrapper_detect_parity.sh holds the copies to one answer.
+uninstall_is_wrapper() {
+  local path="$1" LC_ALL=C buf="" fd="" rc=0
+  [[ -n "$path" && -e "$path" && ! -d "$path" ]] || return 1
+  if [[ -f "$path" && -x "$path" && ! -r "$path" ]]; then return 1; fi
+  if ! { exec {fd}< "$path"; } 2>/dev/null; then return 2; fi
+  IFS= read -r -d '' -n 4096 -u "$fd" buf 2>/dev/null || rc=$?
+  exec {fd}<&-
+  (( rc <= 1 )) || return 2
+  # bash gives a failed read the status of the end of the file and no bytes: a file that holds bytes and gave none was not read
+  if (( rc == 1 )) && [[ -z "$buf" && -s "$path" ]]; then return 2; fi
+  [[ "${buf%%$'\n'*}" != *'# safe-gate-wrapper'* ]] || return 0
+  [[ "$buf" == *$'\n'* ]] || return 1
+  buf="${buf#*$'\n'}"
+  [[ "${buf%%$'\n'*}" == *'# safe-gate-wrapper'* ]]
+}
+
 # First executable mise on PATH that is not one of our wrappers, accepted
 # only when found through an absolute PATH entry (ticket 2890; same rule as
 # safe_gate_resolve_manager in lib/gate-lib.sh, ticket 2888). Every entry of
@@ -394,9 +421,11 @@ gate_wrapper_marked() {
 # part of that entry's name rather than turned into an empty entry.
 # Writes the resolved path into the variable named by $1 (empty otherwise).
 # Returns: 0 = found through an absolute entry; 1 = none found; 2 = first
-# non-wrapper mise came through an empty or relative entry (never skipped).
+# non-wrapper mise came through an empty or relative entry; 3 = a candidate
+# could not be read (ticket 2950), its path in the variable, for the line that
+# names it. Neither 2 nor 3 goes on to a later candidate.
 resolve_real_mise() {
-  local _rm_out="$1" _rm_dir _rm_candidate _rm_rest=""
+  local _rm_out="$1" _rm_dir _rm_candidate _rm_rest="" _rm_rc
   printf -v "$_rm_out" '%s' ""
 
   safe_caller_path _rm_rest
@@ -407,9 +436,12 @@ resolve_real_mise() {
     [[ -n "$_rm_dir" ]] || _rm_dir="."
     _rm_candidate="${_rm_dir%/}/mise"
     [[ -f "$_rm_candidate" && -x "$_rm_candidate" ]] || continue
-    if LC_ALL=C sed -n '2p' -- "$_rm_candidate" 2>/dev/null \
-      | LC_ALL=C grep -qxF -- '# safe-gate-wrapper v1 tool=mise'; then
-      continue
+    _rm_rc=0
+    uninstall_is_wrapper "$_rm_candidate" || _rm_rc=$?
+    (( _rm_rc != 0 )) || continue
+    if (( _rm_rc != 1 )); then
+      printf -v "$_rm_out" '%s' "$_rm_candidate"
+      return 3
     fi
     [[ "$_rm_candidate" == /* ]] || return 2
     printf -v "$_rm_out" '%s' "$_rm_candidate"
@@ -451,6 +483,12 @@ restore_mise_shims() {
   resolve_real_mise real_mise || resolve_rc=$?
   if (( resolve_rc == 2 )); then
     warn "a version manager found through a relative PATH entry (mise): ${#bound[@]} mise shims in $shims_dir left as they are (still point at the wrapper being removed) — put the manager's directory on PATH as an absolute entry before any empty or relative one, then run 'mise reshim' to rebuild them"
+    return 0
+  fi
+  if (( resolve_rc == 3 )); then
+    # As a shell word: no byte of the path acts on the terminal.
+    printf -v real_mise '%q' "$real_mise"
+    warn "$real_mise could not be read, so safe cannot tell its own wrapper from the real mise: ${#bound[@]} mise shims in $shims_dir left as they are (still point at the wrapper being removed) — make that file readable or take its directory out of PATH, then run 'mise reshim' to rebuild them"
     return 0
   fi
   if (( resolve_rc != 0 )) || [[ -z "$real_mise" ]]; then

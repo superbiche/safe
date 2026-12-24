@@ -339,8 +339,8 @@ A failed or partial scanner produces a warning. The install can still
 proceed when the verdict permits it. The preflight and the npm project
 lane read the same status fields in Go. Both ignore free-text notes and
 recognize `covered` on a workspace member whose root supplied the audit.
-The preflight lists every recognized gap once, including skipped tools.
-It counts unrecognized names and statuses as `other`.
+Both name each recognized gap once, including skipped tools, up to 20.
+They count the rest as `other`, with unrecognized names and statuses.
 
 ```text
 safe install: scanner coverage: osv-scanner partial, syft unavailable; that coverage is missing — safe doctor
