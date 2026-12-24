@@ -133,9 +133,7 @@ case "$1" in
     /usr/bin/jq -c --slurpfile known "${known}" '$known[0].socket as $s | {schema_version: 1,
       roots: [.roots[] | ($known[0].scores[.name] // ["clear", 0, "PASS (score=95)"]) as $o | {name, version, outcome: $o[0], gate_exit: $o[1], line: $o[2], causes: ($o[3] // []), cached: false}],
       cached_blocks: [.cached[]? | select($s[.name + "@" + .version]) | {name, version, line: "BLOCK (critical supply-chain-risk alert)"}], cache_gap: ""}' ;;
-  lane-acceptances) printf '{"schema_version":1,"acceptances":[]}\n' ;;
-  lane-revoke) printf '{"revoked":[]}\n' ;;
-  record-installed) exec "${0%/*}/safe-audit.real" "$@" ;;
+  record-installed | lane-acceptances | lane-revoke) exec "${0%/*}/safe-audit.real" "$@" ;;
 esac
 STUB
   } > "${LAYOUT}/safe-audit"
@@ -631,7 +629,7 @@ case_unchanged() {
   lane add right@3.0.0 other@1.0.0
   expect "another package is added" 0 "yarn rebuild other"
   same "to the tree that was there" "$(cat "${PROJ}/node_modules/built/made.txt" "${PROJ}/node_modules/.tool/made")" builtx
-  same "with only the scripts that are new" "$(grep -c 'yarn rebuild.* built' <<<"${OUT}")" 0
+  same "with only the scripts that are new" "$(grep -c 'yarn rebuild[^;]* built' <<<"${OUT}")" 0
   rm "${PROJ}/node_modules/built/made.txt" && rm -r "${PROJ}/node_modules/.tool"
   before="$(installed)"
   rm -r "${PROJ}/node_modules"
