@@ -1,4 +1,4 @@
-package main
+package dispatch
 
 import (
 	"context"
@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"regexp"
 	"strings"
 	"syscall"
@@ -15,7 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/superbiche/safe/internal/fpreport"
-	"github.com/superbiche/safe/internal/roots"
+	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/runprobe"
 	"github.com/superbiche/safe/internal/strictjson"
 )
@@ -60,80 +59,74 @@ func fpArgs(args []string) (fpOptions, bool) {
 	return o, o.spec != ""
 }
 
-func reportFP(args []string, out, stderr io.Writer) int {
+// ReportFP files a refusal the caller believes is wrong, with the evidence of
+// a fresh check. It changes nothing the gate reads.
+func ReportFP(h *host.Host, args []string) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprintln(out, fpUsage)
+		fmt.Fprintln(h.Stdout, fpUsage)
 		return 0
 	}
 	opt, ok := fpArgs(args)
 	if !ok {
-		fmt.Fprintln(stderr, fpUsage)
+		h.Errorf(fpUsage)
 		return 2
 	}
-	r, err := loadRoots()
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 100
-	}
-	auditor, err := runprobe.Auditor()
-	if err != nil {
-		fmt.Fprintln(stderr, "safe: report-fp: cannot locate safe-audit. Rerun install.sh")
-		return 100
-	}
+	// The auditor is told nothing of the tracker.
+	api := tracker{url: h.Caller.Get("FIBERY_API_BASE_URL"), token: h.Caller.Get("FIBERY_ROUTE_TOKEN")}
+	h.Caller.Unset("FIBERY_API_BASE_URL", "FIBERY_ROUTE_TOKEN")
 	check := []string{"package-audit", opt.spec, "--json"}
 	if opt.ecosystem != "" {
 		check = append(check, "--ecosystem", opt.ecosystem)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
+	ctx, stop := host.Stoppable()
 	defer stop()
-	raw, status := runprobe.Audit(ctx, r, auditor, check...)
-	if ctx.Err() != nil {
-		return 130
+	raw, err := h.Sibling(ctx, "safe-audit", check...).Output()
+	if code := host.Stopped(ctx); code != 0 {
+		return code
 	}
-	loc, err := systemZone()
+	// The exit status is the verdict: only a missing document is a failure.
+	code := host.ExitCode(err)
+	note, err := fpreport.Note(raw, opt.spec, opt.source, time.Now().Format(time.DateOnly), h.Roots.Data+"/audit/checks", code)
 	if err != nil {
-		fmt.Fprintln(stderr, "safe: report-fp: cannot read system time zone")
-		return 1
+		return fail(h, "report-fp: the check produced no readable JSON evidence (exit %d). Nothing was written.", code)
 	}
-	note, err := fpreport.Note(raw, opt.spec, opt.source, time.Now().In(loc).Format(time.DateOnly), r.Data+"/audit/checks", status)
-	if err != nil {
-		fmt.Fprintf(stderr, "safe: report-fp: the check produced no readable JSON evidence (exit %d). Nothing was written.\n", status)
-		return 1
-	}
-	return deliverFP(ctx, r, opt, note, out, stderr)
+	return deliverFP(ctx, h, api, opt, note)
 }
 
 var taskURL = regexp.MustCompile(`^https://superbiche\.fibery\.io/Superbiche/Tasks/[1-9][0-9]*$`)
 
-func deliverFP(ctx context.Context, r roots.Roots, opt fpOptions, note string, out, stderr io.Writer) int {
-	// Only the operator's installation can receive the report. Never search the
-	// caller's PATH or forward the tracker environment to the audit.
+// tracker is where the operator's tasks are, as their environment names it.
+type tracker struct{ url, token string }
+
+func deliverFP(ctx context.Context, h *host.Host, api tracker, opt fpOptions, note string) int {
+	// Only the operator's installation can receive the report: the caller's PATH
+	// is never searched.
+	r := h.Roots
 	liaison := r.Home + "/.local/bin/liaison"
-	base, token := os.Getenv("FIBERY_API_BASE_URL"), os.Getenv("FIBERY_ROUTE_TOKEN")
 	rc := 0
 	info, err := os.Stat(liaison)
-	if !opt.local && base != "" && token != "" && err == nil && info.Mode().IsRegular() && syscall.Access(liaison, 1) == nil {
+	if !opt.local && api.url != "" && api.token != "" && err == nil && info.Mode().IsRegular() && syscall.Access(liaison, 1) == nil {
 		deadline, cancel := context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
 		cmd := runprobe.Command(deadline, r, liaison, "fibery", "--workspace", "superbiche", "create", "--db", "Superbiche/Tasks",
 			"--name", "Suspected false positive for "+opt.spec, "--set", "Project=safe", "--no-initiative", "--body-file", "-", "--signer", "safe report-fp")
 		cmd.Dir = r.Home
-		cmd.Env = append(cmd.Env, "FIBERY_API_BASE_URL="+base, "FIBERY_ROUTE_TOKEN="+token)
+		cmd.Env = append(cmd.Env, "FIBERY_API_BASE_URL="+api.url, "FIBERY_ROUTE_TOKEN="+api.token)
 		// A killed pipe producer must never leave the tracker reading a valid
 		// prefix. Give it a complete private file as stdin, already unlinked.
 		if url := createFP(cmd, r.Cache+"/tmp", note); url != "" {
-			if _, err := fmt.Fprintln(out, url); err != nil {
+			if _, err := fmt.Fprintln(h.Stdout, url); err != nil {
 				return 1
 			}
 			return 0
 		}
-		fmt.Fprintln(stderr, "safe: report-fp: task creation unconfirmed. Check Fibery before retrying.")
+		h.Errorf("safe: report-fp: task creation unconfirmed. Check Fibery before retrying.")
 		rc = 1
 	}
-	if n, err := io.WriteString(out, note); err != nil || n != len(note) {
+	if n, err := io.WriteString(h.Stdout, note); err != nil || n != len(note) {
 		return 1
 	}
-	fmt.Fprintln(stderr, "safe: report-fp: complete note printed to stdout")
+	h.Errorf("safe: report-fp: complete note printed to stdout")
 	return rc
 }
 

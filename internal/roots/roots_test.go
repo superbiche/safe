@@ -91,3 +91,19 @@ func TestDevCheckoutDefault(t *testing.T) {
 		t.Fatalf("want a refusal, got %v", err)
 	}
 }
+
+func TestDiffering(t *testing.T) {
+	home := t.TempDir()
+	r := Defaults(home)
+	if got := r.Differing(home); len(got) != 0 {
+		t.Fatal(got)
+	}
+	r.Completions = filepath.Join(home, ZshCompletions)
+	if got := r.Differing(home); len(got) != 0 {
+		t.Fatal("the default of earlier releases is reported as a choice:", got)
+	}
+	r.Config, r.Completions = home+"/elsewhere", home+"/other"
+	if got := r.Differing(home); len(got) != 2 || got[0] != "config" || got[1] != "completions" {
+		t.Fatal(got)
+	}
+}
