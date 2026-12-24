@@ -701,13 +701,12 @@ q_eff 32d_both '[settings]\nyes = true\ntrusted_config_paths = ["/c1"]\n' MISE_Y
 [[ "$Q_YES" == false && "$Q_PATHS" == '["/e1"]' ]] && pass "2884 both: a non-empty environment value is the effective one" || fail "2884 both: yes=$Q_YES paths=$Q_PATHS"
 q_eff 32e_both_env_empty '[settings]\nyes = true\ntrusted_config_paths = ["/c1"]\n' MISE_YES= MISE_TRUSTED_CONFIG_PATHS=
 q_eff 32f_path_forms '[settings]\ntrusted_config_paths = ["~/proj", "/a b/c", "/co:lon", "/new\\nline", "/ctl\\u001b[31mred", "/quo\\"te", "/back\\\\slash", "/both'"'"'and\\"", "/x, y"]\n'
-# Every answer above is one `safe doctor` reads with safe_gate_toml_string_array_json: hold that it reads the real manager's forms.
-SAFE_GATE_LIB_UNDER_TEST="$ROOT/lib/gate-lib.sh"
-tq_parsed="$(bash -c '. "$1" >/dev/null 2>&1; safe_gate_toml_string_array_json "$2"' _ "$SAFE_GATE_LIB_UNDER_TEST" "$Q_PATHS" 2>/dev/null)"
-if [[ "$(jq -c 'sort' <<<"$tq_parsed" 2>/dev/null)" == "$(jq -c 'sort' <<<'["~/proj","/a b/c","/co:lon","/new\nline","/ctl\u001b[31mred","/quo\"te","/back\\slash","/both'"'"'and\"","/x, y"]')" ]]; then
-  pass "2884: the reader of doctor decodes the manager's own printing of every path form"
+# `safe doctor` reads these answers. Its reader is tested on a recorded one (tests/fixtures/manager-trust): the manager here must still print that list so.
+printf '[settings]\ntrusted_config_paths = %s\n' "$(cat "$ROOT/tests/fixtures/manager-trust/trusted_config_paths.mise-2026.12.5.json")" > "$scratch/cfg/config.toml"
+if [[ "$(run_mise_in / settings get trusted_config_paths 2>&1)" == "$(cat "$ROOT/tests/fixtures/manager-trust/trusted_config_paths.mise-2026.12.5")" ]]; then
+  pass "2884: the manager prints every path form as in the recorded answer that the reader of doctor is tested on"
 else
-  fail "2884: reader of doctor on the real answer: $(printf '%q' "$tq_parsed")"
+  fail "2884: the manager prints the list in another form than the recorded one: $(run_mise_in / settings get trusted_config_paths 2>&1 | head -c 600)"
 fi
 q_eff 32g_settings_ls_differs '[settings]\nyes = true\ntrusted_config_paths = ["/c1"]\n' MISE_YES=0 "MISE_TRUSTED_CONFIG_PATHS=/e1"
 ls_both="$(run_mise_in / MISE_YES=0 "MISE_TRUSTED_CONFIG_PATHS=/e1" settings ls --all --json 2>/dev/null | jq -c '{yes, trusted_config_paths}' 2>/dev/null)"

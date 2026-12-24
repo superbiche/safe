@@ -242,23 +242,14 @@ STUB
   )
 }
 
-# The configuration audit with one of its checks taken out (lane_config_oracle.py names them). It is in the gate library of the Bash lane; the compiled
-# lane reads it from the file that lane_probe names (internal/seam).
+# The configuration audit with one of its checks taken out (lane_config_oracle.py names them). The lane reads it from the file that lane_probe names
+# (internal/seam).
 mutate_audit() { # <mutation>
-  local text="${LAYOUT}/safe-gate-lib.sh"
-  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then
-    text="${CASE}/lane-probe.cjs"
-    cp -- "${ROOT}/internal/lane/npm/lane-probe.cjs" "${text}"
-    printf 'lane_probe=%s\n' "${text}" >> "${LAYOUT}/safe-test-seams"
-  else
-    cp -- "${text}" "${CASE}/original-gate-lib"
-  fi
-  python3 -I "${ROOT}/tests/live/lane_config_oracle.py" "$1" "${text}"
+  cp -- "${ROOT}/internal/lane/npm/lane-probe.cjs" "${CASE}/lane-probe.cjs"
+  printf 'lane_probe=%s\n' "${CASE}/lane-probe.cjs" >> "${LAYOUT}/safe-test-seams"
+  python3 -I "${ROOT}/tests/live/lane_config_oracle.py" "$1" "${CASE}/lane-probe.cjs"
 }
-restore_audit() {
-  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then sed -i '/^lane_probe=/d' "${LAYOUT}/safe-test-seams"
-  else mv -- "${CASE}/original-gate-lib" "${LAYOUT}/safe-gate-lib.sh"; fi
-}
+restore_audit() { sed -i '/^lane_probe=/d' "${LAYOUT}/safe-test-seams"; }
 
 commit_live() {
   (
