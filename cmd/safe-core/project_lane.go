@@ -24,9 +24,10 @@ import (
 // carries its outcome (0 clear, otherwise the class's 100, 102 or 104).
 
 const (
-	projectGraphUsage  = "safe-core: usage: safe-core project-graph [--any-version] [--project-root <dir>] [--private-origins] [--registry-host <host>]... [--public-evidence-host <host>]... <lockfile>"
-	projectDiffUsage   = "safe-core: usage: safe-core project-diff [--private-origins] [--registry-host <host>]... [--public-evidence-host <host>]... (--baseline <lockfile> | --no-baseline) <target-lockfile>"
-	projectDecideUsage = "safe-core: usage: safe-core project-decide [--private-origins] [--registry-host <host>]... [--public-evidence-host <host>]... (--baseline <lockfile> | --no-baseline) --evidence <file> [--acceptances <file>] [--releases <file>] [--socket <file>] [--confirmations <file>] <target-lockfile>"
+	projectGraphUsage   = "safe-core: usage: safe-core project-graph [--any-version] [--project-root <dir>] [--private-origins] [--registry-host <host>]... [--public-evidence-host <host>]... <lockfile>"
+	projectDiffUsage    = "safe-core: usage: safe-core project-diff [--private-origins] [--registry-host <host>]... [--public-evidence-host <host>]... (--baseline <lockfile> | --no-baseline) <target-lockfile>"
+	projectDecideUsage  = "safe-core: usage: safe-core project-decide [--private-origins] [--registry-host <host>]... [--public-evidence-host <host>]... (--baseline <lockfile> | --no-baseline) --evidence <file> [--acceptances <file>] [--releases <file>] [--socket <file>] [--bundles <file>] [--confirmations <file>] <target-lockfile>"
+	projectBundlesUsage = "safe-core: usage: safe-core project-bundles [--private-origins] [--registry-host <host>]... (--list | --tarballs <dir>) <lockfile>"
 )
 
 // projectLaneSchema versions the documents the graph and diff commands print.
@@ -64,6 +65,7 @@ type projectArgs struct {
 	acceptances    string
 	releases       string
 	socket         string
+	bundles        string
 	confirmations  string
 	target         string
 }
@@ -80,7 +82,7 @@ func parseProjectArgs(args []string, allowBaseline, needEvidence bool) (projectA
 	var parsed projectArgs
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
-		case "--registry-host", "--public-evidence-host", "--baseline", "--evidence", "--acceptances", "--releases", "--socket", "--confirmations":
+		case "--registry-host", "--public-evidence-host", "--baseline", "--evidence", "--acceptances", "--releases", "--socket", "--bundles", "--confirmations":
 			if i+1 >= len(args) || args[i+1] == "" {
 				return projectArgs{}, false
 			}
@@ -116,6 +118,11 @@ func parseProjectArgs(args []string, allowBaseline, needEvidence bool) (projectA
 					return projectArgs{}, false
 				}
 				parsed.socket = value
+			case "--bundles":
+				if !needEvidence || parsed.bundles != "" {
+					return projectArgs{}, false
+				}
+				parsed.bundles = value
 			case "--confirmations":
 				if !needEvidence || parsed.confirmations != "" {
 					return projectArgs{}, false
@@ -356,6 +363,20 @@ func projectDecide(args []string, stdout, stderr io.Writer) int {
 		}
 		socket = &read
 	}
+	var bundles *projectlane.Bundles
+	if parsed.bundles != "" {
+		rawBundles, err := os.ReadFile(parsed.bundles)
+		if err != nil {
+			fmt.Fprintf(stderr, "safe-core: project-decide: read bundles: %v\n", err)
+			return 3
+		}
+		read, err := projectlane.ReadBundlesDocument(rawBundles)
+		if err != nil {
+			fmt.Fprintf(stderr, "safe-core: project-decide: %v\n", err)
+			return 3
+		}
+		bundles = &read
+	}
 	var confirmations projectlane.Confirmations
 	if parsed.confirmations != "" {
 		rawConfirmations, err := os.ReadFile(parsed.confirmations)
@@ -382,15 +403,67 @@ func projectDecide(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "safe-core: project-decide: %v\n", err)
 		return 3
 	}
+	rawTarget, err := os.ReadFile(parsed.target)
+	if err != nil {
+		fmt.Fprintf(stderr, "safe-core: project-decide: %v\n", err)
+		return 3
+	}
+	target.MarkExtraneous(rawTarget)
 	baseline, unreadable := loadBaseline(parsed, private)
 	report := projectlane.Decide(projectlane.Input{
 		Baseline: baseline, BaselineError: unreadable, HasBaseline: !parsed.noBaseline,
-		Target: target, Evidence: evidence, RegistryHosts: parsed.registryHosts, Releases: releases, Socket: socket, Confirmations: confirmations,
+		Target: target, Evidence: evidence, RegistryHosts: parsed.registryHosts, Releases: releases, Socket: socket, Bundles: bundles, Confirmations: confirmations,
 	})
 	if code := printJSON(stdout, "project-decide", stderr, report); code != 0 {
 		return code
 	}
 	return report.Outcome.Exit
+}
+
+// projectBundles compares the bundled entries of a lockfile with the tarballs that carry them (see projectlane.ReadBundles), in
+// two steps, because npm fetches and this program does not: --list prints the artifacts whose tarballs are needed, each with the
+// name of the directory its tarball goes in, and --tarballs <dir> prints the reading of every bundled entry from what was put
+// there. A tarball that is missing, or cannot be read, is in the document, not a failure of the command.
+func projectBundles(args []string, stdout, stderr io.Writer) int {
+	list, dir := false, ""
+	rest := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--list":
+			list = true
+		case "--tarballs":
+			if i+1 >= len(args) || args[i+1] == "" || dir != "" {
+				fmt.Fprintln(stderr, projectBundlesUsage)
+				return 2
+			}
+			dir = args[i+1]
+			i++
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	parsed, ok := parseProjectArgs(rest, false, false)
+	if !ok || list == (dir != "") {
+		fmt.Fprintln(stderr, projectBundlesUsage)
+		return 2
+	}
+	var private *privtrust.View
+	if parsed.privateOrigins {
+		var code int
+		private, code = loadPrivateOrigins(stderr)
+		if code != 0 {
+			return code
+		}
+	}
+	graph, err := projectlane.LoadGraph(parsed.target, parsed.hosts(private))
+	if err != nil {
+		fmt.Fprintf(stderr, "safe-core: project-bundles: %v\n", err)
+		return 3
+	}
+	if list {
+		return printJSON(stdout, "project-bundles", stderr, projectlane.ListBundleCovers(graph))
+	}
+	return printJSON(stdout, "project-bundles", stderr, projectlane.ReadBundles(graph, dir))
 }
 
 // repeatedMembers reads one JSON document on stdin and prints, as a JSON

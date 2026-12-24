@@ -53,7 +53,7 @@ exists today, and what each lane builds on:
 - One differential lane: `npm dedupe` and `npm prune` are projected to a
   lockfile in a scratch directory, the two lockfiles are diffed by
   `safe-core lockdiff`, and only the introduced set is audited (one audit process per
-  introduced artifact). The project lane (on by default since 1.78.0, ticket
+  introduced artifact; an entry kept at its version with another location or integrity is introduced). The project lane (on by default since 1.78.0, ticket
   1641; built behind `install.project_lane` from 1.76.0) carries both verbs; this
   path is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind, or the lane switched off) and was not deleted.
 - Severity rules (updated at 1.80.0, [ticket 2331](https://superbiche.fibery.io/Superbiche/Tasks/2331)): the band is the advisory

@@ -98,6 +98,9 @@ func TestReifyCandidatesReadsTheTreeNotTheLockDelta(t *testing.T) {
 	if got.Schema != 1 {
 		t.Fatalf("ReifyCandidates() schema = %d, want 1", got.Schema)
 	}
+	for i := range got.Candidates { // the location travels with the entry; it has its own test
+		got.Candidates[i].Host, got.Candidates[i].Resolved = "", ""
+	}
 	if !reflect.DeepEqual(got.Candidates, want) {
 		t.Fatalf("ReifyCandidates() = %#v, want %#v", got.Candidates, want)
 	}
@@ -152,6 +155,9 @@ func TestReifyCandidatesTreatsSymlinkedEntriesAsCandidates(t *testing.T) {
 		{Path: "node_modules/parent/node_modules/nested", Name: "nested", Version: "1.0.0", Source: "unknown", Reason: ReasonSymlinked},
 	}
 	got := ReifyCandidates(loadEntriesForTest(t, lockfile), root, Platform{})
+	for i := range got.Candidates { // the location travels with the entry; it has its own test
+		got.Candidates[i].Host, got.Candidates[i].Resolved = "", ""
+	}
 	if !reflect.DeepEqual(got.Candidates, want) {
 		t.Fatalf("ReifyCandidates() = %#v, want %#v", got.Candidates, want)
 	}
@@ -226,6 +232,9 @@ func TestReifyCandidatesTreatsAnUnreadableManifestAsMissing(t *testing.T) {
 	want := []Candidate{
 		{Path: "node_modules/truncated", Name: "truncated", Version: "1.0.0", Source: "unknown", Reason: ReasonMissing},
 		{Path: "node_modules/versionless", Name: "versionless", Version: "1.0.0", Source: "unknown", Reason: ReasonMissing},
+	}
+	for i := range got.Candidates { // the location travels with the entry; it has its own test
+		got.Candidates[i].Host, got.Candidates[i].Resolved = "", ""
 	}
 	if !reflect.DeepEqual(got.Candidates, want) {
 		t.Fatalf("ReifyCandidates() = %#v, want %#v", got.Candidates, want)
@@ -424,5 +433,28 @@ func TestLoadEntriesKeepsPathsAndInstallDecisionFields(t *testing.T) {
 	}
 	if got := loadEntriesForTest(t, lockfile); !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadEntries() = %#v, want %#v", got, want)
+	}
+}
+
+// What a package carries in its bundle is fetched with it or not at all: a package npm skips on this platform (a wasm build, whose
+// bundled entries state no platform of their own) leaves its members out too.
+func TestReifyCandidatesLeavesOutTheBundleOfASkippedPackage(t *testing.T) {
+	root := t.TempDir()
+	lockfile := writeLockfile(t, root, fmt.Sprintf(`{
+	  "lockfileVersion": 3,
+	  "packages": {
+	    "": {"name": "reify-test", "version": "1.0.0"},
+	    "node_modules/wasm": {"version": "1.0.0", "optional": true, "cpu": [%q], "resolved": "https://registry.npmjs.org/wasm/-/wasm-1.0.0.tgz", "integrity": "sha512-one"},
+	    "node_modules/wasm/node_modules/in": {"version": "1.0.0", "inBundle": true, "optional": true},
+	    "node_modules/wasm/node_modules/in/node_modules/deep": {"version": "1.0.0", "inBundle": true, "optional": true}
+	  }
+	}`, otherCPU(currentCPU)))
+	entries := loadEntriesForTest(t, lockfile)
+	if got := ReifyCandidates(entries, root, Platform{}).Candidates; len(got) != 0 {
+		t.Fatalf("on this platform: %+v", got)
+	}
+	got := ReifyCandidates(entries, root, Platform{CPU: otherCPU(currentCPU)}).Candidates
+	if len(got) != 3 || got[1].Source != SourceBundled || got[1].CoveredBy != "wasm@1.0.0" || got[2].Source != SourceBundled {
+		t.Fatalf("on the package's platform: %+v", got)
 	}
 }

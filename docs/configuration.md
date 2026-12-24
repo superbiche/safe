@@ -342,7 +342,8 @@ pass and warnings under `environment.release_follow`.
   command or project it does not cover goes one of three ways (**routing**).
   **Private origins.** When private npm registries are registered (`safe run private-registry add`, or followed with a pinned signer), the lane admits `@scope:registry` mappings in project `.npmrc` to the registered canonical origin (default `registry` stays `https://registry.npmjs.org/`), checks npm's effective registry config directly via `@npmcli/config` across the snapshot, projection, frozen check and staging (stripping inline credentials inside Node), enforces ruling a43 (104 before projection if a registered scope is unmapped or mismapped), excludes registered private namespaces from npm's `--min-release-age` filter and asserts them back, keeps all private artifacts and what they cover out of public evidence requests (advisories, Socket, publish dates) and out of the post-publication scan copy, blocks private-origin violations (104, `private_origin` malice) before writing, asks on conflicting origins or bundled private packages (102, `private_origin_review`), and logs `ALLOWED_VIA_PRIVATE_REGISTRY` after verified publication ([private registries](private-registries.md)).
   **Scripts.** The lane runs no lifecycle script: not a dependency's, not a bundled member's, not the project's own, and no implicit
-  native build (the frozen installation carries `--ignore-scripts`; the lane starts no other npm, never `rebuild`, and never reads
+  native build (the frozen installation carries `--ignore-scripts`, as does every npm the lane starts, the `npm pack` that fetches the
+  tarball of a package that bundles others included; it never starts `rebuild`, and never reads
   `allowScripts`, and the config audit verifies that `ignore-scripts` is set). A separate step that runs them afterwards was tried on npm 11.20.0 and 12.2.1: it
   runs the same set of dependency scripts as a plain install, but not the project's own, not in npm's order and not with npm's handling
   of a failure, so it cannot be shown to run exactly what today's policy runs. On a host that follows the operator's standing policy
@@ -703,6 +704,24 @@ pass and warnings under `environment.release_follow`.
   reading writes nothing, from a cold start (no registry, no log, no cache entry, no audit-log event). At the operator's terminal a named root's Socket outcome has its prompt, with today's wording (rate limit, consent ask, pending
   score, adverse finding, unavailable infrastructure; `case_project_lane_acceptances_clear_an_adverse_advisory_a_wait_and_a_socket_outcome_where_the_table_says`); unattended each stops with the exit above unless an acceptance the operator recorded clears it, and the install gate's host-allow hint does not apply on the lane. A named root's own advisories gate only when
   the command introduces them.
+  **Bundled entries are held to the tarball (ticket 2601).** A lockfile entry with `inBundle: true` and no location of its own
+  says what a package carries in its tarball. npm unpacks the tarball without comparing the two, while the advisories, the
+  blocklist, the Socket cache and the scan all go by the entry, so an entry that names another version than the tarball's would
+  hide what is installed. (The binder's check of the installed tree refuses such a tree too, once npm has unpacked it in staging and
+  with no word of the tarball; a `--package-lock-only` command installs no tree to check.) For every package of the judged lockfile that covers such an entry, introduced or already there, the
+  lane has its npm fetch the tarball (`npm pack name@version`, scripts off, one at a time, into its scratch directory), and
+  `safe-core project-bundles` compares the tarball's bytes with the lockfile's integrity, then the `name` and `version` of the
+  `package.json` at each entry's place, nested ones included, with the entry. An entry the tarball does not hold as stated
+  (`bundled_identity_mismatch`), one with no `package.json` there (`bundled_manifest_missing`) or one that cannot be read
+  (`bundled_manifest_unusable`), and a package whose registry serves other bytes than the lockfile's integrity
+  (`bundled_parent_mismatch`), is a graph the lane cannot bind: 102, naming the entry and what the tarball holds. A tarball npm
+  did not deliver, or one past the bounds (1 GiB, or 4 GiB unpacked), is missing evidence: 102, or the operator's confirmation
+  for that command. The reading comes after the early decision, as the publish times do, so an established block ends the command
+  before any tarball is fetched, and a decision that is clear on a reading that was not made is refused. A private name is asked
+  of no registry unless its entry is on its registered origin. A lockfile with no bundled entry starts no npm for it. Held with
+  npm's own `pack` by case G1 of `tests/live/project_lane_private_origins.sh`, and case by case by `internal/projectlane/bundles_test.go`.
+  Limits: what a tarball holds and the lockfile does not list is not reported, and the comparison covers the name and version, not
+  the other files of a bundled package, which are the ones the covering package's publisher put there.
   A lockfile entry the frozen installation does not build (one nothing in the manifest needs) is caught by the
   binder's tree verification before anything is published, and the refusal says to run `npm install` first.
   The exception is the entry npm itself writes with `extraneous: true`: when an optional peer conflicts with a
@@ -713,7 +732,10 @@ pass and warnings under `environment.release_follow`.
   judged lockfile alone; the flag alone excuses nothing, and neither does being unreachable without the flag (the
   stale lockfile above). Such an entry is still judged like every entry of the graph (evidence, the cooldown, the
   decision), so a finding on it stops the command although npm will not install it; the published lockfile
-  carries it as npm wrote it.
+  carries it as npm wrote it. When the lockfile holds the artifact a finding names only in such entries, the line
+  of the finding says it, at the refusal and at the operator's prompt: `(the lockfile holds it only in extraneous
+  entries, which npm will not install; the lane judges every entry)`. A single other entry of the same version
+  takes the note away. The note changes no answer and no exit status.
   npm's `prune` writes its lockfile in every case where one exists. Every npm run whose output the lane reads
   (the frozen check, the projections) carries its own heading, no colour and a log level that shows errors
   (the selected npm must define them), so the caller's presentation settings cannot hide npm's error; when no
@@ -744,7 +766,7 @@ pass and warnings under `environment.release_follow`.
   A clear `ci` records its lockfile as judged, like the other verbs. `dedupe` and `prune` name no
   packages (that refuses). Their one-shot route is today's **older differential path** (one audit process per introduced
   artifact, resolved again by npm after its checks; it judges them where it can, refuses the rest in its own words and has no
-  override of its own): an established shape the lane cannot judge, a confirmed command, a project the operator put on the
+  override of its own but one question, on an artifact its audit does not speak for): an established shape the lane cannot judge, a confirmed command, a project the operator put on the
   one-shot lane and the switched-off lane send them there, as they send `install` and `ci` to today's gate. Nothing of that
   path was deleted at the cutover (ticket 1641; held by `case_project_lane_routing_ci_dedupe_and_prune_follow_the_routing_rule`
   and `case_project_lane_oneshot_dedupe_and_prune_go_to_the_older_differential_path`).
@@ -1339,7 +1361,8 @@ pass and warnings under `environment.release_follow`.
   tarball its packument names, keeps it in the lane's own npm cache, unpacks it in a temporary directory of that cache, reads its
   bundled members and removes the directory; no script runs. Three outcomes follow. *The tarball is the registry artifact the
   binding expects* (the canonical tarball of its name and version on the public registry, or one strictly under a registered
-  private origin): the graph is admitted and bound like any other, the bundled members covered by their parent's integrity, and
+  private origin): the graph is admitted and bound like any other, the bundled members covered by their parent's integrity and
+  held to what its tarball contains (**Bundled entries are held to the tarball**, above), and
   the frozen installation installs the package with them; this is what the argument is for (held live, under npm 11.20.0, 12.2.1
   and 12.2.3: case G1 of `tests/live/project_lane_private_origins.sh`). *A remote tarball that a registry package depends on* (a
   URL dependency found by resolution), which the same permission lets npm request and cache: the graph is refused by the lane's
@@ -1578,18 +1601,20 @@ which serves plain project commands, not a workspace selection, a global command
 | a workspace shape the lane does not carry, or an ancestor `package.json` it cannot read as npm would | 100 | never | fix the workspace configuration, run from the workspace root, or move the project; pin (not for a workspace selection) | `case_section_a_routing_and_member_paths` (tests/install/project_lane_workspaces.sh) |
 | the lane's own safety: its lock held by another command, its storage, its programs (`safe-core` missing or of another version), an evidence read older than its window | 100, 102 | never | fix the cause and run again (`safe doctor`, `install.sh` for a missing or mismatched `safe-core`, wait for the other command); pin, but not while `safe-core` is missing or of another version (the standing decision is read through it) | `case_project_lane_oneshot_a_refusal_that_is_never_confirmable_is_never_asked` |
 | a private-origin finding (a scope not mapped to its registered origin, a name that differs by case, a registry the stores cannot read) | 100, 102, 104 | per [private registries](private-registries.md) | fix the mapping or the store | `tests/install/project_lane_private_origins.sh` |
-| **missing evidence** about what the command introduces (the advisory reading, the baseline, a publish time) | 102 | confirm for this command: nothing is recorded, the lockfile is not recorded as judged | fix the audit infrastructure and run again (breakage, not a package finding) | `case_project_lane_tty_missing_evidence_is_confirmed_for_this_command_only_and_unjudged_advisories_stay_unjudged` |
+| **missing evidence** about what the command introduces (the advisory reading, the baseline, a publish time), or the tarball of a package that bundles others | 102 | confirm for this command: nothing is recorded, the lockfile is not recorded as judged | fix the audit infrastructure and run again (breakage, not a package finding) | `case_project_lane_tty_missing_evidence_is_confirmed_for_this_command_only_and_unjudged_advisories_stay_unjudged` |
 | a **malice signal** in the graph (blocklist, malware advisory, a blocking Socket result) | 104 | typed override per artifact, per install, never recorded | none for an agent; choose another package | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
 | an introduced **blocking advisory** (critical, or `install.block_severities`) | 104 | typed `name@version`, may be recorded as an advisory override | choose a version without it; a local exact approval or a followed advisory override clears it | same |
 | an introduced **adverse advisory** (high or unreadable severity) | 100 | one prompt lists every artifact and advisory: `[y]`, `[a]` (npm and python), `[N]` | choose a version without it | `case_project_lane_tty_a_declined_adverse_prompt_ends_with_the_adverse_exit_and_records_nothing` |
 | a **wait**: an introduced version inside the cooldown | 100 | today's adverse override | retry on or after the date the refusal names, or name an older exact version | `case_project_lane_tty_a_wait_is_answered_with_todays_adverse_override` |
-| a **graph the lane cannot bind** (an entry without integrity, another host, an in-project link outside the project) | 102 | none for one command | pin (the standing decision for the project) | `case_project_lane_tty_an_unbound_graph_ends_at_the_terminal_as_it_does_unattended` |
+| a **graph the lane cannot bind** (an entry without integrity, another host, an in-project link outside the project, a bundled entry its tarball does not hold as stated) | 102 | none for one command | pin (the standing decision for the project) | `case_project_lane_tty_an_unbound_graph_ends_at_the_terminal_as_it_does_unattended` |
 | a **Socket outcome on a named root** (rate limit, consent, pending, unavailable) | 102 | today's prompts | retry later; take the one-shot route | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
 | a **signal** (INT, TERM, HUP) before publication | 130 | not asked | rerun the command: the project is as it was | `case_project_lane_report_an_interruption_is_its_own_end_and_a_command_before_the_decision_leaves_none` |
 
 An agent session gets the same exits and the same line and is never asked. **Refusals of today's gate** (the one-shot route, the lane
 switched off, every other tool) keep their own words and their own ways out; the older differential path of `npm dedupe` and
-`npm prune` is the one that refuses what it cannot judge with no override of its own (it predates the lane).
+`npm prune` is the one that refuses what it cannot judge with no override of its own (it predates the lane), except for an
+artifact whose lockfile entry its audit does not speak for, which the operator can take for one command at their terminal
+([install wrappers](install-wrappers.md)).
 
 ### The npm project lane: machine readiness (`safe doctor`)
 

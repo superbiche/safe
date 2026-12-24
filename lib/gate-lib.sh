@@ -286,6 +286,41 @@ safe_gate_as_delegate() {
 }
 
 
+# A directory that goes on a PATH, that is entered before a program starts, or that holds a program: read into the variable NAMED by $1,
+# byte for byte (ticket 2951, the rule of safe_caller_path above). A command substitution drops EVERY newline its value ends with, so
+# `$(dirname -- "<x>/bin<newline>/npm")` is `<x>/bin`: another directory, whose `node` ran in place of the one beside that npm.
+#
+# The directory a path is in, as dirname(1) says it, by expansion alone.
+safe_gate_dirname_into() {
+  local __dn_path="$2"
+  while [[ "${__dn_path}" == ?*/ ]]; do __dn_path="${__dn_path%/}"; done
+  case "${__dn_path}" in
+    /) ;;
+    */*)
+      __dn_path="${__dn_path%/*}"
+      while [[ "${__dn_path}" == ?*/ ]]; do __dn_path="${__dn_path%/}"; done
+      __dn_path="${__dn_path:-/}"
+      ;;
+    *) __dn_path="." ;;
+  esac
+  printf -v "$1" '%s' "${__dn_path}"
+}
+# The physical directory a `cd` to $2 ends in ($3 `-P`: a `..` in it is read through the links, as the system does); "" and a failure when it
+# cannot be entered. The dot after pwd's own newline keeps the others.
+safe_gate_physical_dir_into() {
+  local __pd_dir=""
+  printf -v "$1" '%s' ""
+  __pd_dir="$(CDPATH='' cd "${3:--L}" -- "$2" >/dev/null 2>&1 && pwd -P && printf .)" || return 1
+  printf -v "$1" '%s' "${__pd_dir%$'\n.'}"
+}
+# The file or directory $2 names, through every link; "" and a failure when realpath has none.
+safe_gate_realpath_into() {
+  local __rp_path=""
+  printf -v "$1" '%s' ""
+  __rp_path="$(realpath -- "$2" 2>/dev/null && printf .)" || return 1
+  printf -v "$1" '%s' "${__rp_path%$'\n.'}"
+}
+
 # First executable <tool> on PATH that is not one of our wrappers. For node
 # tools that is normally the version-manager shim (mise), which is what we
 # want: per-project tool versions keep resolving.
@@ -3724,7 +3759,7 @@ safe_gate_npm_lockdiff_pin_runtime() {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain"
     return 100
   }
-  npm_real="$(realpath -- "${fields[2]}" 2>/dev/null)" || npm_real=""
+  safe_gate_realpath_into npm_real "${fields[2]}" || npm_real=""
   if [[ "${npm_real}" == */npm-cli.js ]] && safe_gate_npm_file_is_node_script "${npm_real}"; then
     # npm's CLI file, whatever link named it: run by the Node beside the launcher, so that its first line picks nothing.
     launcher=("${fields[0]}" "${npm_real}")
@@ -4495,6 +4530,131 @@ safe_gate_lockdiff_scan_project() {
   return 0
 }
 
+# The checks of one row of the difference or of the candidates, shared by the two routes that read them (a jq definition).
+safe_gate_lockdiff_jq_rows() {
+  printf '%s' 'def optional_text($k): (has($k) | not) or (.[$k] | type == "string");
+    def artifact_facts: (.name | type == "string") and (.source | type == "string") and optional_text("integrity") and optional_text("host") and optional_text("unbound") and optional_text("covered_by");
+    def package_entry: type == "object" and artifact_facts and (.version | type == "string");
+    def change_entry: type == "object" and artifact_facts and (.from | type == "string") and (.to | type == "string");'
+}
+
+# What the lockfile says a package carries in its bundle, held to the package's tarball (ticket 2601). A bundled entry has no
+# location and no integrity of its own, npm unpacks the tarball without comparing the two, and every advisory reading goes by the
+# entry: one that names another version than the tarball's hides what is installed. npm fetches the tarballs, with the
+# configuration of the directory it runs in (its registries, its credentials, its cache); safe-core compares each with the
+# integrity the lockfile records for it before it believes anything in it, then the package.json at each entry's place with the
+# entry (`safe-core project-bundles`). A lockfile with no bundled entry starts no npm. A tarball npm did not deliver is in the
+# document as unread, never a failure here. $1 safe-core, $2 the lockfile, $3 a directory to create for the tarballs, $4 the
+# document to write, $5 the function that runs `npm pack --ignore-scripts` with the arguments it is given, the artifact first,
+# rest: options of project-bundles. Returns non-zero when there is no document.
+safe_gate_npm_bundles_read() {
+  local core="$1" lockfile="$2" dir="$3" out="$4" npm="$5" covers="" id name version
+  shift 5
+  covers="$("${core}" project-bundles "$@" --list "${lockfile}" 2>/dev/null)" || return 1
+  jq -e -s 'length == 1 and (.[0] | .schema_version == 1 and (.covers | type == "array") and all(.covers[];
+      (.id | type == "string" and test("^[0-9a-f]{64}$")) and (.name | type == "string") and (.version | type == "string")))' <<<"${covers}" >/dev/null 2>&1 || return 1
+  mkdir -m 700 -- "${dir}" 2>/dev/null || return 1
+  while IFS=$'\t' read -r id name version; do
+    [[ -n "${id}" ]] || continue
+    mkdir -m 700 -- "${dir}/${id}" 2>/dev/null || return 1
+    # The version is the lockfile's, whatever its age: the cooldown judges what the command introduces on its own.
+    "${npm}" "${name}@${version}" "--pack-destination=${dir}/${id}" --dry-run=false --min-release-age=0 >>"${dir}/npm.log" 2>&1 </dev/null || true
+  done < <(jq -r '.covers[] | [.id, .name, .version] | @tsv' <<<"${covers}")
+  "${core}" project-bundles "$@" --tarballs "${dir}" "${lockfile}" >"${out}" 2>/dev/null || return 1
+  jq -e -s 'length == 1 and (.[0] | .schema_version == 1 and .skipped == false and (.members | type == "array") and all(.members[];
+      . as $m | all("path", "name", "version", "covered_by", "reason", "detail", "gap"; . as $k | $m[$k] | type == "string")))' "${out}" >/dev/null 2>&1
+}
+
+# npm for the reading above on the older routes: the route's own npm, in the projection's directory (${bundle_dir}, of
+# safe_gate_npm_route_bundles, and the route's own had_oldpwd and ambient_oldpwd), as the projection ran it. `pack` opens the
+# tarball by its bare location, which an npm that defines `allow-remote` refuses as a remote source under its default (from
+# npm 12); an older npm ignores the option.
+safe_gate_npm_route_bundles_npm() {
+  (
+    cd -- "${bundle_dir}" || exit 125
+    safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
+    safe_gate_npm_delegate_run pack "$@" --ignore-scripts --allow-remote=all
+  )
+}
+
+# The reading for the two routes that take their decision here (npm dedupe and prune, and the lockfile-only one). $1 the command
+# for the refusal line, $2 safe-core, $3 the lockfile, $4 the directory npm runs in, $5 the scratch, rest: options of
+# project-bundles. Sets SAFE_GATE_BUNDLE_ROWS, one "name@version<TAB>reason<TAB>detail" per entry that is not what the tarball
+# holds, for the route to refuse in its own words. A tarball that could not be read is infrastructure: one question at the
+# operator's terminal, 102 in a session with no operator, 100 when the operator declines.
+SAFE_GATE_BUNDLE_ROWS=()
+safe_gate_npm_route_bundles() {
+  local label="$1" core="$2" lockfile="$3" bundle_dir="$4" scratch="$5" doc="" unread=""
+  shift 5
+  doc="${scratch}/bundles.json"
+  SAFE_GATE_BUNDLE_ROWS=()
+  if ! safe_gate_npm_bundles_read "${core}" "${lockfile}" "${scratch}/bundles" "${doc}" safe_gate_npm_route_bundles_npm "$@"; then
+    safe_gate_err "safe: BLOCKED ${label} — what the lockfile says is bundled cannot be compared with the tarballs (audit-infrastructure breakage, not a package finding); rerun install.sh and retry; details: safe explain"
+    return 100
+  fi
+  mapfile -t SAFE_GATE_BUNDLE_ROWS < <(jq -r '[.members[] | select(.reason != "") | [
+      "\(.name)@\(.version)", .reason, (if .detail != "" then .detail else "\(.covered_by) has no integrity npm can compare" end)]] | unique[] | @tsv' "${doc}")
+  unread="$(jq -r '[.members[] | select(.gap != "") | "\(.covered_by): \(.gap)"] | unique
+    | if length == 0 then "" else .[0] + (if length > 1 then " (and \(length - 1) more)" else "" end) end' "${doc}")"
+  [[ -n "${unread}" ]] || return 0
+  unread="$(safe_gate_lane_clean "${unread}")"
+  if safe_gate_operator_terminal; then
+    safe_gate_tty_printf '%s\n' "safe:   ${unread}"
+    if safe_gate_confirm_infra "this command" \
+        "safe: what the lockfile says these packages bundle could not be compared with their tarballs — audit-infrastructure breakage, NOT a package finding." \
+        "safe: proceeding judges the bundled entries as the lockfile states them, for this command only; nothing is recorded." \
+        "safe: proceed without that comparison? [y/N] "; then
+      return 0
+    fi
+    safe_gate_err "safe: BLOCKED ${label} — what the lockfile says is bundled could not be compared with the tarballs (${unread}; audit-infrastructure breakage, not a package finding), and you declined to proceed; fix connectivity and retry; details: safe explain"
+    return 100
+  fi
+  safe_gate_err "safe: BLOCKED ${label} — what the lockfile says is bundled could not be compared with the tarballs (${unread}; audit-infrastructure breakage, not a package finding); fix connectivity and retry; to allow: ask the operator to run this command at their terminal and confirm; details: safe explain"
+  return 102
+}
+
+# The audit of name@version reads the public registry's package. A registry artifact the command introduces, or would fetch,
+# whose lockfile entry does not tie npm to those bytes (safe-core names the reason, projectlane.MarkUnaudited, ticket 2563) is not
+# judged by that audit; nor is a bundled entry the tarball does not hold as the lockfile states it (ticket 2601).
+# $1 the verb, rest: one "name@version<TAB>reason<TAB>host" per artifact (for a bundled entry what was found, in place of the
+# host). One question for all of them at
+# the operator's terminal, for this command alone; 102 for a session with no operator, 100 when the operator declines.
+safe_gate_npm_lockdiff_unbound() {
+  local subcommand="$1" row artifact reason host what first="" said=""
+  local -a lines=()
+  shift
+  for row in "$@"; do
+    IFS=$'\t' read -r artifact reason host <<<"${row}"
+    case "${reason}" in
+      integrity_missing) what="its lockfile entry has no integrity" ;;
+      integrity_malformed) what="the integrity of its lockfile entry is not a hash npm can compare" ;;
+      origin_not_canonical) what="its lockfile entry names another location than the registry's tarball of that name and version" ;;
+      registry_moved) what="it would come from ${host}, with another integrity than the project's lockfile records for that version" ;;
+      identity_invalid) what="its name or version is not one a registry serves" ;;
+      bundled_*) what="its lockfile entry says it is bundled, and ${host}" ;;
+      *) what="${reason}" ;;
+    esac
+    what="$(safe_gate_lane_clean "${artifact}: ${what}")"
+    lines+=("${what}")
+    [[ -n "${first}" ]] || first="${what}"
+  done
+  (( ${#lines[@]} > 0 )) || return 0
+  (( ${#lines[@]} == 1 )) || said=" (and $(( ${#lines[@]} - 1 )) more)"
+  if safe_gate_operator_terminal; then
+    for what in "${lines[@]}"; do safe_gate_tty_printf '%s\n' "safe:   ${what}"; done
+    if safe_gate_confirm_infra "these artifacts" \
+        "safe: the audit reads the public registry's package of a name and version; it does not speak for what npm would fetch for ${#lines[@]} artifact(s) listed above." \
+        "safe: proceeding lets npm ${subcommand} take them as the lockfile names them, for this command only; nothing is recorded." \
+        "safe: proceed? [y/N] "; then
+      return 0
+    fi
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — ${first}${said}, so its audit does not speak for what npm would fetch, and you declined to proceed; repair the lockfile and retry; details: safe explain"
+    return 100
+  fi
+  safe_gate_err "safe: BLOCKED npm ${subcommand} — ${first}${said}, so its audit does not speak for what npm would fetch; repair the lockfile and retry; to allow: ask the operator to run this command at their terminal and confirm; details: safe explain"
+  return 102
+}
+
 # Project an npm dedupe/prune lockfile mutation into a scratch directory, then
 # audit only the package identities introduced by that projection. Existing
 # project findings are deliberately not decisions in this lane.
@@ -4504,7 +4664,8 @@ safe_gate_lockdiff_scan_project() {
 # process for the whole closure, with the plan frozen and bound, and calls neither this function nor the per-artifact audit loop
 # at its end. They reach it only when the lane hands the command over: a confirmed command, a project the operator put on the
 # one-shot lane, an established project shape the lane cannot bind, or the switch off. It judges the introduced artifacts one by
-# one where it can and refuses otherwise, with no override of its own. The case_npm_*lockdiff* suite is its parity belt. The
+# one where it can and refuses otherwise, with no override of its own but one: an artifact whose audit does not speak for what npm
+# would fetch (safe_gate_npm_lockdiff_unbound) asks the operator. The case_npm_*lockdiff* suite is its parity belt. The
 # lockfile-only route below (safe_gate_npm_lock_only_route*, ticket 2479) projects the same way and stays with it; it is taken
 # only with the switch off. The project lane shares safe_gate_npm_lockdiff_config_path_guard with these routes.
 safe_gate_npm_lockdiff_preflight() {
@@ -4518,13 +4679,13 @@ safe_gate_npm_lockdiff_preflight() {
     had_oldpwd=1
     ambient_oldpwd="${OLDPWD}"
   fi
-  local -a introduced=() registry_host_args=() platform_args=()
+  local -a introduced=() unbound_rows=() registry_host_args=() platform_args=()
 
   if [[ -n "${SAFE_GATE_PROJECT_DIR:-}" ]]; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} — --prefix/--cwd project selectors cannot be lock-diff projected safely; cd to that project and retry (audit-infrastructure breakage, not a package finding); details: safe explain"
     return 100
   fi
-  if ! project_dir="$(cd -- "${project_dir}" 2>/dev/null && pwd -P)"; then
+  if ! safe_gate_physical_dir_into project_dir "${project_dir}"; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} — project directory cannot be read for lock-diff projection (audit-infrastructure breakage, not a package finding); retry from the project root; details: safe explain"
     return 100
   fi
@@ -4679,10 +4840,7 @@ safe_gate_npm_lockdiff_preflight() {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — lock-diff analysis failed with exit ${rc} (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
     return 100
   fi
-  if ! jq -e '
-    def optional_integrity: (has("integrity") | not) or (.integrity | type == "string");
-    def package_entry: type == "object" and (.name | type == "string") and (.version | type == "string") and (.source | type == "string") and optional_integrity;
-    def change_entry: type == "object" and (.name | type == "string") and (.from | type == "string") and (.to | type == "string") and (.source | type == "string") and optional_integrity;
+  if ! jq -e "$(safe_gate_lockdiff_jq_rows)"'
     type == "object"
     and (.schema == 1)
     and (.added | type == "array")
@@ -4718,9 +4876,8 @@ safe_gate_npm_lockdiff_preflight() {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — reify-candidate analysis failed with exit ${rc} (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
     return 100
   fi
-  if ! jq -e '
-    def optional_integrity: (has("integrity") | not) or (.integrity | type == "string");
-    def candidate_entry: type == "object" and (.path | type == "string") and (.name | type == "string") and (.version | type == "string") and (.source | type == "string") and (.reason == "missing" or .reason == "version-mismatch" or .reason == "symlinked") and optional_integrity;
+  if ! jq -e "$(safe_gate_lockdiff_jq_rows)"'
+    def candidate_entry: package_entry and (.path | type == "string") and (.reason == "missing" or .reason == "version-mismatch" or .reason == "symlinked");
     type == "object"
     and (.schema == 1)
     and (.candidates | type == "array")
@@ -4742,10 +4899,9 @@ safe_gate_npm_lockdiff_preflight() {
   fi
 
   if introduced_rows="$(jq -er '
-    [ .added[], (.changed[] | {name, version: .to, source, integrity}) ]
-    | unique_by(.name, .version, .source, .integrity)
-    | sort_by(.name, .version, .source, .integrity)
-    | map([ .name, .version, .source ] | @tsv)
+    [ .added[], (.changed[] | .version = .to) ] | map({name, version, source, unbound: (.unbound // ""), host: (.host // "")})
+    | unique
+    | map([ .name, .version, .source, (if .unbound == "" then "-" else .unbound end), .host ] | @tsv)
     | join("\n")
   ' <<<"${diff_json}")"; then
     :
@@ -4755,22 +4911,28 @@ safe_gate_npm_lockdiff_preflight() {
     return 100
   fi
 
-  local package name version source
-  while IFS=$'\t' read -r name version source; do
+  # What an artifact of the delta moved to (a registry, a hash) is in its row: the audit below reads its name and version, and
+  # `unbound` says when that is not what npm would fetch.
+  local package name version source unbound host seen known
+  while IFS=$'\t' read -r name version source unbound host; do
     [[ -n "${name}" ]] || continue
-    if [[ "${source}" != "registry" ]]; then
+    if [[ "${source}" != "registry" && "${source}" != "bundled" ]]; then
       safe_gate_scratch_keeper_done "${scratch}"
       safe_gate_err "safe: BLOCKED npm ${subcommand} — ${name}@${version} is a ${source} artifact, not a registry artifact; not audit-gated; details: safe explain"
       return 100
     fi
-    introduced+=("${name}@${version}")
+    [[ "${unbound}" == "-" ]] || unbound_rows+=("${name}@${version}"$'\t'"${unbound}"$'\t'"${host}")
+    known=0
+    for seen in "${introduced[@]}"; do
+      [[ "${seen}" == "${name}@${version}" ]] && { known=1; break; }
+    done
+    (( known )) || introduced+=("${name}@${version}")
   done <<<"${introduced_rows}"
 
   if candidate_rows="$(jq -er '
-    .candidates
-    | unique_by(.name, .version, .source)
-    | sort_by(.name, .version, .source)
-    | map([ .name, .version, .source ] | @tsv)
+    .candidates | map({name, version, source, unbound: (.unbound // ""), host: (.host // "")})
+    | unique
+    | map([ .name, .version, .source, (if .unbound == "" then "-" else .unbound end), .host ] | @tsv)
     | join("\n")
   ' <<<"${reify_json}")"; then
     :
@@ -4783,10 +4945,10 @@ safe_gate_npm_lockdiff_preflight() {
   # The delta's own targets were refused above with the message that names
   # them, so a target in both sets keeps that wording; only a reify-only
   # target reaches this one.
-  local seen known
-  while IFS=$'\t' read -r name version source; do
+  local row
+  while IFS=$'\t' read -r name version source unbound host; do
     [[ -n "${name}" ]] || continue
-    if [[ "${source}" != "registry" ]]; then
+    if [[ "${source}" != "registry" && "${source}" != "bundled" ]]; then
       safe_gate_scratch_keeper_done "${scratch}"
       safe_gate_err "safe: BLOCKED npm ${subcommand} — this command would materialize ${name}@${version}, a ${source} artifact, not a registry artifact; not audit-gated; details: safe explain"
       return 100
@@ -4796,7 +4958,33 @@ safe_gate_npm_lockdiff_preflight() {
       [[ "${seen}" == "${name}@${version}" ]] && { known=1; break; }
     done
     (( known )) || introduced+=("${name}@${version}")
+    [[ "${unbound}" != "-" ]] || continue
+    known=0
+    row="${name}@${version}"$'\t'"${unbound}"$'\t'"${host}"
+    for seen in "${unbound_rows[@]}"; do
+      [[ "${seen}" == "${row}" ]] && { known=1; break; }
+    done
+    (( known )) || unbound_rows+=("${row}")
   done <<<"${candidate_rows}"
+
+  # A bundled entry is audited under the name and version the lockfile gives it: every one of the lockfile the command writes is
+  # held to the tarball that carries it, whatever the command changes.
+  safe_gate_npm_route_bundles "npm ${subcommand}" "${safe_core}" "${scratch}/${lockfile_name}" "${scratch}" "${scratch}" "${registry_host_args[@]}"
+  rc=$?
+  if (( rc != 0 )); then
+    safe_gate_scratch_keeper_done "${scratch}"
+    return "${rc}"
+  fi
+  unbound_rows+=(${SAFE_GATE_BUNDLE_ROWS[@]+"${SAFE_GATE_BUNDLE_ROWS[@]}"})
+
+  if (( ${#unbound_rows[@]} > 0 )); then
+    safe_gate_npm_lockdiff_unbound "${subcommand}" "${unbound_rows[@]}"
+    rc=$?
+    if (( rc != 0 )); then
+      safe_gate_scratch_keeper_done "${scratch}"
+      return "${rc}"
+    fi
+  fi
 
   safe_gate_lockdiff_scan_project "${scratch}" "${subcommand}"
   rc=$?
@@ -4939,7 +5127,7 @@ safe_gate_npm_lock_only_route_in() {
   fi
   local -a registry_host_args=() admit_args=() raw=() introduced=()
 
-  if ! project_dir="$(pwd -P)"; then
+  if ! safe_gate_physical_dir_into project_dir .; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — project directory cannot be read (audit-infrastructure breakage, not a package finding); retry from the project root; details: safe explain"
     return 100
   fi
@@ -5093,17 +5281,14 @@ safe_gate_npm_lock_only_route_in() {
   safe_gate_npm_lock_only_route_admit "${subcommand}" "${safe_core}" "the lockfile it would write" \
     --manifest "${proj}/package.json" --lockfile "${proj}/package-lock.json" || return $?
 
-  # What it introduces, from the two lockfiles.
+  # What it introduces, from the two lockfiles: a name, a version, or other bytes for a version the project already had (another
+  # registry, another hash). Whether an entry is the artifact its audit reads is asked of every entry further down.
   if ! diff_json="$("${safe_core}" lockdiff ${registry_host_args[@]+"${registry_host_args[@]}"} "${scratch}/before-lock.json" "${proj}/package-lock.json" 2>/dev/null)" \
-      || ! jq -e '
-        def optional_integrity: (has("integrity") | not) or (.integrity | type == "string");
-        def package_entry: type == "object" and (.name | type == "string") and (.version | type == "string") and (.source | type == "string") and optional_integrity;
-        def change_entry: type == "object" and (.name | type == "string") and (.from | type == "string") and (.to | type == "string") and (.source | type == "string") and optional_integrity;
+      || ! jq -e "$(safe_gate_lockdiff_jq_rows)"'
         type == "object" and (.schema == 1) and (.added | type == "array") and (.removed | type == "array") and (.changed | type == "array")
         and ([ (.added[] | package_entry), (.removed[] | package_entry) ] | all) and ([.changed[] | change_entry] | all)' <<<"${diff_json}" >/dev/null 2>&1 \
       || ! introduced_rows="$(jq -er '
-        [ .added[], (.changed[] | {name, version: .to, source, integrity}) ]
-        | unique_by(.name, .version, .source) | sort_by(.name, .version, .source)
+        [ .added[], (.changed[] | .version = .to) ] | map({name, version, source}) | unique
         | map([ .name, .version, .source ] | @tsv) | join("\n")' <<<"${diff_json}")"; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the lockfile it would write cannot be compared with the project's (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
     return 100
@@ -5111,7 +5296,7 @@ safe_gate_npm_lock_only_route_in() {
   local name version source
   while IFS=$'\t' read -r name version source; do
     [[ -n "${name}" ]] || continue
-    if [[ "${source}" != "registry" ]]; then
+    if [[ "${source}" != "registry" && "${source}" != "bundled" ]]; then
       safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — ${name}@${version} is a ${source} artifact, not a registry artifact; not audit-gated; details: safe explain"
       return 100
     fi
@@ -5144,6 +5329,15 @@ safe_gate_npm_lock_only_route_in() {
     || unbound="unreadable"
   if [[ -n "${unbound}" ]]; then
     safe_gate_npm_lock_only_route_refuse "${subcommand}" "the lockfile it would write holds an entry that is not a registry artifact ($(safe_gate_lane_clean "${unbound}")), so it cannot be judged; nothing was written"
+    return $?
+  fi
+  # The scans and the audits below read a bundled entry as the lockfile states it: it must be what its parent's tarball holds.
+  safe_gate_npm_route_bundles "npm ${subcommand} --package-lock-only" "${safe_core}" "${proj}/package-lock.json" "${proj}" "${scratch}" || return $?
+  if (( ${#SAFE_GATE_BUNDLE_ROWS[@]} > 0 )); then
+    IFS=$'\t' read -r unbound _ line <<<"${SAFE_GATE_BUNDLE_ROWS[0]}"
+    unbound="${unbound}: ${line}"
+    (( ${#SAFE_GATE_BUNDLE_ROWS[@]} == 1 )) || unbound+=" (and $(( ${#SAFE_GATE_BUNDLE_ROWS[@]} - 1 )) more)"
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "the lockfile it would write says a package is bundled that the tarball does not hold as stated ($(safe_gate_lane_clean "${unbound}")), so it cannot be judged; nothing was written"
     return $?
   fi
 
@@ -6001,12 +6195,16 @@ safe_gate_sha256_file() {
 # SAFE_GATE_LANE_NODE the node, SAFE_GATE_LANE_NPM_DIR npm's directory,
 # SAFE_GATE_LANE_ENV the one allow-listed environment (sent over a pipe),
 # SAFE_GATE_LANE_GIT the command npm is told to use for git.
-safe_gate_lane_abs() {
-  local path="$1" dir=""
-  case "${path}" in
-    /*) printf '%s' "${path}" ;;
-    *) dir="$(cd -- "$(dirname -- "${path}")" 2>/dev/null && pwd -P)" || return 1; printf '%s/%s' "${dir}" "$(basename -- "${path}")" ;;
-  esac
+#
+# The absolute path of the npm found ($2) into the variable NAMED by $1; its directory is read byte for byte.
+safe_gate_lane_abs_into() {
+  local __la_path="$2" __la_dir=""
+  if [[ "${__la_path}" != /* ]]; then
+    safe_gate_dirname_into __la_dir "${__la_path}"
+    safe_gate_physical_dir_into __la_dir "${__la_dir}" || return 1
+    __la_path="${__la_dir%/}/${__la_path##*/}"
+  fi
+  printf -v "$1" '%s' "${__la_path}"
 }
 
 # The one question put to the version manager: which npm it runs in the project
@@ -6195,7 +6393,7 @@ safe_gate_lane_resolve_runtime() {
       SAFE_GATE_LANE_REASON="a version manager's shim whose installation directory cannot be established"
       return 2
     fi
-    installs_dir="$(cd -- "${shim_entry%/*}/installs" 2>/dev/null && pwd -P)" || installs_dir=""
+    safe_gate_physical_dir_into installs_dir "${shim_entry%/*}/installs" || installs_dir=""
     if [[ -z "${installs_dir}" || "${installs_dir}" == "/" ]]; then
       SAFE_GATE_LANE_REASON="a version manager's shim whose installation directory cannot be established"
       return 2
@@ -6211,23 +6409,23 @@ safe_gate_lane_resolve_runtime() {
     via_manager=1
     from_shim=1
   else
-    real="$(safe_gate_lane_abs "${real_raw}")" || return 1
+    safe_gate_lane_abs_into real "${real_raw}" || return 1
     npm_bin="${real}"
   fi
   [[ "${npm_bin}" == /* && -f "${npm_bin}" && -x "${npm_bin}" ]] || return 1
-  bindir="$(dirname -- "${npm_bin}")"
-  npm_real="$(realpath -- "${npm_bin}" 2>/dev/null)" || return 1
+  safe_gate_dirname_into bindir "${npm_bin}"
+  safe_gate_realpath_into npm_real "${npm_bin}" || return 1
   if (( from_shim )); then
     # The answer must lie inside that directory, read through every link: the
     # launcher's directory and the launcher file here, the Node beside it and
     # npm's directory below. The launcher is then run at that canonical
     # directory, never at the spelling the manager gave.
-    bindir_real="$(cd -P -- "${bindir}" 2>/dev/null && pwd -P)" || bindir_real=""
+    safe_gate_physical_dir_into bindir_real "${bindir}" -P || bindir_real=""
     if [[ -z "${bindir_real}" || "${bindir_real}" != "${installs_dir}/"* || "${npm_real}" != "${installs_dir}/"* ]]; then
       SAFE_GATE_LANE_REASON="a version manager's npm answer outside the manager's installation directory (${npm_bin##*/})"
       return 2
     fi
-    npm_bin="${bindir_real}/$(basename -- "${npm_bin}")"
+    npm_bin="${bindir_real}/${npm_bin##*/}"
     bindir="${bindir_real}"
   fi
   node_bin="${bindir}/node"
@@ -6267,13 +6465,13 @@ safe_gate_lane_resolve_runtime() {
       return 2
     fi
     if (( from_shim )); then
-      node_real="$(realpath -- "${node_bin}" 2>/dev/null)" || node_real=""
+      safe_gate_realpath_into node_real "${node_bin}" || node_real=""
       if [[ -z "${node_real}" || "${node_real}" != "${installs_dir}/"* ]]; then
         SAFE_GATE_LANE_REASON="a version manager's npm answer outside the manager's installation directory (${npm_bin##*/})"
         return 2
       fi
     fi
-    npm_dir="$(cd -- "${bindir}/../lib/node_modules/npm" 2>/dev/null && pwd -P)" || npm_dir=""
+    safe_gate_physical_dir_into npm_dir "${bindir}/../lib/node_modules/npm" || npm_dir=""
     if [[ -z "${npm_dir}" ]]; then
       SAFE_GATE_LANE_REASON="a version manager's npm installation whose npm directory cannot be found (${npm_bin##*/})"
       return 2
@@ -6285,7 +6483,8 @@ safe_gate_lane_resolve_runtime() {
     SAFE_GATE_LANE_NPM=("${npm_bin}")
   elif [[ "${npm_real}" == */npm-cli.js && -f "${npm_real}" && -x "${node_bin}" ]]; then
     SAFE_GATE_LANE_NPM=("${node_bin}" "${npm_real}")
-    npm_dir="$(cd -- "$(dirname -- "${npm_real}")/.." 2>/dev/null && pwd -P)" || return 2
+    safe_gate_dirname_into npm_dir "${npm_real}"
+    safe_gate_physical_dir_into npm_dir "${npm_dir}/.." || return 2
   else
     SAFE_GATE_LANE_REASON="an npm launcher the lane cannot follow (it is neither a version manager's launcher nor npm's own CLI file with a Node beside it): ${npm_bin##*/}"
     return 2
@@ -6440,8 +6639,9 @@ safe_gate_lane_check_node_options() {
 }
 
 safe_gate_lane_build_env() {
-  local name key
-  SAFE_GATE_LANE_ENV=("PATH=$(dirname -- "${SAFE_GATE_LANE_NODE}"):/usr/local/bin:/usr/bin:/bin")
+  local name key node_dir=""
+  safe_gate_dirname_into node_dir "${SAFE_GATE_LANE_NODE}"
+  SAFE_GATE_LANE_ENV=("PATH=${node_dir}:/usr/local/bin:/usr/bin:/bin")
   for name in HOME USER LOGNAME LANG LANGUAGE TZ TMPDIR NODE_ENV SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS \
       HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy; do
     safe_gate_lane_add_env "${name}" || true
@@ -7758,9 +7958,10 @@ safe_gate_lane_resolve_command() {
 }
 
 # The remote-source argument each npm call of the lane carries: ONE source, which the gate's calls and the live suites both read
-# (ticket 2330). $1 the call (projection, frozen_check, frozen_install, probe), $2 whether the npm defines `allow-remote` (1/0).
-# Prints one argument per line. Only the projection (`npm install --package-lock-only`) opens a registry tarball outside npm's install
-# path: for a complete ideal tree arborist cracks open every package that declares bundled dependencies with pacote on the bare
+# (ticket 2330). $1 the call (projection, bundle, frozen_check, frozen_install, probe), $2 whether the npm defines `allow-remote` (1/0).
+# Prints one argument per line. Only two calls open a registry tarball outside npm's install path: `bundle` (`npm pack`, which
+# fetches the tarball of a package by its bare location, ticket 2601) and the projection (`npm install --package-lock-only`):
+# for a complete ideal tree arborist cracks open every package that declares bundled dependencies with pacote on the bare
 # tarball URL, which npm 12 (allow-remote defaults to `none`) reads as a remote source and refuses (EALLOWREMOTE). The install path
 # (reify) exempts a registry-resolved tarball itself, and a frozen check or a frozen installation builds no complete tree, so those
 # are given no value (the caller's environment and user or global configuration decide there, where an admitted graph holds no
@@ -7770,7 +7971,7 @@ safe_gate_lane_resolve_command() {
 safe_gate_lane_remote_args() {
   local call="$1" has="${2:-0}"
   case "${call}" in
-    projection) [[ "${has}" != 1 ]] || printf '%s\n' "--allow-remote=all" ;;
+    projection|bundle) [[ "${has}" != 1 ]] || printf '%s\n' "--allow-remote=all" ;;
     frozen_check|frozen_install|probe) ;;
     *) return 1 ;;
   esac
@@ -8415,7 +8616,19 @@ safe_gate_project_lane_revoke() {
   return 0
 }
 
-# The evidence an established block puts off: the publish times of the cooldown and the Socket reading of the named roots.
+# npm for the reading of the bundles in the lane (safe_gate_npm_bundles_read): the lane's npm, in the projection, with the
+# lane's own destinations first, so that what the reading sets (no minimum release age) stands. Reads the locals of
+# safe_gate_project_lane_run.
+safe_gate_project_lane_bundles_npm() {
+  local spec="$1"
+  local -a remote=()
+  shift
+  mapfile -t remote < <(safe_gate_lane_remote_args bundle "${SAFE_GATE_LANE_HAS_ALLOW_REMOTE:-0}")
+  safe_gate_lane_npm_in "${proj}" pack "${spec}" --ignore-scripts "${dest[@]}" "$@" ${remote[@]+"${remote[@]}"}
+}
+
+# The evidence an established block puts off: the publish times of the cooldown, the Socket reading of the named roots and the
+# tarballs of the packages that carry a bundle.
 # Read after no block is established, or, at the operator's terminal, once a block has been answered (the command then goes on
 # to what the block ended first). Reads and sets the locals of safe_gate_project_lane_run. Returns non-zero (the refusal's
 # status) when it refused the command.
@@ -8447,6 +8660,12 @@ safe_gate_project_lane_late_evidence() {
     2) safe_gate_project_lane_refuse 100 "${verb}" "the operands that could not be tied cannot be recorded (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"; return $? ;;
     *) safe_gate_project_lane_refuse 100 "${verb}" "the Socket evidence cannot be assembled (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"; return $? ;;
   esac
+  # What the lockfile says is bundled, held to the tarballs that carry it (ticket 2601): the advisories, the blocklist and the
+  # scan read those entries as the lockfile states them.
+  if ! safe_gate_npm_bundles_read "${safe_core}" "${proj}/package-lock.json" "${scratch}/bundles" "${bundles}" safe_gate_project_lane_bundles_npm --private-origins; then
+    safe_gate_project_lane_refuse 100 "${verb}" "what the lockfile says is bundled cannot be compared with the tarballs (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
+    return $?
+  fi
   return 0
 }
 
@@ -8470,7 +8689,7 @@ safe_gate_project_lane_operator_root() { safe_gate_run_config_dir; }
 safe_gate_project_lane_as_operator() {
   local audit="$1" runner
   shift
-  runner="$(dirname -- "${audit}")/safe-run"
+  runner="${audit%/*}/safe-run"   # an expansion, not dirname: safe_gate_dirname_into
   (
     # the writers run with the auditor and the runner given here (in the lane, the siblings of the dispatcher: the same files the resolvers
     # would name); their children find their own siblings from their own resolved location, and nothing of the environment names any of
@@ -8522,7 +8741,7 @@ safe_gate_project_lane_approve() {
 # $1 audit, $2 kind (grant|block), $3 name, $4 version.
 safe_gate_project_lane_host_allow() {
   local audit="$1" kind="$2" name="$3" version="$4" runner
-  runner="$(dirname -- "${audit}")/safe-run"
+  runner="${audit%/*}/safe-run"   # an expansion, not dirname: safe_gate_dirname_into
   if [[ ! -x "${runner}" ]]; then
     safe_gate_err "safe: project lane: safe-run is not installed beside the dispatcher (${runner}); the host-allow entry for ${name}@${version} was NOT recorded"
     return 1
@@ -8586,11 +8805,12 @@ safe_gate_project_lane_socket_reread() {
 
 # Said once before the prompts: what is at stake in the class, one artifact per line.
 safe_gate_project_lane_say_items() { # <report> <class>
-  jq -r --arg c "$2" '.outstanding[] | select(.class == $c) | .items[]
+  jq -r --arg c "$2" "$(safe_gate_lane_jq_extraneous_note)"'. as $doc | .outstanding[] | select(.class == $c) | .items[]
     | "  \(.name)@\(.version)"
       + (if (.advisories | length) > 0 then " — " + (.advisories | join(", ")) else "" end)
       + (if (.carried | length) > 0 then " (the advisory is in its bundled member " + (.carried | join(", ")) + ")" else "" end)
-      + (if .detail != "" and $c != "malice" then " — " + .detail else "" end)' "$1" 2>/dev/null | while IFS= read -r line; do
+      + (if .detail != "" and $c != "malice" then " — " + .detail else "" end)
+      + extraneous_note($doc; .name; [.version])' "$1" 2>/dev/null | while IFS= read -r line; do
     safe_gate_tty_printf '%s\n' "$(safe_gate_lane_clean "${line}")"
   done
 }
@@ -8653,14 +8873,14 @@ safe_gate_project_lane_query() { # <decline text> <function> [args...]
 safe_gate_project_lane_decide_final() {
   rc=0
   safe_gate_project_lane_judge "${safe_core}" "${lane_audit}" "${scratch}" "${scratch}/target-graph.json" "${report}" --private-origins "${baseline_args[@]}" \
-    --evidence "${evidence}" --releases "${releases}" --socket "${socket}" "$@" "${proj}/package-lock.json" || rc=$?
+    --evidence "${evidence}" --releases "${releases}" --socket "${socket}" --bundles "${bundles}" "$@" "${proj}/package-lock.json" || rc=$?
   if (( rc == 3 )) && [[ -z "${releases_failure}" ]]; then
     # the decision could not read the reader's document: the evidence is judged all the same, the readings missing
     releases_failure="the decision could not read the reader's document"
     if safe_gate_project_lane_releases_missing "${release_request}" "${releases_failure}" "${releases}"; then
       rc=0
       safe_gate_project_lane_judge "${safe_core}" "${lane_audit}" "${scratch}" "${scratch}/target-graph.json" "${report}" --private-origins "${baseline_args[@]}" \
-        --evidence "${evidence}" --releases "${releases}" --socket "${socket}" "$@" "${proj}/package-lock.json" || rc=$?
+        --evidence "${evidence}" --releases "${releases}" --socket "${socket}" --bundles "${bundles}" "$@" "${proj}/package-lock.json" || rc=$?
     fi
   fi
 }
@@ -8792,6 +9012,7 @@ safe_gate_project_lane_prompt_malice() {
       safe_gate_tty_printf '%s\n' "safe: $(safe_gate_lane_clean "${name}@${version}") carries: ${clean_sig}"
       [[ -z "${links}" ]] || safe_gate_tty_printf '%s\n' "safe: $(safe_gate_lane_clean "${name}@${version}"): advisory $(safe_gate_lane_clean "${links}")"
     fi
+    safe_gate_project_lane_say_extraneous "${report}" "${name}" "${version}"
     safe_gate_project_lane_query "no override was typed for $(safe_gate_lane_clean "${name}@${version}"); the command is not installed" safe_gate_confirm_block npm "${doc}" || return $?
     choice="$(cat "${scratch}/ask.out")"
     [[ "${choice}" == once ]] || { decline_text="no override was typed for $(safe_gate_lane_clean "${name}@${version}"); the command is not installed"; return 1; }
@@ -8815,6 +9036,7 @@ safe_gate_project_lane_prompt_blocking() {
     safe_gate_project_lane_result_doc "${doc}" "${name}" "${version}" 20 advisory "${idlist}" || return 1
     # a block that is also malice is never recordable: the prompt does not offer `record` (any non-grant ecosystem token turns it off)
     eco=npm; [[ "${mixed}" != true ]] || eco=mixed
+    safe_gate_project_lane_say_extraneous "${report}" "${name}" "${version}"
     safe_gate_project_lane_query "no override was typed for ${name}@${version}; details: safe explain" safe_gate_confirm_block "${eco}" "${doc}" || return $?
     choice="$(cat "${scratch}/ask.out")"
     case "${choice}" in
@@ -8947,7 +9169,8 @@ safe_gate_project_lane_prompt_gap() {
   local count
   count="$(jq -r '.coverage | length' "${report}")"
   safe_gate_tty_printf '%s\n' "safe: evidence is missing for the command (${count} gap(s)):"
-  jq -r '.coverage[] | "  " + (if .name != "" then "\(.name)@\(.version): " else "" end) + .gap' "${report}" | while IFS= read -r line; do
+  jq -r "$(safe_gate_lane_jq_extraneous_note)"'. as $doc | .coverage[]
+    | "  " + (if .name != "" then "\(.name)@\(.version): " else "" end) + .gap + extraneous_note($doc; .name; [.version])' "${report}" | while IFS= read -r line; do
     safe_gate_tty_printf '%s\n' "$(safe_gate_lane_clean "${line}")"
   done
   safe_gate_project_lane_query "evidence is missing (audit-infrastructure breakage, not a package finding) and you declined to proceed without it; fix connectivity or run safe doctor, then retry" safe_gate_confirm_infra "this command" \
@@ -8970,6 +9193,7 @@ safe_gate_project_lane_prompt_private_review() {
     [[ -n "${name}" ]] || continue
     label="$(safe_gate_lane_clean "${name}@${version}")"
     clean_detail="$(safe_gate_lane_clean "${detail}")"
+    safe_gate_project_lane_say_extraneous "${report}" "${name}" "${version}"
     safe_gate_project_lane_query "private-registry decision for ${label} was declined; resolve the conflict via safe run private-registry list / remove or retry at a terminal" safe_gate_confirm_infra "${label}" \
       "safe: ${label}: ${clean_detail}." \
       "safe: proceeding installs ${label} for this command only; nothing is recorded and no install allowance is exported (resolve conflicting registrations with safe run private-registry list / remove)." \
@@ -9059,7 +9283,8 @@ safe_gate_project_lane_record_closures() {
 # and never on a publish time that was not asked for: a reading set aside because
 # a block ended the command first (`skipped`) is neither a wait nor missing
 # evidence in the decision, so a clear decision that still carries one is refused
-# here, whatever path of the lane led to it.
+# here, whatever path of the lane led to it. The same holds for a bundled entry that
+# was not compared with the tarball that carries it.
 safe_gate_project_lane_report_ok() {
   jq -e -s --argjson rc "$2" '
     length == 1 and (.[0] | . as $r |
@@ -9072,7 +9297,9 @@ safe_gate_project_lane_report_ok() {
     and ($r.malice | type == "array") and ($r.coverage | type == "array") and ($r.classes | type == "array")
     and ($r.cooldown | type == "object") and ($r.cooldown.days | type == "number") and ($r.cooldown.waits | type == "array")
     and ($r.cooldown.waived | type == "array") and ($r.cooldown.missing | type == "array")
+    and (($r.extraneous_only // []) | type == "array" and all(.[]; (.name | type == "string") and (.version | type == "string")))
     and ($r.socket | type == "object") and ($r.socket.roots | type == "array")
+    and ($r.bundles | type == "object") and all("verified", "refused", "unread", "skipped"; . as $k | $r.bundles[$k] | type == "number")
     and ($r.records | type == "array") and (if $rc == 0 then true else ($r.records | length) == 0 end)
     and ($r.adverse | type == "array") and ($r.wanted | type == "array")
     and ($r.confirmed_closure_records | type == "array") and ($r.skipped_closure_records | type == "array")
@@ -9085,6 +9312,7 @@ safe_gate_project_lane_report_ok() {
                 or ([$r.classes[] | .class] | sort) == ["adverse_advisory", "blocking_advisory", "malice", "missing_evidence", "private_origin_review", "socket_root", "wait"])
            and ([$r.cooldown.waits[] | select(.cleared | not)] | length) == 0 and (($r.cooldown.missing | length) == 0 or $r.gap_confirmed == true)
            and (($r.cooldown.skipped // 0) == 0)
+           and $r.bundles.skipped == 0 and $r.bundles.refused == 0 and ($r.bundles.unread == 0 or $r.gap_confirmed == true)
            and ([$r.classes[] | .outstanding] | add) == 0
            and ([$r.malice[] | select((.overridden // false) | not)] | length) == 0
            and (($r.coverage | length) == 0 or ($r.gap_confirmed == true))
@@ -9149,6 +9377,14 @@ safe_gate_project_lane_report() {
       + (if .socket.cache_gap != "" then "; the cache could not be read" else "" end)
   ' "${report}" 2>/dev/null)" && [[ -n "${lines}" ]] || return 1
   safe_gate_err_lines_clean "${lines}"
+  # The bundled entries, when the lockfile holds any: compared, or why not.
+  lines="$(jq -r '
+    .bundles as $b | ($b.verified + $b.refused + $b.unread) as $asked
+    | if $b.skipped > 0 then "safe: project lane: bundles: \($b.skipped) bundled entries not compared with the tarballs that carry them: an established block ended the command first"
+      elif $asked > 0 then "safe: project lane: bundles: \($b.verified) of \($asked) bundled entries are what the tarball that carries them holds"
+        + (if $b.refused > 0 then "; \($b.refused) are not" else "" end) + (if $b.unread > 0 then "; \($b.unread) could not be compared" else "" end)
+      else "" end' "${report}" 2>/dev/null)" || return 1
+  [[ -z "${lines}" ]] || safe_gate_err "${lines}"
   if jq -e '((.private_artifacts // []) | length) > 0' "${report}" >/dev/null 2>&1; then
     lines="$(jq -r '
       "safe: project lane: private origins: \(.private_artifacts | length) trusted artifact(s) bound to their registered origin (no public evidence read: advisories, Socket, publish dates): "
@@ -9490,26 +9726,42 @@ safe_gate_lane_jq_advisory_url() {
   printf '%s' 'def advisory_url: if (type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]{0,79}$")) then "https://osv.dev/vulnerability/\(.)" else "" end;'
 }
 
+# What a finding's line adds when the judged lockfile holds the artifact it names (every version it names) only in entries marked
+# `extraneous` that nothing in the project needs: npm will not install them, and the lane judges them like every entry (ticket 2755).
+# The decision proves it (`extraneous_only`). A jq definition for the final line and the operator's prompts; $report is the document.
+safe_gate_lane_jq_extraneous_note() {
+  printf '%s' 'def extraneous_note($report; $name; $versions):
+    if ($versions | length) > 0 and all($versions[]; . as $v | any(($report.extraneous_only // [])[]; .name == $name and .version == $v))
+    then " (the lockfile holds it only in extraneous entries, which npm will not install; the lane judges every entry)" else "" end;'
+}
+# The same for one artifact, as a line of its own at the operator's terminal: $1 the report, $2 name, $3 version.
+safe_gate_project_lane_say_extraneous() {
+  local note=""
+  note="$(jq -r --arg n "$2" --arg v "$3" "$(safe_gate_lane_jq_extraneous_note)"'extraneous_note(.; $n; [$v])' "$1" 2>/dev/null)" || return 0
+  [[ -z "${note}" ]] || safe_gate_tty_printf '%s\n' "safe: $(safe_gate_lane_clean "$2@$3")${note}"
+}
+
 safe_gate_project_lane_outcome_text() {
-  jq -r "$(safe_gate_lane_jq_advisory_url)"'
+  jq -r "$(safe_gate_lane_jq_advisory_url)$(safe_gate_lane_jq_extraneous_note)"'
     def gating($cls): [.advisories.introduced[] | select(.class == $cls and (.cleared | not))];
     def ident($i): "\($i.name)@\($i.versions | join(","))";
+    . as $doc | def note($name; $versions): extraneous_note($doc; $name; $versions);
     .outcome as $o
     | if $o.status == "unbound" then
         (.bindability.unbound[0]) as $u
-        | "the projected graph holds \(.bindability.unbound | length) entry(ies) safe cannot bind (\($u.name // $u.path)@\($u.version // "?")\(if ($u.alias // "") != "" then " installed as \($u.alias)" else "" end): \($u.reason))|the lane cannot bind this graph, which has no confirmation for one command; the operator can put this project on the one-shot route, a standing decision at their terminal; no file was written"
+        | "the projected graph holds \(.bindability.unbound | length) entry(ies) safe cannot bind (\($u.name // $u.path)@\($u.version // "?")\(if ($u.alias // "") != "" then " installed as \($u.alias)" else "" end): \($u.reason)\(if ($u.detail // "") != "" then ", " + $u.detail else "" end))\(note($u.name; [$u.version]))|the lane cannot bind this graph, which has no confirmation for one command; the operator can put this project on the one-shot route, a standing decision at their terminal; no file was written"
       elif $o.class == "malice" then
         (.malice[0]) as $m
-        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(","))\(if (($m.mounts // []) | length) > 0 then " (the directory name of \($m.mounts | join(", ")))" else "" end) (\(if ($m.id // "") != "" then $m.id + (if $m.signal == "malware_record" and ($m.id | advisory_url) != "" then ", " + ($m.id | advisory_url) else "" end) else $m.reason end))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
+        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(","))\(if (($m.mounts // []) | length) > 0 then " (the directory name of \($m.mounts | join(", ")))" else "" end) (\(if ($m.id // "") != "" then $m.id + (if $m.signal == "malware_record" and ($m.id | advisory_url) != "" then ", " + ($m.id | advisory_url) else "" end) else $m.reason end))\(note($m.name; $m.versions))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
       elif $o.class == "blocking_advisory" then
         (gating("blocking")) as $a
-        | "the command introduces a blocking advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval or a followed advisory override also clears it)"
+        | "the command introduces a blocking advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(note($a[0].name; $a[0].versions))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval or a followed advisory override also clears it)"
       elif $o.class == "adverse_advisory" then
         (gating("adverse")) as $a
-        | "the command introduces a high-severity advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval, a followed grant or a followed install allowance also clears it)"
+        | "the command introduces a high-severity advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(note($a[0].name; $a[0].versions))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval, a followed grant or a followed install allowance also clears it)"
       elif $o.class == "wait" then
         ([.cooldown.waits[] | select(.cleared | not)]) as $w
-        | "\($w[0].name)@\($w[0].version) \(if $w[0].bounded then "has no publish time of its own in the registry'"'"'s document (last modified \($w[0].published)), so it may be inside the \(.cooldown.days)-day cooldown; it is certainly old enough on \($w[0].installable)" else "was published \($w[0].published) and is inside the \(.cooldown.days)-day cooldown; it becomes installable on \($w[0].installable)" end)\(if $w[0].enforced then " (it fixes \($w[0].remediates | join(", ")), but install.cooldown_security_fix is enforce)" else "" end)\(if ($w | length) > 1 then " (and \(($w | length) - 1) more)" else "" end)|retry on or after that date, name an older exact version, or run the command at an operator terminal (a standing acceptance of that exact artifact also clears it)"
+        | "\($w[0].name)@\($w[0].version) \(if $w[0].bounded then "has no publish time of its own in the registry'"'"'s document (last modified \($w[0].published)), so it may be inside the \(.cooldown.days)-day cooldown; it is certainly old enough on \($w[0].installable)" else "was published \($w[0].published) and is inside the \(.cooldown.days)-day cooldown; it becomes installable on \($w[0].installable)" end)\(if $w[0].enforced then " (it fixes \($w[0].remediates | join(", ")), but install.cooldown_security_fix is enforce)" else "" end)\(note($w[0].name; [$w[0].version]))\(if ($w | length) > 1 then " (and \(($w | length) - 1) more)" else "" end)|retry on or after that date, name an older exact version, or run the command at an operator terminal (a standing acceptance of that exact artifact also clears it)"
       elif $o.class == "socket_root" then
         ([.socket.roots[] | select(.cleared | not)] | (map(select(.exit == $o.exit)) + .)[0]) as $r
         | ([.socket.roots[] | select(.cleared | not)] | length) as $n
@@ -9518,7 +9770,7 @@ safe_gate_project_lane_outcome_text() {
             elif $r.outcome == "rate_limited" then "Socket is rate-limited, so its score is missing"
             elif $r.outcome == "consent_required" then "fresh release inside the Socket window: Socket'"'"'s behavioral check needs the operator'"'"'s consent before it is called"
             elif $r.outcome == "pending" then "the Socket score for the fresh release is still pending, so this install is not all-green"
-            else "audit infrastructure is unavailable (not a package finding)" end)\(if $n > 1 then " (and \($n - 1) more named root(s))" else "" end)|\(
+            else "audit infrastructure is unavailable (not a package finding)" end)\(note($r.name; [$r.version]))\(if $n > 1 then " (and \($n - 1) more named root(s))" else "" end)|\(
             if $r.outcome == "adverse" then "name a version without the finding, or run the command at an operator terminal to answer the lane'"'"'s prompt"
             elif $r.outcome == "unavailable" then "fix the infra (socket login / wait / safe doctor), or run the command at an operator terminal to proceed without it"
             elif $r.outcome == "rate_limited" then "retry once the rate limit clears, or run the command at an operator terminal to approve this command without Socket"
@@ -9526,9 +9778,10 @@ safe_gate_project_lane_outcome_text() {
             else "retry once the release is older than the Socket window, or run the command at an operator terminal to answer the Socket consent prompt" end)"
       elif $o.class == "private_origin_review" then
         ([.private_review[] | select(.confirmed | not)]) as $pr
-        | "\($pr[0].name)@\($pr[0].version): \($pr[0].reason)\(if ($pr | length) > 1 then " (and \(($pr | length) - 1) more)" else "" end)|run the command at an operator terminal to confirm once, or resolve the conflicting registrations with safe run private-registry list / remove"
+        | "\($pr[0].name)@\($pr[0].version): \($pr[0].reason)\(note($pr[0].name; [$pr[0].version]))\(if ($pr | length) > 1 then " (and \(($pr | length) - 1) more)" else "" end)|run the command at an operator terminal to confirm once, or resolve the conflicting registrations with safe run private-registry list / remove"
       elif $o.class == "missing_evidence" then
-        ([.coverage[] | select((.gap | startswith("publish time not read: ") | not) and (.gap | startswith("socket cache not read") | not) and (.gap | startswith("socket root not tied") | not))]) as $adv
+        ([.coverage[] | select((.gap | startswith("publish time not read: ") | not) and (.gap | startswith("socket cache not read") | not) and (.gap | startswith("socket root not tied") | not) and .cause != "bundle")]) as $adv
+        | ([.coverage[] | select(.cause == "bundle")]) as $bun
         | ([.coverage[] | select(.gap | startswith("socket cache not read"))]) as $sc
         | ([.coverage[] | select(.gap | startswith("socket root not tied: "))]) as $nt
         | (.cooldown.missing // []) as $pub
@@ -9536,11 +9789,13 @@ safe_gate_project_lane_outcome_text() {
             "\($nt[0].gap | sub("^socket root not tied: "; "")) - the named operand could not be tied to the package npm resolved, so its Socket score was not read\(if ($nt | length) > 1 then " (and \(($nt | length) - 1) more)" else "" end)|name the exact version the lockfile will hold (without build metadata or a spelling npm normalises), then retry"
           elif ($adv | length) == 0 and ($pub | length) == 0 and ($sc | length) > 0 then
             "the Socket cache could not be read (\(.socket.cache_gap)), so a known Socket block cannot be ruled out — audit-infrastructure breakage, not a package finding|fix the Socket cache directory or run safe doctor, then retry"
+          elif ($adv | length) == 0 and ($pub | length) == 0 and ($bun | length) > 0 then
+            "what the lockfile says \($bun[0].name)@\($bun[0].version) bundles could not be compared with its tarball (\($bun[0].gap | sub("^bundle not read: "; "")))\(note($bun[0].name; [$bun[0].version]))\(if ($bun | length) > 1 then " and \(($bun | length) - 1) more" else "" end) — audit-infrastructure breakage, not a package finding|fix connectivity or retry once the registry answers"
           elif ($adv | length) == 0 and ($pub | length) > 0 then
-            "\($pub | length) publish time(s) could not be read, so the cooldown cannot be judged for them (first: \(if $pub[0].name == "" then $pub[0].gap else "\($pub[0].name)@\($pub[0].version): \($pub[0].gap)" end)) — audit-infrastructure breakage, not a package finding|fix connectivity or retry once the registry answers"
+            "\($pub | length) publish time(s) could not be read, so the cooldown cannot be judged for them (first: \(if $pub[0].name == "" then $pub[0].gap else "\($pub[0].name)@\($pub[0].version): \($pub[0].gap)\(note($pub[0].name; [$pub[0].version]))" end))\(if ($bun | length) > 0 then ", and \($bun | length) bundle(s) could not be compared with their tarball" else "" end) — audit-infrastructure breakage, not a package finding|fix connectivity or retry once the registry answers"
           else
             ($adv[0]) as $c
-            | "advisory evidence is missing (\(if $c.name == "" then $c.gap else "\($c.name)@\($c.version): \($c.gap)" end))\(if ($adv | length) > 1 then " and \(($adv | length) - 1) more" else "" end)\(if ($pub | length) > 0 then " and \($pub | length) publish time(s)" else "" end) — audit-infrastructure breakage, not a package finding|fix connectivity or run safe doctor, then retry"
+            | "advisory evidence is missing (\(if $c.name == "" then $c.gap else "\($c.name)@\($c.version): \($c.gap)\(note($c.name; [$c.version]))" end))\(if ($adv | length) > 1 then " and \(($adv | length) - 1) more" else "" end)\(if ($pub | length) > 0 then " and \($pub | length) publish time(s)" else "" end)\(if ($bun | length) > 0 then " and \($bun | length) bundle(s)" else "" end) — audit-infrastructure breakage, not a package finding|fix connectivity or run safe doctor, then retry"
           end
       else "the decision stopped on an unknown class|retry after safe doctor" end
   ' "$1" 2>/dev/null
@@ -11492,6 +11747,13 @@ safe_gate_project_lane_run() {
   cp -- "${socket_cache}" "${socket}"
   safe_gate_project_lane_releases_missing "${release_request}" "not read: an established block ends the command first" "${releases}" skipped || {
     safe_gate_project_lane_refuse 100 "${verb}" "the cooldown's readings cannot be set aside (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
+    return $?
+  }
+  # the bundles likewise: no tarball is fetched for a command an established block ends (`skipped`: a clear decision that rests
+  # on it is refused by safe_gate_project_lane_report_ok)
+  local bundles="${scratch}/bundles.json"
+  printf '{"schema_version":1,"skipped":true,"members":[]}\n' >"${bundles}" || {
+    safe_gate_project_lane_refuse 100 "${verb}" "the reading of the bundled entries cannot be set aside (audit-infrastructure breakage, not a package finding)" "fix temporary storage and retry"
     return $?
   }
   safe_gate_project_lane_decide_final

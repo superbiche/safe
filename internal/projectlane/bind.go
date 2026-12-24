@@ -43,6 +43,8 @@ type Unbound struct {
 	Version string `json:"version"`
 	Origin  string `json:"origin"`
 	Reason  string `json:"reason"`
+	// Detail is what was found instead, for a reason read from a tarball.
+	Detail string `json:"detail,omitempty"`
 }
 
 // Bindability is the verdict over a whole graph. Bound is true only when every
@@ -59,8 +61,9 @@ type Bindability struct {
 //   - a registry artifact carries an integrity hash and its resolved location
 //     is the canonical tarball of that exact name and version on an expected
 //     registry host (the lockfile-lint check against lockfile poisoning);
-//   - a bundled entry is covered by its parent's hash, so it is bound exactly
-//     when its parent is;
+//   - a bundled entry is covered by its parent's hash, so it is bound when its
+//     parent is, and, once the parent's tarball is read, when the tarball holds
+//     the name and version the entry states (judgeBundles);
 //   - a link is admitted when its target stays inside the project (that the
 //     target is a directory with a manifest is the gate's check on the disk);
 //   - an artifact that ships its own shrinkwrap is not bound in this slice;
@@ -256,16 +259,6 @@ func privateTarballAny(resolved string, origins []string) bool {
 		}
 	}
 	return false
-}
-
-// bundledParentPath names the entry whose tarball carries a bundled entry:
-// the path up to its last nested node_modules segment.
-func bundledParentPath(entryPath string) string {
-	const marker = "/node_modules/"
-	if i := strings.LastIndex(entryPath, marker); i >= 0 {
-		return entryPath[:i]
-	}
-	return ""
 }
 
 // linkInsideProject accepts a relative, non-escaping link target. An absolute

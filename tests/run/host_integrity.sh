@@ -23,53 +23,35 @@ for entry in native shell; do
   [[ $rc == 102 && $answer == caller && ! -s $work/out && ! -e $cfg/host-allow.json ]] || fail "$entry accepted non-operator"
   grep -q 'interactive operator terminal' "$work/err"
 done
+printf '%s' '{"name":"private-marker","version":"1.2.3","dist":{"integrity":"sha512-fixture"}}' >"$work/body"
+for op in public verify; do
+  rc=0
+  {
+    "$core" run-host-integrity "$op" npm private-marker 1.2.3 >"$work/out" 2>"$work/err" || rc=$?
+    cmp "$work/body" - || fail "$op read caller input"
+  } <"$work/body"
+  [[ $rc == 2 && ! -s $work/out && ! -e $cfg/host-allow.json ]] || fail "$op accepted"
+  if grep -q 'private-marker' "$work/err"; then fail "$op leaked request"; fi
+done
+echo 'ok - operator boundary and retired integrity requests leave input and grants untouched'
+
+# A standalone preview can still report existing pins. It cannot verify
+# new ones or use the supplied digest as registry evidence.
+mv "$core" "$core.real"
+printf '%s' '{"schema":"safe-host-allow-export/1","packages":{"present":{"version":"1"},"new":{"version":"1","sha":"sha512-fixture"}}}' >"$work/import"
+printf '%s' '{"packages":{"present":{"version":"1"}}}' >"$cfg/host-allow.json"
+cp "$cfg/host-allow.json" "$work/before"
 set -- --no-init --version
 source "$layout/safe-run" >/dev/null
-curl() {
-  printf '%s\n' "${!#}" >>"$work/calls"
-  cat "$work/body"
-  if [[ -e "$work/change" ]]; then printf '%s' '{"follow":{"signers":["typo"]}}' >"$cfg/config.json"; fi
-  return "${curl_rc:-0}"
-}
-check() {
-  local expected=$1 rc=0
-  shift
-  : >"$work/calls"
-  { registry_verified_integrity "$@" >"$work/out" 2>"$work/err" || rc=$?; read -r answer; } <<<caller
-  [[ $answer == caller ]] || fail 'consumed caller input'
-  if [[ $expected == refuse ]]; then
-    [[ $rc != 0 && ! -s $work/out ]] || fail "trusted a broken response: $*"
-  else
-    [[ $rc == 0 ]] && printf '%s' "$expected" | cmp - "$work/out" || fail "bad digest: $*"
-  fi
-}
-npm='{"name":"@org/pkg","version":"1.2.3","dist":{"integrity":"sha512-fixture"}}'
-args=(@org/pkg 1.2.3 npm)
-printf %s "$npm" >"$work/body"
-check sha512-fixture "${args[@]}"
-grep -Fxq 'https://registry.npmjs.org/@org/pkg/1.2.3' "$work/calls"
-curl_rc=22 check refuse "${args[@]}"
-touch "$work/change"
-check refuse "${args[@]}"
-[[ -s $work/calls ]]
-check refuse "${args[@]}"
-[[ ! -s $work/calls ]] || fail 'sent a package with malformed signer policy'
-rm "$work/change" "$cfg/config.json"
-printf '%s\0' "$npm" >"$work/body"
-check refuse "${args[@]}"
-for bad in "${npm/pkg/other}" "${npm/1.2.3/1.2.4}" "$npm$npm" "${npm/\"name\"/\"name\":\"x\",\"name\"}";do
-  printf '%s' "$bad" >"$work/body"
-  check refuse "${args[@]}"
-done
-py='{"info":{"name":"my-pkg","version":"1!2.0"},"urls":[{"digests":{"sha256":"abc"}}]}'
-printf '%s' "$py" >"$work/body"
-check sha256-abc My_Pkg '1!2.0' py
-check refuse Other '1!2.0' python
-check refuse My_Pkg '1!2.1' pipx
-echo 'ok - exact npm and PyPI identities, raw JSON, late transport error, changed signers and operator boundary'
-mv "$core" "$core.real"
-check refuse "${args[@]}"
-[[ ! -s $work/calls ]] || fail 'missing core still contacted registry'
+curl() { touch "$work/contact"; return 1; }
+{ cmd_host_allow_import --dry-run "$work/import" >"$work/out" 2>"$work/err"; read -r answer; } <<<caller
+[[ $answer == caller && ! -e $work/contact && ! -s $work/out ]] || fail 'standalone preview'
+grep -q 'registry verification requires safe-core' "$work/err"
+grep -q 'present@1 (already allowed)' "$work/err"
+grep -q '0 to add, 2 skipped' "$work/err"
+cmp "$work/before" "$cfg/host-allow.json"
+echo 'ok - standalone preview keeps existing pins and refuses unverified additions offline'
+
 cat >"$core" <<'STUB'
 #!/usr/bin/env bash
 set -eu
@@ -79,33 +61,10 @@ if [[ $1 == run-change ]]; then
   printf '%s\0' run-change/2 host-allow update 0 end
   exit 0
 fi
-[[ $1 == run-host-integrity ]]
-if [[ $2 == public ]];then reply=(host-public/1 "$3" "$4" "$5" end)
-else cat >/dev/null; reply=(host-integrity/1 "$3" "$4" "$5" sha512-fixture end);fi
-if [[ $2 == "$(cat "$0.op")" ]];then
-  case $(cat "$0.fault") in
-    silent) exit 0 ;;
-    short) printf '%s\0' "${reply[0]}"; exit 0 ;;
-    name) reply[2]=other ;;
-    version) reply[3]=9.0.0 ;;
-    registry) reply[1]=python ;;
-    extra) printf '%s\0' extra ;;
-    late) printf '%s\0' "${reply[@]}"; exit 3 ;;
-  esac
-fi
-printf '%s\0' "${reply[@]}"
+exit 1
 STUB
 chmod +x "$core"
-printf '%s' "$npm" >"$work/body"
-for op in public verify; do
-  echo "$op" >"$core.op"
-  for fault in silent short name version registry extra late; do
-    echo "$fault" >"$core.fault"
-    check refuse "${args[@]}"
-    if [[ $op == public ]];then [[ ! -s $work/calls ]];else [[ -s $work/calls ]];fi
-  done
-done
 rc=0
 (run_grant_change host-allow add example@1.2.3) 2>"$work/err" || rc=$?
 [[ $rc == 100 && $(wc -l <"$core.changes") == 1 ]] && grep -q 'change unconfirmed' "$work/err" || fail 'accepted the wrong change receipt'
-echo 'ok - broken public checks stop before fetch, broken digest and add receipts never authorize a grant'
+echo 'ok - a mismatched add receipt never authorizes a grant or triggers a retry'

@@ -89,7 +89,7 @@ func TestReifyCandidatesWritesOnlyOneJSONDocument(t *testing.T) {
 	dir, lockfile := writeReifyProject(t, `{"lockfileVersion":3,"packages":{
 	  "":{"name":"reify-test","version":"1.0.0"},
 	  "node_modules/present":{"version":"1.0.0"},
-	  "node_modules/gone":{"version":"2.0.0","resolved":"https://registry.npmjs.org/gone/-/gone-2.0.0.tgz","integrity":"sha512-gone"}
+	  "node_modules/gone":{"version":"2.0.0","resolved":"https://registry.npmjs.org/gone/-/gone-2.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}
 	}}`)
 	present := filepath.Join(dir, "node_modules", "present")
 	if err := os.MkdirAll(present, 0o755); err != nil {
@@ -103,7 +103,7 @@ func TestReifyCandidatesWritesOnlyOneJSONDocument(t *testing.T) {
 	if got := run([]string{"reify-candidates", lockfile, dir}, strings.NewReader(""), &stdout, &stderr); got != 0 {
 		t.Fatalf("run() = %d, stderr=%q", got, stderr.String())
 	}
-	want := "{\"schema\":1,\"candidates\":[{\"path\":\"node_modules/gone\",\"name\":\"gone\",\"version\":\"2.0.0\",\"source\":\"registry\",\"integrity\":\"sha512-gone\",\"reason\":\"missing\"}]}\n"
+	want := "{\"schema\":1,\"candidates\":[{\"path\":\"node_modules/gone\",\"name\":\"gone\",\"version\":\"2.0.0\",\"source\":\"registry\",\"integrity\":\"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ==\",\"host\":\"registry.npmjs.org\",\"reason\":\"missing\"}]}\n"
 	if stdout.String() != want {
 		t.Fatalf("stdout=%q, want %q", stdout.String(), want)
 	}
@@ -114,7 +114,7 @@ func TestReifyCandidatesWritesOnlyOneJSONDocument(t *testing.T) {
 func TestReifyCandidatesTargetPlatformFlags(t *testing.T) {
 	dir, lockfile := writeReifyProject(t, `{"lockfileVersion":3,"packages":{
 	  "":{"name":"reify-test","version":"1.0.0"},
-	  "node_modules/aix-only":{"version":"1.0.0","optional":true,"os":["aix"],"cpu":["ppc64"],"resolved":"https://registry.npmjs.org/aix-only/-/aix-only-1.0.0.tgz","integrity":"sha512-aix"}
+	  "node_modules/aix-only":{"version":"1.0.0","optional":true,"os":["aix"],"cpu":["ppc64"],"resolved":"https://registry.npmjs.org/aix-only/-/aix-only-1.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}
 	}}`)
 
 	for _, tc := range []struct {
@@ -137,7 +137,7 @@ func TestReifyCandidatesTargetPlatformFlags(t *testing.T) {
 			}
 			want := "{\"schema\":1,\"candidates\":[]}\n"
 			if !tc.empty {
-				want = "{\"schema\":1,\"candidates\":[{\"path\":\"node_modules/aix-only\",\"name\":\"aix-only\",\"version\":\"1.0.0\",\"source\":\"registry\",\"integrity\":\"sha512-aix\",\"reason\":\"missing\"}]}\n"
+				want = "{\"schema\":1,\"candidates\":[{\"path\":\"node_modules/aix-only\",\"name\":\"aix-only\",\"version\":\"1.0.0\",\"source\":\"registry\",\"integrity\":\"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ==\",\"host\":\"registry.npmjs.org\",\"reason\":\"missing\"}]}\n"
 			}
 			if stdout.String() != want {
 				t.Fatalf("stdout=%q, want %q", stdout.String(), want)
@@ -152,14 +152,14 @@ func TestReifyCandidatesTargetPlatformFlags(t *testing.T) {
 func TestReifyCandidatesRegistryHostOption(t *testing.T) {
 	dir, lockfile := writeReifyProject(t, `{"lockfileVersion":3,"packages":{
 	  "":{"name":"reify-test","version":"1.0.0"},
-	  "node_modules/alias":{"name":"private-pkg","version":"1.0.0","resolved":"https://registry.example.test/private-pkg/-/private-pkg-1.0.0.tgz"}
+	  "node_modules/alias":{"name":"private-pkg","version":"1.0.0","resolved":"https://registry.example.test/private-pkg/-/private-pkg-1.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}
 	}}`)
 
 	var stdout, stderr bytes.Buffer
 	if got := run([]string{"reify-candidates", "--registry-host", "registry.example.test", lockfile, dir}, strings.NewReader(""), &stdout, &stderr); got != 0 {
 		t.Fatalf("run() = %d, stderr=%q", got, stderr.String())
 	}
-	want := "{\"schema\":1,\"candidates\":[{\"path\":\"node_modules/alias\",\"name\":\"private-pkg\",\"version\":\"1.0.0\",\"source\":\"registry\",\"reason\":\"missing\"}]}\n"
+	want := "{\"schema\":1,\"candidates\":[{\"path\":\"node_modules/alias\",\"name\":\"private-pkg\",\"version\":\"1.0.0\",\"source\":\"registry\",\"integrity\":\"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ==\",\"host\":\"registry.example.test\",\"reason\":\"missing\"}]}\n"
 	if stdout.String() != want {
 		t.Fatalf("stdout=%q, want %q", stdout.String(), want)
 	}

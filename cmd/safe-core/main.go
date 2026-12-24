@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/lockdiff"
+	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/strictjson"
 	"github.com/superbiche/safe/internal/verdict"
 )
@@ -114,6 +115,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "project-decide" {
 		return projectDecide(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "project-bundles" {
+		return projectBundles(args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "project-releases" {
 		return projectReleases(args[1:], stdout, stderr)
 	}
@@ -164,8 +168,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return releaseTag(args[1:], stdin, stdout)
 		case "gpg-status":
 			return gpgStatus(args[1:], stdin, stdout)
-		case "run-host-integrity":
-			return runHostIntegrity(args[1:], stdin, stdout)
 		case "run-history":
 			return runHistory(args[1:], stdin, stdout)
 		case "run-config-check":
@@ -307,7 +309,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	encoder := json.NewEncoder(stdout)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(lockdiff.Compare(oldPackages, newPackages)); err != nil {
+	diff := lockdiff.Compare(oldPackages, newPackages)
+	projectlane.MarkUnaudited(&diff, oldPackages)
+	if err := encoder.Encode(diff); err != nil {
 		fmt.Fprintf(stderr, "safe-core: lockdiff: write JSON: %v\n", err)
 		return 3
 	}
@@ -400,7 +404,9 @@ func reifyCandidates(args []string, stdout, stderr io.Writer) int {
 
 	encoder := json.NewEncoder(stdout)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(lockdiff.ReifyCandidates(entries, projectDir, platform)); err != nil {
+	candidates := lockdiff.ReifyCandidates(entries, projectDir, platform)
+	projectlane.MarkUnauditedCandidates(&candidates)
+	if err := encoder.Encode(candidates); err != nil {
 		fmt.Fprintf(stderr, "safe-core: reify-candidates: write JSON: %v\n", err)
 		return 3
 	}

@@ -1480,6 +1480,20 @@ for ver in 11.20.0 12.2.1 12.2.3; do
   else
     fail "${ver}: G1 npm ci rc=${LAST_RC} marks=$(cat "${MARKS}") stderr=$(tail -n 8 "${CASE}/stderr" | tr "\n" "~")"
   fi
+  # ticket 2601: the lockfile names another version for the bundled member than the tarball the registry serves holds
+  g1_held="$(jq -r '.version' "${g1_member}" 2>/dev/null)"
+  jq '.packages["node_modules/@corp/bundled/node_modules/inner-member"].version = "7.7.7"' "${PROJ}/package-lock.json" > "${CASE}/forged.json" \
+    && cp -- "${CASE}/forged.json" "${PROJ}/package-lock.json" || exit 1
+  rm -rf -- "${PROJ}/node_modules"
+  commit_live
+  : > "${MARKS}"
+  run_live_gate "${g_bin}" ci --ignore-scripts
+  if (( LAST_RC == 102 )) && [[ ! -e "${PROJ}/node_modules" && ! -s "${MARKS}" && -n "${g1_held}" ]] \
+    && grep -qF "@corp/bundled@1.0.0 holds inner-member@${g1_held} there" "${CASE}/stderr"; then
+    pass "${ver}: G1 then a lockfile that names another version for the bundled member: refused with what npm's tarball holds, nothing installed"
+  else
+    fail "${ver}: G1 forged rc=${LAST_RC} held=${g1_held} marks=$(cat "${MARKS}") stderr=$(tail -n 8 "${CASE}/stderr" | tr "\n" "~")"
+  fi
 
   # G4: a caller's value does not decide: `allow-remote=none` in the environment AND in the user's configuration, and the projection still opens the bundled package
   # (the lane's command-line value outranks both), the frozen installation, which has no value of the lane's, installs it under the caller's own `none` (npm exempts a registry tarball there).

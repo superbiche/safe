@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"io"
 	"os"
 	"strings"
 	"testing"
@@ -156,19 +155,20 @@ func TestHostAddFlow(t *testing.T) {
 	}
 }
 
-func TestHostIntegrityCommand(t *testing.T) {
-	useRoots(t, t.TempDir())
-	const good = `{"name":"x","version":"1.0.0","dist":{"integrity":"sha512-X"}}`
-	var out bytes.Buffer
-	for _, tc := range []struct{ op, body, want string }{
-		{"public", "", "host-public/1\x00npm\x00x\x001.0.0\x00end\x00"},
-		{"verify", good, "host-integrity/1\x00npm\x00x\x001.0.0\x00sha512-X\x00end\x00"},
-		{"verify", good + good, ""}, {"verify", strings.Replace(good, `"x"`, `"y"`, 1), ""}, {"verify", good + "\x00", ""},
-	} {
-		out.Reset()
-		rc := run([]string{"run-host-integrity", tc.op, "npm", "x", "1.0.0"}, strings.NewReader(tc.body), &out, io.Discard)
-		if (rc == 0) != (tc.want != "") || out.String() != tc.want {
-			t.Fatal(rc, out.String())
+func TestRetiredHostIntegrity(t *testing.T) {
+	previous := loadRoots
+	loadRoots = func() (roots.Roots, error) {
+		t.Fatal("looked up roots for a retired integrity request")
+		return roots.Roots{}, os.ErrInvalid
+	}
+	t.Cleanup(func() { loadRoots = previous })
+	const body = `{"name":"private-marker","version":"1.0.0","dist":{"integrity":"sha512-fixture"}}`
+	for _, op := range []string{"public", "verify"} {
+		in := strings.NewReader(body)
+		var out, diag bytes.Buffer
+		rc := run([]string{"run-host-integrity", op, "npm", "private-marker", "1.0.0"}, in, &out, &diag)
+		if rc != 2 || in.Len() != len(body) || out.Len() != 0 || strings.Contains(diag.String(), "private-marker") {
+			t.Fatalf("%s: rc=%d, remaining=%d, stdout=%q, stderr=%q", op, rc, in.Len(), out.String(), diag.String())
 		}
 	}
 }
