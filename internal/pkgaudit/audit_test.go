@@ -238,3 +238,23 @@ func (d *desk) tree() string {
 	}
 	return strings.Join(all, "\n")
 }
+
+// answerEach answers a batch with one malware record for each package.
+func answerEach(d *desk) func(io.Writer, ...string) ([]byte, error) {
+	return func(_ io.Writer, args ...string) ([]byte, error) {
+		d.asked = append(d.asked, args[3])
+		raw, err := os.ReadFile(strings.TrimPrefix(args[len(args)-1], "@"))
+		if err != nil {
+			return nil, err
+		}
+		var request struct{ Queries []osvQuery }
+		if err := json.Unmarshal(raw, &request); err != nil {
+			return nil, err
+		}
+		var results []string
+		for _, query := range request.Queries {
+			results = append(results, `{"vulns":[{"id":"MAL-`+query.Package.Name+`"}]}`)
+		}
+		return []byte(`{"results":[` + strings.Join(results, ",") + `]}`), nil
+	}
+}

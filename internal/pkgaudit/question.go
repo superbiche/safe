@@ -2,6 +2,7 @@ package pkgaudit
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/superbiche/safe/internal/auditcli"
 )
@@ -33,11 +34,16 @@ func (a *Auditor) ask(p auditcli.PackageArgs) (*question, error) {
 		spec: p.Spec, op: p.Op, distTag: p.DistTag, gate: p.Gate == "install", json: p.JSON,
 		findLinks: p.FindLinks, isolated: p.PythonIsolated, uvConfig: p.UVConfigSet,
 	}
-	q.name, q.version = splitSpec(p.Spec)
 	if p.Ecosystem == "" {
 		p.Ecosystem = guessEcosystem(p.Spec)
 	}
 	q.ecosystem = ecosystemName(p.Ecosystem)
+	q.name, q.version = splitSpec(p.Spec)
+	if name, version, ok := strings.Cut(p.Spec, "=="); ok && q.ecosystem == "python" {
+		// The way pip writes it. A name read with its version in it would be
+		// neither the private one nor the blocked one.
+		q.name, q.version = name, version
+	}
 	if p.Installer == "" {
 		p.Installer = defaultInstaller(q.ecosystem)
 	} else if !installers[p.Installer] {

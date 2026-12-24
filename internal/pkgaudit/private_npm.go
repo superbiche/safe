@@ -74,9 +74,26 @@ func (a *Auditor) askManager(path, dir string, args ...string) ([]byte, error) {
 
 var errUnread = errors.New("npm did not say its registry")
 
-func (a *Auditor) loadedRegistry(npm, dir, key string, options []string) (string, error) {
+// npmHome is the directory of the npm behind a command, empty when there is
+// none beside it. The command can be a link to npm's own program, or, in a
+// version manager's directory, a script that starts it.
+func npmHome(npm string) string {
 	program, err := filepath.EvalSymlinks(npm)
-	if err != nil || filepath.Base(program) != "npm-cli.js" {
+	if err != nil {
+		return ""
+	}
+	if filepath.Base(program) != "npm-cli.js" {
+		program = filepath.Dir(filepath.Dir(program)) + "/lib/node_modules/npm/bin/npm-cli.js"
+	}
+	if !isFile(program) {
+		return ""
+	}
+	return filepath.Dir(filepath.Dir(program))
+}
+
+func (a *Auditor) loadedRegistry(npm, dir, key string, options []string) (string, error) {
+	home := npmHome(npm)
+	if home == "" {
 		return "", errUnread
 	}
 	node, err := a.tools.Manager(a.ctx, "node", dir)
@@ -84,7 +101,7 @@ func (a *Auditor) loadedRegistry(npm, dir, key string, options []string) (string
 		return "", errUnread
 	}
 	// "--" keeps an option of npm from being read as one of node.
-	args := append([]string{"-e", npmRegistries, "--", filepath.Dir(filepath.Dir(program)), key}, options...)
+	args := append([]string{"-e", npmRegistries, "--", home, key}, options...)
 	out, err := a.askManager(node, dir, args...)
 	var registry string
 	if err != nil || json.Unmarshal(out, &registry) != nil {
