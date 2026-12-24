@@ -166,7 +166,7 @@ func (r *Run) socketLines(d *decision) (lines []string) {
 		label, why := row.Name+"@"+row.Version, row.Unscored
 		switch {
 		case why != "":
-		case row.Outcome == projectlane.SocketPending:
+		case row.Outcome == projectlane.SocketPending, row.Outcome == projectlane.SocketConsentRequired:
 			why = "Socket has not read them"
 		case row.Outcome == projectlane.SocketRateLimited:
 			why = "Socket is rate-limited"

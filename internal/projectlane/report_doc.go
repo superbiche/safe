@@ -140,8 +140,7 @@ type ReportDecision struct {
 	Cooldown         ReportCooldown          `json:"cooldown"`
 	Socket           []ReportSocket          `json:"socket"`
 	SocketOther      int                     `json:"socket_other"`
-	// SocketMissing counts the artifacts the command introduces and did not name that have no Socket result.
-	SocketMissing int `json:"socket_missing,omitempty"`
+	SocketMissing    int                     `json:"socket_missing,omitempty"` // introduced, not named, without a result
 	Adverse          []ReportAdverse         `json:"adverse"`
 	AdverseOther     int                     `json:"adverse_other"`
 	Unjudged         bool                    `json:"unjudged"`
