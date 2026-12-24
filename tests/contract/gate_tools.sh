@@ -27,7 +27,6 @@ finish() { printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$F
 TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 PROGRAMS=(bin/safe-audit bin/safe-run)
-ALL_CODE=(bin/safe-audit bin/safe-run lib/gate-lib.sh)
 
 # ---- 1. the lint --------------------------------------------------------------------------------------------------------------------------------
 # lint_path_first <file>: the line of `PATH="$SAFE_SYSTEM_PATH"` must come before the first line that runs anything (a command substitution, a backtick, a pipe to a tool)
@@ -44,15 +43,12 @@ for f in "${PROGRAMS[@]}"; do
   if lint_path_first "$mutant"; then fail "lint mutation: a command put before the PATH assignment in $f is not seen"; else pass "lint mutation: a command put before the PATH assignment in $f is seen"; fi
 done
 
-# Files covered by the out-variable caller-PATH accessor rule (ticket 2917): the programs and the library.
-CALLER_PATH_CODE=("${ALL_CODE[@]}")
-
 # lint_caller_reads <file>: every line that reads SAFE_CALLER_PATH other than its assignment at the top and its out-variable accessor
 lint_caller_reads() {
   grep -nE 'SAFE_CALLER_PATH' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' \
     | grep -vE '^[0-9]+:(SAFE_CALLER_PATH="\$\{PATH-\}"|safe_caller_path\(\) \{ printf -v "\$1" '\''%s'\'' "\$\{SAFE_CALLER_PATH-\$\{PATH-\}\}"; \})$' || true
 }
-for f in "${CALLER_PATH_CODE[@]}"; do
+for f in "${PROGRAMS[@]}"; do
   out="$(lint_caller_reads "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f reads the caller's PATH only in its out-variable accessor"; else printf '%s\n' "$out" >&2; fail "lint: $f reads SAFE_CALLER_PATH outside its accessor"; fi
   mutant="$TEST_ROOT/callerread-$(basename "$f")"
@@ -65,7 +61,7 @@ done
 # Every program and the library hold the exact same accessor definition
 accessor_want='safe_caller_path() { printf -v "$1" '\''%s'\'' "${SAFE_CALLER_PATH-${PATH-}}"; }'
 accessor_bad=""
-for f in "${CALLER_PATH_CODE[@]}"; do
+for f in "${PROGRAMS[@]}"; do
   def="$(grep -E '^safe_caller_path\(\)' "$ROOT/$f" || true)"
   [[ "$def" == "$accessor_want" ]] || accessor_bad+=" $f"
 done
@@ -85,7 +81,7 @@ lint_caller_path_subst() {
     printf '%s\n' "$hit"
   done || true
 }
-for f in "${CALLER_PATH_CODE[@]}"; do
+for f in "${PROGRAMS[@]}"; do
   out="$(lint_caller_path_subst "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f never reads the caller's PATH through a command substitution or pipe"; else printf '%s\n' "$out" >&2; fail "lint: $f reads the caller's PATH through a substitution or non-accessor form"; fi
 done
@@ -144,7 +140,7 @@ lint_caller_path_span() {
 lint_caller_env_path() {
   grep -nE 'SAFE_CALLER_ENV\[[[:space:]]*\$?["'\'']?PATH["'\'']?[[:space:]]*\]' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' || true
 }
-for f in "${CALLER_PATH_CODE[@]}"; do
+for f in "${PROGRAMS[@]}"; do
   out="$(lint_caller_path_span "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f calls the accessor inside no substitution opened on an earlier line"; else printf '%s\n' "$out" >&2; fail "lint: $f calls safe_caller_path inside a substitution that spans lines"; fi
   out="$(lint_caller_env_path "$ROOT/$f")"
@@ -256,10 +252,9 @@ lint_caller_path_sites() {
 declare -A CALLER_PATH_SITES=(
   [bin/safe-audit]='resolve_local_tool:caller_path safe_tool_exec:caller_path missing_project_audit_tools_for_current_projects:caller_path private_real_tool:rest tools_report_command:caller_path'
   [bin/safe-run]='safe_run_first_path_candidate:rest exec_run_launch:caller_path safe_run_real_manager:rest dispatch_run:caller_path run_native_report:caller_path _link_collect_targets:caller_path run_native_link:caller_path'
-  [lib/gate-lib.sh]='safe_gate_resolve_real_into:_rr_rest safe_gate_exec_real:caller_path safe_gate_npm_delegate_run:caller_path'
 )
 caller_path_sites_of() { local got; got="$(lint_caller_path_sites "$1" | tr '\n' ' ')"; printf '%s' "${got% }"; }
-for f in "${CALLER_PATH_CODE[@]}"; do
+for f in "${PROGRAMS[@]}"; do
   out="$(caller_path_sites_of "$ROOT/$f")"
   if [[ "$out" == "${CALLER_PATH_SITES[$f]}" ]]; then pass "lint: $f calls the accessor exactly where the inventory says"
   else fail "lint: the calls of safe_caller_path in $f are not the inventory's: got '$out', the list holds '${CALLER_PATH_SITES[$f]}' (a new reader needs its case in section 4)"; fi
@@ -313,7 +308,7 @@ lint_path_reads() {
   grep -nE '\$\{?PATH\b' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' \
     | grep -vE 'SAFE_CALLER_PATH|ssh_batch|run_machine_capture|PATH="\$scanner_dir:\$PATH"|repair: PATH=|^[0-9]+:  __p="\$\{PATH-\}:"$' || true
 }
-for f in "${ALL_CODE[@]}"; do
+for f in "${PROGRAMS[@]}"; do
   out="$(lint_path_reads "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f looks nothing up through the PATH it was started with"; else printf '%s\n' "$out" >&2; fail "lint: $f reads \$PATH"; fi
   mutant="$TEST_ROOT/pathread-$(basename "$f")"

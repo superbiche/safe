@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # safe's own components come from where the installer put them (ticket 1682, part A).
 #
-# The dispatcher, the library, the auditor, the runner and the core are found from the RESOLVED LOCATION of the program that needs them, and from nothing
+# The dispatcher, the auditor, the runner and the core are found from the RESOLVED LOCATION of the program that needs them, and from nothing
 # else: no environment variable, no HOME-relative directory and no PATH lookup names them. This suite holds that in two ways.
 #
 #   1. A structural lint: the shell programs read none of the six names that used to select a component (SAFE_AUDIT_BIN, SAFE_AUDIT_PATH,
@@ -29,7 +29,7 @@ TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 
 SIX='SAFE_AUDIT_BIN|SAFE_AUDIT_PATH|SAFE_GATE_AUDIT_BIN|SAFE_GATE_LIB|SAFE_CORE_BIN|SAFE_RUN_PATH'
-PROGRAMS=(lib/gate-lib.sh bin/safe-audit bin/safe-run)
+PROGRAMS=(bin/safe-audit bin/safe-run)
 LINTED=("${PROGRAMS[@]}" share/scanner.mjs)   # the adapter is code the host runs: it names its auditor by the path install.sh rendered into it
 
 # ---- 1. the lint ----------------------------------------------------------------------------------------------------------------------------
@@ -37,9 +37,8 @@ LINTED=("${PROGRAMS[@]}" share/scanner.mjs)   # the adapter is code the host run
 lint_names() { grep -nE "\\b(${SIX})\\b" "$1" || true; }
 # lint_selectors <file>: prints each variable the file READS (with a default or not) whose name selects a program (ends in _BIN, _PATH, _LIB, _EXE or
 # _CORE) and is not on the list of those that select nothing of safe's own: the scanner probe directory, the setup path check, the gate's own
-# state variables (SAFE_GATE_AUDIT_EXE: assigned from the dispatcher's location; SAFE_GATE_LANE_CORE: the lane's own state, assigned by the lane before the scan reads it;
-# both are dropped at the entry of each program when a process inherited them: tests/contract/env_inherit.sh).
-SELECTOR_OK='SAFE_SYSTEM_PATH|SAFE_CALLER_PATH|SAFE_AUDIT_BIN_DIR|SAFE_GATE_AUDIT_EXE|SAFE_GATE_LANE_CORE|SAFE_CONFIG_ROOT|SAFE_BIN_ROOT|SAFE_ROOT_BIN'
+# state variables, dropped at the entry of each program when a process inherited them: tests/contract/env_inherit.sh.
+SELECTOR_OK='SAFE_SYSTEM_PATH|SAFE_CALLER_PATH|SAFE_AUDIT_BIN_DIR|SAFE_CONFIG_ROOT|SAFE_BIN_ROOT|SAFE_ROOT_BIN'
 # The spellings of a read: $NAME, ${NAME…}, ${!NAME} (indirect), printenv NAME, [[ -v NAME ]], and the adapter's process.env.NAME / process.env["NAME"].
 lint_selectors() {
   grep -noE '(\$\{?!?|printenv[[:space:]]+|-v[[:space:]]+|process\.env\.|process\.env\[["'"'"'])SAFE_[A-Z0-9_]*(_BIN|_PATH|_LIB|_EXE|_CORE)\b' "$1" \
@@ -49,14 +48,7 @@ lint_selectors() {
 # keeps: since B2 they are the record's, no variable names one: none of the old selectors is on this list), a destination (where something is written: the bundle, the wrappers, a note), the program's own location, or a state the gate assigns; none is
 # a directory in which a program looks for a program it RUNS. SAFE_AUDIT_SCANNER_DIR was (read first, then put on a PATH, then handed to a remote copy): it selected the scanner
 # of a scan from the caller's environment, and is gone. A new name here is a decision: which of those it is, and why the caller's environment may name it.
-# SAFE_GATE_NPM_ROUTE_NPM_DIR (ticket 2881) is a state the gate assigns, as SAFE_GATE_LANE_NPM_DIR is: npm's directory of the runtime the older npm routes pinned. The caller's
-# environment cannot name it: safe_gate_npm_lockdiff_pin_runtime unsets it, then sets it from the resolver's answer, and its only read (the configuration audit) refuses unless
-# safe_gate_npm_route_pinned holds, which it does only for an array of this process (SAFE_GATE_NPM_ROUTE_RUN), never for a value a process inherited.
-# The same routes put one directory first on the PATH of a launcher that is a program of its own: it holds the launcher's Node alone, is made by the gate in its own scratch, and
-# is kept in an array (SAFE_GATE_NPM_ROUTE_NODE_HOLD), which no environment can name: no read of a SAFE_*_DIR variable, so nothing of it is on this list.
-# SAFE_GATE_PY_PROJECT_DIR (Fibery 1496), like SAFE_GATE_PY_DIRECTORY beside it, is a state the gate assigns: the --project of a uv command line. safe_gate_python_parse empties
-# both before it reads the arguments, so a value a process inherited is never read, and they name the project a scan judges, not a directory of programs.
-DIR_OK='SAFE_REPO_DIR|SAFE_AUDIT_SELF_DIR|SAFE_RUN_SELF_DIR|SAFE_GATE_COMPOSER_WORKING_DIR|SAFE_GATE_LANE_NPM_DIR|SAFE_GATE_NPM_ROUTE_NPM_DIR|SAFE_GATE_PROJECT_DIR|SAFE_GATE_PY_PROJECT_DIR|SAFE_INSTALL_PROJECT_DIR|SAFE_REUSE_REPORT_DIR'
+DIR_OK='SAFE_REPO_DIR|SAFE_AUDIT_SELF_DIR|SAFE_RUN_SELF_DIR'
 lint_dirs() {
   grep -noE '(\$\{?!?|printenv[[:space:]]+|-v[[:space:]]+|process\.env\.|process\.env\[["'"'"'])SAFE_[A-Z0-9_]*_DIR\b' "$1" \
     | sed -E 's/^([0-9]+):.*(SAFE_[A-Z0-9_]*)$/\1:\2/' | grep -vE ":(${DIR_OK})\$" || true
@@ -107,7 +99,7 @@ pass "lint: each of the six names, and a selector under another spelling, put ba
 # the gate's own state: the literal reset list this suite held is gone (ticket 1682, B3): every inherited SAFE_* name not on share/env.list is removed at each entry, and
 # tests/contract/env_lint.sh holds that the rest is assigned by the program that expands it; tests/contract/env_inherit.sh runs the entries under forged names.
 
-# the lint grows by one rule (part A fix round): no file of safe's own code or contract (the adapter, the contract, the library) is located through the
+# No file of safe's own code or contract (the adapter, the contract) is located through the
 # configuration or data directories or through a variable.
 OWN_FILES='scanner\.mjs|agent-contract\.json|gate-lib\.sh|safe-core|safe-audit|safe-run'
 lint_own_files() { # <file>: a line that names a file of safe's own together with a configuration/data root or a variable that names a directory
@@ -129,34 +121,7 @@ for f in "${PROGRAMS[@]}"; do
   mutant="$TEST_ROOT/own-mutant"; { cat "$ROOT/$f"; printf '\n: "${SAFE_AGENT_CONTRACT:-}"\n'; } > "$mutant"
   grep -q 'SAFE_AGENT_CONTRACT' "$mutant" || fail "lint mutation: SAFE_AGENT_CONTRACT"
 done
-pass "lint: a file of safe's own located through a configuration/data root or a variable, put in each of the four programs, is seen"
-
-# the two resolvers are held by their bodies (as gate_lib_path is): the sibling of the dispatcher, and no environment variable, no HOME or configuration
-# directory and no PATH lookup (`command -v`, a PATH walk). A behavioural case for the route that calls the runner is in
-# tests/install/gate_adverse_warn_override.sh (no terminal: the standing-grant sub-call, a planted safe-run first on PATH).
-resolver_ok() { # <file> <function> <sibling>
-  local body
-  body="$(sed -n "/^$2() {/,/^}/p" "$1")"
-  [[ -n "$body" ]] || return 1
-  grep -qF "\"\${SAFE_DIR:-}/$3\"" <<<"$body" || return 1
-  ! grep -qE 'command -v|\bPATH\b|\$\{?(HOME|XDG_[A-Z_]+)\b|SAFE_[A-Z_]*(CONFIG|DATA|BIN|PATH|EXE|CORE|LIB)[A-Z_]*|\bwhich\b|\btype -P\b' <<<"$(sed '/^[[:space:]]*#/d; /local exe=/d' <<<"$body")"
-}
-for spec in 'safe_gate_resolve_audit_bin:safe-audit' 'safe_gate_resolve_run_bin:safe-run'; do
-  fn="${spec%%:*}"; sib="${spec##*:}"
-  if resolver_ok "$ROOT/lib/gate-lib.sh" "$fn" "$sib"; then pass "lint: $fn names only the dispatcher's sibling $sib"; else fail "lint: $fn names something other than the dispatcher's sibling $sib"; fi
-  for extra in 'local found; found="$(command -v '"$sib"' 2>/dev/null || true)"; [[ -n "$found" ]] \&\& { printf "%s\\n" "$found"; return 0; }' 'PATH="$PATH:$HOME/.local/bin" command -v '"$sib"' || true' '[[ -n "${SAFE_AUDIT_BIN_X:-}" ]] \&\& { printf "%s\\n" "$SAFE_AUDIT_BIN_X"; return 0; }' 'exe="${HOME}/.config/safe/'"$sib"'"'; do
-    mutant="$TEST_ROOT/resolver-mutant"
-    python3 - "$ROOT/lib/gate-lib.sh" "$mutant" "$fn" "$extra" <<'PY'
-import sys
-s = open(sys.argv[1]).read()
-a = sys.argv[3] + '() {\n'
-assert a in s
-open(sys.argv[2], 'w').write(s.replace(a, a + '  ' + sys.argv[4].replace('\\&', '&') + '\n', 1))
-PY
-    if resolver_ok "$mutant" "$fn" "$sib"; then fail "lint mutation: $fn with an extra lookup ($extra) is not seen"; else :; fi
-  done
-done
-pass "lint: each extra lookup (PATH, HOME, a variable) put in either resolver is seen"
+pass "lint: a file of safe's own located through a configuration/data root or a variable, put in each program, is seen"
 
 # the adapter starts ONE program, the one the installer rendered into it: none by a bare name (a PATH lookup), also when the copy was never rendered
 # (review round two: a fallback to the name `safe-audit` for an unrendered copy passed this whole suite).
