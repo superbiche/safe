@@ -12402,50 +12402,6 @@ safe_gate_go_project_present() {
   safe_gate_any_file go.sum go.mod
 }
 
-# Validate the -r/-c files a pip/uv install names before any route uses
-# them: a remote requirement file cannot be inventoried by the project
-# scan, and pip would fetch and install it unaudited — refuse with the
-# recovery on the line (inbox 2026-10-11: any -r file routes through the
-# scan, not only the requirements*.txt basenames). A missing local file
-# is not refused here: pip itself errors on it and installs nothing; it
-# simply does not ride into the scan (the lanes thread readable files).
-safe_gate_python_requirement_files_ok() {
-  local f
-  for f in "$@"; do
-    case "${f}" in
-      *://*)
-        safe_gate_err "safe: BLOCKED pip install — requirement file '${f}' is remote and cannot be audited; download it and pass the local path instead; details: safe explain"
-        return 1
-        ;;
-    esac
-  done
-  return 0
-}
-
-# Any -r file (any basename, any path spelling) or an editable install
-# makes this a project install: the named files ride into the project
-# scan's pip-audit lane via SAFE_GATE_SCAN_PIP_REQUIREMENTS. A -c alone
-# does not — explicit specs beside it keep their per-package audit, and
-# the constraints ride along whenever the project route is taken.
-# Pre-existing boundary, unchanged: explicit specs beside a -r file are
-# covered only by the project scan, exactly as with requirements.txt.
-safe_gate_pip_project_install() {
-  local arg
-
-  for arg in "$@"; do
-    case "${arg}" in
-      -r|--requirement|--requirement=*|--requirements|--requirements=*|-r?*)
-        return 0
-        ;;
-      -e|--editable|--editable=*)
-        return 0
-        ;;
-    esac
-  done
-
-  return 1
-}
-
 # ---------------------------------------------------------------------------
 # Gate decision
 # ---------------------------------------------------------------------------
@@ -13710,6 +13666,51 @@ safe_gate_composer_create_project_packages() {
   (( ${#positionals[@]} > 0 ))
 }
 
+# --- pip and uv install command lines ---------------------------------------
+# One reading of a pip / uv install command line, for every question the gate asks about it (Fibery 1496). Matching a
+# few spellings of a few options let the others through: `--requ`, `-qrfile`, `--with=<pkg>`. The tables hold every
+# option of the command, each entry `<canonical>[,<other spelling>...]`: OPTS_VALUE take a value, OPTS_SWITCH take none.
+# Validated against pip 26.0 (with the options older pips had) and uv 0.11, its hidden aliases included. A value-taker
+# listed as a switch only audits its value; a switch listed as a value-taker hides the word after it, so check it twice.
+SAFE_GATE_PIP_OPTS_VALUE='--requirement,-r --constraint,-c --build-constraint --requirements-from-script --editable,-e --group
+  --index-url,-i,--pypi-url --extra-index-url --find-links,-f --target,-t --platform --python-version --implementation --abi --root --prefix
+  --src,--source,--source-dir,--source-directory --upgrade-strategy --config-settings,-C --progress-bar --root-user-action --report
+  --all-releases --only-final --no-binary --only-binary --uploaded-prior-to --python --log,--log-file,--local-log --keyring-provider
+  --proxy --retries --timeout,--default-timeout --exists-action --trusted-host --cert --client-cert --cache-dir --use-feature
+  --use-deprecated --resume-retries --install-option --global-option --build,-b,--build-dir,--build-directory --download,-d
+  --download-cache --allow-external --allow-unverified'
+SAFE_GATE_PIP_OPTS_SWITCH='--no-deps,--no-dependencies --dry-run --user --no-user --upgrade,-U --force-reinstall --ignore-installed,-I
+  --ignore-requires-python --no-build-isolation --use-pep517 --no-use-pep517 --check-build-dependencies --break-system-packages --compile
+  --no-compile --no-warn-script-location --no-warn-conflicts --require-hashes --no-clean --pre --prefer-binary --no-index --help,-h --debug
+  --isolated --require-virtualenv,--require-venv --verbose,-v --version,-V --quiet,-q --no-input --no-cache-dir
+  --disable-pip-version-check --no-color --no-python-version-warning --process-dependency-links --use-wheel --no-use-wheel --egg
+  --allow-all-external'
+# What every uv install command takes, then what each one adds. --no-binary and --editable take a value on `uv pip` and
+# none on `uv add` and `uv tool install`.
+SAFE_GATE_UV_OPTS_VALUE='--allow-insecure-host,--trusted-host --cache-dir --color --config-file --config-setting,--config-settings,-C
+  --config-settings-package --constraint,--constraints,-c --default-index --directory --exclude-newer --exclude-newer-package
+  --extra-index-url --find-links,-f --fork-strategy --index --index-strategy --index-url,-i --keyring-provider --link-mode
+  --no-build-isolation-package --no-sources-package --prerelease --preview-features,--preview-feature --project --python,-p --python-fetch
+  --python-preference --refresh-package --reinstall-package --resolution --upgrade-group --upgrade-package,-P'
+SAFE_GATE_UV_OPTS_SWITCH='--allow-python-downloads --binary --build --compile-bytecode,--compile --force-reinstall --help,-h --isolated
+  --managed-python --native-tls --no-build --no-build-isolation --no-cache,-n,--no-cache-dir --no-color --no-compile-bytecode,--no-compile
+  --no-config --no-index --no-managed-python --no-native-tls --no-offline --no-preview --no-progress --no-python-downloads --no-refresh
+  --no-reinstall --no-sources --no-upgrade --offline --pre --preview --quiet,-q --refresh --reinstall --show-settings --system-certs
+  --upgrade,-U --verbose,-v --version,-V'
+SAFE_GATE_UV_PIP_OPTS_VALUE='--requirement,--requirements,-r --editable,-e --override,--overrides --build-constraint,--build-constraints,-b
+  --exclude,--excludes --extra --group --no-binary --only-binary --no-editable-package --prefix --target,-t --python-platform
+  --python-version --torch-backend --cert --client-cert'
+SAFE_GATE_UV_PIP_OPTS_SWITCH='--all-extras --no-all-extras --allow-empty-requirements --no-allow-empty-requirements --break-system-packages
+  --no-break-system-packages --deps --no-deps --disable-pip-version-check --dry-run --exact --inexact --no-exact --no-editable
+  --require-hashes --no-require-hashes --strict --no-strict --system --no-system --user --verify-hashes --no-verify-hashes'
+SAFE_GATE_UV_ADD_OPTS_VALUE='--requirement,--requirements,-r --bounds --branch --extra --group --marker,-m --no-binary-package
+  --no-build-package --no-editable-package --no-install-package --optional --package --rev --script --tag'
+SAFE_GATE_UV_ADD_OPTS_SWITCH='--active --dev --editable --no-editable --frozen --lfs --locked --no-binary --no-install-local
+  --no-install-project --no-install-workspace --no-sync --raw,--raw-sources --workspace --no-workspace'
+SAFE_GATE_UV_TOOL_OPTS_VALUE='--from --with,-w --with-editable --with-executables-from --with-requirements --override,--overrides
+  --build-constraint,--build-constraints,-b --exclude,--excludes --no-binary-package --no-build-package --python-platform --torch-backend'
+SAFE_GATE_UV_TOOL_OPTS_SWITCH='--editable,-e --force --lfs --no-binary'
+
 # A pip/uv argument naming a local archive file, not a package identity:
 # an archive suffix, spelled as a path (any separator — bare-relative
 # `dist/x.whl` included, inbox 2026-10-10) or naming an existing file.
@@ -13727,29 +13728,11 @@ safe_gate_python_is_local_artifact() {
 
 # One audit line per local archive on a delegated pip/uv install (inbox
 # 2026-10-10): the local-artifact route otherwise leaves only the generic
-# delegation line, so the log could not prove what was installed. Mirrors
-# the extractor's value-flag arm so flag values are never logged as
-# artifacts. Best-effort like every gate audit line.
+# delegation line, so the log could not prove what was installed.
+# Best-effort like every gate audit line.
 safe_gate_python_log_local_artifacts() {
-  local arg skip_next=0 abs sha
+  local arg abs sha
   for arg in "$@"; do
-    if (( skip_next )); then
-      skip_next=0
-      continue
-    fi
-    case "${arg}" in
-      -c|--constraint|--constraints|--overrides|--build-constraints|-i|--index-url|--index|--default-index|--extra-index-url|--find-links|--trusted-host|--platform|--python-version|--implementation|--abi|--target|--prefix|--src|--upgrade-strategy|--config-settings|-C|--python|-p|-r|--requirement|--requirements|-e|--editable|--no-build-package|--no-binary-package|--no-build-isolation-package)
-        skip_next=1
-        continue
-        ;;
-      --only-binary|--no-binary)
-        if [[ "${SAFE_GATE_PY_BOOL_NO_BINARY:-0}" != 1 ]]; then skip_next=1; fi
-        continue
-        ;;
-      -*)
-        continue
-        ;;
-    esac
     safe_gate_python_is_local_artifact "${arg}" || continue
     abs="${arg}"
     if [[ -f "${arg}" ]] && command -v realpath >/dev/null 2>&1; then
@@ -13763,65 +13746,377 @@ safe_gate_python_log_local_artifacts() {
   done
 }
 
-safe_gate_python_packages() {
-  local -a packages=()
-  local arg
-  local skip_next=0
+# Add table $2 (entries that take a value: $1 = value, or none: $1 = switch) to SAFE_GATE_PY_OPTS: spelling -> "<kind> <canonical>".
+safe_gate_python_load_opts() {
+  local kind="$1" entry canonical spelling
+  local -a entries=() spellings=()
+  read -r -d '' -a entries <<< "$2" || true
+  for entry in "${entries[@]}"; do
+    IFS=',' read -r -a spellings <<< "${entry}"
+    canonical="${spellings[0]}"
+    for spelling in "${spellings[@]}"; do SAFE_GATE_PY_OPTS["${spelling}"]="${kind} ${canonical}"; done
+  done
+}
 
-  for arg in "$@"; do
-    if (( skip_next )); then
-      skip_next=0
+# The long option a word names, in SAFE_GATE_PY_OPT ("<kind> <canonical>"). Returns 1 when the gate knows no such option,
+# 2 when it is an abbreviation that is not read (SAFE_GATE_PY_OPT then lists what it can stand for). pip reads options
+# with optparse, which takes any unambiguous prefix: one that can only be one option is that option. uv takes none.
+safe_gate_python_long_opt() {
+  local flavor="$1" name="$2" spelling
+  local -A candidates=()
+  SAFE_GATE_PY_OPT="${SAFE_GATE_PY_OPTS["${name}"]:-}"
+  [[ -z "${SAFE_GATE_PY_OPT}" ]] || return 0
+  for spelling in "${!SAFE_GATE_PY_OPTS[@]}"; do
+    [[ "${spelling}" == "${name}"* ]] && candidates["${SAFE_GATE_PY_OPTS["${spelling}"]}"]=1
+  done
+  (( ${#candidates[@]} > 0 )) || return 1
+  if (( ${#candidates[@]} == 1 )) && [[ "${flavor}" == pip ]]; then
+    SAFE_GATE_PY_OPT="${!candidates[*]}"
+    return 0
+  fi
+  SAFE_GATE_PY_OPT="$(printf '%s\n' "${!candidates[@]}" | cut -d' ' -f2 | sort | paste -sd' ')"
+  return 2
+}
+
+# A path of this machine: no registry name starts with a dot or a slash.
+safe_gate_python_is_local_path() {
+  case "$1" in .*|/*) return 0 ;; esac
+  safe_gate_python_is_local_artifact "$1"
+}
+
+# Sort one package argument: a path, an address the tool fetches from, or a name to audit. On pip, `uv pip` and
+# `uv add` an address keeps the route it had (delegated, no package audit); `uv tool install` audits it as `uv tool run
+# --from` does.
+safe_gate_python_add_spec() {
+  local flavor="$1" spec="$2"
+  [[ -n "${spec}" ]] || return 0
+  if safe_gate_python_is_local_path "${spec}"; then
+    SAFE_GATE_PY_LOCAL+=("${spec}")
+    return 0
+  fi
+  case "${spec}" in
+    git+*|http://*|https://*) [[ "${flavor}" == uv-tool ]] || return 0 ;;
+  esac
+  SAFE_GATE_PY_PACKAGES+=("$(safe_gate_python_spec "${spec}")")
+}
+
+# Refuse a command with a line break in one of its words ($1 the command's name for messages, then the words), as
+# safe_gate_npm_argument_hygiene does for npm. The tool reads such a word whole: `-r $'a.txt\nb.txt'` is one file, and uv
+# takes $'name\n==1.0' for name 1.0. The readers behind the gate that work by line or through a command substitution
+# (host-allow, install-known, the private-registry inventory) see another name. The word is not printed.
+safe_gate_words_on_one_line() {
+  local label="$1" word
+  shift
+  for word in "$@"; do
+    case "${word}" in
+      *$'\n'*|*$'\r'*)
+        safe_gate_err "safe: BLOCKED ${label} — an argument holds a line break, so the gate could audit another file or package than the one the tool reads; to allow: rename the file, or pass one package or value per argument, without line breaks, then retry; details: safe explain"
+        return 100 ;;
+    esac
+  done
+  return 0
+}
+
+# Split $1 on the character $2 into SAFE_GATE_PY_SPLIT, empty members included. No `read`: it stops at a line break and
+# drops a last empty member.
+safe_gate_python_split() {
+  local rest="$1" separator="$2"
+  SAFE_GATE_PY_SPLIT=()
+  while [[ "${rest}" == *"${separator}"* ]]; do
+    SAFE_GATE_PY_SPLIT+=("${rest%%"${separator}"*}")
+    rest="${rest#*"${separator}"}"
+  done
+  SAFE_GATE_PY_SPLIT+=("${rest}")
+}
+
+# The members of a comma-separated requirement list (`uv tool install --with a,b`), as uv splits it: a comma inside an
+# extras list or before a version specifier separates nothing, and white space around a member is dropped.
+safe_gate_python_split_specs() {
+  local part current="" opened closed
+  local -a parts=()
+  safe_gate_python_split "$1" ,
+  parts=("${SAFE_GATE_PY_SPLIT[@]}")
+  SAFE_GATE_PY_SPLIT=()
+  for part in "${parts[@]}"; do
+    opened="${current//[!\[]/}" closed="${current//[!\]]/}"
+    if [[ -n "${current}" ]] && { (( ${#opened} > ${#closed} )) || [[ "${part}" =~ ^[[:space:]]*[\<\>=!~] ]]; }; then
+      current+=",${part}"
       continue
     fi
+    current="${current%"${current##*[![:space:]]}"}"
+    [[ -z "${current}" ]] || SAFE_GATE_PY_SPLIT+=("${current}")
+    current="${part#"${part%%[![:space:]]*}"}"
+  done
+  current="${current%"${current##*[![:space:]]}"}"
+  [[ -z "${current}" ]] || SAFE_GATE_PY_SPLIT+=("${current}")
+}
 
+# Record one option and its value.
+safe_gate_python_take_opt() {
+  local flavor="$1" canonical="$2" value="${3-}" file
+  case "${canonical}" in
+    --requirement) SAFE_GATE_PY_FILES+=("${value}"); SAFE_GATE_PY_PROJECT=1 ;;
+    --with-requirements)
+      safe_gate_python_split "${value}" ,
+      for file in "${SAFE_GATE_PY_SPLIT[@]}"; do [[ -z "${file}" ]] || SAFE_GATE_PY_FILES+=("${file}"); done
+      SAFE_GATE_PY_PROJECT=1 ;;
+    --constraint|--override|--build-constraint)
+      SAFE_GATE_PY_FILES+=("${value}")
+      # Up to 0.12, uv reads several files from one value, separated by spaces; from 0.13 it reads one, as pip does.
+      # Which uv runs is not known here, so the files of both readings are checked and scanned.
+      if [[ "${flavor}" != pip && "${value}" == *" "* ]]; then
+        safe_gate_python_split "${value}" " "
+        for file in "${SAFE_GATE_PY_SPLIT[@]}"; do [[ -z "${file}" ]] || SAFE_GATE_PY_FILES+=("${file}"); done
+      fi ;;
+    --requirements-from-script)
+      safe_gate_err "safe: BLOCKED ${SAFE_GATE_PY_LABEL} — the packages a script declares (--requirements-from-script) cannot be audited; to allow: list them in a requirements file and name it with --requirement, then retry; details: safe explain"
+      return 100 ;;
+    --editable)
+      if [[ "${flavor}" == uv-tool || "${flavor}" == uv-add ]]; then SAFE_GATE_PY_EDITABLE=1; else SAFE_GATE_PY_PROJECT=1; fi ;;
+    --group)
+      # On `uv add` it names where the package is recorded; elsewhere it installs a group of a pyproject.toml.
+      [[ "${flavor}" != uv-add ]] || return 0
+      case "${value}" in
+        *:*)
+          if [[ "${value%:*}" != pyproject.toml && "${value%:*}" != ./pyproject.toml ]]; then
+            safe_gate_err "safe: BLOCKED ${SAFE_GATE_PY_LABEL} — the dependency group is in another project's pyproject.toml, which the scan of this one does not cover; to allow: run the command in that project's directory; details: safe explain"
+            return 100
+          fi ;;
+      esac
+      SAFE_GATE_PY_PROJECT=1 ;;
+    --index-url|--extra-index-url|--default-index|--index|--find-links) SAFE_GATE_PY_SOURCES+=("${canonical}=${value}") ;;
+    --no-index) SAFE_GATE_PY_SOURCES+=("${canonical}") ;;
+    --directory) SAFE_GATE_PY_DIRECTORY="${value}" ;;
+    --project) SAFE_GATE_PY_PROJECT_DIR="${value}" ;;
+    --config-file) SAFE_GATE_PY_CONFIG_FILE=1 ;;
+    --from) SAFE_GATE_PY_FROM="${value}" ;;
+    --with|--with-executables-from|--with-editable)
+      safe_gate_python_split_specs "${value}"
+      for file in "${SAFE_GATE_PY_SPLIT[@]}"; do
+        if [[ "${canonical}" == --with-editable ]]; then safe_gate_python_add_editable "${file}"; else safe_gate_python_add_spec "${flavor}" "${file}"; fi
+      done ;;
+  esac
+  return 0
+}
+
+# What `uv tool install` installs in editable mode is a local project, by path or by the bare name of a directory.
+# Anything else is audited as a package.
+safe_gate_python_add_editable() {
+  if safe_gate_python_is_local_path "$1" || [[ -d "${SAFE_GATE_PY_DIRECTORY:+${SAFE_GATE_PY_DIRECTORY}/}$1" ]]; then
+    SAFE_GATE_PY_LOCAL+=("$1")
+    SAFE_GATE_PY_PROJECT=1
+  else
+    safe_gate_python_add_spec uv-tool "$1"
+  fi
+}
+
+# Read the arguments of an install command (the command words left out). $1 flavor: pip, uv-pip, uv-sync, uv-add or
+# uv-tool; $2 the command's name for messages. Fills the SAFE_GATE_PY_* results; returns 100, with the refusal printed,
+# on a word whose reading cannot be told.
+safe_gate_python_parse() {
+  local flavor="$1"
+  SAFE_GATE_PY_LABEL="$2"
+  shift 2
+  safe_gate_words_on_one_line "${SAFE_GATE_PY_LABEL}" "$@" || return $?
+  SAFE_GATE_PY_PACKAGES=()     # names to audit
+  SAFE_GATE_PY_LOCAL=()        # paths of this machine
+  SAFE_GATE_PY_FILES=()        # requirement and constraint files, in command order
+  SAFE_GATE_PY_SOURCES=()      # index selectors, --<option>=<value>
+  SAFE_GATE_PY_PROJECT=0       # 1: the command takes the project scan
+  SAFE_GATE_PY_EDITABLE=0 SAFE_GATE_PY_CONFIG_FILE=0
+  SAFE_GATE_PY_DIRECTORY="" SAFE_GATE_PY_PROJECT_DIR="" SAFE_GATE_PY_FROM=""
+  local -A SAFE_GATE_PY_OPTS=()
+  local SAFE_GATE_PY_OPT=""
+  if [[ "${flavor}" == pip ]]; then
+    safe_gate_python_load_opts value "${SAFE_GATE_PIP_OPTS_VALUE}"
+    safe_gate_python_load_opts switch "${SAFE_GATE_PIP_OPTS_SWITCH}"
+  else
+    safe_gate_python_load_opts value "${SAFE_GATE_UV_OPTS_VALUE}"
+    safe_gate_python_load_opts switch "${SAFE_GATE_UV_OPTS_SWITCH}"
+    case "${flavor}" in
+      uv-pip|uv-sync)
+        safe_gate_python_load_opts value "${SAFE_GATE_UV_PIP_OPTS_VALUE}"
+        safe_gate_python_load_opts switch "${SAFE_GATE_UV_PIP_OPTS_SWITCH}" ;;
+      uv-add)
+        safe_gate_python_load_opts value "${SAFE_GATE_UV_ADD_OPTS_VALUE}"
+        safe_gate_python_load_opts switch "${SAFE_GATE_UV_ADD_OPTS_SWITCH}" ;;
+      uv-tool)
+        safe_gate_python_load_opts value "${SAFE_GATE_UV_TOOL_OPTS_VALUE}"
+        safe_gate_python_load_opts switch "${SAFE_GATE_UV_TOOL_OPTS_SWITCH}" ;;
+    esac
+  fi
+
+  local arg name value rc ended=0
+  local -a positionals=()
+  while (( $# > 0 )); do
+    arg="$1"; shift
+    if (( ended )); then positionals+=("${arg}"); continue; fi
     case "${arg}" in
-      -r|--requirement|--requirement=*|--requirements|--requirements=*|-e|--editable|--editable=*)
-        return 1
-        ;;
-      --only-binary|--no-binary)
-        # pip's and `uv pip install`'s format control takes a value
-        # (`--only-binary :all:`); on `uv tool install` --no-binary is a
-        # switch, and that caller says so. Reading `:all:` as a package
-        # name made a plain install refuse, and a following /tmp path
-        # route the command as a local artifact.
-        [[ "${SAFE_GATE_PY_BOOL_NO_BINARY:-0}" == 1 ]] || skip_next=1
-        continue
-        ;;
-      -c|--constraint|--constraints|--overrides|--build-constraints|--no-build-package|--no-binary-package|--no-build-isolation-package|-i|--index-url|--index|--default-index|--extra-index-url|--find-links|--trusted-host|--platform|--python-version|--implementation|--abi|--target|--prefix|--src|--upgrade-strategy|--config-settings|-C|--python|-p)
-        # -i/--index/--default-index take a value: dropping it made the URL
-        # look like a package spec and fail-opened the extractor (PR#30
-        # review finding 1 sibling). The selector itself is threaded to the
-        # audit by safe_gate_scan_target_flags.
-        # --python/-p (uv everywhere, pip >= 23): interpreter selector whose
-        # value ("3.12") otherwise reads as a package positional and turns
-        # the invocation into a false refusal for an unresolvable package.
-        skip_next=1
-        continue
-        ;;
-      --constraint=*|--constraints=*|--overrides=*|--build-constraints=*|--index-url=*|--index=*|--default-index=*|--extra-index-url=*|--find-links=*|--trusted-host=*|--platform=*|--python-version=*|--implementation=*|--abi=*|--target=*|--prefix=*|--src=*|--upgrade-strategy=*|--config-settings=*|--python=*)
-        continue
-        ;;
-      --upgrade|-U|--force-reinstall|--ignore-installed|--user|--break-system-packages|--no-deps|--pre)
-        continue
-        ;;
-      -*)
-        continue
-        ;;
-      .|./*|../*|/*|git+*|http://*|https://*)
-        return 1
-        ;;
-      *)
-        # Bare-relative local archive (dist/x.whl): same local-artifact
-        # route as the ./ spelling above, never a package identity.
-        if safe_gate_python_is_local_artifact "${arg}"; then
-          return 1
+      --) ended=1 ;;
+      --*)
+        name="${arg%%=*}"
+        rc=0; safe_gate_python_long_opt "${flavor}" "${name}" || rc=$?
+        if (( rc == 2 )); then
+          safe_gate_err "safe: BLOCKED ${SAFE_GATE_PY_LABEL} — '$(safe_gate_nopt_show_name "${name}")' is an abbreviated option that can stand for: ${SAFE_GATE_PY_OPT}; to allow: write the full option name, then retry; details: safe explain"
+          return 100
+        elif (( rc == 1 )); then
+          # Not an option the gate knows. With its value attached it stands alone. Without one, a package after it is
+          # audited whichever way the tool reads it, but an option after it may be its value.
+          if [[ "${arg}" != *=* && "${1:-}" == -* ]]; then
+            safe_gate_err "safe: BLOCKED ${SAFE_GATE_PY_LABEL} — cannot tell whether unrecognized option '$(safe_gate_nopt_show_name "${name}")' takes the word after it as its value; to allow: write it as --<name>=<value>, or as the last word of the command, then retry; details: safe explain"
+            return 100
+          fi
+          continue
         fi
-        packages+=("$(safe_gate_python_spec "${arg}")")
+        value=""
+        if [[ "${SAFE_GATE_PY_OPT}" == value\ * ]]; then
+          if [[ "${arg}" == *=* ]]; then value="${arg#*=}"
+          elif (( $# > 0 )); then value="$1"; shift
+          else continue; fi   # no value: the tool's own error
+        fi
+        safe_gate_python_take_opt "${flavor}" "${SAFE_GATE_PY_OPT#* }" "${value}" || return $?
         ;;
+      -?*)
+        # A cluster of short options; the first that takes a value ends it.
+        arg="${arg#-}"
+        while [[ -n "${arg}" ]]; do
+          name="-${arg:0:1}"; arg="${arg:1}"
+          SAFE_GATE_PY_OPT="${SAFE_GATE_PY_OPTS["${name}"]:-}"
+          if [[ -z "${SAFE_GATE_PY_OPT}" ]]; then
+            safe_gate_err "safe: BLOCKED ${SAFE_GATE_PY_LABEL} — unrecognized short option '$(safe_gate_nopt_show_name "${name}")', so what follows it cannot be told; to allow: write the full option name, then retry; details: safe explain"
+            return 100
+          fi
+          value=""
+          if [[ "${SAFE_GATE_PY_OPT}" == value\ * ]]; then
+            if [[ -n "${arg}" ]]; then
+              value="${arg}"
+              # uv drops an `=` after the letter, pip keeps it as part of the value.
+              [[ "${flavor}" == pip ]] || value="${value#=}"
+            elif (( $# > 0 )); then value="$1"; shift
+            else break; fi
+            arg=""
+          fi
+          safe_gate_python_take_opt "${flavor}" "${SAFE_GATE_PY_OPT#* }" "${value}" || return $?
+        done
+        ;;
+      *) positionals+=("${arg}") ;;
     esac
   done
 
-  safe_gate_print_list "${packages[@]}"
+  if [[ "${flavor}" == uv-sync ]]; then
+    SAFE_GATE_PY_FILES=("${positionals[@]}" "${SAFE_GATE_PY_FILES[@]}")
+    SAFE_GATE_PY_PROJECT=1
+    return 0
+  fi
+  # `uv tool install --from <spec> <name>`: the spec is what is installed. A name that carries more than a name is
+  # audited too.
+  if [[ -n "${SAFE_GATE_PY_FROM}" ]]; then
+    if (( ${#positionals[@]} == 1 )) && [[ "${positionals[0]}" =~ ^[A-Za-z0-9._-]+$ ]]; then positionals=(); fi
+    positionals=("${SAFE_GATE_PY_FROM}" "${positionals[@]}")
+  fi
+  for arg in "${positionals[@]}"; do
+    if [[ "${arg}" == -* ]]; then
+      safe_gate_err "safe: BLOCKED ${SAFE_GATE_PY_LABEL} — '$(safe_gate_nopt_show_name "${arg}")' stands where a package is expected and starts with a dash; to allow: remove it, then retry; details: safe explain"
+      return 100
+    fi
+    if [[ "${flavor}" == uv-tool ]] && (( SAFE_GATE_PY_EDITABLE )); then
+      safe_gate_python_add_editable "${arg}"
+    else
+      safe_gate_python_add_spec "${flavor}" "${arg}"
+    fi
+  done
+  return 0
+}
+
+# Validate the requirement and constraint files an install command names
+# before any route uses them. A remote file cannot be inventoried by the
+# project scan, and the tool would fetch and install it unaudited; standard
+# input, a pipe or a device is spent by the first reader, so the scan and
+# the tool cannot both read it. Refuse with the recovery on the line (inbox
+# 2026-10-11: any -r file routes through the scan, not only the
+# requirements*.txt basenames). A missing local file is not refused here:
+# the tool itself errors on it and installs nothing; it simply does not ride
+# into the scan (the lanes thread readable files).
+safe_gate_python_requirement_files_ok() {
+  local f
+  for f in "$@"; do
+    case "${f}" in
+      *://*)
+        safe_gate_err "safe: BLOCKED ${SAFE_GATE_PY_LABEL} — requirement file '${f}' is remote and cannot be audited; download it and pass the local path instead; details: safe explain"
+        return 1
+        ;;
+    esac
+    if [[ "${f}" == - || "${f}" == /dev/stdin || "${f}" == /dev/fd/* || "${f}" == /proc/*/fd/* ]] || [[ -e "${f}" && ! -f "${f}" ]]; then
+      safe_gate_err "safe: BLOCKED ${SAFE_GATE_PY_LABEL} — requirements read from '${f}' cannot be audited (standard input, a pipe or not a file); save them to a file and pass its path instead; details: safe explain"
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Enter a directory by the path as written: `-` is a name, and CDPATH does not count.
+safe_gate_python_cd() {
+  local dir="$1"
+  [[ "${dir}" == /* ]] || dir="./${dir}"
+  CDPATH='' cd -- "${dir}" || return 1
+}
+
+# Gate one pip / uv install command from its reading: the requirement files and the project scan, then the audit of
+# every package it names. The caller delegates when this returns 0. $1 flavor, $2 the command's name for messages, $3
+# the installer the private-registry lane may isolate (empty: the lane does not cover the command); then the arguments
+# without the command words.
+#
+# A requirement file (any basename, any path spelling), an editable install or a dependency group makes this a project
+# install: the named files ride into the project scan's pip-audit lane via SAFE_GATE_SCAN_PIP_REQUIREMENTS. A
+# constraint alone does not — it rides along whenever the project route is taken.
+safe_gate_python_install() {
+  local flavor="$1" label="$2" isolate="$3" here="${PWD}" rc=0
+  shift 3
+  safe_gate_python_parse "${flavor}" "${label}" "$@" || return $?
+  # The selectors as read, so that every spelling of them reaches the audit.
+  safe_gate_scan_target_flags python "${SAFE_GATE_PY_SOURCES[@]}"
+  SAFE_GATE_UV_CONFIG_FILE="${SAFE_GATE_PY_CONFIG_FILE}"
+  # uv --directory: every path of the command, and the project, are read from there. One that cannot be entered is uv's error.
+  if [[ -n "${SAFE_GATE_PY_DIRECTORY}" ]]; then safe_gate_python_cd "${SAFE_GATE_PY_DIRECTORY}" 2>/dev/null || return 0; fi
+  safe_gate_python_install_checks "${flavor}" "${label}" "${isolate}" || rc=$?
+  safe_gate_python_cd "${here}" || return 100
+  return "${rc}"
+}
+
+safe_gate_python_install_checks() {
+  local flavor="$1" label="$2" isolate="$3" file
+  local -a files=()
+  if (( ${#SAFE_GATE_PY_FILES[@]} > 0 )); then
+    safe_gate_python_requirement_files_ok "${SAFE_GATE_PY_FILES[@]}" || return 100
+    # A file name may start with a dash; no program reads it as an option.
+    for file in "${SAFE_GATE_PY_FILES[@]}"; do
+      if [[ "${file}" == -* ]]; then files+=("./${file}"); else files+=("${file}"); fi
+    done
+    safe_gate_private_project python-project python "${label}" -- "${files[@]}" || return $?
+  fi
+
+  # `uv add --project <dir>` changes that project; the files stay relative to the working directory.
+  if [[ "${flavor}" == uv-add && -n "${SAFE_GATE_PY_PROJECT_DIR}" && -d "${SAFE_GATE_PY_PROJECT_DIR}" ]]; then
+    local i
+    for i in "${!files[@]}"; do [[ "${files[i]}" == /* ]] || files[i]="${PWD}/${files[i]}"; done
+    safe_gate_python_cd "${SAFE_GATE_PY_PROJECT_DIR}" || return 100
+  fi
+  SAFE_GATE_SCAN_PIP_REQUIREMENTS=()
+  for file in "${files[@]}"; do
+    [[ -f "${file}" && -r "${file}" ]] && SAFE_GATE_SCAN_PIP_REQUIREMENTS+=("${file}")
+  done
+  # `uv add` installs the project it changes, as `uv sync` does.
+  if (( SAFE_GATE_PY_PROJECT )) || { [[ "${flavor}" == uv-add ]] && safe_gate_uv_project_present; }; then
+    safe_gate_scan_project || return $?
+  fi
+
+  safe_gate_python_log_local_artifacts "${SAFE_GATE_PY_LOCAL[@]}"
+  (( ${#SAFE_GATE_PY_PACKAGES[@]} > 0 )) || return 0
+  # The private-registry lane may switch the installer's configuration off only when nothing else in the command needs it.
+  if (( SAFE_GATE_PY_PROJECT || ${#SAFE_GATE_PY_LOCAL[@]} > 0 )); then isolate=""; fi
+  [[ -z "${isolate}" ]] || SAFE_GATE_PYTHON_ISOLATED=1
+  safe_gate_check_many python "${SAFE_GATE_PY_PACKAGES[@]}" || return $?
+  [[ -z "${isolate}" ]] || safe_gate_python_isolate "${isolate}"
 }
 
 # ---------------------------------------------------------------------------
@@ -14307,8 +14602,8 @@ safe_gate_global_flags() {
       SAFE_GATE_GVAL='--log|--proxy|--retries|--timeout|--cache-dir|--python|--index-url|-i|--cert|--client-cert|--use-feature'
       SAFE_GATE_GBOOL='--version|-V|--help|-h|-q|--quiet|-v|-vv|-vvv|--verbose|--isolated|--no-input|--no-color|--require-virtualenv|--no-cache-dir|--disable-pip-version-check' ;;
     uv)
-      SAFE_GATE_GVAL='--cache-dir|--config-file|--directory|--project|--color'
-      SAFE_GATE_GBOOL='--version|-V|--help|-h|--offline|-q|--quiet|-v|--verbose|--native-tls|--no-cache|-n|--no-progress|--no-config' ;;
+      SAFE_GATE_GVAL='--cache-dir|--config-file|--directory|--project|--color|--allow-insecure-host'
+      SAFE_GATE_GBOOL='--version|-V|--help|-h|--offline|-q|-qq|--quiet|-v|-vv|-vvv|--verbose|--native-tls|--system-certs|--no-cache|-n|--no-progress|--no-config|--managed-python|--no-managed-python|--no-python-downloads' ;;
     cargo)
       SAFE_GATE_GVAL='--color|--config|-Z|-C'
       SAFE_GATE_GBOOL='--version|-V|--help|-h|-v|--verbose|-q|--quiet|--offline|--frozen|--locked' ;;
@@ -14542,6 +14837,8 @@ safe_gate_exec_gate() {
   fi
 
   (( ${#audit_specs[@]} > 0 )) || return 0
+  # Only the words that name a package: the rest are the command's own arguments.
+  safe_gate_words_on_one_line "${label}" "${audit_specs[@]}" || return $?
 
   for spec in "${audit_specs[@]}"; do
     case "${ecosystem}" in
@@ -14986,60 +15283,16 @@ safe_gate_python_isolate() {
   esac
 }
 
-# Requirement and constraint files named on a pip / uv pip install command.
-safe_gate_python_requirement_files() {
-  local prev="" arg
-  for arg in "$@"; do
-    case "${prev}" in
-      -r|--requirement|--requirements|-c|--constraint|--constraints|--overrides|--build-constraints) printf '%s\n' "${arg}" ;;
-    esac
-    case "${arg}" in
-      --requirement=*|--requirements=*|--constraint=*|--constraints=*|--overrides=*|--build-constraints=*) printf '%s\n' "${arg#*=}" ;;
-      -r?*|-c?*) printf '%s\n' "${arg:2}" ;;
-    esac
-    prev="${arg}"
-  done
-}
-
 safe_gate_pip_like() {
   local tool="$1"
   shift
   safe_gate_route "${tool}" "$@" || return $?
-  safe_gate_scan_target_flags python "$@"
   local subcommand="${SAFE_GATE_SUBCMD}"
   local subidx=$SAFE_GATE_SUBCMD_IDX
-  local -a packages=()
-  local extractor_out extractor_rc
 
   [[ "${subcommand}" == "install" || "${subcommand}" == "upgrade" ]] || safe_gate_exec_real "${tool}" "$@"
-  local -a req_files=()
-  safe_gate_collect req_files "$(safe_gate_python_requirement_files "${@:subidx+1}")"
-  SAFE_GATE_SCAN_PIP_REQUIREMENTS=()
-  if (( ${#req_files[@]} > 0 )); then
-    safe_gate_python_requirement_files_ok "${req_files[@]}" || return 100
-    local req_file
-    for req_file in "${req_files[@]}"; do
-      [[ -f "${req_file}" && -r "${req_file}" ]] && SAFE_GATE_SCAN_PIP_REQUIREMENTS+=("${req_file}")
-    done
-    safe_gate_private_project python-project python "${tool} ${subcommand}" -- "${req_files[@]}" || return $?
-  fi
-
-  if safe_gate_pip_project_install "${@:subidx+1}"; then
-    safe_gate_scan_project || return $?
-    safe_gate_exec_real "${tool}" "$@"
-  fi
-
-  extractor_out="$(safe_gate_python_packages "${@:subidx+1}")"
-  extractor_rc=$?
-  safe_gate_collect packages "${extractor_out}"
-  if (( extractor_rc != 0 || ${#packages[@]} == 0 )); then
-    safe_gate_python_log_local_artifacts "${@:subidx+1}"
-    safe_gate_exec_real "${tool}" "$@"
-  fi
-
-  SAFE_GATE_PYTHON_ISOLATED=1
-  safe_gate_check_many python "${packages[@]}" || return $?
-  safe_gate_python_isolate pip
+  # The options before the command word count: pip reads the whole line without that word.
+  safe_gate_python_install pip "${tool} ${subcommand}" pip "${@:1:subidx-1}" "${@:subidx+1}" || return $?
   safe_gate_exec_real "${tool}" "$@"
 }
 
@@ -15051,9 +15304,19 @@ safe_gate_uv() {
   safe_gate_scan_target_flags python "$@"
   local first="${SAFE_GATE_SUBCMD}"
   local subidx=$SAFE_GATE_SUBCMD_IDX
-  local second="${@:subidx+1:1}"
-  local -a packages=()
-  local extractor_out extractor_rc
+  local second="" secidx=0
+  # uv takes its global options between the two words of a command as well (`uv pip --quiet install x`).
+  if [[ "${first}" == "pip" || "${first}" == "tool" ]]; then
+    safe_gate_locate_subcommand "${SAFE_GATE_GVAL}" "${SAFE_GATE_GBOOL}" "${@:subidx+1}"
+    if (( $? == 2 )); then
+      safe_gate_err "safe: BLOCKED uv ${first} — cannot find the subcommand past unrecognized flag '$(safe_gate_nopt_show_name "${SAFE_GATE_SUBCMD_BADFLAG}")'; to allow: rewrite it as '--<name>=<value>' or put it after the subcommand, then retry; details: safe explain"
+      return 100
+    fi
+    second="${SAFE_GATE_SUBCMD}"
+    secidx=$((subidx + SAFE_GATE_SUBCMD_IDX))
+    SAFE_GATE_SUBCMD="${first}"
+    SAFE_GATE_SUBCMD_IDX="${subidx}"
+  fi
   # --config-file selects a whole uv configuration the private-registry
   # lane does not model (UV_CONFIG_FILE is dropped from an isolated
   # delegate).
@@ -15118,6 +15381,7 @@ safe_gate_uv() {
       esac
     done
     if (( ${#with_specs[@]} > 0 )); then
+      safe_gate_words_on_one_line "uv run" "${with_specs[@]}" || return $?
       for run_arg in "${with_specs[@]}"; do
         normalized_with+=("$(safe_gate_python_spec "${run_arg}")")
       done
@@ -15132,53 +15396,24 @@ safe_gate_uv() {
       '--python|-p|--with-editable|--index|--index-url|--extra-index-url|--default-index|--constraint|--constraints|--overrides|--build-constraints|-c|--index-strategy|--keyring-provider|--resolution|--prerelease|--exclude-newer|--config-setting|--refresh-package|--no-build-package|--no-binary-package|--no-build-isolation-package' \
       '--offline|--isolated|--system|--no-project|--refresh|--reinstall|--upgrade|-q|--quiet|-v|--verbose|--native-tls|--no-cache|-n|--no-binary|--no-build' \
       '--with-requirements' \
-      "${@:subidx+2}" || return $?
+      "${@:secidx+1}" || return $?
     safe_gate_exec_real uv "$@"
   fi
 
-  if [[ "${first}" == "tool" && "${second}" == "install" ]]; then
-    extractor_out="$(SAFE_GATE_PY_BOOL_NO_BINARY=1 safe_gate_python_packages "${@:subidx+2}")"
-    extractor_rc=$?
-    safe_gate_collect packages "${extractor_out}"
-    if (( extractor_rc != 0 || ${#packages[@]} == 0 )); then
-      SAFE_GATE_PY_BOOL_NO_BINARY=1 safe_gate_python_log_local_artifacts "${@:subidx+2}"
-      safe_gate_exec_real uv "$@"
-    fi
-
-    safe_gate_check_many python "${packages[@]}" || return $?
-    safe_gate_exec_real uv "$@"
-  fi
-
-  if [[ "${first}" == "pip" && "${second}" == "install" ]]; then
-    local -a req_files=()
-    safe_gate_collect req_files "$(safe_gate_python_requirement_files "${@:subidx+2}")"
-    SAFE_GATE_SCAN_PIP_REQUIREMENTS=()
-    if (( ${#req_files[@]} > 0 )); then
-      safe_gate_python_requirement_files_ok "${req_files[@]}" || return 100
-      local req_file
-      for req_file in "${req_files[@]}"; do
-        [[ -f "${req_file}" && -r "${req_file}" ]] && SAFE_GATE_SCAN_PIP_REQUIREMENTS+=("${req_file}")
-      done
-      safe_gate_private_project python-project python "uv pip install" -- "${req_files[@]}" || return $?
-    fi
-    if safe_gate_pip_project_install "${@:subidx+2}"; then
-      safe_gate_scan_project || return $?
-      safe_gate_exec_real uv "$@"
-    fi
-
-    extractor_out="$(safe_gate_python_packages "${@:subidx+2}")"
-    extractor_rc=$?
-    safe_gate_collect packages "${extractor_out}"
-    if (( extractor_rc != 0 || ${#packages[@]} == 0 )); then
-      safe_gate_python_log_local_artifacts "${@:subidx+2}"
-      safe_gate_exec_real uv "$@"
-    fi
-
-    SAFE_GATE_PYTHON_ISOLATED=1
-    safe_gate_check_many python "${packages[@]}" || return $?
-    safe_gate_python_isolate uv
-    safe_gate_exec_real uv "$@"
-  fi
+  # Install commands: the options before and between the command words count too.
+  case "${first} ${second}" in
+    "add ")
+      safe_gate_python_install uv-add "uv add" "" "${@:1:subidx-1}" "${@:subidx+1}" || return $? ;;
+    "tool install")
+      safe_gate_python_install uv-tool "uv tool install" "" \
+        "${@:1:subidx-1}" "${@:subidx+1:secidx-subidx-1}" "${@:secidx+1}" || return $? ;;
+    "pip install")
+      safe_gate_python_install uv-pip "uv pip install" uv \
+        "${@:1:subidx-1}" "${@:subidx+1:secidx-subidx-1}" "${@:secidx+1}" || return $? ;;
+    "pip sync")
+      safe_gate_python_install uv-sync "uv pip sync" "" \
+        "${@:1:subidx-1}" "${@:subidx+1:secidx-subidx-1}" "${@:secidx+1}" || return $? ;;
+  esac
 
   safe_gate_exec_real uv "$@"
 }

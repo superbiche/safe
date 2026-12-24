@@ -463,6 +463,132 @@ ENGINE
     exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$@"' _ "$uid" "$gid" "$dir/mise" "$sockets" "${#targets[@]}" "${targets[@]}" "${#engines[@]}" "${engines[@]}" "${#hidden[@]}" "${hidden[@]}" "${argv[@]}"
 }
 
+# The names the gate itself holds about its caller's environment, one `<holder><TAB><name>` per line, read from the gate's own files so that no copy of them is kept here (ticket 2114):
+#   the rows of share/env.list (what it takes: the holder is the row's second column);
+#   what safe_ignored_variables_note of bin/safe names as ignored (holder `ignored`): the names of its `for name in ...` loop, the names and prefixes it compares "$name" with, and the
+#   labels of its `case`.
+# A name that ends in `*` is a prefix. A row that is not a name, or a source in which nothing is found any more, fails: the isolation then stops instead of scrubbing less than the gate reads.
+safe_test_gate_env_names() {
+  local root
+  root="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../.." || return 1
+  # the names are ASCII; the program is awk's alone, so a name never reaches the shell as code
+  LC_ALL=C awk '
+    function isname(s) { return s ~ /^[A-Za-z_][A-Za-z0-9_]*[*]?$/ }
+    function emit(holder, s) { if (!((holder, s) in seen)) { seen[holder, s] = 1; print holder "\t" s } }
+    function bad(why) { printf "safe-test: FATAL: %s: %s\n", FILENAME, why > "/dev/stderr"; failed = 1; exit 1 }
+    FNR == 1 { file++ }
+    { sub(/\r$/, "") }
+    file == 1 {
+      if ($0 ~ /^[ \t]*(#|$)/) next
+      n = split($0, col, "\t"); name = col[1]; gsub(/^ +| +$/, "", name)
+      if (n < 2 || !isname(name) || col[2] == "") bad("line " FNR " is not a `name<TAB>holder` row")
+      emit(col[2], name); listed++
+      next
+    }
+    /^safe_ignored_variables_note\(\) \{/ { inside = 1; next }
+    inside && /^\}/ { inside = 0 }
+    !inside || /^[ \t]*#/ { next }
+    {
+      line = $0
+      if (match(line, /^[ \t]*for name in [A-Za-z0-9_ ]+; do/)) {
+        words = substr(line, RSTART, RLENGTH); sub(/^[ \t]*for name in /, "", words); sub(/; do$/, "", words)
+        n = split(words, col, " ")
+        for (i = 1; i <= n; i++) { if (!isname(col[i])) bad("line " FNR ": " col[i] " is not a name"); emit("ignored", col[i]); looped++ }
+      }
+      rest = line
+      while (match(rest, /"\$name" == [A-Za-z_][A-Za-z0-9_]*[*]?/)) {
+        word = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
+        sub(/^.* == /, "", word); emit("ignored", word); compared++
+      }
+      if (match(line, /^[ \t]*[A-Za-z_][A-Za-z0-9_|*]*\)/)) {
+        words = substr(line, RSTART, RLENGTH - 1); gsub(/[ \t]/, "", words)
+        n = split(words, col, "|")
+        for (i = 1; i <= n; i++) { if (!isname(col[i])) bad("line " FNR ": " col[i] " is not a name"); emit("ignored", col[i]) }
+      }
+    }
+    END {
+      if (failed) exit 1
+      if (!listed || !looped || !compared) {
+        printf "safe-test: FATAL: the names the gate takes and ignores were not found (share/env.list: %d, safe_ignored_variables_note of bin/safe: %d and %d)\n", listed, looped, compared > "/dev/stderr"
+        exit 1
+      }
+    }
+  ' "$root/share/env.list" "$root/bin/safe"
+}
+
+# Scrub the inherited caller environment to a strict non-secret allowlist (ticket 2240): ambient credentials, tokens, package-manager overrides and exported functions must never reach
+# test processes or fixtures. Everything goes but the names below, so a name nobody thought of goes too. Three steps decide, in this order:
+#   1. the names the isolation assigns itself, or the shell does, stay;
+#   2. the names the gate holds (safe_test_gate_env_names) go, whatever step 3 says of them: a name that enters one of the gate's lists is scrubbed with no edit here (ticket 2114). Only the
+#      `marker` rows of share/env.list stay: they say that an agent runs the suite, and the gate's terminal predicate must go on refusing it as the operator;
+#   3. what a tool needs, and the controls of the tests themselves, stay.
+safe_test_sanitize_env() {
+  local env_name env_fn rows holder entry decided
+  local -a gate_names=() markers=()
+  rows="$(safe_test_gate_env_names)" || return 1
+  while IFS=$'\t' read -r holder entry; do
+    if [[ "$holder" == marker ]]; then markers+=("$entry"); else gate_names+=("$entry"); fi
+  done <<< "$rows"
+  while IFS= read -r env_name; do
+    case "$env_name" in
+      PATH|HOME|TMPDIR|PWD|OLDPWD|SHLVL|_) continue ;;
+      XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_STATE_HOME|XDG_CACHE_HOME|GNUPGHOME) continue ;;
+    esac
+    decided=""
+    # an entry is a name, or a prefix that ends in `*`: a pattern on purpose
+    # shellcheck disable=SC2053
+    for entry in ${gate_names[@]+"${gate_names[@]}"}; do [[ "$env_name" != $entry ]] || { decided=scrub; break; }; done
+    # shellcheck disable=SC2053
+    for entry in ${markers[@]+"${markers[@]}"}; do [[ "$env_name" != $entry ]] || { decided=keep; break; }; done
+    [[ "$decided" != keep ]] || continue
+    if [[ -z "$decided" ]]; then
+      case "$env_name" in
+        USER|LOGNAME|SHELL|TZ|LANG|LANGUAGE|LC_*) continue ;;
+        GOFLAGS|GOROOT) continue ;;
+        SAFE_TEST_*|SAFE_LIVE_*|SAFE_ORACLE_*) continue ;;
+        MISE_BIN) [[ "${SAFE_TEST_ISOLATION_KEEP_TOOLS:-0}" != 1 && "${SAFE_TEST_REAL_MANAGER:-0}" != 1 ]] || continue ;;
+      esac
+    fi
+    unset "$env_name" 2>/dev/null || true
+  done < <(compgen -e)
+  while IFS= read -r env_fn; do
+    case "$env_fn" in
+      ''|safe_test_*) continue ;;
+      *) unset -f "$env_fn" 2>/dev/null || true ;;
+    esac
+  done < <(declare -Fx | awk '{print $3}')
+}
+
+# SAFE_TEST_DEFAULT_SIGNALS, the words to put in front of a command that a case signals: the command starts with every signal at its default action and none blocked, whatever started the
+# suite (ticket 2114). A signal that is ignored when a shell starts can be neither trapped nor reset by that shell, and the disposition is inherited: under nohup, a timer or a harness that
+# ignores SIGHUP, a gate that is sent one goes on, and so it does with SIGINT in a suite that runs in the background. Only the signalled command is reset, never the suite: a run under
+# nohup still outlives its terminal.
+#   "${SAFE_TEST_DEFAULT_SIGNALS[@]}" "$SAFE" gate npm -- install
+# env does it where it can (GNU coreutils 8.31); it cannot unblock a signal, so a blocked one, or another env, takes python3. $1: the env to ask, for the case that holds the fallback.
+safe_test_set_default_signals() {
+  local env_bin="${1:-}" python_bin blocked
+  [[ -n "$env_bin" ]] || env_bin="$(type -P env)" || env_bin=/usr/bin/env
+  # read by a child: the shell blocks SIGCHLD for itself around a substitution
+  blocked="$(awk '/^SigBlk:/ {print $2}' /proc/self/status 2>/dev/null)" || blocked=""
+  if [[ "$blocked" =~ ^0+$ ]] && "$env_bin" --default-signal true 2>/dev/null; then
+    SAFE_TEST_DEFAULT_SIGNALS=("$env_bin" --default-signal)
+    return 0
+  fi
+  python_bin="$(type -P python3)" || {
+    printf 'safe-test: FATAL: neither env --default-signal nor python3 is here: a case that signals a command cannot start it with the default signal actions\n' >&2
+    return 1
+  }
+  # shellcheck disable=SC2034 # the suites that source this file read the array
+  SAFE_TEST_DEFAULT_SIGNALS=("$python_bin" -I -c 'import os, signal, sys
+for s in range(1, signal.NSIG):
+    try:
+        signal.signal(s, signal.SIG_DFL)
+    except (OSError, ValueError):
+        pass
+signal.pthread_sigmask(signal.SIG_SETMASK, ())
+os.execvp(sys.argv[1], sys.argv[1:])')
+}
+
 safe_test_setup_isolation() {
   # The abandoned roots are looked for once per run, by its outermost suite, in the directory where that suite makes its own, and before the namespace below: from inside it the processes of
   # the others cannot be read.
@@ -526,46 +652,16 @@ safe_test_setup_isolation() {
   export XDG_CACHE_HOME="$root/xdg/cache"
   export GNUPGHOME="$root/gnupg"
 
-  # Scrub the inherited caller environment to a strict non-secret allowlist
-  # (ticket 2240): ambient credentials, tokens, package-manager overrides and
-  # exported functions must never reach test processes or fixtures. Recognized
-  # agent session markers and safe's own test-control namespaces stay intact.
   # KEEP_TOOLS preserves only an inherited npm prefix so a real npm can find
   # its installed tree; it is never a cache or user/global config target.
-  safe_test_sanitize_env() {
-    local env_name env_fn
-    local saved_prefix="${original_prefix:-}"
-    local saved_prefix_present="$prefix_present"
-    while IFS= read -r env_name; do
-      case "$env_name" in
-        PATH|HOME|TMPDIR|PWD|OLDPWD|SHLVL|_|USER|LOGNAME|SHELL|TERM|NO_COLOR|TZ|LANG|LANGUAGE|LC_*) ;;
-        XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_STATE_HOME|XDG_CACHE_HOME|GNUPGHOME) ;;
-        CODEX_THREAD_ID|CODEX_CI|CLAUDECODE|OPENCODE) ;;
-        GOFLAGS|GOROOT) ;;
-        SAFE_TEST_*|SAFE_LIVE_*|SAFE_ORACLE_*) ;;
-        MISE_BIN)
-          if [[ "${SAFE_TEST_ISOLATION_KEEP_TOOLS:-0}" != 1 && "${SAFE_TEST_REAL_MANAGER:-0}" != 1 ]]; then
-            unset "$env_name" 2>/dev/null || true
-          fi
-          ;;
-        *) unset "$env_name" 2>/dev/null || true ;;
-      esac
-    done < <(compgen -e)
-    while IFS= read -r env_fn; do
-      case "$env_fn" in
-        ''|safe_test_*) continue ;;
-        *) unset -f "$env_fn" 2>/dev/null || true ;;
-      esac
-    done < <(declare -Fx | awk '{print $3}')
-    # These defaults then resolve below the scratch HOME. Leaving them unset
-    # also lets suites that exercise the variables set them per command.
-    if [[ "$saved_prefix_present" == 1 && "${SAFE_TEST_ISOLATION_KEEP_TOOLS:-0}" == 1 ]]; then
-      export npm_config_prefix="$saved_prefix"
-    else
-      export npm_config_prefix="$root/npm/prefix"
-    fi
-  }
-  safe_test_sanitize_env
+  # The npm defaults then resolve below the scratch HOME. Leaving them unset
+  # also lets suites that exercise the variables set them per command.
+  safe_test_sanitize_env || { safe_test_cleanup || true; return 1; }
+  if [[ "$prefix_present" == 1 && "${SAFE_TEST_ISOLATION_KEEP_TOOLS:-0}" == 1 ]]; then
+    export npm_config_prefix="${original_prefix:-}"
+  else
+    export npm_config_prefix="$root/npm/prefix"
+  fi
 
   # The roots of this suite (ticket 1682, B2): ONE configuration root and ONE data root under the suite's scratch, which every layout the suite lays out names in its record
   # (safe_test_layout) and which the suite reads its paths from. NO selector is exported: nothing of the environment names a root, and a program started by the suite must
@@ -623,6 +719,7 @@ safe_test_setup_isolation() {
   fi
   export GOFLAGS="${GOFLAGS:+$GOFLAGS }-buildvcs=false"
   safe_test_assert_isolated_paths || { safe_test_cleanup || true; return 1; }
+  safe_test_set_default_signals || { safe_test_cleanup || true; return 1; }
   safe_test_install_traps
 }
 

@@ -47,6 +47,25 @@ safe_core_test_prepare() {
   return 0
 }
 
+# safe_test_npm_lane <repo-root> <dir>: under SAFE_TEST_PORT=safe-npm-lane, the Bash gate of the layout runs the compiled project lane in place
+# of its own: the layout gets the built core under that name and a copy of the gate library whose lane is that program. Everything around the lane
+# (what reaches it, what takes the command after it) stays the Bash. Nothing happens without that port.
+safe_test_npm_lane() {
+  local root="$1" dir="$2"
+  [[ " ${SAFE_TEST_PORT:-} " == *" safe-npm-lane "* ]] || return 0
+  install -m 0755 "${SAFE_TEST_CORE:?build the core first (safe_core_test_prepare)}" "$dir/safe-npm-lane" || return 1
+  : > "$dir/safe-npm-lane.bash" || return 1   # the port covers every command: this is only what says the program is a port
+  rm -f "$dir/safe-gate-lib.sh" || return 1
+  install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
+  cat >> "$dir/safe-gate-lib.sh" <<'LANE'
+safe_gate_project_lane_in_subshell() {
+  local pass=run
+  [[ "${SAFE_GATE_NO_EXEC:-}" != 1 ]] || pass=audit
+  safe_exec_delegate "${SAFE_DIR}/safe-npm-lane" "${pass}" "${SAFE_GATE_PROJECT_DIR:-}" "$@"
+}
+LANE
+}
+
 # safe_test_layout <repo-root> <dir> [--tools-dir <dir>] [--floor <N>] [--roots-under <dir>] [--root key=<dir>]...
 # Lays out an installed-shaped copy of safe in <dir>: the dispatcher, safe-run,
 # safe-audit, the gate library, the agent contract and the tools list beside them (as install.sh writes them) and the
@@ -217,6 +236,7 @@ safe_test_layout() {
     for seam_name in ${seams[@]+"${seams[@]}"}; do printf 'keep.%s=1\n' "$seam_name"; done
     printf 'kev_url=%s\n' "$kev_url"
   } > "$dir/safe-test-seams" || return 1
+  safe_test_npm_lane "$root" "$dir" || return 1
   local -a defaults=()
   if [[ -z "$roots_under" ]]; then
     roots_under="${dir%/}.roots"
@@ -393,6 +413,15 @@ safe_test_ported() { [[ " ${SAFE_TEST_PORT:-} " == *" $1 "* ]]; }
 # the Bash beside it.
 safe_test_shell() { if [[ -f "$1/$2.bash" ]]; then printf '%s\n' "$1/$2.bash"; else printf '%s\n' "$1/$2"; fi; }
 
+# safe_test_set_aside <layout-dir> <program>: moves a program of a layout to <program>.real, for a suite that puts a stand-in in its place and still wants the real one for some commands.
+# A compiled program is chosen by the name it is started under, so its .real starts it under its own.
+safe_test_set_aside() {
+  local prog="$1/$2"
+  if [[ "$(head -c 2 -- "$prog")" == '#!' ]]; then mv -- "$prog" "$prog.real"; return; fi
+  mv -- "$prog" "$prog.compiled" || return 1
+  printf '#!/usr/bin/bash\nexec -a %q %q "$@"\n' "$prog" "$prog.compiled" > "$prog.real" && chmod 0755 "$prog.real"
+}
+
 # safe_test_default_layout <repo-root>: the suite's own copy of the programs, laid out once under its scratch with the suite's roots. A suite runs THIS, never bin/ of the checkout
 # (a program run from the checkout with no record uses the checkout's .safe-dev-roots, which parallel suites would share).
 safe_test_default_layout() {
@@ -499,4 +528,30 @@ FRONT
     chmod +x "$front/$prog"
   done
   printf '%s\n' "$front"
+}
+
+# safe_test_native_scanner <name>...
+# Standalone executables that stand in for scanners, one per path, where a script does not do: a bundle takes no script (ticket 3420). Each prints
+# "<its file name> mock 1.2.3" and nothing else. The source is built outside the checkout's module, by the real toolchain and with no request.
+safe_test_native_scanner() {
+  local go src out
+  go="$(real_tool go)" || return 1
+  src="$(mktemp -d)" || return 1
+  cat > "$src/main.go" <<'GO'
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func main() { fmt.Println(filepath.Base(os.Args[0]), "mock 1.2.3") }
+GO
+  ( cd "$src" && env -u GOROOT GO111MODULE=off GOTOOLCHAIN=local CGO_ENABLED=0 "$go" build -o "$src/program" main.go ) || return 1
+  for out in "$@"; do
+    mkdir -p "$(dirname -- "$out")" && install -m 0755 "$src/program" "$out" || return 1
+    printf '%s' "$out" >> "$out"   # its own bytes: two of them are never the same file
+  done
+  rm -rf -- "$src"
 }
