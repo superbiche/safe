@@ -3,6 +3,8 @@ package auditmachine
 import (
 	"archive/tar"
 	"compress/gzip"
+	"debug/elf"
+	"debug/macho"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,16 +39,124 @@ func CreateBundle(dest, created, host string, tools []BundleTool) error {
 		if t.Name != bundleNames[i] || !filepath.IsAbs(t.Source) || !executable(t.Source) {
 			return os.ErrInvalid
 		}
+		if err := bundleable(t.Source); err != nil {
+			return fmt.Errorf("%s: %w", t.Name, err)
+		}
 	}
 	meta, err := json.MarshalIndent(Manifest{created, host, "safe-audit-scanner-bundle-v1", tools}, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeBundle(dest, append(meta, '\n'), tools)
+	return writeBundle(dest, append(meta, '\n'), tools, standalone)
 }
 
+// A bundle runs on another machine, so each member must be the scanner itself.
+// A script (a version manager's shim, a wrapper) starts a program that stays
+// here, and a link to mise is mise under the scanner's name. The version probe
+// cannot tell them apart: on this machine all of them answer for the scanner.
+//
+// Every member is read before anything is written, and again while it is packed.
+func bundleable(path string) error {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	if filepath.Base(real) == "mise" {
+		return fmt.Errorf("%s is a mise shim, not the scanner", path)
+	}
+	f, info, err := openRegular(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return standalone(path, f, info.Size())
+}
+
+// standalone reads the file that is about to be packed. A few bytes at its
+// start are not enough: a download that was cut keeps them.
+func standalone(path string, f *os.File, size int64) error {
+	var magic [2]byte
+	if _, err := f.ReadAt(magic[:], 0); err != nil && err != io.EOF {
+		return err
+	}
+	if string(magic[:]) == "#!" {
+		return fmt.Errorf("%s is a script, not a standalone executable", path)
+	}
+	if !wholeELF(f, size) && !wholeMachO(f, size) && !wholeUniversal(f, size) {
+		return fmt.Errorf("%s is not a standalone executable, or a part of it is missing", path)
+	}
+	return nil
+}
+
+func wholeELF(r io.ReaderAt, size int64) bool {
+	// NewFile reads the section headers, which are the end of most files.
+	f, err := elf.NewFile(r)
+	if err != nil || f.Type != elf.ET_EXEC && f.Type != elf.ET_DYN {
+		return false
+	}
+	loads := 0
+	for _, p := range f.Progs {
+		if !within(p.Off, p.Filesz, size) {
+			return false
+		}
+		if p.Type == elf.PT_LOAD && p.Filesz > 0 {
+			loads++
+		}
+	}
+	for _, s := range f.Sections {
+		if s.Type != elf.SHT_NOBITS && !within(s.Offset, s.FileSize, size) {
+			return false
+		}
+	}
+	return loads > 0
+}
+
+func wholeMachO(r io.ReaderAt, size int64) bool {
+	f, err := macho.NewFile(r)
+	return err == nil && machSegments(f, size)
+}
+
+func wholeUniversal(r io.ReaderAt, size int64) bool {
+	fat, err := macho.NewFatFile(r)
+	if err != nil || len(fat.Arches) == 0 {
+		return false
+	}
+	for _, arch := range fat.Arches {
+		if !within(uint64(arch.Offset), uint64(arch.Size), size) || !machSegments(arch.File, int64(arch.Size)) {
+			return false
+		}
+	}
+	return true
+}
+
+func machSegments(f *macho.File, size int64) bool {
+	if f.Type != macho.TypeExec {
+		return false
+	}
+	segments := 0
+	for _, load := range f.Loads {
+		if s, ok := load.(*macho.Segment); ok {
+			if !within(s.Offset, s.Filesz, size) {
+				return false
+			}
+			if s.Filesz > 0 {
+				segments++
+			}
+		}
+	}
+	return segments > 0
+}
+
+func within(offset, length uint64, size int64) bool {
+	return offset <= uint64(size) && length <= uint64(size)-offset
+}
+
+// A check reads a member through the file that is packed, so that what it
+// accepted and what the archive holds are the same bytes.
+type check func(path string, f *os.File, size int64) error
+
 // Publish only after the tar terminator and gzip trailer reached disk.
-func writeBundle(dest string, manifest []byte, tools []BundleTool) error {
+func writeBundle(dest string, manifest []byte, tools []BundleTool, accept check) error {
 	dir := filepath.Dir(dest)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -58,7 +168,7 @@ func writeBundle(dest string, manifest []byte, tools []BundleTool) error {
 	defer os.Remove(f.Name())
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
-	err = pack(tw, manifest, tools)
+	err = pack(tw, manifest, tools, accept)
 	if e := tw.Close(); err == nil {
 		err = e
 	}
@@ -77,7 +187,7 @@ func writeBundle(dest string, manifest []byte, tools []BundleTool) error {
 	return os.Rename(f.Name(), dest)
 }
 
-func pack(tw *tar.Writer, manifest []byte, tools []BundleTool) error {
+func pack(tw *tar.Writer, manifest []byte, tools []BundleTool, accept check) error {
 	if len(manifest) != 0 {
 		if err := tw.WriteHeader(&tar.Header{Name: "manifest.json", Size: int64(len(manifest)), Mode: 0600}); err != nil {
 			return err
@@ -87,7 +197,7 @@ func pack(tw *tar.Writer, manifest []byte, tools []BundleTool) error {
 		}
 	}
 	for _, t := range tools {
-		if err := packTool(tw, t); err != nil {
+		if err := packTool(tw, t, accept); err != nil {
 			return fmt.Errorf("%s: %w", t.Name, err)
 		}
 	}
@@ -106,12 +216,17 @@ func openRegular(path string) (*os.File, os.FileInfo, error) {
 	}
 	return f, info, nil
 }
-func packTool(tw *tar.Writer, t BundleTool) error {
+func packTool(tw *tar.Writer, t BundleTool, accept check) error {
 	f, before, err := openRegular(t.Source)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	if accept != nil {
+		if err = accept(t.Source, f, before.Size()); err != nil {
+			return err
+		}
+	}
 	if err = tw.WriteHeader(&tar.Header{Name: "bin/" + t.Name, Mode: 0755, Size: before.Size(), ModTime: before.ModTime()}); err != nil {
 		return err
 	}
@@ -160,7 +275,7 @@ func InstallBundle(src, dest string, remote bool) error {
 		return err
 	}
 	if remote {
-		return writeBundle(dest, nil, tools)
+		return writeBundle(dest, nil, tools, nil)
 	}
 	for _, t := range tools {
 		if err = os.Chmod(t.Source, 0755); err != nil {
