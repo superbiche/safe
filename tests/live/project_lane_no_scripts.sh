@@ -510,7 +510,7 @@ script_hold_precedence_case() { # <version>
   : > "${MARKS}"
   f3_err="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$5" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$4/safe" gate npm "${@:6}"' _ "${f3_proj}" "${f3_home}" "${node}" "${f3_bin}" "${f3_glob}/false.npmrc" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) 2>&1 >/dev/null)" || { fail "${version}: F3 wrapper (POLICY_FILE=false) exited non-zero: ${f3_err}"; return; }
   f3_marks_f="$(marks)"
-  if [[ -z "${f3_marks_f}" ]] && grep -Fq "takes a value from the environment" <<<"${f3_err}" && grep -Fq "${f3_home}/.npmrc" <<<"${f3_err}"; then
+  if [[ -z "${f3_marks_f}" ]] && grep -Eq "takes a (value|setting that decides the script policy) from the environment" <<<"${f3_err}" && grep -Fq "${f3_home}/.npmrc" <<<"${f3_err}"; then
     pass "${version}: F3 wrapper rebuild holds scripts off when user .npmrc interpolates \${POLICY_FILE}=false (ran=[${f3_marks_f}])"
   else
     fail "${version}: F3 wrapper (POLICY_FILE=false): ran=[${f3_marks_f}] err=[${f3_err}]"
@@ -519,7 +519,7 @@ script_hold_precedence_case() { # <version>
   : > "${MARKS}"
   f3_err="$(bash -c 'cd "$1" && env -i HOME="$2" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$4/safe" gate npm "${@:5}"' _ "${f3_proj}" "${f3_home}" "${node}" "${f3_bin}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) 2>&1 >/dev/null)" || { fail "${version}: F3 wrapper (POLICY_FILE unset) exited non-zero: ${f3_err}"; return; }
   f3_marks_u="$(marks)"
-  if [[ -z "${f3_marks_u}" ]] && grep -Fq "takes a value from the environment" <<<"${f3_err}" && grep -Fq "${f3_home}/.npmrc" <<<"${f3_err}"; then
+  if [[ -z "${f3_marks_u}" ]] && grep -Eq "takes a (value|setting that decides the script policy) from the environment" <<<"${f3_err}" && grep -Fq "${f3_home}/.npmrc" <<<"${f3_err}"; then
     pass "${version}: F3 wrapper rebuild holds scripts off when \${POLICY_FILE} is unset (ran=[${f3_marks_u}])"
   else
     fail "${version}: F3 wrapper (POLICY_FILE unset): ran=[${f3_marks_u}] err=[${f3_err}]"
@@ -578,7 +578,7 @@ script_hold_precedence_case() { # <version>
   : > "${MARKS}"
   f3_err="$(bash -c 'cd "$1" && env -i HOME="$2" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$4/safe" gate npm "${@:5}"' _ "${f3_proj}" "${f3_home}" "${node}" "${f3_bin}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) 2>&1 >/dev/null)" || { fail "${version}: F3 wrapper control exited non-zero: ${f3_err}"; return; }
   f3_marks_ctrl="$(marks)"
-  if [[ "${f3_marks_ctrl}" == "dep-install install;" ]] && ! grep -Fq "takes a value from the environment" <<<"${f3_err}"; then
+  if [[ "${f3_marks_ctrl}" == "dep-install install;" ]] && ! grep -Eq "takes a (value|setting that decides the script policy) from the environment" <<<"${f3_err}"; then
     pass "${version}: F3 wrapper rebuild control (non-interpolating false) runs fixture script without notice ([${f3_marks_ctrl}])"
   else
     fail "${version}: F3 wrapper control: ran=[${f3_marks_ctrl}] err=[${f3_err}]"
