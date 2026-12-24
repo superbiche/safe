@@ -74,8 +74,9 @@ lane_alone() {
   rm -f "${LAYOUT}/safe-gate-lib.sh"
   install -m 0644 "${ROOT}/lib/gate-lib.sh" "${LAYOUT}/safe-gate-lib.sh"
   cat >> "${LAYOUT}/safe-gate-lib.sh" <<'LANE'
-safe_gate_bun() {
+safe_gate_npm_like() {
   local status=0
+  shift
   safe_exec_delegate "${SAFE_DIR}/safe-bun-lane" "$@" || status=$?
   exit "${status}"
 }
