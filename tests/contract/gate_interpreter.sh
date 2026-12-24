@@ -355,6 +355,8 @@ done
 # what a sandboxed run passes to the container: the package, the version and every argument are words of their own
 SPOD="$TEST_ROOT/str-podman"; mkdir -p "$SPOD"
 printf '#!/usr/bin/bash -p\ncase "$1" in image|rm|start) exit 0 ;; create) printf "%%s\\0" "$@" > %q; printf "%%064x\\n" 1 ;; esac\n' "$TEST_ROOT/str-podman-args" > "$SPOD/podman"; chmod +x "$SPOD/podman"
+# the installed core reads no test parameter: the stub podman needs the test build
+safe_core_test_prepare "$ROOT" "$TEST_ROOT/str-core" || exit 1
 SRSL="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-str-run" --tools-dir "$SPOD" --operator-home "$SOP")"
 SRCFG="$(safe_test_root "$SRSL" config)/run"; mkdir -p "$SRCFG"; printf '{"packages":{"podpkg":{}}}\n' > "$SRCFG/sandbox-known.json"
 for i in 0 1 2 3 4 5; do
