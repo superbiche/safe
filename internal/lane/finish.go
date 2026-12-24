@@ -78,10 +78,9 @@ const scanLimit = 60 // seconds
 func (r *Run) scan() {
 	r.facts.expected = append(r.facts.expected, "scan")
 	result := filepath.Join(r.Scratch, "scan-result.json")
-	lockfile := filepath.Join(r.Project, r.Manager.Lockfile())
-	before, reason := digestOf(lockfile), r.runScan(result)
+	before, reason := r.diskLock(), r.runScan(result)
 	raw, _ := ReadFile(result)
-	doc, err := projectlane.AssembleReportScan(raw, reason, projectlane.LockfilePublished(r.judgedDigests(), before, digestOf(lockfile)))
+	doc, err := projectlane.AssembleReportScan(raw, reason, projectlane.LockfilePublished(r.judgedDigests(), before, r.diskLock()))
 	var lines []string
 	if err == nil {
 		lines, err = projectlane.RenderReportScan(doc)
@@ -140,7 +139,8 @@ func (r *Run) judgedDigests() []byte {
 // writeReport keeps one document of the command in safe's data, for every end
 // at or after the decision. It never changes the status.
 func (r *Run) writeReport(status int, interrupted bool) {
-	if !r.facts.decided {
+	// A command that changed nothing and passed is a build like any other.
+	if !r.facts.decided || r.Plan.Unchanged && status == 0 {
 		return
 	}
 	limit := 30 * time.Second

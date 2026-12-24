@@ -111,6 +111,15 @@ type Plan struct {
 	Lockfile, Manifest string
 	// Before is the copy of the lockfile on disk, empty without one.
 	Before string
+	// Unchanged: the command leaves every file of the project as it is. Only a
+	// manager that installs elsewhere has such commands (go build).
+	Unchanged bool
+	// Fallback: the ordinary gate may keep the command when evidence about a
+	// committed, unchanged lockfile cannot be read. Nothing is introduced then,
+	// and an outage must not stop a build that gate lets through.
+	Fallback bool
+	// Patience is how long the command waits for the project's lock.
+	Patience time.Duration
 }
 
 // Run is one command in the lane.
@@ -136,6 +145,7 @@ type Run struct {
 	lock     *os.File
 	decision *decision
 	facts    facts
+	recorded bool // the plan is kept as judged
 
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
@@ -213,7 +223,13 @@ func (r *Run) takeLock() *Stop {
 		return Refuse(host.Policy, "the project directory cannot be opened for locking", "retry from a readable project root")
 	}
 	r.lock = dir
-	switch err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); {
+	err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	for until := time.Now().Add(r.Plan.Patience); errors.Is(err, syscall.EWOULDBLOCK) && time.Now().Before(until); {
+		time.Sleep(20 * time.Millisecond)
+		r.checkpoint()
+		err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+	switch {
 	case errors.Is(err, syscall.EWOULDBLOCK):
 		return Refuse(host.Policy, "another command holds this project's lock", "wait for it to finish, then retry")
 	case err != nil:

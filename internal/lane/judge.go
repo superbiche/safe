@@ -79,6 +79,9 @@ func (r *Run) judge() *Stop {
 	}
 	r.facts.decided = true
 	r.revoke(d)
+	if gap := r.onlyGaps(d.report); gap != "" {
+		return r.OneShot("the lockfile is committed and unchanged, and evidence about it could not be read (" + gap + ")")
+	}
 	r.sayReport(d)
 	if stop := r.sayDisk(d); stop != nil {
 		return stop
@@ -108,6 +111,17 @@ func (r *Run) judge() *Stop {
 		return stop
 	}
 	return nil
+}
+
+// onlyGaps is the first missing piece of evidence when nothing else stops a
+// command that introduces nothing and that the ordinary gate may keep. Missing
+// evidence is the last class of a decision: no finding is behind it.
+func (r *Run) onlyGaps(report projectlane.Report) string {
+	unchanged := r.base.Kind == "committed" && r.base.IsDisk
+	if !r.Plan.Fallback || !r.Plan.Unchanged || !unchanged || report.Outcome.Class != projectlane.ClassMissingEvidence || len(report.Coverage) == 0 {
+		return ""
+	}
+	return report.Coverage[0].Gap
 }
 
 // compare reads the two graphs and what must be asked about them.

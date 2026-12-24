@@ -23,6 +23,9 @@ import (
 // in a staging directory, its tree is compared with the judged lockfile, and
 // only then do the files and the tree take their places.
 func (r *Run) publish() *Stop {
+	if m, ok := r.Manager.(Elsewhere); ok {
+		return r.publishElsewhere(m)
+	}
 	previous := r.readPreviousTree()
 	if r.Plan.DryRun {
 		r.Say("--dry-run: nothing was written to the project")
@@ -91,6 +94,7 @@ func (r *Run) recordPlan() *Stop {
 	if err != nil {
 		return Missing("the judged lockfile cannot be recorded ("+err.Error()+"), so nothing was published", "fix safe's data directory ("+state+") and retry")
 	}
+	r.recorded = true
 	// A record that began inside the window can end after it.
 	return r.tooOld()
 }
