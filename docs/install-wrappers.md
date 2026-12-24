@@ -494,7 +494,8 @@ Rename the file, or pass one value per argument.
 One value can name several files. `--with-requirements` is split on commas,
 and empty members are ignored. uv up to 0.12 also splits `--constraints`,
 `--overrides` and `--build-constraints` on spaces, and later releases do
-not, so the scan takes the files of both readings.
+not: when such a value holds a space, the gate asks uv for its version. The
+scan takes the files of both readings only when uv does not tell.
 
 A package named beside a requirements file, an editable or a local path is
 audited like any other: `pip install -r base.txt example-package==1.2.3`

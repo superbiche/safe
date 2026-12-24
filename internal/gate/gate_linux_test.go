@@ -360,6 +360,35 @@ func TestATimeoutStandsOnARecentCleanAuditOfTheSameSource(t *testing.T) {
 	}
 }
 
+func TestTheAuditorGetsTheSumOfItsOwnLimits(t *testing.T) {
+	for _, c := range []struct {
+		config         string
+		install, score int
+		packages, want int
+	}{
+		{`{}`, 0, 0, 1, 730},
+		{`{}`, 0, 0, 2, 940},
+		{`{}`, 0, 25, 1, 750},
+		{`{}`, 900, 0, 1, 900},
+		{`{}`, 800, 0, 2, 940},
+		{`{"install":{"socket":{"fresh_scan_budget_seconds":45}}}`, 0, 0, 1, 640},
+		{`{"install":{"socket":{"fresh_scan_budget_seconds":0}}}`, 0, 0, 1, 730},
+	} {
+		m := newMachine(t)
+		m.file("config/run/config.json", c.config)
+		g := newGate(m.root)
+		if c.install > 0 {
+			g.Host.Lengthen("--timeout", "SAFE_INSTALL_TIMEOUT_SECONDS", c.install)
+		}
+		if c.score > 0 {
+			g.Host.Lengthen("--socket-timeout", "SAFE_AUDIT_SOCKET_TIMEOUT", c.score)
+		}
+		if got := g.Leash(c.packages); got != time.Duration(c.want)*time.Second {
+			t.Errorf("%+v: %s", c, got)
+		}
+	}
+}
+
 func TestARefusalNamesTheSettingThatStopsEveryAudit(t *testing.T) {
 	for config, named := range map[string]bool{
 		`{"install":{"cooldown_days":36501}}`:         true,
