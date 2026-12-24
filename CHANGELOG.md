@@ -21,6 +21,11 @@
 - A Python project with a `uv.lock` or a `poetry.lock` is audited from the versions of its lockfile. `pip-audit` resolved `pyproject.toml` again before, with the Python of the auditor, and failed on a project that needs another one.
 
 - `safe audit repo-audit --result-out <file>` writes its report to that file only. It also replaced the report and the inventory of the day for the machine. The result now gives, for each lockfile, how many packages `osv-scanner` and `syft` read in it.
+- npm project lane, workspaces: with a selection (`-w <member>`), a member inside another member now finds its dependencies in the enclosing member's `node_modules` first, as npm does. The installed tree could be refused, or a missing package accepted, for such a project. A deeply nested lockfile no longer makes the check of a selection slow.
+
+- npm project lane: the first command on a project with many advisories is faster. The caches of advisories and publish times no longer wait for the disk after each entry.
+
+- The reports of the npm project lane keep the host of a private registry on an IPv6 address (`[::1]`); it was left out. The half-written file of a report whose command was killed is removed by a later command.
 - The timers of `install.sh --review-timer` and `--tools-scan-timer` start when safe is installed under a path with a space. The units named the program and its `PATH` without quotes, so systemd cut the path at the space.
 
 - The project lane for pnpm 11 and 12 is in the code, and no installed command uses it yet. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. `safe gate pnpm` keeps today's gate until a release installs the compiled one, which has the lane in front of it.

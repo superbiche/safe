@@ -115,6 +115,47 @@ real_node() {
   printf '%s\n' "$best"
 }
 
+# real_npm — the real npm for the live oracles: SAFE_LIVE_NPM, or the newest npm the invoking user's mise installs hold beside a node, or the first real
+# one on PATH. The installs come first so that the order of the session's PATH decides neither whether an oracle runs nor which npm it reads: the gate's
+# tables follow the newest npm.
+real_npm() {
+  local home dir got best="" best_dir=""
+  if [[ -n "${SAFE_LIVE_NPM:-}" ]]; then printf '%s\n' "$SAFE_LIVE_NPM"; return 0; fi
+  home="${SAFE_TEST_INVOKING_HOME:-}"
+  [[ -n "$home" ]] || home="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"
+  for dir in "$home"/.local/share/mise/installs/node/*.*.*; do
+    [[ -f "$dir/bin/node" && -x "$dir/bin/node" && -x "$dir/bin/npm" ]] || continue
+    got="$(sed -n 's/^  "version": "\([0-9]*\.[0-9]*\.[0-9]*\)",$/\1/p' "$dir/lib/node_modules/npm/package.json" 2>/dev/null | head -n 1)"
+    [[ -n "$got" ]] || continue
+    if [[ -z "$best" || "$(printf '%s\n%s\n' "$best" "$got" | LC_ALL=C sort -V | tail -n 1)" != "$best" ]]; then best="$got"; best_dir="$dir"; fi
+  done
+  if [[ -n "$best_dir" ]]; then printf '%s\n' "$best_dir/bin/npm"; return 0; fi
+  dir="$(real_tool npm 2>/dev/null)" || dir="$(real_tool_from_caller npm 2>/dev/null)" || return 1
+  [[ "$dir" == /* ]] || dir="$PWD/$dir"
+  printf '%s\n' "$dir"
+}
+
+# npm_package_dir <npm> — the directory that holds that npm's package.json: where its link leads, or, when a version manager put a script of its own
+# in its place, the npm of the same installation.
+npm_package_dir() {
+  local dir
+  dir="$(readlink -f -- "$1")" || return 1
+  dir="${dir%/bin/npm-cli.js}"
+  [[ -f "$dir/package.json" ]] || dir="$(cd -- "$(dirname -- "$1")/.." 2>/dev/null && pwd -P)/lib/node_modules/npm"
+  [[ -f "$dir/package.json" && -f "$dir/bin/npm-cli.js" ]] || return 1
+  printf '%s\n' "$dir"
+}
+
+# live_tool_missing <message> — ends a live suite that lacks what it runs: red under SAFE_TEST_STRICT=1 (the aggregate), a said skip elsewhere.
+live_tool_missing() {
+  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then
+    printf 'FAIL - %s (SAFE_TEST_STRICT=1)\n' "$1" >&2
+    exit 1
+  fi
+  printf 'SKIP: %s\n' "$1"
+  exit 0
+}
+
 # Use the Node bundled with the selected npm for its /usr/bin/env node
 # shebang. A manager shim earlier on PATH cannot read the operator's trust
 # state from a suite's scratch HOME. Expose just node in the suite's bin,
