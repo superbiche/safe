@@ -63,6 +63,24 @@ else
   fail "npm command or alias map drifted; update the snapshot and classifier deliberately"
 fi
 
+# The Go classifier (internal/gate/npmgate), through safe-core's hidden `npm-reading`: the same snapshot and the
+# same dereferences below.
+# shellcheck source=tests/lib/safe-core.sh
+source "$ROOT/tests/lib/safe-core.sh"
+core=""
+if safe_core_test_prepare "$ROOT" "$WORK/safe-core"; then
+  core="$WORK/safe-core"
+  if diff -u <("$core" npm-reading dispatch | LC_ALL=C sort) <(LC_ALL=C sort "$WORK/installed"); then
+    pass "the Go command and alias snapshot matches the real npm delegate"
+  else
+    fail "the Go npm command or alias map drifted; update internal/gate/npmgate/commands.go deliberately"
+  fi
+else
+  fail "safe-core could not be built for the Go classifier"
+fi
+# go_classes <class|target> < words: one class per line, "passthrough" for none
+go_classes() { "$core" npm-reading "$1" | sed 's/^$/passthrough/'; }
+
 # npm first turns camelCase into kebab-case, then runs the same alias and
 # abbreviation dereference. Generate every hyphenated command/alias spelling
 # from the gated families and compare npm's live target with the shipped
@@ -95,6 +113,15 @@ else
     pass "camel-case gated dispatch matches the real npm dereference"
   else
     fail "npm camel-case classifier drift:${camel_bad}"
+  fi
+  if [[ -n "$core" ]]; then
+    go_bad="$(paste <(cut -f1 "$WORK/camel" | go_classes class) <(cut -f2 "$WORK/camel" | go_classes target) <(cut -f1 "$WORK/camel") \
+      | awk -F'\t' '$1 != $2 { printf " %s=%s/%s", $3, $1, $2 }')"
+    if [[ -z "$go_bad" ]]; then
+      pass "the Go camel-case gated dispatch matches the real npm dereference"
+    else
+      fail "Go npm camel-case classifier drift:${go_bad}"
+    fi
   fi
 fi
 
@@ -135,6 +162,14 @@ else
     pass "every npm command that reifies or rebuilds (${reify_count}) is routed by safe_gate_npm_target_class"
   else
     fail "unrouted npm command(s) that reify or rebuild:${reify_missing}"
+  fi
+  if [[ -n "$core" ]]; then
+    go_missing="$(grep -v '^$' "$WORK/reify_cmds" | paste - <(grep -v '^$' "$WORK/reify_cmds" | go_classes target) | awk -F'\t' '$2 == "passthrough" { printf " %s", $1 }')"
+    if [[ -z "$go_missing" ]]; then
+      pass "every npm command that reifies or rebuilds is routed by the Go classifier"
+    else
+      fail "npm command(s) that reify or rebuild and the Go classifier does not route:${go_missing}"
+    fi
   fi
 fi
 

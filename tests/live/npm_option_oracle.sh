@@ -68,6 +68,15 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/safe-live-npm-option.XXXXXX") || exit 1
 safe_test_compose_exit_trap "rm -rf -- \"\$WORK\""
 
 # --- 1. drift --------------------------------------------------------------------------
+# The shipped snapshot is internal/gate/npmgate/options.tsv (the Go test holds the Bash tables equal to it).
+SNAP_OPTIONS=() SNAP_SHORTHANDS=() SNAP_VARIANTS=()
+while IFS=$'\t' read -r kind name value lits; do
+  case "$kind" in
+    option) SNAP_OPTIONS+=("$name=$value${lits:+:$lits}") ;;
+    shorthand) SNAP_SHORTHANDS+=("$name=$value") ;;
+    variant) SNAP_VARIANTS+=("$name=$value") ;;
+  esac
+done < "$ROOT/internal/gate/npmgate/options.tsv"
 if ! node "$ROOT/scripts/npm-option-snapshot.cjs" --one "$npm_dir" > "$WORK/installed" 2>"$WORK/installed.err"; then
   fail "the installed npm's definitions could not be read ($(head -n 1 "$WORK/installed.err"))"
 else
@@ -78,18 +87,18 @@ else
       # shipped one otherwise
       reading="${value:--}${lits:+:$lits}"
       listed=""
-      for pair in "${SAFE_GATE_NPM_VARIANT_OPTIONS[@]}"; do
+      for pair in "${SNAP_VARIANTS[@]}"; do
         [[ "${pair%%=*}" == "$name" ]] && listed=";${pair#*=};"
       done
       if [[ -n "$listed" && "$listed" != *";${reading};"* ]]; then
         missing="$missing $name(reading ${reading} is not among its variants)"
       elif [[ -z "$listed" ]]; then
-        for pair in "${SAFE_GATE_NPM_OPTIONS[@]}"; do
+        for pair in "${SNAP_OPTIONS[@]}"; do
           [[ "${pair%%=*}" == "$name" && "${pair#*=}" != "$reading" && "${pair#*=}" != "${reading}:" ]] && missing="$missing $name(shipped ${pair#*=}, installed ${reading}, and not a listed variant)"
         done
       fi
       shipped=""
-      for pair in "${SAFE_GATE_NPM_OPTIONS[@]}"; do [[ "${pair%%=*}" == "$name" ]] && shipped="${pair#*=}"; done
+      for pair in "${SNAP_OPTIONS[@]}"; do [[ "${pair%%=*}" == "$name" ]] && shipped="${pair#*=}"; done
       [[ -n "$shipped" ]] || { missing="$missing $name(not in the snapshot)"; continue; }
       [[ "$shipped" == "-" ]] && shipped=""
       # the snapshot is a union: the installed letters must be among the shipped ones
@@ -98,7 +107,7 @@ else
       done
     else
       shipped=""
-      for pair in "${SAFE_GATE_NPM_SHORTHANDS[@]}"; do [[ "${pair%%=*}" == "$name" ]] && shipped="${pair#*=}"; done
+      for pair in "${SNAP_SHORTHANDS[@]}"; do [[ "${pair%%=*}" == "$name" ]] && shipped="${pair#*=}"; done
       [[ "$shipped" == "$value" ]] || missing="$missing $name(shorthand: shipped '${shipped}' installed '${value}')"
     fi
   done < "$WORK/installed"
@@ -164,6 +173,29 @@ else
     pass "the bash reading of npm's options equals npm's own parser on the corpus (positional arguments and global mode)"
   else
     fail "the bash reading differs from npm's parser"
+  fi
+  # The Go reading (internal/gate/npmgate), over the snapshot of THIS npm alone, through safe-core's hidden
+  # `npm-reading parse`: the same corpus, the same comparison.
+  # shellcheck source=tests/lib/safe-core.sh
+  source "$ROOT/tests/lib/safe-core.sh"
+  if ! safe_core_test_prepare "$ROOT" "$WORK/safe-core"; then
+    fail "safe-core could not be built for the Go reading"
+  elif ! node "$ROOT/scripts/npm-option-snapshot.cjs" --one "$npm_dir" > "$WORK/this-npm" 2>/dev/null; then
+    fail "the snapshot of this npm could not be written for the Go reading"
+  elif ! cut -f1 "$WORK/corpus" | "$WORK/safe-core" npm-reading parse --options "$WORK/this-npm" > "$WORK/go-reading"; then
+    fail "safe-core npm-reading parse failed"
+  else
+    npm_major="$(node -p "require('$npm_dir/package.json').version.split('.')[0]")"
+    out="$(paste "$WORK/corpus" "$WORK/go-reading" | awk -F'\t' -v major="$npm_major" '
+      { mode = $9; if (major >= 9 && $10 == 1) mode = 1; loc = ($7 == "" ? 0 : $7)
+        n++; if ($8 != $2 || mode != $3 || $10 != loc) { bad++; if (shown++ < 10) print "DIFF " $1 } }
+      END { printf "go reading: %d cases, %d differ\n", n, bad }')"
+    printf '%s\n' "$out" | sed 's/^/# /'
+    if [[ "$(wc -l < "$WORK/go-reading")" == "$corpus_size" ]] && grep -q ' 0 differ$' <<<"$out"; then
+      pass "the Go reading of npm's options equals npm's own parser on the corpus (positional arguments and global mode)"
+    else
+      fail "the Go reading differs from npm's parser"
+    fi
   fi
 fi
 
