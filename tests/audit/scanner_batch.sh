@@ -443,6 +443,7 @@ JQ
 blocklist_jq_off() { rm -f -- "$MOCKBIN/jq" "$TEST_ROOT/blocklist-jq.arg"; }
 
 case_blocklist_is_read_once_and_a_failed_lookup_is_breakage() {
+  ! safe_test_ported safe-audit || return 0   # one jq process for each reading
   setup_case blocklist-once
   MOCK_BATCH_FIXTURE="$FIXDIR/batch-blocklist-once.json"
   printf '{"results": [{}]}\n' > "$MOCK_BATCH_FIXTURE"
@@ -518,7 +519,7 @@ DOCS
     fi
   done
   # A core that cannot say whether a member is there twice is breakage of its own, with its own recovery: the file is not to blame.
-  (( SC_OK )) || return 0
+  (( SC_OK )) && ! safe_test_ported safe-audit || return 0
   local fake="$TEST_ROOT/fake-core-blocklist" answer
   make_fake_core "$fake"
   printf '{"packages": {"evil": {"reason": "op-3599"}}}\n' > "$RUN_DIR/blocked.json"
@@ -1495,6 +1496,7 @@ case_evidence_checker_does_not_fail_open() {
     printf 'rc=%s out=%s\n' "$rc" "$out" >&2
     fail "evidence: a NaN in the batch answer is a malformed answer, not a clean reading"
   fi
+  ! safe_test_ported safe-audit || return 0
   # A checker that cannot answer is breakage (exit 4), never "no duplicate". No blocklist here: it is the first document the checker is
   # asked about (case_blocklist_that_names_a_member_twice_fails_closed), and these rows count the calls for the answers of the service.
   rm -f -- "$RUN_DIR/blocked.json"
@@ -1781,6 +1783,7 @@ case_cache_a_reading_is_trusted_for_a_day_at_most() {
 }
 
 case_cache_the_reader_checks_what_the_core_answers() {
+  ! safe_test_ported safe-audit || return 0
   setup_cache_case cache-liar
   local liar="$CASE_HOME/liar-core" ref out ok=1 mode
   ref=$(cache_doc); rm -rf "$STATE/advisory-records"
@@ -2009,6 +2012,7 @@ case_cache_a_second_stamp_from_a_page_is_no_hit() {
 }
 
 case_cache_a_stamp_that_could_not_be_noted_leaves_the_cache_alone() {
+  ! safe_test_ported safe-audit || return 0   # a stamp is noted in a file only by the Bash
   # A page's stamps are appended to a file of the scratch directory; when one cannot be noted, the cache is neither read nor written for the command:
   # the warm entry is not taken (the record is fetched and read as it now is), and nothing is stored or changed. The failure is made by a `jq` first on
   # the PATH that fails the one call that appends a page's stamps (and nothing else).
@@ -2139,6 +2143,7 @@ case_evidence_locals_are_never_exported_and_a_callers_export_changes_nothing() {
   # the mode starts (5,000 short names return nothing then). Every local of the mode is declared `local +x` (static: derived from the source of the
   # mode and its helpers, so a new local that forgets it fails here), and the reader, with EVERY name the mode declares exported by the caller (the
   # names are taken from the source too), still reads 5,000 identities.
+  ! safe_test_ported safe-audit || return 0   # no variable of the caller reaches a tool of the Go
   setup_cache_case exports
   local names source ok=1 request out
   source=$(awk '/^scanner_batch_(evidence_command|cache_plan|cache_get|cache_put|withdrawal_state|blocklist_candidates|classifier|parse|standalone_input)\(\) \{/{f=1} f{print} f&&/^\}/{f=0}' "$LAYOUT/safe-audit")

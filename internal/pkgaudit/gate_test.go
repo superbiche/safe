@@ -1,0 +1,94 @@
+package pkgaudit
+
+import (
+	"strings"
+	"testing"
+)
+
+const (
+	signer   = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+	followed = `{"origins":{"rainbow":{"accepted":7,"signer":"` + signer + `",MORE}}}`
+	critical = `{"vulns":[{"id":"GHSA-crit","database_specific":{"severity":"CRITICAL"}}]}`
+)
+
+func (d *desk) follow(more string) {
+	d.configure(`{"install":{"cooldown_days":0,"socket":{"mode":"never"}},"follow":{"signers":["` + strings.ToLower(signer) + `"]}}`)
+	d.write("config/run/follow-state.json", strings.Replace(strings.Replace(followed, "MORE", more, 1), `:7,`, `:"7",`, 1))
+}
+
+func TestASignedStatementInstallsWhatItNames(t *testing.T) {
+	const granted = `"applied":["left@1.0.0"],"granted":["npm:left@1.0.0"],"block_overrides":{"npm:left@1.0.0":["GHSA-crit"]}`
+	pin := `{"packages":{"left":{"version":"1.0.0","ecosystem":"npm","followed_from":"rainbow"}}}`
+	for _, one := range []struct {
+		name, state, pin, osv string
+		want                  int
+	}{
+		{"a grant", granted, pin, highAdvisory, exitFollowedGrant},
+		{"a grant for another ecosystem", strings.ReplaceAll(granted, "npm:", "python:"), pin, highAdvisory, exitTolerated},
+		{"a grant of another version", strings.ReplaceAll(granted, "1.0.0", "1.0.1"), strings.Replace(pin, "1.0.0", "1.0.1", 1), highAdvisory, exitWarn},
+		{"a signed override", granted, pin, critical, exitFollowedGrant},
+		{"an override of another advisory", strings.Replace(granted, "GHSA-crit", "GHSA-other", 1), pin, critical, exitBlock},
+		{"an override the operator did not take", granted, strings.Replace(pin, `,"followed_from":"rainbow"`, "", 1), critical, exitLocalApproval},
+		{"an install", `"installed":["npm:left@1.0.0"]`, `{}`, highAdvisory, exitFollowed},
+		{"an install that is blocked now", `"installed":["npm:left@1.0.0"]`, `{}`, critical, exitBlock},
+		{"an install of another version", `"installed":["npm:left@1.0.1"]`, `{}`, highAdvisory, exitWarn},
+	} {
+		d := newDesk(t)
+		d.follow(one.state)
+		d.write("config/run/host-allow.json", one.pin)
+		d.answers["left@1.0.0"] = one.osv
+		if code, errOut := d.gateNpm("left@1.0.0"); code != one.want {
+			t.Errorf("%s: exit %d, want %d\n%s", one.name, code, one.want, errOut)
+		}
+		// Without its signer a statement is worth nothing.
+		d.configure(`{"install":{"cooldown_days":0,"socket":{"mode":"never"}},"follow":{"signers":[]}}`)
+		if code, _ := d.gateNpm("left@1.0.0"); code == exitFollowed || code == exitFollowedGrant {
+			t.Errorf("%s, signer removed: exit %d", one.name, code)
+		}
+	}
+}
+
+func TestAPeerDecisionHoldsForItsExactArtifact(t *testing.T) {
+	own := PeerDecision{Ecosystem: "npm", Name: "left", Version: "1.0.0", Origin: "tuxedo", Generation: "3", Signer: "k"}
+	with := func(change func(*PeerDecision)) PeerDecision { d := own; change(&d); return d }
+	for _, one := range []struct {
+		name string
+		peer PeerDecision
+		osv  string
+		want int
+	}{
+		{"the artifact", own, highAdvisory, exitFollowed},
+		{"another version", with(func(d *PeerDecision) { d.Version = "1.0.1" }), highAdvisory, exitWarn},
+		{"another ecosystem", with(func(d *PeerDecision) { d.Ecosystem = "python" }), highAdvisory, exitWarn},
+		{"another source", with(func(d *PeerDecision) { d.Source = digest([]byte("explicit:https://npm.example")) }), highAdvisory, exitWarn},
+		{"as a dependency", with(func(d *PeerDecision) { d.Closure, d.Wait = true, true }), highAdvisory, exitWarn},
+		{"a block nobody accepted", own, critical, exitBlock},
+		{"a block it accepted", with(func(d *PeerDecision) { d.Advisories = []string{"GHSA-crit"} }), critical, exitFollowed},
+		{"malware", with(func(d *PeerDecision) { d.Advisories = []string{"MAL-1"} }), `{"vulns":[{"id":"MAL-1"}]}`, exitBlock},
+	} {
+		d := newDesk(t)
+		d.peers.Decisions = func() []PeerDecision { return []PeerDecision{one.peer} }
+		d.answers["left@1.0.0"] = one.osv
+		if code, errOut := d.gateNpm("left@1.0.0"); code != one.want {
+			t.Errorf("%s: exit %d, want %d\n%s", one.name, code, one.want, errOut)
+		}
+	}
+}
+
+func TestAnApprovalOfABlockHoldsForItsAdvisories(t *testing.T) {
+	d := newDesk(t)
+	d.answers["left@1.0.0"] = critical
+	if code, _ := d.gateNpm("left@1.0.0"); code != exitBlock {
+		t.Fatalf("exit %d", code)
+	}
+	if err := d.approve(npm("left", "1.0.0"), answer{decision: "BLOCK_TTY_OVERRIDE", advisories: []string{"GHSA-crit"}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := d.gateNpm("left@1.0.0"); code != exitLocalApproval {
+		t.Errorf("the accepted version: exit %d", code)
+	}
+	d.answers["left@1.0.0"] = strings.Replace(critical, "GHSA-crit", "MAL-1", 1)
+	if code, _ := d.gateNpm("left@1.0.0"); code != exitBlock {
+		t.Errorf("malware since: exit %d", code)
+	}
+}

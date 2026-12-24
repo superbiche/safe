@@ -169,6 +169,14 @@ func LocalHostExport(day string, host, known []byte, lane bool) ([]byte, Closure
 	if err != nil {
 		return nil, skipped, err
 	}
+	// The slot of a package holds its last check only. An answer of the
+	// operator about another version is still theirs.
+	for _, approved := range approvedInstalls(doc["approvals"]) {
+		if !slices.ContainsFunc(i, func(a installAllowance) bool { return a.identity == approved.identity }) {
+			i = append(i, approved)
+		}
+	}
+	slices.SortStableFunc(i, func(a, b installAllowance) int { return a.compare(b.identity) })
 	c, err := localClosures(doc["closure_confirmed"], lane, &skipped)
 	if err != nil {
 		return nil, skipped, err
