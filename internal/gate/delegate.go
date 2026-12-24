@@ -203,7 +203,7 @@ func (g *Gate) FindDelegate(tool string) (Delegate, *Refusal) {
 
 // Exec ends the command: it replaces this process with the real tool, in the
 // caller's environment and with the caller's words. It returns when the tool
-// could not start, and at once in an audit-only pass.
+// could not start, at once in an audit-only pass, and after the tool with Wait.
 func (g *Gate) Exec(tool string, args ...string) int {
 	if g.AuditOnly {
 		return 0
@@ -211,6 +211,12 @@ func (g *Gate) Exec(tool string, args ...string) int {
 	d, refusal := g.FindDelegate(tool)
 	if refusal != nil {
 		return g.refuse(refusal.Code, "%s", refusal.Line(tool))
+	}
+	if g.Wait {
+		cmd, finish := g.DelegateCommand(context.Background(), d, args...)
+		defer finish()
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = g.Host.Stdin, g.Host.Stdout, g.Host.Stderr
+		return host.ExitCode(cmd.Run())
 	}
 	g.offerScanner()
 	if d.Argv0 == "" {

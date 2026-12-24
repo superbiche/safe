@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/superbiche/safe/internal/lane/npm"
 	"github.com/superbiche/safe/internal/wrapper"
 )
 
@@ -40,7 +41,7 @@ func (r *doctorReport) print(out io.Writer) {
 	if names := env.Unheld.Functions; len(names) > 0 {
 		say("  NOT HELD, exported shell functions in this session (a shell started by one of the tools of safe imports them): %s", list(names))
 	}
-	env.Unheld.Trust.print(say)
+	printTrust(env.Unheld.Trust, say)
 
 	say("\npaths:\n  safe: %s\n  safe run binary: %s\n  safe audit binary: %s", r.Paths.Safe.Resolved, r.Paths.Run.Resolved, r.Paths.Audit.Resolved)
 	switch core := r.Dependencies.Core.Core; {
@@ -105,15 +106,15 @@ func (r *doctorReport) print(out io.Writer) {
 	}
 }
 
-func (t managerTrust) print(say func(string, ...any)) {
+func printTrust(t npm.ManagerTrust, say func(string, ...any)) {
 	const after = "and that configuration runs when any tool behind a shim is used, before safe is asked anything"
 	if t.Manager == "absent" {
 		return
 	}
 	if !t.Read {
 		at := ""
-		if t.ManagerPath != nil {
-			at = " at " + shown(*t.ManagerPath)
+		if t.Path != nil {
+			at = " at " + shown(*t.Path)
 		}
 		say("  NOT READ, the trust settings of the version manager (mise%s): %s; safe cannot say whether it runs a project's configuration nobody decided to trust", at, printable(*t.Reason))
 		return
