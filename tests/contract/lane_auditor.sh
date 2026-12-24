@@ -46,6 +46,8 @@ TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
+# the compiled lane asks the compiled auditor: the Bash one scores no batch
+if safe_test_ported safe && ! safe_test_ported safe-audit; then export SAFE_TEST_PORT="$SAFE_TEST_PORT safe-audit"; fi
 # shellcheck source=tests/lib/hex.sh
 . "$ROOT/tests/lib/hex.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
@@ -319,8 +321,11 @@ case_socket() {
   socket_variant blocked blocked malware '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
   socket_variant rate rate_limited rate '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
   socket_variant unavailable unavailable other '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
+  # the compiled lane asks no consent and waits for no score
+  if (( ! compiled )); then
   socket_variant consent consent_required clean '{"install":{"cooldown_days":0,"socket":{"mode":"auto","cache_ttl_days":7}}}' MOCK_RELEASE_FRESH=1
   socket_variant pending pending pending '{"install":{"cooldown_days":3,"socket":{"mode":"always","cache_ttl_days":7}}}' MOCK_RELEASE_FRESH=1 MOCK_COOLDOWN_FIX=1 SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=1
+  fi
   # the decision reads the Socket document the gate assembles from the real answers: a blocked root stops it, a clear one does not
   prepare_case socket-decision
   lockfile_of "$CASE/lock.json" other@2.0.0
@@ -692,8 +697,9 @@ case_operator_only() {
 # With the final answer accepted it alone decides for a completed call, except that a root for which it and a row the reader appended DISAGREE (or
 # that the answer lacks and a row holds) is an unavailable result: never the weaker of the two. The rows are the real reader's own (the clear, adverse
 # and blocked rows of the answers kept above). A final answer with a root and NO row on the way is not a disagreement: the append is best-effort, so a
-# missing row says nothing, and the answer decides.
+# missing row says nothing, and the answer decides. The compiled lane has one answer for all, and no row on the way.
 case_final_answer_against_rows() {
+  (( ! compiled )) || return 0
   once case_socket
   prepare_case rows
   local clear="$REAL_DIR/socket_answer/clear.json"
@@ -734,6 +740,11 @@ case_shapes_are_the_real_ones() {
   if [[ -f "$ROOT/bin/safe-audit" ]] && safe_test_ported safe-audit; then
     held="$TEST_ROOT/shapes.held.json"
     jq -S 'walk(if type == "object" then with_entries(select(.key | startswith(".lockfiles") | not)) else . end)' "$generated" > "$held"
+  fi
+  # The batch the compiled lane asks for has no consent and no pending score: the file keeps what the Bash lane is answered.
+  if (( compiled )); then
+    jq -S --slurpfile file "$LANE_SHAPES_FILE" '.socket_answer = $file[0].socket_answer' "$held" > "$TEST_ROOT/shapes.compiled.json"
+    held="$TEST_ROOT/shapes.compiled.json"
   fi
   if [[ -n "${SAFE_TEST_LANE_SHAPES_UPDATE:-}" ]]; then
     # Regeneration never blesses: it shows what changed, writes only when every case before it passed, and the run is RED whatever happens, so that
@@ -904,6 +915,7 @@ case_requests_the_lane_sends() {
   jq -e '(.roots | length == 0) and (.untied | length == 1) and .untied[0].name == "ghost"' "$CASE/socket.json" >/dev/null 2>&1 \
     && pass "requests: the operand that could not be tied travels in the gate's own statement" || fail "requests: the untied document: $(cat "$CASE/socket.json" 2>/dev/null)"
   [[ "$(requests_decide "$CASE/socket.json")" != 0 ]] && pass "requests: an operand that could not be tied is missing evidence, never a clean command" || fail "requests: the decision passed an untied operand"
+  (( ! compiled )) || return 0   # it asks no consent
   # -- the consent re-read: the request the gate builds, the real reader with the consent, the row put in the Socket document
   prepare_case requests-reread
   write_config '{"install":{"cooldown_days":0,"socket":{"mode":"auto","cache_ttl_days":7}}}'
@@ -1015,23 +1027,24 @@ consume_socket() { # <request> <answer> <out>
 }
 case_stand_in_socket() {
   once case_socket
-  local label outcome who real_case
+  local label outcome who real_case ask=(package-audit --ecosystem npm --evidence-only) pairs=("clear clear" "adverse adverse" "blocked blocked" "rate rate_limited" "unavailable unavailable")
+  if (( compiled )); then ask+=(--batch); else pairs+=("consent consent_required" "pending pending"); fi
   prepare_case equiv-socket
   # the real answers' requests are the ones case_socket sent (the same request to every entry)
-  for pair in "clear clear" "adverse adverse" "blocked blocked" "rate rate_limited" "unavailable unavailable" "consent consent_required" "pending pending"; do
+  for pair in "${pairs[@]}"; do
     read -r label outcome <<<"$pair"
     real_case="$TEST_ROOT/socket-$label"
     cp -- "$real_case/request.json" "$CASE/request-$label.json"
     consume_socket "$CASE/request-$label.json" "$real_case/answer.json" "$CASE/res-real-$label"
     # the install suite's stand-in answers every outcome
-    si_run install "SAFE_AUDIT_SOCKET_OUTCOMES={\"other@2.0.0\":\"$outcome\"}" 'SAFE_AUDIT_SOCKET_CACHED_BLOCKS=["fixture@1.0.0"]' -- package-audit --ecosystem npm --evidence-only < "$CASE/request-$label.json" > "$CASE/answer-install-$label.json" 2>/dev/null \
+    si_run install "SAFE_AUDIT_SOCKET_OUTCOMES={\"other@2.0.0\":\"$outcome\"}" 'SAFE_AUDIT_SOCKET_CACHED_BLOCKS=["fixture@1.0.0"]' -- "${ask[@]}" < "$CASE/request-$label.json" > "$CASE/answer-install-$label.json" 2>/dev/null \
       || { fail "equivalence (install stand-in, Socket $label): the stand-in did not answer"; continue; }
     lane_shape_check socket_answer "$CASE/answer-install-$label.json" >"$CASE/shape.err" 2>&1 || { cat "$CASE/shape.err" >&2; fail "equivalence (install stand-in, Socket $label): not shaped like the real answers"; continue; }
     consume_socket "$CASE/request-$label.json" "$CASE/answer-install-$label.json" "$CASE/res-install-$label"
     same "equivalence (install stand-in, Socket $label): the gate's documents and the decisions for the stand-in's answer are those for the real answer (root exit $(jq -r .root_exit "$CASE/res-real-$label"), cached exit $(jq -r .cached_exit "$CASE/res-real-$label"))" "$CASE/res-real-$label" "$CASE/res-install-$label"
   done
   # the live suite's stand-in: every root clear, a cached block when the scenario names one
-  si_run live LIVE_SOCKET_BLOCKED=fixture -- package-audit --ecosystem npm --evidence-only < "$CASE/request-clear.json" > "$CASE/answer-live-clear.json" 2>/dev/null || { fail "equivalence (live stand-in, Socket clear): the stand-in did not answer"; return; }
+  si_run live LIVE_SOCKET_BLOCKED=fixture -- "${ask[@]}" < "$CASE/request-clear.json" > "$CASE/answer-live-clear.json" 2>/dev/null || { fail "equivalence (live stand-in, Socket clear): the stand-in did not answer"; return; }
   lane_shape_check socket_answer "$CASE/answer-live-clear.json" >"$CASE/shape.err" 2>&1 || { cat "$CASE/shape.err" >&2; fail "equivalence (live stand-in, Socket clear): not shaped like the real answers"; return; }
   consume_socket "$CASE/request-clear.json" "$CASE/answer-live-clear.json" "$CASE/res-live-clear"
   same "equivalence (live stand-in, Socket clear with a cached block): the gate's documents and the decisions for the stand-in's answer are those for the real answer" "$CASE/res-real-clear" "$CASE/res-live-clear"
