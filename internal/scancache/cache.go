@@ -2,6 +2,7 @@ package scancache
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -135,11 +136,11 @@ func (e Entry) Store(raw []byte, now time.Time) error {
 		return err
 	}
 	_, doc, err := e.report(raw)
+	if err == errMiss || err == nil && doc["_cache"] != nil {
+		return errors.New("a result of this kind is not kept")
+	}
 	if err != nil {
 		return err
-	}
-	if doc["_cache"] != nil {
-		return errMiss
 	}
 	doc["_cache"], err = json.Marshal(envelope{schema, e.Key, e.Machine, e.Target, "deps", now.Unix()})
 	if err != nil {
