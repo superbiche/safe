@@ -33,7 +33,7 @@ func (r *Run) publish() *Stop {
 		r.sayScripts(false, previous, false)
 		return nil
 	}
-	if m, ok := r.Manager.(interface{ Settled(*Run) bool }); ok && !r.Plan.LockOnly && len(r.Plan.Roots) == 0 && m.Settled(r) {
+	if m, ok := r.Manager.(Settler); ok && !r.Plan.LockOnly && len(r.Plan.Roots) == 0 && m.Settled(r) {
 		if stop := r.recordPlan(); stop != nil {
 			return stop
 		}

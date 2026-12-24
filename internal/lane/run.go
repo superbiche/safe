@@ -85,8 +85,11 @@ type Manager interface {
 	StartupInput(*Run) bool
 }
 
-// A manager can also have Settled(*Run) bool, which reports that the installed
-// tree is already the one of the plan. The lane then installs nothing.
+// Settler is a manager that can tell that the installed tree is already the
+// one of the plan. The lane then installs nothing.
+type Settler interface {
+	Settled(*Run) bool
+}
 
 // Plan is what a manager established about the command.
 type Plan struct {
