@@ -14258,7 +14258,7 @@ case_project_lane_routing_mise_exec_with_an_inner_command_that_is_not_the_lanes_
   lane_prepare "lane-mise-exec-other" kept@1.0.0
   local script
   # byte for byte: the output with the switch on is the output with it off
-  for script in 'mise exec -- npm view kept' 'mise exec -- npm install -g okpkg' 'mise exec -- pnpm add okpkg' 'mise exec -- node script.js' 'mise exec -- npm uninstall kept' 'mise exec -- npm install-test'; do
+  for script in 'mise exec -- npm view kept' 'mise exec -- npm install -g okpkg' 'mise exec -- bun add okpkg' 'mise exec -- node script.js' 'mise exec -- npm uninstall kept' 'mise exec -- npm install-test'; do
     : > "${LOG_FILE}"
     lane_run "${script}"
     local status_on="${STATUS}" err_on real_on
@@ -14844,7 +14844,7 @@ case_project_lane_routing_the_delegates_environment_keeps_the_callers_values() {
   [[ "${line}" == *"${gate_name}"* && "${line}" == *'npm_test_family=mine'* && "${line}" == *'lane_rc=mine'* ]] \
     || { fail "$FUNCNAME: a hand-over replaced a caller's exported value (${line})"; return; }
   # the library assigns nothing when it is sourced
-  [[ "$(env -i bash -c 'source "$1/tests/lib/gate-lib-under-test.sh"; printf "%s" "${SAFE_GATE_HANDOVER_STATUS-unset}"' _ "${ROOT_DIR}" 2>/dev/null)" == unset ]] \
+  [[ "$(env -i HOME="${HOME_DIR}" bash -c 'source "$1/tests/lib/gate-lib-under-test.sh"; printf "%s" "${SAFE_GATE_HANDOVER_STATUS-unset}"' _ "${ROOT_DIR}" 2>/dev/null)" == unset ]] \
     || { fail "$FUNCNAME: sourcing the library assigned the hand-over status"; return; }
   pass "$FUNCNAME"
 }
