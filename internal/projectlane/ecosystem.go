@@ -52,10 +52,9 @@ var ecosystems = map[string]Ecosystem{
 		events: setOf("pre-install-cmd", "post-install-cmd", "pre-update-cmd", "post-update-cmd", "pre-autoload-dump", "post-autoload-dump", "post-root-package-install", "post-create-project-cmd")},
 }
 
-// yarnChecksum is what a yarn.lock holds an archive to: the version and the
-// compression of Yarn's cache, and the digest of the archive Yarn made. For a
-// package of one platform it can have none, and says so.
-var yarnChecksum = regexp.MustCompile(`\A(?:[0-9]+(?:c[0-9a-z]+)?/[0-9a-f]{128}|unchecked)\z`)
+// yarnChecksum is what a yarn.lock holds an archive to: the digest of the
+// archive Yarn made. A package of one platform can have none, and says so.
+var yarnChecksum = regexp.MustCompile(`\A(?:[0-9a-f]{128}|unchecked)\z`)
 
 func validYarnChecksum(hash string) bool { return yarnChecksum.MatchString(hash) }
 
