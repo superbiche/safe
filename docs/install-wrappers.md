@@ -223,6 +223,34 @@ install nothing. A `--help` *after* `--` belongs to the inner command and
 does not disarm the gate, and a leading `--version` *followed by a
 subcommand* is not display-only — mise still installs, so it is gated.
 
+The `[deps]` of a mise configuration start package managers in the project:
+`mise deps` runs them, and mise runs those marked `auto = true` before `exec`,
+`run`, `watch`, `en` and the `bootstrap` task. mise looks a program up in its
+own tools first, so the npm of a node it manages would run in place of safe's
+wrapper. The gate has mise look in the wrappers first, through a system
+configuration that holds only their directory (`mise-front` in safe's cache,
+named by `MISE_SYSTEM_CONFIG_FILE`). Each package manager then goes through its
+own gate, in the project where it runs. For `exec` and `run` the gate starts the
+automatic providers in a command of their own and then adds `--no-deps`, so the
+programs you start behind them run as before. `watch`, `en`, `bootstrap` and a
+task of another project of a monorepo have no such form: all of the command runs
+with the wrappers first. `--list`, `--explain` and `--dry-run` are free. The gate
+refuses (102, or a question at the operator's terminal) when the wrappers cannot
+be first: the project puts its own `npm` before every tool, or the machine has a
+mise system configuration. Programs that safe does not gate (poetry, bundler,
+deno...) run as they do outside mise. `mise oci build` and `mise oci run`
+install nothing on the host: they copy the installed tools into an image and
+refuse a missing one.
+
+A mise plugin (`asdf:`, `vfox:`, the `[plugins]` and `[bootstrap.plugins]`
+tables) is a repository of scripts that mise clones and runs at once, and no
+audit covers it. mise fetches the missing ones on `install`, `exec`, `run`, and
+also on `env`, `latest`, `ls-remote` and `lock`. Before a plugin that is not
+installed, the gate asks at the operator's terminal and refuses 102 elsewhere.
+An installed plugin is not asked about again, and neither are the registry tools
+whose plugin is inside mise itself (`poetry`, `php`...). `mise plugins update`
+passes with a notice, `mise plugins link` fetches nothing.
+
 An unversioned explicit `mise upgrade <tool>` upgrades within the tool's
 configured request, so safe checks that configured version rather than the
 latest one; a target with no configured request is refused rather than

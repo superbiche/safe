@@ -239,7 +239,9 @@ func artifacts(lock *lockfile, by *plan, from projectlane.Registries) (list []pr
 		if archive == "" {
 			archive = strings.TrimSuffix(from.Of(e.name), "/") + "/" + e.name + "/-/" + path.Base(e.name) + "-" + version + ".tgz"
 		}
-		hash := e.checksum
+		// The digest is the archive's. What Yarn writes before it only says which
+		// of its caches the archive is from.
+		_, hash, _ := strings.Cut(e.checksum, "/")
 		if hash == "" && e.conditions != "" {
 			hash = unchecked
 		}
@@ -402,6 +404,9 @@ func (c *command) Publication(r *lane.Run) (request projectlane.BindRequest, sto
 	add(&request.Publish, c.projection, "yarn.lock")
 	for _, name := range c.changed {
 		add(&request.Publish, c.projection, name)
+	}
+	if c.moved != nil {
+		request.Publish = append(request.Publish, projectlane.File{Rel: configFile, Content: c.moved})
 	}
 	request.Layout = &projectlane.TreeLayout{Root: "node_modules"}
 	if r.Plan.LockOnly {
