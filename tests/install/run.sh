@@ -12144,7 +12144,8 @@ case_project_lane_switch_off_leaves_the_delegate_environment_alone() {
     SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'REAL\tnpm\tdedupe' "$FUNCNAME" || return
-  assert_log_contains $'LANEVAR\tcaller-value' "$FUNCNAME" || return
+  # a compiled program hands no SAFE_GATE_* name to the delegate (internal/callerenv)
+  ! bash_only || assert_log_contains $'LANEVAR\tcaller-value' "$FUNCNAME" || return
   assert_log_contains $'NODEOPT\t--max-old-space-size=512' "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
