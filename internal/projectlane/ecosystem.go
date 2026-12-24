@@ -38,6 +38,8 @@ var ecosystems = map[string]Ecosystem{
 	"composer": {Name: "composer", Receipts: "php", Registry: "repo.packagist.org", name: validComposerName, version: validComposerVersion, hash: validComposerHash,
 		verbs:  setOf("install", "update", "require", "remove", "reinstall", "bump"),
 		events: setOf("pre-install-cmd", "post-install-cmd", "pre-update-cmd", "post-update-cmd", "pre-autoload-dump", "post-autoload-dump", "post-root-package-install", "post-create-project-cmd")},
+	"python": {Name: "python", Receipts: "python", Registry: "pypi.org", name: validPythonName, version: validPythonVersion, hash: validPythonHash,
+		verbs: setOf("sync", "add", "remove", "lock", "run")},
 }
 
 func setOf(words ...string) map[string]bool {
@@ -93,6 +95,21 @@ func validComposerVersion(version string) bool {
 // validComposerHash accepts what stands for a hash in a composer.lock: the
 // commit an archive is made from, or the digest of an archive.
 func validComposerHash(hash string) bool { return composerHash.MatchString(hash) }
+
+// Python's identities. A name is in its normalized form, and a version in the
+// one of PEP 440. A release has several files, so what stands for its hash is
+// the digest of their digests.
+var (
+	pythonName    = regexp.MustCompile(`\A[a-z0-9]+(?:-[a-z0-9]+)*\z`)
+	pythonVersion = regexp.MustCompile(`\A(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[a-z0-9]+(?:\.[a-z0-9]+)*)?\z`)
+	pythonHash    = regexp.MustCompile(`\Afiles-sha256:[0-9a-f]{64}\z`)
+)
+
+func validPythonName(name string) bool { return len(name) <= 214 && pythonName.MatchString(name) }
+func validPythonVersion(version string) bool {
+	return len(version) <= 128 && pythonVersion.MatchString(version)
+}
+func validPythonHash(hash string) bool { return pythonHash.MatchString(hash) }
 
 // Artifact is one package of a plan, as the manager that read it states it.
 type Artifact struct {

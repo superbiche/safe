@@ -103,6 +103,9 @@ type Registry struct {
 	// Parse reads one whole record, given the versions wanted. It fails on
 	// anything that is not one complete answer.
 	Parse func(r io.Reader, wanted []string) (Document, error)
+	// Grows: a published version can still get files (a wheel for one more
+	// platform), so the time of its last one is asked again every time.
+	Grows bool
 }
 
 // NPM reads npm's full packument.
@@ -157,7 +160,7 @@ func (r *Reader) Read(ctx context.Context, queries []Query) []Result {
 	for i, q := range queries {
 		results[i] = Result{Query: q}
 		source := r.Source(q.Host)
-		if r.Cache != nil {
+		if r.Cache != nil && !r.registry().Grows {
 			if t, ok := r.Cache.Get(source, q.Name, q.Version); ok {
 				results[i].Published, results[i].OK, results[i].Cached = t, true, true
 				continue
@@ -217,7 +220,7 @@ func (r *Reader) Read(ctx context.Context, queries []Query) []Result {
 						continue
 					}
 					results[i].Published, results[i].OK = t.UTC(), true
-					if r.Cache != nil {
+					if r.Cache != nil && !r.registry().Grows {
 						r.Cache.Put(g.source, q.Name, q.Version, t.UTC())
 					}
 					continue
