@@ -7,6 +7,7 @@ import (
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/lane/npm"
+	"github.com/superbiche/safe/internal/lane/pnpm"
 	"github.com/superbiche/safe/internal/lane/uv"
 	"github.com/superbiche/safe/internal/lane/yarn"
 )
@@ -18,6 +19,7 @@ func newGate(h *host.Host) *gate.Gate {
 	g := gate.New(h)
 	g.Tools["npm"] = npmgate.Run
 	g.Tools["mise"] = misegate.Tool
+	g.Tools["pnpm"] = lane.Before(g.Tools["pnpm"], pnpm.Covers, pnpm.Run)
 	g.Tools["uv"] = lane.Before(g.Tools["uv"], uv.Covers, uv.Run)
 	g.Tools["yarn"] = lane.Before(g.Tools["yarn"], yarn.Covers, yarn.Run)
 	g.Lane = npm.Run
