@@ -12,7 +12,7 @@
 
 - Security: no project scan sends the name of a registered private package to a public service. It took `--filter-private-npm`, and covered npm only. Private npm, Python and Go packages are now kept from `osv-scanner`, `npm audit`, `pip-audit` and the Go tools in every scan, and the result counts them in `private_omitted`. The SBOM, which stays on this machine, lists them.
 
-- Security: a scanner no longer starts a program of the caller's `PATH`, such as the `go` of `govulncheck` or the `node` of a scanner written for it. They come from the operator's install directories, the system directories, `/usr/local/bin` and `/usr/local/go/bin`. `safe audit tools-report` and `safe doctor` name one that only your `PATH` holds.
+- Security: a scanner no longer starts a program of the caller's `PATH`, such as the `go` of `govulncheck`, the `node` of a scanner written for it, or the first `cargo-audit` that `cargo audit` finds there. They come from the operator's install directories, the system directories, `/usr/local/bin` and `/usr/local/go/bin`. `safe audit tools-report` and `safe doctor` name one that only your `PATH` holds.
 
 - A remote scan copies safe's own program to the other machine for the time of the scan, in place of shell scripts that needed `jq` there. Both machines must have the same system and architecture; otherwise the scan is refused with a clear line. A remote source or dependency scan now uses the scanners of this machine, and also reads `setup.cfg` and `setup.py`.
 

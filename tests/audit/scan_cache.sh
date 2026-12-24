@@ -36,7 +36,7 @@ SAFE_AUDIT="$(safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --
 
 # Every scanner logs its invocation and emits the minimal valid document the
 # scan pipeline expects on stdout.
-for tool in osv-scanner grype syft govulncheck cargo-audit pip-audit socket npm composer cargo; do
+for tool in osv-scanner grype syft govulncheck cargo-audit pip-audit socket npm composer; do
   cat > "$MOCKBIN/$tool" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$(basename -- "$0")" >> "${SCANNER_LOG:-/dev/null}"
@@ -55,7 +55,7 @@ case "$(basename -- "$0")" in
   # assertion here about the wrong thing.
   npm)         printf '{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}}}\n' ;;
   composer)    printf '{"advisories":{}}\n' ;;
-  cargo)       printf '{"vulnerabilities":{"list":[]}}\n' ;;
+  cargo-audit) printf '{"vulnerabilities":{"list":[]}}\n' ;;
   pip-audit)   printf '{"dependencies":[]}\n' ;;
   govulncheck) printf '{"config":{"protocol_version":"v1.0.0"}}\n' ;;
   *)           printf '{}\n' ;;

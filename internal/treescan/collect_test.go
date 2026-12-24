@@ -176,10 +176,27 @@ func TestComposerAuditsTheLockfileWhenNothingIsInstalled(t *testing.T) {
 
 func TestCargoAuditIsNotRunWithoutALockfile(t *testing.T) {
 	m := newMachine(t)
-	m.stub(t, "cargo", "touch Cargo.lock")
+	m.stub(t, "cargo-audit", "touch Cargo.lock")
 	dir := t.TempDir()
 	if row := m.collector(t, nil).cargo(dir); row.Status != "skipped" || regular(dir+"/Cargo.lock") {
 		t.Errorf("%+v", row)
+	}
+}
+
+// cargo finds its subcommands on the caller's PATH, where a project can put a
+// cargo-audit of its own.
+func TestCargoAuditIsTheOneOfTheOperator(t *testing.T) {
+	m := newMachine(t)
+	m.stub(t, "cargo", `exec cargo-audit "$@"`)
+	m.stub(t, "cargo-audit", `printf '{"vulnerabilities":{"list":[{"advisory":{"severity":"high"}}]}}'; exit 1`)
+	writeMode(t, m.dir+"/caller/cargo-audit", "#!/bin/sh\nprintf '{\"vulnerabilities\":{\"list\":[]}}'\n", 0o755)
+	dir := t.TempDir()
+	write(t, dir+"/Cargo.lock", "version = 3\n")
+	if row := m.collector(t, nil).cargo(dir); row.Status != "ok" || row.High != 1 {
+		t.Errorf("%+v", row)
+	}
+	if got := m.seen(t, "cargo-audit.args"); got != "audit --json --file Cargo.lock\n" || m.seen(t, "cargo.args") != "" {
+		t.Errorf("%q", got)
 	}
 }
 

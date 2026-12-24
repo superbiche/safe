@@ -302,7 +302,7 @@ printf '#!/usr/bin/bash\nprintf "caller-mise %%s\\n" "$*" >> %q\nprintf "{}\\n"\
 if [[ ! -s "$CMSEEN" ]] && grep -q "^mise HOME=$RH\$" "$SC"; then pass "tools scan: a mise placed first on the caller's PATH is not started; the operator's own (the probe directories) says which tools are installed"
 else fail "tools scan mise: rc=$RC caller-mise=[$(tr '\n' ';' < "$CMSEEN")] runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
 
-# --- 16. a delegate started as a tool (npm audit, composer audit, cargo audit) gets the caller's environment as it came, never the home that holds nothing and never the tools' home -----------------
+# --- 16. a delegate started as a tool (npm audit, composer audit) gets the caller's environment as it came, never the home that holds nothing and never the tools' home -----------------
 DN="$W/dtool-bin"; mkdir -p "$DN" "$W/caller-home"; DSEEN2="$W/dtool.seen"; : > "$DSEEN2"
 printf '#!/usr/bin/bash\nprintf "%%s HOME=%%s REG=%%s TMPDIR=%%s PATH0=%%s\\n" "$1" "$HOME" "$NPM_CONFIG_REGISTRY" "$TMPDIR" "${PATH%%%%:*}" >> %q\nprintf "{}\\n"\nexit 0\n' "$DSEEN2" > "$DN/npm"; chmod +x "$DN/npm"
 : > "$SC"

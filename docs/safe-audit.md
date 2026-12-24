@@ -641,7 +641,7 @@ a stable key.
 ### Ecosystem audits and `audit_totals`
 
 Beside osv-scanner and grype, a scan runs each ecosystem's own auditor in the
-project root: `npm audit`, `composer audit`, `cargo audit`, `govulncheck`,
+project root: `npm audit`, `composer audit`, `cargo-audit`, `govulncheck`,
 `pip-audit`. Each reports in its own shape, and safe normalizes them to one
 record with per-severity counts.
 
@@ -719,7 +719,9 @@ build the project.
   reads above the scan target; pnpm, yarn and bun workspaces keep their
   `unsupported` rows. `covered` rows are not counted in `audit_totals` (the
   root's `ok` row already carries the counts) and are not coverage gaps. The member is compared with the on-disk lockfile while the root's `npm audit` reads the one without the registered private packages: `covered`, like the root's `ok`, then speaks of the public dependencies only, the private packages being withheld from that audit by design.
-- `cargo audit` receives `--file Cargo.lock` and never generates a lockfile.
+- `cargo-audit` is started by its own path, since `cargo audit` would run the
+  first one of the caller's PATH. It receives `--file Cargo.lock` and never
+  generates a lockfile.
   A Rust root without its own `Cargo.lock` is reported as skipped with a missing
   coverage warning, including a workspace member whose lock lives at another
   root. Existing lockfiles at other discovered roots are still audited. Provide

@@ -89,16 +89,6 @@ exit "${COMPOSER_RC:-0}"
 STUB
 chmod +x "$MOCKBIN/composer"
 
-# `cargo audit` is invoked as `cargo audit`, with cargo-audit only probed for
-# availability.
-cat > "$MOCKBIN/cargo" <<'STUB'
-#!/usr/bin/env bash
-[[ "${1:-}" == "audit" ]] || exit 0
-printf '%s' "${CARGO_AUDIT_OUT:-}"
-exit "${CARGO_AUDIT_RC:-0}"
-STUB
-chmod +x "$MOCKBIN/cargo"
-
 CASE_DIR=""; CASE_PROJECT=""; RESULT=""
 prepare_case() {
   local name="$1"
@@ -241,23 +231,20 @@ case_cargo_audit_never_generates_lockfiles() {
   prepare_case "cargo-no-generation"
   printf '[package]\nname = "lockless"\n' > "$CASE_PROJECT/Cargo.toml"
   mkdir -p "$CASE_PROJECT/locked" "$CASE_DIR/cargobin"
+  mv "$MOCKBIN/cargo-audit" "$CASE_DIR/cargo-audit.saved"
   printf '[package]\nname = "locked"\n' > "$CASE_PROJECT/locked/Cargo.toml"
   printf 'version = 3\n' > "$CASE_PROJECT/locked/Cargo.lock"
   local before
   before=$(sha256sum "$CASE_PROJECT/locked/Cargo.lock")
   # Model cargo-audit's default-file behavior. A request to generate evidence
   # enters the REAL gate; its scanner stub bounds recursion at the first hop.
-  cat > "$CASE_DIR/cargobin/cargo" <<'STUB'
+  cat > "$MOCKBIN/cargo-audit" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\t%s\n' "$PWD" "$*" >> "$CARGO_CALLS"
-if [[ "$1" == update ]]; then
-  source "$GATE_LIB"
-  safe_gate_cargo "$@"
-  exit $?
-fi
 [[ "$1" == audit ]] || exit 90
 if [[ "$*" != 'audit --json --file Cargo.lock' ]]; then
-  cargo update --workspace
+  source "$GATE_LIB"
+  safe_gate_cargo update --workspace
   exit $?
 fi
 [[ -f Cargo.lock ]] || { printf 'missing lockfile\n' >&2; exit 1; }
@@ -269,10 +256,11 @@ STUB
 printf '%s\n' "$*" >> "$REENTRY_LOG"
 exit 2
 STUB
-  chmod +x "$CASE_DIR/cargobin/"*
+  chmod +x "$CASE_DIR/cargobin/"* "$MOCKBIN/cargo-audit"
   run_scan PATH="$CASE_DIR/cargobin:$MOCKBIN:/usr/bin:/bin" \
     GATE_LIB="$ROOT/tests/lib/gate-lib-under-test.sh" CARGO_CALLS="$CASE_DIR/cargo.calls" \
     SAFE_DIR="$CASE_DIR/cargobin" REENTRY_LOG="$CASE_DIR/reentry"
+  mv "$CASE_DIR/cargo-audit.saved" "$MOCKBIN/cargo-audit"
   [[ ! -e "$CASE_DIR/reentry" && ! -e "$CASE_PROJECT/Cargo.lock" ]] || {
     printf 'cargo-audit re-entered the gate or created a lockfile\n' >&2
     fail "$FUNCNAME"; return
@@ -811,7 +799,7 @@ case_missing_tool_is_reported_not_fatal_when_allowed() {
   # cargo-audit absent: without --allow-missing-tools a non-interactive scan
   # refuses to run at all, which made a Rust project unauditable from any
   # non-TTY caller. With it, the gap is a record the caller can act on.
-  rm -f "$MOCKBIN/cargo-audit" "$MOCKBIN/cargo"
+  mv "$MOCKBIN/cargo-audit" "$CASE_DIR/cargo-audit.saved"
   run_scan
   local rc_without="$STATUS"
   set +e
@@ -825,18 +813,7 @@ case_missing_tool_is_reported_not_fatal_when_allowed() {
   ) > "$CASE_DIR/scan-allowed.out" 2>&1
   local rc_with=$?
   set -e
-  # Restore the stubs for later cases.
-  cat > "$MOCKBIN/cargo" <<'STUB'
-#!/usr/bin/env bash
-[[ "${1:-}" == "audit" ]] || exit 0
-printf '%s' "${CARGO_AUDIT_OUT:-}"
-exit "${CARGO_AUDIT_RC:-0}"
-STUB
-  cat > "$MOCKBIN/cargo-audit" <<'STUB'
-#!/usr/bin/env bash
-exit 0
-STUB
-  chmod +x "$MOCKBIN/cargo" "$MOCKBIN/cargo-audit"
+  mv "$CASE_DIR/cargo-audit.saved" "$MOCKBIN/cargo-audit"
 
   [[ "$rc_without" -ne 0 ]] || { printf 'a missing scanner silently produced a result:\n%s\n' "$(tail -n 12 "$CASE_DIR/scan.out")" >&2; fail "$FUNCNAME"; return; }
   [[ "$rc_with" -eq 0 ]] || { printf '--allow-missing-tools still refused (exit %s):\n%s\n' "$rc_with" "$(cat "$CASE_DIR/scan-allowed.out")" >&2; fail "$FUNCNAME"; return; }

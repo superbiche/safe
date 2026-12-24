@@ -236,7 +236,7 @@ func (r *run) stage(base string, inv *discovery.Inventory, mode string) (string,
 }
 
 // The tools whose version decides what a cached result says.
-var cachedTools = []string{"osv-scanner", "syft", "grype", "npm", "composer", "cargo", "cargo-audit", "govulncheck", "pip-audit"}
+var cachedTools = []string{"osv-scanner", "syft", "grype", "npm", "composer", "cargo-audit", "govulncheck", "pip-audit"}
 
 func (r *run) bind(request scancache.Request, base string, inv *discovery.Inventory, c *collector) (scancache.Binding, error) {
 	in := scancache.Inputs{Root: base, Tools: map[string]string{}, Roots: inv.Roots, Files: slices.Concat(inv.Lockfiles, inv.Manifests, c.pip)}
