@@ -52,6 +52,10 @@ func (r *run) publish(ev *evidence, j job) (report scanreport.Report, snapshot [
 	if report, err = scanreport.Build(meta, in); err != nil {
 		return failed(err)
 	}
+	if strings.HasPrefix(display, r.h.Scratch()+"/") {
+		// The file of a gate, which removes it when it has read it.
+		display = ""
+	}
 	summary, err := report.Render(display)
 	if err != nil {
 		return failed(err)

@@ -58,6 +58,19 @@ func TestAReportWithAFileOfItsOwnIsKeptNowhereElse(t *testing.T) {
 	if after := files(t, m.data); !slices.Equal(after, before) {
 		t.Errorf("the stores changed: %q", after)
 	}
+	hasAll(t, "stdout", m.stdout(t), "\nDetails: "+out+"\n")
+
+	// A gate reads its file and removes it: nobody is sent there.
+	dir, err := m.h.MkdirTemp("gate.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := Scan(m.h, "repo-audit", []string{project, "--deps-only", "--no-cache", "--result-out", dir + "/result.json"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, m.stderr(t))
+	}
+	if text := m.stdout(t); strings.Contains(text, dir) || strings.Count(text, "VERDICT: ") != 2 {
+		t.Errorf("the summary names a file that goes away:\n%s", text)
+	}
 	var report scanreport.Report
 	if err := json.Unmarshal([]byte(read(t, out)), &report); err != nil {
 		t.Fatal(err)

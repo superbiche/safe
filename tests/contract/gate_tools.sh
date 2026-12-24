@@ -809,7 +809,9 @@ while IFS=$'\t' read -r n c p pd w nb rep; do
     sweep_n=$((sweep_n + 1))
     if [[ "$prog" == safe-run || "$prog" == safe-audit || "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then
       # a program run on its own has no note to print, and a gated install, a row the reports need and readlink refuse
-      if [[ "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then (( refusal )) || sweep_bad+=" [$n: $cmd: not the refusal: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
+      # a compiled program says its version without a tool of the system
+      if [[ "$prog" == safe-audit || "$prog" == safe-run ]] && safe_test_ported "$prog"; then (( report )) || sweep_bad+=" [$n: $cmd: a compiled program does not say its version: exit $out_rc]"
+      elif [[ "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then (( refusal )) || sweep_bad+=" [$n: $cmd: not the refusal: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
       else (( report )) || sweep_bad+=" [$n: $cmd: not a full report although the list does not say it needs $n: exit $out_rc]"; fi
     else
       (( report )) || sweep_bad+=" [$n: $cmd: not a full report although the list does not say it needs $n: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
@@ -1057,13 +1059,15 @@ printf '{"name":"nl-proj","version":"1.0.0","lockfileVersion":3,"packages":{"":{
 printf 'module example.test/nl\n\ngo 1.22\n' > "$NL_AUDPROJ/go.mod"
 cp "$NL_CWD/npm" "$NL_AUDPROJ/npm"; cp "$NL_CWD/go" "$NL_AUDPROJ/go"
 _probe_path="$NL_PROBE:$NL_OPHOME/.local/bin:$NL_OPHOME/.npm-global/bin:$NL_OPHOME/go/bin:$NL_OPHOME/.cargo/bin:$NL_OPHOME/.local/share/mise/shims"
+# The PATH a scanner starts with. The compiled auditor gives it the usual places of a toolchain in place of the caller's PATH.
+_probed_path() { local after="$1"; ! safe_test_ported safe-audit || after=":/usr/local/bin:/usr/local/go/bin"; printf '%q' "$_probe_path:/usr/bin:/bin$after"; }
 for _cc in "" "CLAUDECODE=1"; do
   _lbl="${_cc:-no-agent}"
   for _tail in $'\n' $'\n\n'; do
     _p="$NL_OTHER:$_tail"
     : > "$NL_PROBE/govuln-path.log"; : > "$NL_OTHER/npm-path.log"; rm -f "$NL_AUDPROJ/cwd-ran.log"
     ( cd "$NL_AUDPROJ" && env -i HOME="$NL_OPHOME" PATH="$_p" ${_cc:+"$_cc"} "$NL_LAY/safe-audit" repo-audit . --deps-only --no-cache --allow-missing-tools --result-out "$NL_ROOT/ra.json" ) >/dev/null 2>&1 || true
-    _want_probed="$(printf '%q' "$_probe_path:/usr/bin:/bin:$_p")"
+    _want_probed="$(_probed_path ":$_p")"
     _want_delegate="$(printf '%q' "$_p:$_probe_path:/usr/bin:/bin")"
     _got_probed="$(head -n 1 "$NL_PROBE/govuln-path.log" 2>/dev/null || true)"
     _got_delegate="$(head -n 1 "$NL_OTHER/npm-path.log" 2>/dev/null || true)"
@@ -1085,9 +1089,9 @@ _got_pe="$(head -n 1 "$NL_PROBE/govuln-path.log" 2>/dev/null || true)"
 : > "$NL_PROBE/govuln-path.log"
 ( cd "$NL_AUDPROJ" && env -i HOME="$NL_OPHOME" "$NL_LAY/safe-audit" repo-audit . --deps-only --no-cache --allow-missing-tools --result-out "$NL_ROOT/ra-u.json" ) >/dev/null 2>&1 || true
 _got_pu="$(head -n 1 "$NL_PROBE/govuln-path.log" 2>/dev/null || true)"
-[[ "$_got_pc" == "$(printf '%q' "$_probe_path:/usr/bin:/bin:$NL_OTHER:")" \
+[[ "$_got_pc" == "$(_probed_path ":$NL_OTHER:")" \
    && "$_got_dc" == "$(printf '%q' "$NL_OTHER::$_probe_path:/usr/bin:/bin")" \
-   && "$_got_pe" == "$(printf '%q' "$_probe_path:/usr/bin:/bin:")" \
+   && "$_got_pe" == "$(_probed_path ":")" \
    && "$_got_pu" == "$_probe_path:/usr/bin:/bin:"* ]] \
   && pass "safe-audit safe_tool_exec PATH controls (trailing colon, empty, unset): match base" \
   || fail "safe-audit safe_tool_exec controls: pc='$_got_pc' dc='$_got_dc' pe='$_got_pe' pu='$_got_pu'"
@@ -1196,7 +1200,7 @@ _tr_u="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" "$NL_LAY/safe-audit" tools-rep
   || fail "safe-audit:14207 controls: colon='$_tr_c' empty='$_tr_e' unset='$_tr_u'"
 
 rm -f "$NL_CWD/cwd-ran.log" "$NL_ROOT/absnl/decoy-ran.log"
-_aud_lkp="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="/usr/bin:/bin" LAUD="$NL_LAY/safe-audit" OTHER="$NL_OTHER" ABSNL="$NL_ABSNL" /usr/bin/bash --norc --noprofile -p -c '
+_aud_lkp="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="/usr/bin:/bin" LAUD="$(safe_test_shell "$NL_LAY" safe-audit)" OTHER="$NL_OTHER" ABSNL="$NL_ABSNL" /usr/bin/bash --norc --noprofile -p -c '
   set -- --version; source "$LAUD" >/dev/null
   SAFE_CALLER_PATH="$OTHER:"$'\''\n'\''
   r1="$(resolve_local_tool cargo 2>/dev/null || true)"
@@ -1220,7 +1224,7 @@ rm -f "$NL_CWD/cwd-ran.log"
 if (
   cd "$NL_CWD" || exit 1
   set -- --version
-  source "$NL_LAY/safe-audit" >/dev/null || exit 1
+  source "$(safe_test_shell "$NL_LAY" safe-audit)" >/dev/null || exit 1
   CURRENT_PROJECT_ROOTS=("$NL_ROOT/needs-npm")
   for SAFE_CALLER_PATH in "$NL_EMPTY:"$'\n' "$NL_EMPTY:"$'\n\n'; do
     got=$(missing_project_audit_tools_for_current_projects) && [[ "$got" == npm ]] || exit 1

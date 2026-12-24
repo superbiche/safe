@@ -829,17 +829,21 @@ pin-an-exact-version hint rather than a silent pass.
 For a single target, use a new path or a writable regular file in a
 writable directory. The final path cannot be a symlink. A caller that
 makes a decision from the result (including `safe install --project`)
-needs its own path. The shared report at
-`~/.local/share/safe/audit/results/<machine>/<date>-scan.json` can be
-replaced by another project's scan that day.
+needs its own path. The report then goes to that file and nowhere else.
+Without the option, a scan replaces the report of the day at
+`~/.local/share/safe/audit/results/<machine>/<date>-scan.json` and the SBOM
+beside it, which `diff` and `status` read. A gate that scans a project
+therefore no longer replaces your own scan of the day.
 
-`safe-core audit-files` prepares the daily SBOM, daily report and optional
-caller copy in their respective destination directories with mode `0600`.
-A preparation error leaves all existing files intact. Fresh scans serialize
-the final replacements per machine, waiting up to ten seconds for the lock.
+The files are prepared in their destination directory with mode `0600`.
+A preparation error leaves all existing files intact. Scans of one machine
+replace the files of the day one after the other, waiting up to ten seconds for the lock.
 Each rename is atomic. Readers opening several files can span generations,
 and a later rename failure cannot roll back an earlier replacement.
-Cache hits deliver only the caller's copy.
+
+`lockfiles` in the report gives, for each lockfile, how many packages
+`osv-scanner` and `syft` read in it (`null` when one did not read it), so a lockfile that a scanner
+read as empty is visible.
 
 Each command works in one private directory of its own and removes it when
 it ends, also on an interruption. Keep persistent outputs outside it.

@@ -178,7 +178,8 @@ func (r Report) unread(b *strings.Builder) {
 }
 
 // Render uses the same representation for a fresh snapshot and a cache hit.
-// display is the published path, never a source of verdict data.
+// display is the published path, never a source of verdict data. Empty when
+// the file goes away with its reader.
 func (r Report) Render(display string) (string, error) {
 	var audits []auditRow
 	var src sourceScan
@@ -214,6 +215,9 @@ func (r Report) Render(display string) (string, error) {
 	if d := r.Delta; d.Previous != nil {
 		fmt.Fprintf(&b, "\nDELTA vs last scan (%s):\n  +%d packages added\n  -%d packages removed\n  +%d new CVEs (%s)\n", *d.Previous, d.Added, d.Removed, len(d.New), OneLine(strings.Join(d.New[:min(5, len(d.New))], ", ")))
 	}
-	fmt.Fprintf(&b, "\nVERDICT: %s\n\nDetails: %s\n", r.Verdict, display)
+	fmt.Fprintf(&b, "\nVERDICT: %s\n", r.Verdict)
+	if display != "" {
+		fmt.Fprintf(&b, "\nDetails: %s\n", display)
+	}
 	return b.String(), nil
 }

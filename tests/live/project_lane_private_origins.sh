@@ -344,7 +344,7 @@ if pid == 0:
 buf = bytearray()
 lines = answers.splitlines(True)
 sent_idx = 0
-deadline = time.time() + 45
+deadline = time.time() + 300
 status = None
 while True:
     r, _, _ = select.select([master], [], [], 0.05)

@@ -2,8 +2,10 @@ package treescan
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,16 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == auditremote.AgentCommand {
 		os.Exit(Agent("test"))
+	}
+	// A copy of this program under the name of a scanner answers as one: a
+	// bundle holds executables, not scripts.
+	if name := filepath.Base(os.Args[0]); slices.Contains(auditmachine.CoreTools(), name) {
+		if slices.Contains(os.Args, "--version") {
+			fmt.Println(name, "2.0.0")
+		} else {
+			fmt.Println(`{"valid":true}`)
+		}
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }

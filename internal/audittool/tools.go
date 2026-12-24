@@ -36,8 +36,13 @@ func New(h *host.Host) *Finder {
 	if err != nil {
 		panic("share/tools.list: " + err.Error()) // built into the binary, and tested
 	}
+	// No PATH at all is the system's. An empty one names the current directory.
+	caller, ok := h.Caller.Lookup("PATH")
+	if !ok {
+		caller = host.SystemPath()
+	}
 	f := &Finder{h: h, Resolver: auditmachine.Resolver{
-		Tools: tools, System: host.SystemPath(), Caller: h.Caller.Get("PATH"), Dirs: ProbeDirs(h),
+		Tools: tools, System: host.SystemPath(), Caller: caller, Dirs: ProbeDirs(h),
 	}}
 	config := h.Roots.Config + "/audit"
 	machine := "local"

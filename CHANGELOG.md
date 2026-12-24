@@ -16,6 +16,14 @@
 
 - `safe audit repo-audit --result-out <file>` writes its report to that file only. It also replaced the report and the inventory of the day for the machine. The result now gives, for each lockfile, how many packages `osv-scanner` and `syft` read in it.
 
+- The report document of the npm project lane says when a named package has no Socket result because your settings leave it out of scope: its `unscored` member names the setting (a release older than the fresh window, `install.socket.mode` set to `never`, or an ecosystem that is not listed). Such a package was recorded as `clear`, like one Socket had looked at.
+
+- `safe install --reuse` copies `vendor/pestphp/pest/.temp` as an empty directory. It left the directory out with the files a test run writes in it, and Pest, which expects it, then passed an empty cache directory to PHPUnit.
+
+- Security: `safe install --reuse` no longer lets a checkout choose a program for its git questions. A checkout whose own `.git/config` names a file monitor (`core.fsmonitor`) or a hooks directory had it run by the gate's git.
+
+- `safe doctor` states the Socket policy in force (`install.socket.mode`), in its text and as `.environment.socket.mode` in its JSON. A script or an agent can now tell whether a gated install will read Socket without reading the operator's configuration.
+
 - Project scans count an OSV advisory by its exact CVSS score. The report looked for digits anywhere in the text: a `CVSS:3.1/...` vector counted as low whatever its score, `19.0` as critical and `v9.1` as critical. An advisory without a readable database label now takes the most severe of its scores, CVSS v3 vectors included, and a label of blanks no longer hides them. A vector counts only when it is a complete CVSS 3.0 or 3.1 one: with a missing, repeated or invalid metric it counts as medium, never low. The count, the verdict and the advisory list always use the severity shown. A project whose lockfile holds such an advisory can now show a critical finding that was reported as low before. Cached dependency scans are recomputed once.
 
 - Security: text that an ecosystem auditor writes to stderr can no longer send control sequences to your terminal through the scan report. The report prints these notes, the project directory beside them and the lines of the source scan on one line without control characters, as it already did for advisory summaries. All of them now also lose invisible characters, such as the bidirectional controls that can show a text in another order than it is written.

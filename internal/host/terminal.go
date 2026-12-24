@@ -66,6 +66,11 @@ func (h *Host) Reply() (string, error) {
 	if err := tty.SetReadDeadline(time.Now().Add(answerWait())); err != nil {
 		return "", ErrNoAnswer
 	}
+	asked.Store(tty)
+	defer asked.Store(nil)
+	if stopping.Load() {
+		return "", ErrExpired
+	}
 	// One byte at a time: what follows the line belongs to the next question.
 	var text strings.Builder
 	for b := make([]byte, 1); ; {

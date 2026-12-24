@@ -52,6 +52,7 @@ Running `install.sh` is pre-authorized whenever it makes the live gate better â€
 ## Tests
 
 Bash suites, no framework: `tests/install/run.sh`, `tests/audit/*.sh`, `tests/contract/drift.sh`. Run the suites touching your change before any PR; new behavior gets a case in the matching suite. `tests/run-all.sh` runs every hermetic suite in parallel (allow tens of minutes on Rainbow, depending on load, with up to 16 jobs and 8 install shards by default) â€” use it when a change touches more than one surface.
+It refuses to start (exit 2, one line) while another aggregate of the same user runs, or when the scratch file system has less than 1 GiB free per job.
 
 Roots in suites (ticket 1682, B2): no variable, no `HOME` and no `XDG_*` names a root any more, so a suite's programs are a layout's with a record
 (`safe_test_layout`, `safe_test_default_layout` in `tests/lib/safe-core.sh`), never `bin/` of the checkout: a program run from the checkout with no layout of

@@ -26,22 +26,30 @@ func machineNamed(t *testing.T, m *machine, name string) auditmachine.Machine {
 
 func TestScannersGoFromOneMachineToAnother(t *testing.T) {
 	m := newMachine(t)
-	m.scanners(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := read(t, self)
+	for _, name := range auditmachine.CoreTools() {
+		writeMode(t, m.h.Roots.Home+"/.local/bin/"+name, program, 0o755)
+	}
 	bundle := m.dir + "/scanners.tar.gz"
 	if code := Setup(m.h, []string{"--create-bundle", bundle}); code != 0 {
 		t.Fatalf("exit %d: %s", code, m.stderr(t))
 	}
+	m.scanners(t) // the scan that checks the other machine runs here
 	o := m.reach(t, "")
 	project := o.project(t)
 	if code := Setup(m.h, []string{"--machine", "far", "--bundle", bundle, "--validate-path", project}); code != 0 {
 		t.Fatalf("exit %d: %s", code, m.stderr(t))
 	}
 	for _, name := range auditmachine.CoreTools() {
-		if read(t, o.home+"/.local/bin/"+name) != read(t, m.h.Roots.Home+"/.local/bin/"+name) {
+		if read(t, o.home+"/.local/bin/"+name) != program {
 			t.Errorf("%s is another program there", name)
 		}
 	}
-	hasAll(t, "stderr", m.stderr(t), "verified far: "+o.home+"/.local/bin/syft (syft 1.0.0)")
+	hasAll(t, "stderr", m.stderr(t), "verified far: "+o.home+"/.local/bin/syft (syft 2.0.0)")
 	o.left(t)
 }
 
