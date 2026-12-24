@@ -6,12 +6,15 @@ usage:
       [--prefix <path-prefix>] [--log <requests.jsonl>]
       [--spec <packages.json>] [--auth-route <decoded path>] [--auth-sha256 <hex>]
       [--second-port] [--second-prefix <path-prefix>] [--second-spec <packages.json>]
+      [--moved <regex>]
   fixture_registry.py --format-log <requests.jsonl> [--since <epoch-seconds>]
 
 Without optional flags, serves the 11 no-script fixtures on 127.0.0.1:<port>
 (bound once to port 0) and prints <port> on stdout (line 1). With
 --second-port, also binds a second loopback server once to port 0 on
-127.0.0.1:<port2> and prints <port2> on stdout (line 2). Supports scoped routes
+127.0.0.1:<port2> and prints <port2> on stdout (line 2). --moved: the first
+server redirects each decoded path the regex matches to the second server,
+which serves it under the same path. Supports scoped routes
 (@scope%2fname, @scope%2Fname, @scope/name) and logs every request (timestamp,
 method, path, host, port, peer, server label, client-identifying headers,
 auth_present/scheme — never raw credential strings). Nothing leaves 127.0.0.1;
@@ -307,7 +310,7 @@ def build_routes(root, port, prefix, fixtures, sub_label):
     return routes
 
 
-def make_server(server_label, log_path, log_lock, auth_route="", auth_sha256=""):
+def make_server(server_label, log_path, log_lock, auth_route="", auth_sha256="", moved=None):
     routes = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -358,6 +361,13 @@ def make_server(server_label, log_path, log_lock, auth_route="", auth_sha256="")
                     self.send_header("WWW-Authenticate", "Bearer")
                     self.end_headers()
                     return
+            if moved and moved["port"] and moved["paths"].search(decoded):
+                self._record(302)
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:%d%s" % (moved["port"], path))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             hit = routes.get(path)
             if hit is None:
                 self._record(404)
@@ -429,6 +439,7 @@ def main():
     ap.add_argument("--second-port", action="store_true")
     ap.add_argument("--second-prefix", default="")
     ap.add_argument("--second-spec", default="")
+    ap.add_argument("--moved", default="")
     ap.add_argument("--format-log", default="")
     ap.add_argument("--since", default="")
     args = ap.parse_args()
@@ -451,7 +462,8 @@ def main():
     marker_js = make_marker_js(args.marks)
     fixtures = load_spec_fixtures(args.spec, marker_js) if args.spec else default_fixtures(marker_js)
     log_lock = threading.Lock()
-    srv1, routes1 = make_server("primary", args.log, log_lock, args.auth_route, args.auth_sha256)
+    moved = {"paths": re.compile(args.moved), "port": None} if args.moved else None
+    srv1, routes1 = make_server("primary", args.log, log_lock, args.auth_route, args.auth_sha256, moved)
     port1 = srv1.server_address[1]
     routes1.update(build_routes(args.dir, port1, args.prefix, fixtures, "primary"))
 
@@ -462,6 +474,9 @@ def main():
         srv2, routes2 = make_server("second", args.log, log_lock)
         port2 = srv2.server_address[1]
         routes2.update(build_routes(args.dir, port2, args.second_prefix or args.prefix, fixtures2, "second"))
+        if moved:
+            routes2.update({p: hit for p, hit in routes1.items() if moved["paths"].search(urllib.parse.unquote(p))})
+            moved["port"] = port2
         t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
         t2.start()
 

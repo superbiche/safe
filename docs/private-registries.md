@@ -285,6 +285,13 @@ The lane runs before the package manager is delegated to:
   on `github.com/superbiche/caviar`; once Memoire migrates, the Go private
   registry leaves the machine configuration and the routing rule goes
   dormant.
+- **npm's token on a redirect (ticket 2757).** When a registered origin answers an
+  authenticated request with a redirect to its own host name, npm sends the
+  registry token along, also to another port or from https to http: it drops the
+  header only when the host name changes, and has no option for it. This holds for
+  every npm Safe serves, on the project lane and outside it. Safe adds no guard:
+  the only party that can cause it is the origin that already receives the token,
+  so register an origin only when its host is trusted as a whole.
 - **`go get` and public explicit `go mod download`** are not gated:
   [Superbiche/Tasks/753](https://superbiche.fibery.io/Superbiche/Tasks/753).
 

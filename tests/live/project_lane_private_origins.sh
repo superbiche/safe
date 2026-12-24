@@ -76,7 +76,10 @@ cat > "${WORK}/spec1.json" <<JSON
   {"name": "@conf/lib", "version": "1.0.0", "time": "2020-01-01T00:00:00.000Z"},
   {"name": "@corp/bundled", "version": "1.0.0", "scripts": {"install": "node m.js"}, "time": "2020-01-01T00:00:00.000Z",
    "dependencies": {"inner-member": "1.0.0"}, "bundleDependencies": ["inner-member"],
-   "bundled": [{"name": "inner-member", "version": "1.0.0", "scripts": {"install": "node m.js"}}]}
+   "bundled": [{"name": "inner-member", "version": "1.0.0", "scripts": {"install": "node m.js"}}]},
+  {"name": "@corp/moved-meta", "version": "1.0.0", "time": "2020-01-01T00:00:00.000Z"},
+  {"name": "@corp/moved-tarball", "version": "1.0.0", "time": "2020-01-01T00:00:00.000Z",
+   "dependencies": {"moved-member": "1.0.0"}, "bundleDependencies": ["moved-member"], "bundled": [{"name": "moved-member", "version": "1.0.0"}]}
 ]
 JSON
 cat > "${WORK}/spec2.json" <<JSON
@@ -89,6 +92,7 @@ python3 -I "${ROOT}/tests/live/fixture_registry.py" "${WORK}/reg" "${MARKS}" \
   --auth-route /api/packages/org/npm/@corp/auth-only --auth-sha256 "${L5_AUTH_SHA}" \
   --prefix /api/packages/org/npm --log "${REQ_LOG}" --spec "${WORK}/spec1.json" \
   --second-port --second-prefix /api/packages/org2/npm --second-spec "${WORK}/spec2.json" \
+  --moved '/@corp/moved-meta$|/@corp/moved-tarball/-/' \
   > "${WORK}/ports" 2>"${WORK}/reg.err" &
 REG_PID=$!
 for _ in $(seq 1 50); do
@@ -234,6 +238,24 @@ STUB
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
     cd "${PROJ}" && git init -q && git config user.email test@example.invalid && git config user.name test
   )
+}
+
+# The configuration audit with one of its checks taken out (lane_config_oracle.py names them). It is in the gate library of the Bash lane; the compiled
+# lane reads it from the file that lane_probe names (internal/seam).
+mutate_audit() { # <mutation>
+  local text="${LAYOUT}/safe-gate-lib.sh"
+  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then
+    text="${CASE}/lane-probe.cjs"
+    cp -- "${ROOT}/internal/lane/npm/lane-probe.cjs" "${text}"
+    printf 'lane_probe=%s\n' "${text}" >> "${LAYOUT}/safe-test-seams"
+  else
+    cp -- "${text}" "${CASE}/original-gate-lib"
+  fi
+  python3 -I "${ROOT}/tests/live/lane_config_oracle.py" "$1" "${text}"
+}
+restore_audit() {
+  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then sed -i '/^lane_probe=/d' "${LAYOUT}/safe-test-seams"
+  else mv -- "${CASE}/original-gate-lib" "${LAYOUT}/safe-gate-lib.sh"; fi
 }
 
 commit_live() {
@@ -552,6 +574,27 @@ NPMRC
     fail "${ver}: L2 rc=${LAST_RC} probe_ok=${probe_ok} leaked=${leaked} leaked_files=${leaked_files} stderr=$(cat "${CASE}/stderr")"
   fi
 
+  # L2r (ticket 2757): a registered origin that redirects an authenticated request to another port of its own host. npm keeps the
+  # Authorization header there (make-fetch-happen drops it only when the host name changes), and has no option that says otherwise.
+  # docs/private-registries.md states it as a limit: this row holds that statement to each npm. When it fails because the second
+  # port no longer gets the header, npm has changed and the statement goes.
+  setup_live_case "${tag}_l2r_redirect" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  printf '@corp:registry=%s/\n//127.0.0.1:%s/api/packages/org/npm/:_authToken=REDIRECT_TOKEN_2757\n' "${ORIGIN1}" "${PORT1}" > "${STUB_HOME}/.npmrc"
+  printf '{"name":"live-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+  commit_live
+  : > "${MARKS}"; : > "${REQ_LOG}"
+  run_live_gate "${l_bin}" install @corp/moved-meta@1.0.0 @corp/moved-tarball@1.0.0
+  moved_meta="$(jq -rs '[.[] | select(.server == "second" and (.decoded_path | endswith("/@corp/moved-meta"))) | .auth_present] | unique | @json' "${REQ_LOG}")"
+  moved_tarball="$(jq -rs '[.[] | select(.server == "second" and (.decoded_path | contains("/@corp/moved-tarball/-/"))) | .auth_present] | unique | @json' "${REQ_LOG}")"
+  if (( LAST_RC == 0 )) && [[ "${moved_meta}" == '[true]' && "${moved_tarball}" == '[true]' ]] \
+    && [[ -f "${PROJ}/node_modules/@corp/moved-tarball/node_modules/moved-member/package.json" ]]; then
+    pass "${ver}: L2r npm takes the token to another port of the registered host, for a packument and for a bundled package's tarball (the documented limit)"
+  else
+    fail "${ver}: L2r rc=${LAST_RC} packument=${moved_meta} tarball=${moved_tarball} stderr=$(tail -n 8 "${CASE}/stderr" | tr "\n" "~")"
+  fi
+
   # L3: AC2 — Public namesake block 104 before write on real npm ci
   setup_live_case "${tag}_l3_namesake" || exit 1
   "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
@@ -679,8 +722,7 @@ NPMRC
       widened) token_name=NPM_TOKENS; mutation=--widen-token-exception ;;
     esac
     if [[ -n "${mutation}" ]]; then
-      cp -- "${LAYOUT}/safe-gate-lib.sh" "${CASE}/original-gate-lib"
-      python3 -I "${ROOT}/tests/live/lane_config_oracle.py" "${mutation}" "${LAYOUT}/safe-gate-lib.sh" || exit 1
+      mutate_audit "${mutation}" || exit 1
     fi
     printf '@corp:registry=%s/\n//127.0.0.1:%s/api/packages/org/npm/:_authToken=${%s}\n' \
       "${ORIGIN1}" "${PORT1}" "${token_name}" > "${STUB_HOME}/.npmrc"
@@ -693,7 +735,7 @@ NPMRC
     )
     token_rc=$?
     if [[ -n "${mutation}" ]]; then
-      mv -- "${CASE}/original-gate-lib" "${LAYOUT}/safe-gate-lib.sh"
+      restore_audit
     fi
     if [[ "${token_trial}" == removed ]]; then
       if (( token_rc == 100 )) && [[ ! -s "${REQ_LOG}" ]] && grep -qF 'expands ${NPM_TOKEN}' "${CASE}/stderr"; then
@@ -798,8 +840,7 @@ CONFIG
     printf '@corp:registry=%s/\n//127.0.0.1:%s/api/packages/org/npm/:_authToken=${CORP_TOKEN_VAR}\n' \
       "${ORIGIN1}" "${PORT1}" > "${STUB_HOME}/selected-global.npmrc"
     if [[ "${selector_trial}" == unchecked ]]; then
-      cp -- "${LAYOUT}/safe-gate-lib.sh" "${CASE}/original-gate-lib"
-      python3 -I "${ROOT}/tests/live/lane_config_oracle.py" --disable-global-authority "${LAYOUT}/safe-gate-lib.sh" || exit 1
+      mutate_audit --disable-global-authority || exit 1
     fi
     reset_req_log
     (
@@ -814,7 +855,7 @@ CONFIG
     )
     selector_rc=$?
     if [[ "${selector_trial}" == unchecked ]]; then
-      mv -- "${CASE}/original-gate-lib" "${LAYOUT}/safe-gate-lib.sh"
+      restore_audit
       if (( selector_rc == 0 )) && [[ -f "${PROJ}/node_modules/@corp/auth-only/package.json" ]] \
         && jq -se 'any(.[]; .auth_present and .status == 200 and (.decoded_path | endswith("/auth-only-1.0.0.tgz")))' "${REQ_LOG}" >/dev/null; then
         pass "${ver}: L5 disabling global authority lets the selected file authenticate"
@@ -870,24 +911,29 @@ CONFIG
     printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${STUB_HOME}/.npmrc"
     printf '{"name":"stage-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
     cp -- "${PROJ}/package.json" "${CASE}/original-manifest"
-    mv -- "${LAYOUT}/safe-core" "${LAYOUT}/safe-core.real"
-    cat > "${LAYOUT}/safe-core" <<'STUB'
+    if [[ -n "${SAFE_TEST_PORT:-}" ]]; then
+      printf '#!/bin/bash\nprintf "fetch-retries=7\\n" >> "${0%%/*}/home/.npmrc"\n' > "${CASE}/edit-npmrc"
+      chmod +x "${CASE}/edit-npmrc"
+      printf 'lane_at.bind=run:%s\n' "${CASE}/edit-npmrc" >> "${LAYOUT}/safe-test-seams"
+    else
+      mv -- "${LAYOUT}/safe-core" "${LAYOUT}/safe-core.real"
+      cat > "${LAYOUT}/safe-core" <<'STUB'
 #!/bin/bash
 if [[ "$1" == project-bind ]]; then
   printf 'fetch-retries=7\n' >> "${0%/*}/../home/.npmrc" || exit 98
 fi
 exec "${0}.real" "$@"
 STUB
-    chmod +x "${LAYOUT}/safe-core"
+      chmod +x "${LAYOUT}/safe-core"
+    fi
     if [[ "${stage_trial}" == unchecked ]]; then
-      cp -- "${LAYOUT}/safe-gate-lib.sh" "${CASE}/original-gate-lib"
-      python3 -I "${ROOT}/tests/live/lane_config_oracle.py" --disable-stage "${LAYOUT}/safe-gate-lib.sh" || exit 1
+      mutate_audit --disable-stage || exit 1
     fi
     stage_agent=""
     [[ "${stage_trial}" != agent ]] || stage_agent=1
     LIVE_GATE_AGENT="${stage_agent}" run_live_gate "${l_bin}" install @corp/lib@1.0.0
     if [[ "${stage_trial}" == unchecked ]]; then
-      mv -- "${CASE}/original-gate-lib" "${LAYOUT}/safe-gate-lib.sh"
+      restore_audit
       if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" ]]; then
         pass "${ver}: L5 disabling the staging recheck lets the changed npmrc install"
       else
