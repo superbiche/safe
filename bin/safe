@@ -618,7 +618,8 @@ cmd_explain() {
     def wrap($width; $indent):
       ($width - ($indent | length)) as $room
       | [splits(" ")] | reduce .[] as $w ([[]];
-        (.[-1] | map(length) | add // -1) + 1 + ($w | length) as $len
+        # The sum is in parentheses: in jq 1.7, `a + b as $x` binds b alone.
+        ((.[-1] | map(length) | add // -1) + 1 + ($w | length)) as $len
         | if ($len > $room) then . + [[$w]] else .[0:-1] + [.[-1] + [$w]] end)
       | map($indent + join(" ")) | join("\n");
 
