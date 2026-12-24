@@ -700,7 +700,7 @@ safe_test_setup_isolation() {
 safe_test_operator_receipt_fixture() {
   python3 - "$@" <<'PY'
 import os, pathlib, pty, subprocess, sys
-assert sys.argv[1].endswith('/safe-audit') and sys.argv[2] == 'record-installed'
+assert sys.argv[1].endswith('/safe-audit') and sys.argv[2] in ('record-installed', 'approvals')
 root = pathlib.Path(os.environ['SAFE_TEST_ROOT']).resolve()
 for name in ('HOME', 'SAFE_RUN_CONFIG_DIR', 'SAFE_AUDIT_DATA_DIR', 'SAFE_RUN_DATA_DIR', 'SAFE_AUDIT_CONFIG_DIR'):
     if os.environ.get(name):

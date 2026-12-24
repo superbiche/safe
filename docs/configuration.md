@@ -140,54 +140,53 @@ up to ten seconds before reading and replacing the file. This covers parallel
 checks, confirmations, and both direct and project revocations. The lock
 stays on the directory when the file is replaced.
 
-`install-known.json` is machine-written by `safe audit package-audit --gate install`:
-one latest entry per `ecosystem:name` recording the pinned resolved version that
-passed a clean version-aware check, the reasons, and a pointer to the check
-receipt. Its `approvals` map also retains exact ecosystem/name/version/source
-consent from gate confirmations independently of the latest audit evidence.
-New confirmations include the decision that produced them. A typed override
-retains its advisory IDs across subsequent answers. For sharing, an unnamed
-project dependency has a separate `closure` scope, even when the same
-version has a named install decision. Older approvals
-stay local. With [install peers](safe-run.md#install-peers) configured,
-`install_versions` keeps separate source-bound GO and tolerated WARN
-versions, so accepting another version does not withdraw the first one.
-Removing adverse evidence from the latest slot also removes the affected
-version from this set. Only the latest GO receipt supplies offline evidence.
-Later audits still run, but reuse that consent without another terminal prompt;
-revoking stale clean evidence does not erase an operator decision. Removing the
-corresponding `approvals` entry withdraws that local consent. Legacy
-`packages` receipts cannot prove operator presence and grant no install consent. Source identity binds the effective registry
-selectors, not a content digest: replaced bytes under the same registry version
-are not detected by this consent store. Package-manager integrity checks remain
-responsible for artifact integrity. Clean evidence still supports the separate
-offline/timeout fallback within `install.auto_allow_ttl_days` (it reads `GO`
-receipts only, and still does); no `safe run` exec path consults install
-consent. Across both today's install gate and the project lane, a receipt that
-states clean evidence (`GO`) is always removed when evidence on its artifact is
-adverse, whereas an operator-decision receipt (`WARN_TTY_OVERRIDE`,
-`GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`, `WARN_TOLERATED`) is protected
-while the artifact resolves to one version, is not `BLOCK`ed, passes the
-blocklist, and still has the operator's own local authority on this machine
-(local approval or a local non-followed `host-allow` pin on the default
-source): adverse `WARN` checks leave it in place, and non-terminal writers
-(`GO`, `GO_PENDING_SOCKET`, `WARN_TOLERATED`, and the receipt writes of
-followed passes) leave it untouched so signed exports keep carrying the
-allowance. Any `BLOCK` (including an advisory-only `BLOCK` that passes locally
-on an approval), an unreadable blocklist, the operator's own authority gone
-(neither a matching local approval nor a matching local non-followed
-`host-allow` pin on the default source), another source or version, or a
-followed-only pass with no local authority still removes or overwrites the
-receipt. While a confirmation's receipt is protected, a clean
-check of that exact artifact records no `GO`, so the timeout fallback does not
-serve that artifact. A confirmation's receipt (`WARN_TTY_OVERRIDE`,
-`GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`) that is already gone is never
-written again without an operator terminal — that covers a machine that lost
-it before this change, a blocking advisory that later stops blocking, an unreadable blocklist,
-and a receipt evicted by another version of the same package (one `.packages`
-slot per `ecosystem:name`): the origin keeps passing on its approval and no
-prompt asks again. A clean (`GO`) or tolerated (`WARN_TOLERATED`) receipt is
-written again by the next check that earns it. Operator
+`install-known.json` is machine-written by `safe audit package-audit --gate install`
+and `safe audit record-installed`. It keeps two kinds of record apart.
+
+**Evidence** is what the last check of a package gave: one `packages` entry per
+`ecosystem:name`, with the resolved version, the verdict, the reasons, the
+source and a pointer to the check receipt. The next check replaces it, and a
+check that finds something adverse removes it. Only a `GO` entry serves the
+offline/timeout fallback, within `install.auto_allow_ttl_days`. No
+`safe run` exec path consults it. With
+[install peers](safe-run.md#install-peers) configured, `install_versions` also
+keeps every source-bound version that passed, so accepting another version does
+not withdraw the first one.
+
+**A decision** is what the operator accepted at a terminal: one `approvals` row
+per exact ecosystem, name, version and source, with the kind of confirmation
+and, for a typed override, the advisories it accepted. Later audits still run,
+but reuse that consent without another terminal prompt. Another version, a clean
+check or an adverse check never replaces or removes it. For sharing, an
+unnamed project dependency has a separate `closure` scope, even when the same
+version has a named install decision. An approval recorded without its kind (an
+older release) stays local.
+
+A decision of a kind that travels (`WARN_TTY_OVERRIDE`, `GO_SOCKET_DECLINED`,
+`GO_PENDING_CONFIRMED`, a confirmed tolerated WARN) has an `allowed` date while
+the artifact passes here. The signed export states those that have it. A
+`BLOCK` or an unreadable blocklist takes the date away, and the next check that
+lets the artifact pass gives it back. So a follower may install what the origin
+installs on its approval, and nothing else.
+
+To see the approvals of this machine, and to take one back at your terminal:
+
+```bash
+safe audit approvals
+safe audit approvals remove npm:left-pad@1.3.0
+```
+
+The removal takes the exact ecosystem, name, version and source (`--source`,
+as the list prints it, when it is not the default registry). It also removes
+the evidence of that artifact, and the next install is judged again. Followers
+keep the allowance until they read the next signed statement. An operator who
+lost a decision restates it the same way: remove the approval, then install
+again at the terminal.
+
+Source identity binds the effective registry selectors, not a content digest:
+replaced bytes under the same registry version are not detected by this store.
+Package-manager integrity checks remain responsible for artifact integrity. A
+`packages` entry never proves operator presence and grants no install consent. Operator
 host-execution trust stays in `host-allow.json`, which is TTY-gated and
 unchanged.
 
@@ -1545,10 +1544,13 @@ pass and warnings under `environment.release_follow`.
   leading `~/` is the record's home, and the value is used only when it is an absolute path after that expansion: a relative value is refused (the default applies; `safe status`, `safe doctor` and
   `safe doctor --json` say so), because a relative directory would be the caller's current directory. Point it at a shared/synced location (e.g.
   `~/Sync/config/safe/socket-cache/`) to pay Socket's per-package scoring once
-  across trusted machines instead of on every host. The cache is safe to share:
-  entries are per-package JSON keyed by purl (no secrets — Socket scores are
-  public), atomically written, and TTL-bounded, so concurrent writers and stale
-  entries are already handled. This key is the only way to name the cache
+  across machines instead of on every host. An entry holds only the score and
+  the name, severity and category of each alert, never the rest of Socket's
+  answer. safe notes in its own cache (`<cache root>/socket-own`) which entries
+  it wrote. An entry that another machine or program wrote can make a verdict
+  worse, never better: it is used when it is adverse and this machine has no
+  score of its own, and otherwise Socket is asked as if it were not there. An entry
+  dated in the future is not used. This key is the only way to name the cache
   directory: `SAFE_AUDIT_SOCKET_CACHE_DIR` is not read.
 
 Common sandbox settings include:

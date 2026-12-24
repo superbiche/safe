@@ -133,6 +133,8 @@ safe audit ioc --update [--since <duration>] [--all | --machine <csv>]
 safe audit setup [<machine> | --all | --machine <csv>] [--bundle <scanners.tar.gz|latest>] [--validate-path <path>]
 safe audit setup --create-bundle [<scanners.tar.gz>]
 safe audit diff [--all | --machine <csv>] [--since <duration-or-date>] [--project <path>]
+safe audit approvals
+safe audit approvals remove <ecosystem>:<package>@<version> [--source <source>]
 safe audit lockfile-support [--json]
 safe audit tools-report [--json]
 safe audit status
