@@ -53,6 +53,10 @@ safe_test_layout "${ROOT}" "${LAYOUT}" --operator-home "${OP_HOME}" --roots-unde
   exit 1
 }
 
+# A fixture commit names its own identity (ws_commit_all). Without this setting git makes one up on a host whose
+# name has a domain and refuses on any other, so a fixture that forgot it passed or failed by the machine (ticket 2415).
+git config --global user.useConfigOnly true || exit 1
+
 # Enable the project lane (with cooldown_days=0 for offline hermetic judging) in the layout's run config root.
 RUN_CFG_DIR="$(safe_test_root "${LAYOUT}" config)/run"
 mkdir -p "${RUN_CFG_DIR}"
@@ -499,7 +503,19 @@ reset_stub_state() {
 
 # Build a deterministic SRI sha512 string for fixture entries.
 fake_sri() {
-  printf 'sha512-%s' "$(printf '%s' "$1" | sha512sum | cut -d' ' -f1 | xxd -r -p | base64 -w0)"
+  printf 'sha512-%s' "$(printf '%s' "$1" | openssl dgst -sha512 -binary | base64 -w0)"
+}
+
+# Commit everything in $1 as the fixture's committed state. A case that says "differs from the committed one" means
+# nothing over a commit that did not happen, so a failed one ends the suite here instead of blaming the product.
+ws_commit_all() {
+  local dir="$1" message="$2" left
+  if ! ( cd "${dir}" && export GIT_CONFIG_SYSTEM=/dev/null && git add -A \
+        && git -c user.name=t -c user.email=t@example.invalid commit -q -m "${message}" ) \
+      || ! left="$(git -C "${dir}" status --porcelain)" || [[ -n "${left}" ]]; then
+    printf 'FAIL - fixture commit in %s did not happen (%s)\n' "${dir}" "${message}" >&2
+    exit 1
+  fi
 }
 
 # Helper to run the layout's `safe gate npm --` dispatcher in $1 with args $2...
@@ -540,8 +556,8 @@ make_ws_repo() {
   }
 }
 JSON
-  ( cd "${dir}" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q -b main && git add -A \
-    && git -c user.name=t -c user.email=t@example.invalid commit -q -m init )
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q -b main "${dir}" || exit 1
+  ws_commit_all "${dir}" init
 }
 
 set_default_ws_map() {
@@ -1720,8 +1736,7 @@ case_section_l_m_n_p() {
   make_ws_repo "${ws}"
   printf '{"name":"ws-root","version":"1.0.0","workspaces":["packages/*"],"dependencies":{"goodpkg":"file:foo\\u0000decoy"}}\n' > "${ws}/package.json"
   printf 'decoy\n' > "${ws}/decoy)"
-  git -C "${ws}" add -A
-  git -C "${ws}" commit -qm "commit root with NUL spec and decoy"
+  ws_commit_all "${ws}" "commit root with NUL spec and decoy"
   printf '{"name":"@ws/alpha","version":"1.0.0","dependencies":{"bad":"git+https://example.com/x.git"}}\n' > "${ws}/packages/alpha/package.json"
   reset_stub_state; set_default_ws_map
   SSL_CERT_FILE="" run_gate_npm "${ws}" install
@@ -1739,8 +1754,7 @@ case_section_l_m_n_p() {
   # refuses 100 naming packages/alpha/package.json as uncommitted, no bash NUL warning, 1 stderr line, 0 delegate calls.
   make_ws_repo "${ws}"
   printf '{"name":"ws-root","version":"1.0.0","workspaces":["packages/*"],"dependencies":{"a\\u0000decoy":"file:foo"}}\n' > "${ws}/package.json"
-  git -C "${ws}" add -A
-  git -C "${ws}" commit -qm "commit root with NUL dep name"
+  ws_commit_all "${ws}" "commit root with NUL dep name"
   printf '{"name":"@ws/alpha","version":"1.0.0","dependencies":{"bad":"git+https://example.com/x.git"}}\n' > "${ws}/packages/alpha/package.json"
   reset_stub_state; set_default_ws_map
   SSL_CERT_FILE="" run_gate_npm "${ws}" install
