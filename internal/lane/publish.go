@@ -47,6 +47,7 @@ func (r *Run) publish() *Stop {
 	if r.Plan.LockOnly {
 		r.facts.published = "lockfile"
 	}
+	r.step("scan")
 	r.startScan()
 	r.logPrivate()
 	if !r.Plan.LockOnly {

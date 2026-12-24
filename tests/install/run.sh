@@ -1404,7 +1404,7 @@ harness_port_case() {
     elif [[ -n "${LANE_RELEASES_BASE:-}" ]]; then printf 'releases_base=%s\n' "${LANE_RELEASES_BASE}"
     else printf 'releases_old=1\n'; fi
     [[ "${SAFE_CORE_SIGNAL_EARLY:-0}" != 1 ]] || printf 'lane_at.bind=signal\n'
-    [[ -z "${SAFE_CORE_EDIT_LOCK_AFTER_PUBLISH:-}" ]] || printf 'lane_at.scripts=edit-lock\n'
+    [[ -z "${SAFE_CORE_EDIT_LOCK_AFTER_PUBLISH:-}" ]] || printf 'lane_at.scan=edit-lock\n'
     [[ -z "${SAFE_CORE_SLEEP_SUB:-}" ]] || printf 'lane_at.%s=sleep:%s\n' "${SAFE_CORE_SLEEP_SUB#project-}" "${SAFE_CORE_SLEEP}"
     sed -n 's/^SAFE_SYSTEM_PATH=/system_path=/p' "$(harness_shell_program "${BIN_DIR}/safe")"
   } >> "${seams}"
