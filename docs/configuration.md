@@ -1675,7 +1675,7 @@ of the machine.
   can have no checksum.
 - **A tree that is already there.** Advisories, the blocklist and private origins are read for every install. The installation itself
   is skipped when the lane installed this `node_modules` for the same lockfile, manifests and settings, and every package is
-  still in its place: the output says that the tree was kept. Another change starts from a copy of that tree. Like
+  still in its place: the output says that the tree was kept, and the project scan is waited for 5 seconds instead of 60. Another change starts from a copy of that tree. Like
   Yarn, the lane does not read the files of a kept tree again, so one that was edited in place stays as it is; remove `node_modules`
   to have everything installed anew. A tree that `safe install --reuse` copied from such a checkout counts as installed by the lane. One
   that Yarn or anything else made does not, and is replaced.
