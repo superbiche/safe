@@ -7,6 +7,15 @@ import (
 	"unicode/utf8"
 )
 
+// BatchEcosystem takes "--ecosystem <name>" off the front of the words. Without
+// it the request is about npm packages.
+func BatchEcosystem(argv []string) (name string, rest []string) {
+	if len(argv) >= 2 && argv[0] == "--ecosystem" {
+		return argv[1], argv[2:]
+	}
+	return "npm", argv
+}
+
 // BatchMode preserves the positional CLI. Unrecognised words are ignored.
 // Only the original argv supplies a state directory, never a parser reply.
 func BatchMode(argv []string) string {
