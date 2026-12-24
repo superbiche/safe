@@ -38,7 +38,7 @@ func gateCommand(tool string) command {
 }
 
 func init() {
-	for tool := range newGate(nil).Tools {
+	for _, tool := range newGate(nil).Names() {
 		gateTools[tool] = gateCommand(tool)
 	}
 }

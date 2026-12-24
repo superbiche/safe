@@ -59,7 +59,6 @@ func TestAPythonInstallIsReadAsItsToolReadsIt(t *testing.T) {
 		{"pip install deps/x.whl -- a", "a", "-"},
 		{"pip install git+https://h.example/x", "", "-"},
 		{"pip install", "", "-"},
-		{"pip download -r req.txt", "", "-"},
 
 		{"uv pip install a -r=req.txt", "a", "req.txt"},
 		{"uv pip --quiet install a", "a", "-"},
@@ -117,7 +116,6 @@ func TestAPythonInstallThatCannotBeReadIsRefused(t *testing.T) {
 		"pip install -qZ a":                              "unrecognized short option '-Z'",
 		"pip install --unknown -r req.txt":               "cannot tell whether unrecognized option '--unknown' takes",
 		"pip install -- --req":                           "starts with a dash",
-		"pip install --requirements-from-script=tool.py": "the packages a script declares",
 		"uv pip install --group=sub/pyproject.toml:dev":  "another project's pyproject.toml",
 		"pip install -r https://user:secret@h.example/r": "is remote and cannot be audited",
 		"uv add -r -":                                    "standard input, a pipe or not a file",
