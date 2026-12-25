@@ -425,11 +425,7 @@ func (c *command) Publication(r *lane.Run) (projectlane.BindRequest, *lane.Stop)
 	if stop := c.fetchBuilds(r); stop != nil {
 		return request, stop
 	}
-	inside, _ := rel(r.Project, r.Project+"/"+c.member())
 	words := c.sync("--no-build", "--no-install-local")
-	if inside = strings.Trim(inside, "/"); inside != "" {
-		words = append([]string{"--project", inside}, words...)
-	}
 	// uv makes an environment that can be moved only when it is asked to by
 	// name. The staging directory then gives way to the project's.
 	request.Argv = append([]string{"/bin/sh", "-c", `"$0" venv --quiet --relocatable --no-project ` + treeName + ` && exec "$0" "$@"`, c.rt.uv}, words...)

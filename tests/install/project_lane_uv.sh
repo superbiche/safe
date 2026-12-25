@@ -1010,6 +1010,65 @@ case_project_python_never_runs_before_judgement() {
   expect "uv run --python .venv/bin/python still works when .venv points outside the project" "${LEFT}"
 }
 
+case_workspace_package_selection() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  mkdir -p "${PROJ}/packages/one/src/one"
+  printf 'X = 1\n' > "${PROJ}/packages/one/src/one/__init__.py"
+  printf '[project]\nname = "one"\nversion = "1"\nrequires-python = ">=3.11"\ndependencies = ["acme-app"]\n%b' "${OWN}" > "${PROJ}/packages/one/pyproject.toml"
+  base_project '"acme-dev"' "${OWN}[tool.uv.workspace]\nmembers = [\"packages/*\"]\n" || return
+
+  # From workspace root targeting member one.
+  DIR=""
+  lane add --package one acme-extra==4.0.0
+  expect "from root: add --package one succeeds" 0 || return
+  holds "from root: add --package one edits member manifest" grep -q 'acme-extra' "${PROJ}/packages/one/pyproject.toml"
+  holds "from root: add --package one installs member deps" installed acme_extra 4.0.0
+  holds "from root: add --package one installs member package" installed one 1
+
+  lane remove --package one acme-extra
+  expect "from root: remove --package one succeeds" 0 || return
+  holds "from root: remove --package one removes dep from venv" absent acme_extra
+  holds "from root: remove --package one keeps member dep" installed acme_app 2.0.0
+
+  lane sync --package one
+  expect "from root: sync --package one succeeds" 0 || return
+  holds "from root: sync --package one installs member dep" installed acme_app 2.0.0
+  holds "from root: sync --package one omits root dep" absent acme_dev
+
+  # From member one targeting root demo.
+  DIR="${PROJ}/packages/one"
+  lane add --package demo acme-extra==4.0.0
+  expect "from member: add --package demo succeeds" 0 || return
+  holds "from member: add --package demo edits root manifest" grep -q 'acme-extra' "${PROJ}/pyproject.toml"
+  holds "from member: add --package demo installs root deps" installed acme_extra 4.0.0
+  holds "from member: add --package demo installs root package" installed demo 0.1.0
+
+  lane remove --package demo acme-extra
+  expect "from member: remove --package demo succeeds" 0 || return
+  holds "from member: remove --package demo removes dep from venv" absent acme_extra
+  holds "from member: remove --package demo keeps root dep" installed acme_dev 3.0.0
+
+  lane sync --package demo
+  expect "from member: sync --package demo succeeds" 0 || return
+  holds "from member: sync --package demo installs root dep" installed acme_dev 3.0.0
+  holds "from member: sync --package demo omits member dep" absent acme_app
+
+  # From member one targeting itself.
+  lane add --package one acme-extra==4.0.0
+  expect "from member: add --package one succeeds" 0 || return
+  holds "from member: add --package one installs member dep" installed acme_extra 4.0.0
+
+  lane remove --package one acme-extra
+  expect "from member: remove --package one succeeds" 0 || return
+  holds "from member: remove --package one removes dep" absent acme_extra
+
+  lane sync --package one
+  expect "from member: sync --package one succeeds" 0 || return
+  holds "from member: sync --package one installs member dep" installed acme_app 2.0.0
+  holds "from member: sync --package one omits root dep" absent acme_dev
+  DIR=""
+}
+
 mapfile -t CASES < <(declare -F | sed -n 's/^declare -f \(case_\)/\1/p')
 (( $# == 0 )) || CASES=("$@")
 for name in "${CASES[@]}"; do MORE_ENV=(); DIR=""; "${name}"; done
