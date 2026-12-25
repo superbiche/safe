@@ -777,3 +777,34 @@ func TestAuthJsonSettingsAreReadAndRestricted(t *testing.T) {
 		t.Errorf("COMPOSER_AUTH non-auth key should refuse, got %+v", stop)
 	}
 }
+
+func TestRemovingPatchesPluginClearsPlannedPatches(t *testing.T) {
+	project := t.TempDir()
+	sum := sha256.Sum256([]byte(onePatch))
+	digest := hex.EncodeToString(sum[:])
+	write(t, project+"/patches/one.patch", onePatch)
+	write(t, project+"/"+patchesLock, `{"_hash":"x","patches":{"acme/dev":[{"package":"acme/dev","description":"d","url":"patches/one.patch","sha256":"`+digest+`","depth":1}]}}`)
+
+	c, r := commandOf(t, project)
+	own := manifest{object{}}
+	before := lockOf(t, pluginEntry(patchesPlugin, "2.0.0")+","+entry("acme/dev", "3.0.0", ""), "")
+	c.sortPlugins(r, own, before)
+	if len(c.patches["acme/dev"]) != 1 {
+		t.Fatalf("expected patches before removal, got %v", c.patches)
+	}
+
+	// Removing cweagans/composer-patches must clear stale patches from the earlier lockfile.
+	after := lockOf(t, entry("acme/dev", "3.0.0", ""), "")
+	c.sortPlugins(r, own, after)
+	if len(c.patches) != 0 {
+		t.Errorf("stale patches stayed after removing plugin: %v", c.patches)
+	}
+
+	// Switching plugins off must also clear stale patches.
+	c.sortPlugins(r, own, before)
+	c.settings.noPlugins = true
+	c.sortPlugins(r, own, before)
+	if len(c.patches) != 0 {
+		t.Errorf("stale patches stayed with --no-plugins: %v", c.patches)
+	}
+}

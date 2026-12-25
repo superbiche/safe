@@ -200,6 +200,7 @@ func olderAPI(version string) bool {
 // sortPlugins separates the active plugins of a lockfile into the ones that
 // change nothing here and the others, each with what it does.
 func (c *command) sortPlugins(r *lane.Run, own manifest, lock *lockfile) (listed []string, others []oddPlugin) {
+	c.patches = nil
 	if c.settings.noPlugins {
 		return nil, nil
 	}

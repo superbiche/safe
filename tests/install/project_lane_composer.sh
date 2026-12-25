@@ -511,6 +511,13 @@ case_patched_packages() {
   holds "no repository stays in the package" test ! -e "${PROJ}/vendor/acme/dev/.git"
   lane install
   expect "the same patch gives the recorded content again" 0
+  # Removing composer-patches must leave the unpatched package in vendor/.
+  commit_all
+  lane remove cweagans/composer-patches
+  expect "removing composer-patches succeeds" 0 "1 removed"
+  holds "removing composer-patches restores unpatched content" grep -qx old "${PROJ}/vendor/acme/dev/a.txt"
+  # Restore for the patch-mismatch checks below.
+  git -C "${PROJ}" checkout -q composer.json composer.lock
   printf 'x' >> "${PROJ}/patches/one.patch"
   lane install
   expect "a patch that is not the locked one is refused while uncommitted" 100 "not the one of patches.lock.json"
