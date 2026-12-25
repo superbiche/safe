@@ -1,10 +1,12 @@
 package setup
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/roots"
@@ -190,6 +192,41 @@ func (s *session) miseShims() string {
 		return dir + "/shims"
 	}
 	return s.roots.Home + "/.local/share/mise/shims"
+}
+
+// closeRoots takes the write permission of group and others off directories of
+// safe. A release before 2.0.0 made them under the umask of the caller's shell,
+// and the reports of the project lane are not written below a directory that
+// somebody else can write in. What a link leads to is not safe's.
+func (s *session) closeRoots() {
+	r := s.roots
+	dirs := []string{r.Config, r.Data, r.Cache}
+	if info, err := os.Lstat(r.Config); err == nil && info.IsDir() {
+		dirs = append(dirs, r.Config+"/run")
+	}
+	for _, name := range dirs {
+		if err := closeDir(name); err == nil {
+			s.info("%s could be written by its group or by others; now only you can", name)
+		} else if err != errClosed {
+			s.warn("%s can be written by other users, and safe cannot change that: %v", name, err)
+		}
+	}
+}
+
+var errClosed = errors.New("nothing to change")
+
+// closeDir changes the directory it opened, never one put in its place.
+func closeDir(name string) error {
+	dir, err := os.OpenFile(name, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return errClosed // none, or a link
+	}
+	defer dir.Close()
+	info, err := dir.Stat()
+	if err != nil || info.Mode().Perm()&0o022 == 0 {
+		return errClosed
+	}
+	return dir.Chmod(info.Mode() &^ 0o022)
 }
 
 func ensureDirs(dirs ...string) error {

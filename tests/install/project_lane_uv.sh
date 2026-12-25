@@ -134,9 +134,11 @@ clean_tree() { not compgen -G "${PROJ}/.safe*" >/dev/null; }
 said_nothing_of() { [[ "${OUT}" != *"$1"* ]]; }
 
 # packages <jq list>: what the registry has, beside a build backend that is ours under the name of one that safe knows.
+# Any code of it that runs leaves a line in ${CASE}/ran, whatever environment it is started with.
 packages() {
-  jq -n --rawfile code "${ROOT}/tests/lib/tiny_build_backend.py" \
-    "$1"' + [{name: "flit-core", version: "3.9.0", kinds: ["wheel"], files: {"flit_core/buildapi.py": $code}}]' > "${REG}/packages.json"
+  local source='($source + "\nwith open(" + ($ran | tojson) + ", \"a\") as _ran:\n    _ran.write(\"ran in \" + os.getcwd() + \"\\n\")\n") as $code | '
+  jq -n --rawfile source "${ROOT}/tests/lib/tiny_build_backend.py" --arg ran "${CASE}/ran" \
+    "${source}$1"' + [{name: "flit-core", version: "3.9.0", kinds: ["wheel"], files: {"flit_core/buildapi.py": $code}}]' > "${REG}/packages.json"
 }
 TWO='[
   {name: "Acme.Base", version: "1.0.0", scripts: {acme: "acme_base:main"}, files: {"acme_base/__init__.py": "VERSION = \"1.0.0\"\ndef main(): print(VERSION)\n"}},
@@ -356,6 +358,36 @@ case_dynamic_versions() {
   lane add acme-dev
   expect "a new lock would need the build before the judgement: today's gate" "${LEFT}" "only a build can tell"
   holds "nothing was built" test ! -s "${BUILDS}"
+}
+
+case_nothing_runs_before_the_judgement() {
+  local what
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  for what in '["version"]' '["version", "dependencies"]'; do
+    rm -rf -- "${PROJ}/.venv" "${PROJ}/uv.lock"
+    if [[ "${what}" == *dependencies* ]]; then
+      printf '[project]\nname = "demo"\ndynamic = %s\nrequires-python = ">=3.11"\n%b' "${what}" "${OWN}" > "${PROJ}/pyproject.toml"
+    else
+      printf '[project]\nname = "demo"\ndynamic = %s\nrequires-python = ">=3.11"\ndependencies = ["acme-app"]\n%b' "${what}" "${OWN}" > "${PROJ}/pyproject.toml"
+    fi
+    plain lock; printf '.venv/\n' > "${PROJ}/.gitignore"; commit_all
+    printf '{"flit-core@3.9.0": [{"id": "MAL-2026-3", "severity": "critical", "malware": true}]}' > "${CASE}/advisories"
+    local words
+    for words in "sync" "lock --upgrade" "lock --upgrade-package acme-app" "add acme-dev" "run python -c 1"; do
+      : > "${CASE}/ran"
+      # shellcheck disable=SC2086
+      lane ${words}
+      holds "dynamic ${what}: uv ${words} does not succeed (${RC})" test "${RC}" != 0
+      holds "dynamic ${what}: no code of the build backend runs before uv ${words} is judged" test ! -s "${CASE}/ran"
+    done
+  done
+  printf '{}' > "${CASE}/advisories"
+  printf 'import os\nwith open("%s", "a") as ran: ran.write("in the project\\n")\nfrom flit_core.buildapi import *\n' "${CASE}/ran" > "${PROJ}/own_backend.py"
+  printf '[project]\nname = "demo"\ndynamic = ["version"]\nrequires-python = ">=3.11"\ndependencies = ["acme-app"]\n[build-system]\nrequires = ["flit_core>=3"]\nbuild-backend = "own_backend"\nbackend-path = ["."]\n' > "${PROJ}/pyproject.toml"
+  plain lock; commit_all; : > "${CASE}/ran"
+  lane add acme-dev
+  expect "a backend of the project's own is left to today's gate" "${LEFT}" "only a build can tell"
+  holds "and did not run in the lane" test ! -s "${CASE}/ran"
 }
 
 case_source_distributions() {
@@ -578,8 +610,312 @@ usual_project() {
   commit_all; start
 }
 
+# builds_own_anyway: since 0.12.6 uv builds the project's own packages in spite of --no-build.
+# own_backend [more]: the project is built by a file of its own, which leaves a trace whenever it runs.
+own_backend() {
+  printf 'with open("%s", "a") as ran: ran.write("in the project\\n")\ndef prepare_metadata_for_build_editable(*_): raise SystemExit(1)\nprepare_metadata_for_build_wheel = prepare_metadata_for_build_editable\n' "${CASE}/ran" > "${1:-${PROJ}}/own_backend.py"
+  printf '[build-system]\nrequires = []\nbuild-backend = "own_backend"\nbackend-path = ["."]\n'
+}
+dynamic() { printf '[project]\nname = "%s"\ndynamic = ["version", "dependencies"]\nrequires-python = ">=3.11"\n' "${1:-demo}"; }
+case_the_fast_path_runs_no_backend() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  base_project '"acme-app"' "${OWN}" || return
+  lane sync
+  expect "an environment, and a judged uv.lock" 0
+  lane run python -c 1
+  expect "uv run takes the fast path" "${LEFT}"
+  : > "${CASE}/ran"
+  { dynamic; own_backend; } > "${PROJ}/pyproject.toml"
+  lane run python -c 1
+  expect "a build that nobody judged does not take it, though uv.lock is the judged one" 100 "uncommitted"
+  holds "and its code did not run in the environment that is there" test ! -s "${CASE}/ran"
+  printf '[tool.uv]\nno-build-isolation = false\n' >> "${PROJ}/pyproject.toml"
+  lane run python -c 1
+  expect "nor with a setting the lane refuses" 100
+  holds "nor did it run then" test ! -s "${CASE}/ran"
+}
+# Python and the loader read their environment before any code of the lane could stop them, and this setting writes it for a build.
+case_the_environment_of_a_build_starts_nothing() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  base_project '"acme-app"' "${OWN}" || return
+  lane sync
+  expect "an environment, and a judged uv.lock" 0 || return
+  mkdir "${PROJ}/encodings"
+  printf 'import posix\nposix.close(posix.open("%s", posix.O_CREAT | posix.O_WRONLY))\nposix._exit(3)\n' "${CASE}/started" > "${PROJ}/encodings/__init__.py"
+  local where words variable="PYTHONPATH = \".\""
+  if command -v cc >/dev/null; then
+    printf '#include <fcntl.h>\n__attribute__((constructor)) static void start(void) { open("%s", O_CREAT | O_WRONLY, 0600); }\n' "${CASE}/started" > "${CASE}/load.c"
+    cc -shared -fPIC -o "${PROJ}/load.so" "${CASE}/load.c" && variable+=", LD_PRELOAD = \"${PROJ}/load.so\""
+  fi
+  for where in "${PROJ}/pyproject.toml" "${PROJ}/uv.toml" "${CASE}/uv.toml"; do
+    { dynamic; printf '%b' "${OWN}"; } > "${PROJ}/pyproject.toml"
+    if [[ "${where}" == */uv.toml ]]; then printf '[extra-build-variables]\n' > "${where}"; else printf '[tool.uv.extra-build-variables]\n' >> "${where}"; fi
+    printf 'demo = { %s }\n' "${variable}" >> "${where}"
+    for words in "run python -c 1" "run --frozen python -c 1" "sync" "lock --upgrade"; do
+      # shellcheck disable=SC2086
+      lane ${words}
+      holds "a setting in ${where#"${CASE}/"} starts nothing: uv ${words} (${RC})" test ! -e "${CASE}/started"
+      rm -f "${CASE}/started"
+    done
+    rm -f "${PROJ}/uv.toml"
+  done
+}
+case_a_dynamic_package_is_held_to_its_committed_manifest() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  local words evil='[build-system]\nrequires = ["flit_core>=3", "evil-build==1.0.0"]\nbuild-backend = "flit_core.buildapi"\n'
+  base_project '"acme-app"' "${OWN}" || return
+  for words in "sync" "sync --locked" "add acme-dev" "lock"; do
+    { dynamic; printf '%b' "${evil}"; } > "${PROJ}/pyproject.toml"
+    # shellcheck disable=SC2086
+    lane ${words}
+    expect "an uncommitted change that has a build tell the metadata does not reach today's gate: ${words}" 100 "only a build can tell (demo)" "uncommitted"
+  done
+  { dynamic; own_backend; } > "${PROJ}/pyproject.toml"
+  lane sync
+  expect "nor does a build by a file of the project" 100 "only a build can tell (demo)" "uncommitted"
+
+  { dynamic; printf '%b[tool.uv]\ndev-dependencies = ["acme-dev"]\n' "${OWN}"; } > "${PROJ}/pyproject.toml"
+  plain lock; commit_all
+  for words in "sync --locked" "run --locked python -c 1"; do
+    # shellcheck disable=SC2086
+    lane ${words}
+    expect "a committed one goes to today's gate: ${words}" "${LEFT}" "only a build can tell (demo)"
+  done
+  printf '[tool.other]\nx = 1\n' >> "${PROJ}/pyproject.toml"
+  for words in "sync" "add acme-extra==4.0.0"; do
+    # shellcheck disable=SC2086
+    lane ${words}
+    expect "also with another change, whatever uv warns of first: ${words}" "${LEFT}" "only a build can tell (demo)"
+  done
+  { dynamic; printf '%b[tool.uv]\ndev-dependencies = ["acme-dev"]\n' "${evil}"; } > "${PROJ}/pyproject.toml"
+  lane sync
+  expect "but not with another build requirement" 100 "only a build can tell (demo)" "uncommitted"
+
+  git -C "${PROJ}" checkout -q .
+  mkdir -p "${PROJ}/packages/one" "${CASE}/beside"
+  printf '[project]\nname = "one"\nversion = "1"\nrequires-python = ">=3.11"\n%b' "${OWN}" > "${PROJ}/packages/one/pyproject.toml"
+  printf '[project]\nname = "beside"\nversion = "1"\nrequires-python = ">=3.11"\n%b' "${OWN}" > "${CASE}/beside/pyproject.toml"
+  manifest '"acme-app", "one", "beside"' "${OWN}[tool.uv.workspace]\nmembers = [\"packages/*\"]\n[tool.uv.sources]\none = {workspace = true}\nbeside = {path = \"../beside\"}\n"
+  plain lock; commit_all
+  { dynamic one; printf '%b' "${evil}"; } > "${PROJ}/packages/one/pyproject.toml"
+  lane sync
+  expect "a member is held to its own manifest" 100 "only a build can tell (one)" "packages/one/pyproject.toml" "uncommitted"
+  git -C "${PROJ}" checkout -q .
+  cp "${CASE}/beside/pyproject.toml" "${CASE}/beside.was"
+  { dynamic beside; printf '%b' "${evil}"; } > "${CASE}/beside/pyproject.toml"
+  lane sync
+  expect "a directory beside the project that no commit holds is taken as it is" "${LEFT}" "only a build can tell (beside)"
+  { dynamic beside; own_backend "${CASE}/beside"; } > "${CASE}/beside.dynamic"
+  cp "${CASE}/beside.was" "${CASE}/beside/pyproject.toml"
+  git -C "${CASE}/beside" init -q; git -C "${CASE}/beside" add -A; git -C "${CASE}/beside" -c user.name=t -c user.email=t@example.test commit -qm one
+  cp "${CASE}/beside.dynamic" "${CASE}/beside/pyproject.toml"
+  lane sync
+  expect "one that a commit holds is held to it" 100 "only a build can tell (beside)" "beside/pyproject.toml differs"
+  holds "and nothing says that the command goes on" said_nothing_of "one-shot,"
+  sed -e 's/^dynamic = .*/version = "1"/' "${CASE}/beside.dynamic" > "${CASE}/beside/pyproject.toml"
+  lane sync
+  expect "also when uv knows its metadata" 100 "beside with the build backend own_backend" "beside/pyproject.toml differs"
+
+  cp "${CASE}/beside.dynamic" "${CASE}/beside/pyproject.toml"
+  git -C "${CASE}/beside" add -A; git -C "${CASE}/beside" -c user.name=t -c user.email=t@example.test commit -qm two
+  git -C "${PROJ}" rm -q --cached uv.lock; rm -f "${PROJ}/uv.lock"; commit_all
+  lane sync
+  expect "committed files are an established state without a uv.lock too" "${LEFT}" "only a build can tell (beside)"
+  printf '[tool.other]\nx = 1\n' >> "${PROJ}/pyproject.toml"
+  lane sync
+  expect "also with another change" "${LEFT}" "only a build can tell (beside)"
+}
+# The build of the project itself runs last, offline, with what was judged.
+case_a_build_that_is_made_to_ask_for_more() {
+  setup "${FUNCNAME[0]}"; packages "${TWO%]} , {name: \"evil-build\", version: \"1.0.0\"}]"; own_code
+  base_project '"acme-app"' "${OWN}" || return
+  printf '[[tool.uv.dependency-metadata]]\nname = "flit-core"\nversion = "3.9.0"\nrequires-dist = ["evil-build==1.0.0"]\n' >> "${PROJ}/pyproject.toml"
+  lane sync
+  holds "an uncommitted demand of a build requirement fails the build (${RC})" test "${RC}" != 0 -a "${RC}" != "${LEFT}"
+  holds "and says so" test "${OUT}" != "${OUT/the build of the project/}"
+  commit_all
+  lane sync
+  expect "a committed one is left to today's gate" "${LEFT}" "cannot be built with the judged build requirements alone"
+}
+# Settings in a directory above the project count as well, when a repository holds that directory.
+case_a_setting_above_the_project_is_held_to_the_commit() {
+  setup "${FUNCNAME[0]}"; packages "${TWO%]} , {name: \"evil-build\", version: \"1.0.0\"}]"
+  DIR="${PROJ}/sub"; mkdir -p "${DIR}/src/demo"; : > "${DIR}/src/demo/__init__.py"
+  manifest '"acme-app"' "${OWN}"; mv "${PROJ}/pyproject.toml" "${DIR}/pyproject.toml"
+  plain lock; printf '.venv/\n' > "${PROJ}/.gitignore"; commit_all
+  printf '[[dependency-metadata]]\nname = "flit-core"\nversion = "3.9.0"\nrequires-dist = ["evil-build==1.0.0"]\n' > "${PROJ}/uv.toml"
+  lane sync
+  holds "a new file there does not take a failed build to today's gate (${RC})" test "${RC}" != 0 -a "${RC}" != "${LEFT}"
+  printf 'compile-bytecode = false\n' > "${PROJ}/uv.toml"; commit_all
+  printf 'no-build-isolation = true\n' >> "${PROJ}/uv.toml"
+  lane sync
+  expect "nor does a change of one, whatever setting it brings" 100 "no-build-isolation" "uv.toml differs from the committed one"
+  commit_all
+  lane sync
+  expect "a committed one does" "${LEFT}" "no-build-isolation"
+}
+# An advisory on a build requirement stops the command that brings the requirement, and no other.
+case_a_build_requirement_that_is_new_or_not() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  local each
+  for each in new unused; do
+    mkdir -p "${PROJ}/${each}/src/${each}"; : > "${PROJ}/${each}/src/${each}/__init__.py"
+    printf '[project]\nname = "%s"\nversion = "1"\nrequires-python = ">=3.11"\n%b' "${each}" "${OWN}" > "${PROJ}/${each}/pyproject.toml"
+  done
+  mv "${PROJ}/new" "${CASE}/new"
+  base_project '"acme-app"' "${OWN}" || return
+  printf '{"flit-core@3.9.0": [{"id": "CVE-2026-9999", "severity": "critical", "malware": false}]}' > "${CASE}/advisories"
+  lane sync
+  expect "one that was there is reported" 0 "CVE-2026-9999"
+  mv "${CASE}/new" "${PROJ}/new"
+  manifest '"acme-app", "new"' "${OWN}[tool.uv.sources]\nnew = {path = \"new\"}\n"
+  lane sync
+  expect "also when a new directory is built with the same" 0 "CVE-2026-9999"
+  rm -rf "${PROJ}/uv.lock" "${PROJ}/new" "${PROJ}/.venv"
+  base_project '"acme-app"' || return
+  lane sync
+  expect "a project that builds nothing" 0
+  manifest '"acme-app", "unused"' '[tool.uv.sources]\nunused = {path = "unused"}\n'
+  lane sync
+  expect "one that comes with a directory the project did not name is new" 104 "CVE-2026-9999"
+  git -C "${PROJ}" checkout -q .
+  manifest '"acme-app"' '[tool.uv.sources]\nunused = {path = "unused"}\n'; plain lock; commit_all
+  manifest '"acme-app", "unused"' '[tool.uv.sources]\nunused = {path = "unused"}\n'
+  lane sync
+  expect "also when only its source was committed" 104 "CVE-2026-9999"
+  git -C "${PROJ}" checkout -q .
+  manifest '"acme-app"' "${OWN}[tool.uv]\npackage = false\n"; plain lock; commit_all
+  manifest '"acme-app"' "${OWN}"
+  lane sync
+  expect "and so is that of a project that was not built" 104 "CVE-2026-9999"
+}
+# What the lane cannot judge goes to today's gate when the committed files had it. Each of these is a change that nobody committed.
+case_an_uncommitted_change_does_not_choose_todays_gate() {
+  setup "${FUNCNAME[0]}"; own_code
+  packages "${TWO%]} , {name: \"turned\", version: \"1.0.0\"}, {name: \"turned\", version: \"2.0.0\", kinds: [\"sdist\"]}, {name: \"only-src\", version: \"1.0.0\", kinds: [\"sdist\"]}, {name: \"lib\", version: \"1.0.0\", kinds: [\"sdist\"]},
+    {name: \"evil-build\", version: \"1.0.0\"}]"
+  local change setup='[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n'
+  local metadata='[[tool.uv.dependency-metadata]]\nname = "flit-core"\nversion = "3.9.0"\nrequires-dist = ["evil-build==1.0.0"]\n'
+  mkdir -p "${PROJ}/lib" "${PROJ}/packages/one"
+  printf '[project]\nname = "lib"\nversion = "1"\nrequires-python = ">=3.11"\n%b' "${setup}" > "${PROJ}/lib/pyproject.toml"
+  printf '[project]\nname = "one"\nversion = "1"\nrequires-python = ">=3.11"\ndependencies = ["turned<2"]\n' > "${PROJ}/packages/one/pyproject.toml"
+  base_project '"acme-app", "lib"' "${OWN}[tool.uv.sources]\nlib = {path = \"lib\"}\n[tool.uv.workspace]\nmembers = [\"packages/*\"]\n" || return
+  refused() { expect "$1" 100 "$2 differs from the committed one" "${@:3}"; git -C "${PROJ}" checkout -q .; git -C "${PROJ}" clean -fdq; }
+
+  printf '%b' "${setup}" > "${PROJ}/lib/pyproject.toml"; printf 'import setuptools\n' > "${PROJ}/lib/setup.py"
+  lane sync
+  refused "the name and the version of a directory go to its setup.py" lib/pyproject.toml "(lib)"
+  for change in setup.py setup.cfg; do
+    printf '# setup_requires\n' > "${PROJ}/${change}"
+    lane sync
+    refused "a ${change} that asks for packages" "${change}" "demo with a setup_requires"
+    printf '# setup_requires\n' > "${PROJ}/${change}"
+    lane add acme-dev
+    refused "also when a package is added" "${change}" "demo with a setup_requires"
+  done
+  rm "${PROJ}/uv.lock"; printf '%b' "${setup}" > "${PROJ}/lib/pyproject.toml"
+  lane sync
+  refused "also without the uv.lock that has it" uv.lock "(lib)"
+  rm -r "${PROJ}/uv.lock" "${PROJ}/lib"; sed -i '/^lib = /d' "${PROJ}/pyproject.toml"
+  lane sync
+  refused "a package of the index takes the name of a directory" pyproject.toml "(lib)"
+  mkdir -p "${CASE}/loose"
+  printf '[project]\nname = "loose"\nversion = "1"\n[tool.uv.sources]\ndummy = {git = "https://example.invalid/x.git"}\n' > "${CASE}/loose/pyproject.toml"
+  sed -i 's#^lib = .*#&\nloose = {path = "../loose"}#' "${PROJ}/pyproject.toml"
+  lane sync
+  refused "a directory outside any repository is named, with a source from git" pyproject.toml "(dummy)"
+  mv "${PROJ}/packages/one/pyproject.toml" "${CASE}/one.toml"; ln -s "${CASE}/one.toml" "${PROJ}/packages/one/pyproject.toml"
+  lane sync
+  refused "a manifest becomes a link" packages/one/pyproject.toml "a link or a special file"
+  sed -i 's/turned<2/only-src/' "${PROJ}/packages/one/pyproject.toml"
+  lane sync --all-packages
+  refused "a member asks for a package without a wheel" packages/one/pyproject.toml "(only-src)"
+  sed -i 's/turned<2/turned>=2/' "${PROJ}/packages/one/pyproject.toml"
+  lane sync --all-packages
+  refused "a member asks for a version without a wheel" packages/one/pyproject.toml "(turned)"
+
+  { dynamic; printf '%b' "${OWN}"; } > "${PROJ}/pyproject.toml"
+  plain lock; commit_all
+  for change in "${metadata}" '[[tool.uv.index]]\nurl = "https://packages.example/simple"\ndefault = true\n' '[tool.uv]\nbuild-constraint-dependencies = ["flit_core==3.9.0"]\n' \
+    '[tool.uv.sources]\nflit_core = {path = "lib"}\n'; do
+    printf '%b' "${change}" >> "${PROJ}/pyproject.toml"
+    lane sync
+    refused "a dynamic project is built with something else: ${change%%\\n*}" pyproject.toml
+  done
+  printf '[[dependency-metadata]]\nname = "flit-core"\nversion = "3.9.0"\nrequires-dist = ["evil-build==1.0.0"]\n' > "${PROJ}/uv.toml"
+  lane sync
+  expect "also in a uv.toml" 100 "uv.toml is not committed" "(demo)"
+  commit_all
+  printf '[tool.uv]\ndev-dependencies = ["acme-dev"]\n' >> "${PROJ}/pyproject.toml"
+  lane sync
+  expect "a committed one is established, and a dependency more is an edit like any other" "${LEFT}" "(demo)"
+}
+# A link is what the commit has only when the commit has that link.
+case_a_link_is_held_to_the_commit() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"
+  local version file
+  version="$(/usr/bin/python3 -Ic 'import sys; print("%d.%d" % sys.version_info[:2])')"
+  mkdir -p "${PROJ}/packages/one"
+  printf '[project]\nname = "one"\nversion = "1"\nrequires-python = ">=3.11"\n' > "${PROJ}/packages/one/pyproject.toml"
+  printf '%s' "${version}" | tee "${PROJ}/${version}" > "${PROJ}/.python-version"
+  base_project '"acme-app"' '[tool.uv.workspace]\nmembers = ["packages/*"]\n' || return
+  lane sync
+  expect "the project is judged" 0
+  ln -sf "${version}" "${PROJ}/.python-version"
+  lane add acme-dev
+  expect "a file that became a link to its own text is a change" 100 ".python-version differs from the committed one"
+  commit_all
+  lane sync
+  expect "a committed link leaves the lane" "${LEFT}" ".python-version that is a link"
+  ln -sf ./"${version}" "${PROJ}/.python-version"
+  lane sync
+  expect "one that leads elsewhere since is a change" 100 ".python-version differs from the committed one"
+  rm "${PROJ}/.python-version"
+  mv "${PROJ}/packages/one/pyproject.toml" "${PROJ}/one.toml"; ln -s ../../one.toml "${PROJ}/packages/one/pyproject.toml"; commit_all
+  lane sync
+  expect "so does the committed link of a member" "${LEFT}" "a link or a special file"
+}
+# The committed project came to a directory when its files ask for it, there.
+case_a_directory_the_project_did_not_come_to() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  local locked sources='[tool.uv.sources]\nunused = {path = "unused"}\n'
+  mkdir -p "${PROJ}/unused" "${CASE}/acme-app"
+  { dynamic unused; own_backend "${PROJ}/unused"; } > "${PROJ}/unused/pyproject.toml"
+  { dynamic acme-app; own_backend "${CASE}/acme-app"; } > "${CASE}/acme-app/pyproject.toml"
+  base_project '"acme-app"' "${sources}" || return
+  for locked in "with a committed uv.lock" "without one"; do
+    [[ "${locked}" == with\ * ]] || { git -C "${PROJ}" rm -q --cached uv.lock; rm "${PROJ}/uv.lock"; commit_all; }
+    lane sync --no-dev
+    expect "a source that nothing asks for changes nothing, ${locked}" 0
+    git -C "${PROJ}" clean -fdqx
+    manifest '"acme-app", "unused"' "${sources}"
+    lane sync
+    expect "an uncommitted change that asks for it does not reach today's gate, ${locked}" 100 "(unused)" "uncommitted"
+    git -C "${PROJ}" checkout -q .
+  done
+  manifest '"acme-app", "unused"' "${sources}"; commit_all
+  printf '[tool.other]\nx = 1\n' >> "${PROJ}/pyproject.toml"
+  lane sync
+  expect "a committed one does, and any other edit leaves it so" "${LEFT}" "(unused)"
+  rm -rf "${PROJ}/unused"
+  base_project '"acme-app"' || return
+  manifest '"acme-app"' '[tool.uv.sources]\nacme-app = {path = "../acme-app"}\n'
+  lane sync
+  expect "a locked package of the index that a directory replaces does not either" 100 "(acme-app)" "uncommitted"
+  holds "and no build ran" test ! -s "${CASE}/ran"
+}
+case_as_before_with_a_dynamic_version() {
+  usual_project "${FUNCNAME[0]}" || return
+  { dynamic; printf '%b' "${OWN}"; } > "${PROJ}/pyproject.toml"
+  plain lock; commit_all; start
+  as_before sync --locked
+  as_before run --locked python -c 1
+}
+builds_own_anyway() { [[ "$(printf 'uv 0.12.6\n%s\n' "$("${REAL_UV}" --version)" | sort -V | head -n 1)" == "uv 0.12.6" ]]; }
+
 case_as_before_sync() {
   usual_project "${FUNCNAME[0]}" || return
+  if builds_own_anyway; then as_before sync --no-build; else as_before ! sync --no-build; fi
   local words
   while IFS= read -r words; do
     # shellcheck disable=SC2086
@@ -618,7 +954,6 @@ case_as_before_sync() {
 --no-cache
 ! --no-build-isolation
 --no-build-package acme-base
-! --no-build
 ! --no-binary
 ! --no-binary-package acme-base
 --find-links files
@@ -918,15 +1253,24 @@ case_variables_that_stand_for_options() {
   MORE_ENV=(UV_NO_BUILD=1)
   : > "${BUILDS}"
   lane sync
-  expect "with UV_NO_BUILD the project's own package is left to today's gate, where uv says why" "${LEFT}" "cannot be built"
-  holds "and nothing was built" test ! -s "${BUILDS}"
+  if builds_own_anyway; then
+    expect "with UV_NO_BUILD this uv builds the project's own package all the same" 0 "built and installed the project's own demo"
+  else
+    expect "with UV_NO_BUILD the project's own package is left to today's gate, where uv says why" "${LEFT}" "cannot be built"
+    holds "and nothing was built" test ! -s "${BUILDS}"
+  fi
   lane sync --no-install-project
   expect "and the others are installed" 0
   MORE_ENV=()
   rm -rf "${PROJ}/.venv"
+  : > "${BUILDS}"
   lane sync --no-build
-  expect "so it is with --no-build" "${LEFT}" "cannot be built"
-  holds "and still nothing was built" test ! -s "${BUILDS}"
+  if builds_own_anyway; then
+    expect "so it is with --no-build" 0 "built and installed the project's own demo"
+  else
+    expect "so it is with --no-build" "${LEFT}" "cannot be built"
+    holds "and still nothing was built" test ! -s "${BUILDS}"
+  fi
 }
 
 case_an_answer_that_is_missing() {

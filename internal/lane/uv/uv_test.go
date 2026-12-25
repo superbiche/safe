@@ -469,6 +469,7 @@ func TestTheEnvironmentIsHeldToThePlan(t *testing.T) {
 		"an edited file":      {func(tree string, _ *[]installed) { write(t, tree+site+"acme/__init__.py", "x = 2\n") }, projectlane.TreeWrongOrigin},
 		"an edited program":   {func(tree string, _ *[]installed) { write(t, tree+"/bin/acme", "x") }, projectlane.TreeWrongOrigin},
 		"a file of nobody":    {func(tree string, _ *[]installed) { write(t, tree+site+"evil.pth", "import os") }, projectlane.TreeNotInLockfile},
+		"a newer shell":       {func(tree string, _ *[]installed) { write(t, tree+"/bin/activate.xsh", "") }, ""},
 		"a program of nobody": {func(tree string, _ *[]installed) { write(t, tree+"/bin/evil", "x") }, projectlane.TreeNotInLockfile},
 		"a compiled file":     {func(tree string, _ *[]installed) { write(t, tree+site+"acme/__pycache__/x.pyc", "x") }, projectlane.TreeNotInLockfile},
 		"a missing file":      {func(tree string, _ *[]installed) { os.Remove(tree + site + "acme/__init__.py") }, projectlane.TreeMissing},
@@ -626,8 +627,15 @@ func TestWhatTheCommittedFilesHad(t *testing.T) {
 			t.Errorf("%s was in a lockfile that is not there", one.entry)
 		}
 	}
-	if c := (&command{headRead: true, headLock: head}); !c.hadLocked(nil, pkg{name: "a"}) || c.hadLocked(nil, pkg{name: "c"}) {
-		t.Error("a package by its name alone")
+	head = locked(entry("a", "1", pypiSource, ""), entry("b", "1", `editable = "packages/b"`, ""))
+	c, r := &command{headRead: true, headLock: head}, &lane.Run{Project: "/p"}
+	for _, one := range []struct {
+		name, dir string
+		want      bool
+	}{{"b", "/p/packages/b", true}, {"b", "/p/b", false}, {"a", "/p/a", false}, {"c", "/p/packages/b", false}} {
+		if got := c.hadLockedAt(r, one.name, one.dir); got != one.want {
+			t.Errorf("%s in %s: %v", one.name, one.dir, got)
+		}
 	}
 }
 
@@ -695,5 +703,54 @@ func TestEnclosingWorkspace(t *testing.T) {
 	write(t, alone+"/pyproject.toml", "[project]\nname = \"alone\"\n")
 	if got := enclosingWorkspace(alone); got != alone {
 		t.Errorf("got %q, want %q", got, alone)
+	}
+}
+
+// What uv 0.11 and 0.13 say when a build is all they lack.
+func TestBuildMissing(t *testing.T) {
+	const stopped = "\n  cause: Call to `flit_core.buildapi.prepare_metadata_for_build_editable` failed (exit status: 1)\n         [stderr]\n         SystemExit: " + stillSaid + "\n"
+	for _, c := range []struct {
+		said, name string
+		missing    bool
+	}{
+		{"error: Failed to generate package metadata for `demo==0.1.0 @ editable+.`" + stopped, "demo", true},
+		{"warning: The `tool.uv.dev-dependencies` field (used in `pyproject.toml`) is deprecated\nerror: Failed to build `My_Demo @ file:///p`" + stopped, "my-demo", true},
+		{"error: Failed to build `outer @ file:///o`\n  cause: Failed to generate package metadata for `inner @ editable+i`" + stopped, "inner", true},
+		{"error: something new" + stopped, "", true},
+		{"error: Building source distributions for `demo` is disabled", "demo", true},
+		{"error: Distribution `demo==1 @ editable+.` can't be installed because it is marked as `--no-build` but has no binary distribution", "demo", true},
+		{"error: Failed to build `demo @ file:///p`\n  cause: another reason", "", false},
+	} {
+		if name, missing := buildMissing([]byte(c.said)); name != c.name || missing != c.missing {
+			t.Errorf("%q: %q %v, not %q %v", c.said, name, missing, c.name, c.missing)
+		}
+	}
+}
+
+func TestWhatAManifestAsksFor(t *testing.T) {
+	doc, err := tomlread.Parse([]byte(`[project]
+dependencies = ["a>=1"]
+[project.optional-dependencies]
+more = ["b"]
+[dependency-groups]
+dev = ["c", {include-group = "test"}]
+test = ["d ; python_version > '3'"]
+[tool.uv]
+dev-dependencies = ["e[x]"]
+sources = {f = {path = "f"}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, text := range (manifest{doc}).asked() {
+		names = append(names, requirementName(text))
+	}
+	slices.Sort(names)
+	if got := strings.Join(names, " "); got != "a b c d e" {
+		t.Error(got)
+	}
+	if len((manifest{}).asked()) != 0 {
+		t.Error("an empty manifest asks for something")
 	}
 }

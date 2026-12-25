@@ -3,6 +3,9 @@
 package uv
 
 import (
+	"bytes"
+	"os"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -25,9 +28,9 @@ import (
 // environment, that the lane does not carry. No file holds it, so the files the
 // plan rests on have to be the committed ones.
 func (c *command) beyond(r *lane.Run, what string) *lane.Stop {
-	r.Collect(what, "pyproject.toml", "uv.lock", "uv.toml")
-	// These are read again where they are: nothing was copied yet, or the copy
-	// was only of use to the lane.
+	c.collect(what, false)
+	// They are read again where they are: nothing was copied yet, or the copy was
+	// only of use to the lane.
 	return c.decide(r, r.Project)
 }
 
@@ -37,23 +40,138 @@ func (c *command) here(r *lane.Run, what string) *lane.Stop {
 	return r.OneShot(what + " is not covered by the project lane")
 }
 
-// collect notes a cause that files hold. before tells that the committed ones
-// held it too.
-func (c *command) collect(r *lane.Run, text string, before bool, files ...string) {
-	if before {
-		files = nil
-	}
-	r.Collect(text, files...)
+// noted is a cause, and whether the committed files brought it already.
+type noted struct {
+	text   string
+	before bool
 }
 
-// decide ends the routing. uv remove brings nothing in, and today's gate always
-// let it through: it goes there for any cause.
+func (c *command) collect(text string, before bool) {
+	c.noted = append(c.noted, noted{text, before})
+}
+
+// decide ends the routing. A cause that the committed files did not have is
+// one that the command brings, or a change in a file the plan rests on: then
+// every one of those has to be the committed one. So does a cause they had when
+// the settings of uv changed since, which can have it built with something
+// else.
+//
+// uv remove brings nothing in, and today's gate always let it through: it goes
+// there for any cause.
 func (c *command) decide(r *lane.Run, snapshot string) *lane.Stop {
+	same := !slices.ContainsFunc(c.noted, func(n noted) bool { return n.before }) || c.sameSettings(r)
+	changed := ""
+	if slices.ContainsFunc(c.noted, func(n noted) bool { return !n.before || !same }) {
+		changed = c.changedElsewhere(r)
+	}
+	for _, n := range c.noted {
+		if n.before && same {
+			r.Collect(n.text)
+			continue
+		}
+		r.Collect(n.text, c.inputs(r)...)
+		if changed != "" {
+			r.CollectChanged(n.text, changed)
+		}
+	}
+	c.noted = nil
 	stop := r.Decide(snapshot)
 	if stop != nil && stop.Route == lane.Refused && c.line.verb == "remove" {
 		return r.OneShot(stop.Stake)
 	}
 	return stop
+}
+
+// inputs are the files of the project that the plan rests on.
+func (c *command) inputs(r *lane.Run) []string {
+	files := []string{"pyproject.toml", "uv.lock", "uv.toml"}
+	for _, name := range sortedKeys(c.taken) {
+		if inside, own := rel(r.Project, name); own && c.taken[name] != aLink && !slices.Contains(files, inside) {
+			files = append(files, inside)
+		}
+	}
+	return files
+}
+
+// changedElsewhere is the first of the other files that an uncommitted change
+// was made to: a link, what setuptools reads beside a manifest, and the files
+// of directories beside or above the project. One of those that is in no
+// repository has no earlier state: it is taken as it is.
+func (c *command) changedElsewhere(r *lane.Run) string {
+	for _, name := range sortedKeys(c.taken) {
+		dir, base := path.Dir(name), path.Base(name)
+		var files []string
+		inside, own := rel(r.Project, dir)
+		if !own {
+			inside, files = dir, []string{base}
+			if !c.commit(r, dir, base).Repository {
+				continue
+			}
+		}
+		if c.taken[name] == aLink {
+			was, found := lane.CommittedLink(r.Gate.Host, dir, base)
+			if to, err := os.Readlink(name); err != nil || !found || to != was {
+				return laneredact.Text(path.Join(inside, base))
+			}
+			continue
+		}
+		if base == "pyproject.toml" && name != c.higher && c.taken[name] != "absent" {
+			files = append(files, "setup.py", "setup.cfg")
+		}
+		for _, file := range files {
+			raw, _ := os.ReadFile(dir + "/" + file)
+			if !bytes.Equal(raw, c.head(r, dir, file)) {
+				return laneredact.Text(path.Join(inside, file))
+			}
+		}
+	}
+	return ""
+}
+
+// choosing are the settings that say which packages the project wants, as its
+// dependencies do. The others can change how one is built or where from.
+var choosing = strings.Fields(`dev-dependencies default-groups dependency-groups override-dependencies constraint-dependencies exclude-dependencies
+	sources workspace`)
+
+// sameSettings reports whether the committed files give uv the same settings.
+func (c *command) sameSettings(r *lane.Run) bool {
+	settings := func(raw []byte, name string) tomlread.Table {
+		doc, _ := tomlread.Parse(raw)
+		if path.Base(name) == "pyproject.toml" {
+			doc = manifest{doc}.uv()
+		}
+		kept := tomlread.Table{}
+		for key, value := range doc {
+			if !slices.Contains(choosing, key) {
+				kept[key] = value
+			}
+		}
+		return kept
+	}
+	for _, name := range []string{r.Project + "/pyproject.toml", r.Project + "/uv.toml", c.higher} {
+		if name == "" {
+			continue
+		}
+		committed := c.commit(r, path.Dir(name), path.Base(name))
+		if name == c.higher && !committed.Repository {
+			continue
+		}
+		raw, _ := os.ReadFile(c.at(name))
+		if inside, own := rel(r.Project, name); own {
+			raw, _ = os.ReadFile(c.snapshot + "/" + inside)
+		}
+		if !reflect.DeepEqual(settings(raw, name), settings(committed.Raw, name)) {
+			return false
+		}
+	}
+	return true
+}
+
+// loose reports whether a directory is beside the project and in no
+// repository. It has no earlier state then: it is taken as it is.
+func (c *command) loose(r *lane.Run, dir string) bool {
+	_, own := rel(r.Project, dir)
+	return !own && !c.commit(r, dir, "pyproject.toml").Repository
 }
 
 // headManifest is the committed pyproject.toml of a directory, an empty one
@@ -64,11 +182,24 @@ func (c *command) headManifest(r *lane.Run, dir string) manifest {
 }
 
 func (c *command) head(r *lane.Run, dir, name string) []byte {
-	committed, err := lane.ReadCommitted(r.Gate.Host, dir, name)
-	if err != nil || !committed.Found {
-		return nil
+	return c.commit(r, dir, name).Raw
+}
+
+// commit is what the head commit has of a file. One that cannot be read has
+// nothing of it.
+func (c *command) commit(r *lane.Run, dir, name string) lane.Committed {
+	known, asked := c.commits[dir+"/"+name]
+	if !asked {
+		var err error
+		if known, err = lane.ReadCommitted(r.Gate.Host, dir, name); err != nil {
+			known = lane.Committed{Repository: true}
+		}
+		if c.commits == nil {
+			c.commits = map[string]lane.Committed{}
+		}
+		c.commits[dir+"/"+name] = known
 	}
-	return committed.Raw
+	return known
 }
 
 // hadSource reports whether a manifest gives a package that same source.
@@ -82,22 +213,32 @@ func (m manifest) hadSource(name string, entry tomlread.Table) bool {
 	return false
 }
 
-// hadLocked reports whether the committed uv.lock has a package, from the same
-// place when the package gives one. Its version may be another.
-func (c *command) hadLocked(r *lane.Run, p pkg) bool {
+// committedLock is the uv.lock of the head commit, an empty one without it.
+func (c *command) committedLock(r *lane.Run) *lockfile {
 	if !c.headRead {
 		c.headRead = true
 		c.headLock, _ = readLock(c.head(r, r.Project, "uv.lock"))
 	}
 	if c.headLock == nil {
-		return false
+		return &lockfile{}
 	}
-	for _, have := range c.headLock.find(p.name) {
-		if p.source == "" || have.source == p.source && standing(have.from) == standing(p.from) {
-			return true
-		}
-	}
-	return false
+	return c.headLock
+}
+
+// hadLocked reports whether the committed uv.lock has a package from the same
+// place. Its version may be another.
+func (c *command) hadLocked(r *lane.Run, p pkg) bool {
+	return slices.ContainsFunc(c.committedLock(r).find(p.name), func(have pkg) bool {
+		return have.source == p.source && standing(have.from) == standing(p.from)
+	})
+}
+
+// hadLockedAt reports whether the committed uv.lock has a package of the
+// project's own in that directory.
+func (c *command) hadLockedAt(r *lane.Run, name, dir string) bool {
+	return slices.ContainsFunc(c.committedLock(r).find(name), func(have pkg) bool {
+		return have.local() && path.Clean(join(r.Project, have.from)) == dir
+	})
 }
 
 // standing is a source without the commit it stands at.
@@ -123,7 +264,7 @@ func (c *command) unregistered(r *lane.Run) (found bool) {
 		if strings.TrimRight(i.url, "/") == publicIndex || slices.Contains(own, i) || registered(view, i.url) {
 			continue
 		}
-		c.collect(r, "an index that the operator did not register ("+laneredact.Text(hostOf(i.url))+")", slices.Contains(before, i), "pyproject.toml", "uv.toml")
+		c.collect("an index that the operator did not register ("+laneredact.Text(hostOf(i.url))+")", slices.Contains(before, i))
 		found = true
 	}
 	return found

@@ -689,6 +689,11 @@ func TestTheCommittedFileComesFromTheProjectsOwnRepository(t *testing.T) {
 			t.Errorf("%s in %s: %+v %v", c.name, c.dir, got, err)
 		}
 	}
+	for name, want := range map[string]string{"link": "a", "linked": "sub", "a": "", "none": "", "sub": ""} {
+		if to, found := CommittedLink(r.Gate.Host, dir, name); to != want || found != (want != "") {
+			t.Errorf("the committed link %s leads to %q (%v)", name, to, found)
+		}
+	}
 	if err := os.Rename(dir+"/.git/objects", dir+"/.git/gone"); err != nil {
 		t.Fatal(err)
 	}

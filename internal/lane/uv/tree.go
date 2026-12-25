@@ -154,9 +154,10 @@ func readRecord(tree, site, info string, item installed, claims map[string][]cla
 	return nil
 }
 
-// scaffold are the files of a virtual environment itself.
+// scaffold are the files of a virtual environment itself. uv adds a script of
+// activation for one more shell from time to time (.xsh in uv 0.13).
 var scaffold = regexp.MustCompile(`\A(?:pyvenv\.cfg|\.gitignore|CACHEDIR\.TAG|\.lock` +
-	`|bin/(?:activate(?:\.(?:bat|csh|fish|nu|ps1))?|activate_this\.py|deactivate\.bat|pydoc\.bat)` +
+	`|bin/(?:activate(?:\.[a-z0-9]+)?|activate_this\.py|deactivate\.bat|pydoc\.bat)` +
 	`|lib/python[0-9.]+/site-packages/_virtualenv\.(?:py|pth))\z`)
 
 var pythonLink = regexp.MustCompile(`\Abin/(?:python|pypy|graalpy)[0-9.]*t?\z`)
