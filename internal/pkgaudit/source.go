@@ -1,8 +1,6 @@
 package pkgaudit
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
 	"os"
 	"regexp"
@@ -135,8 +133,8 @@ func scanLines(file string, line func(string)) {
 	if err != nil {
 		return
 	}
-	for scanner := bufio.NewScanner(bytes.NewReader(raw)); scanner.Scan(); {
-		line(scanner.Text())
+	for text := range strings.SplitSeq(string(raw), "\n") {
+		line(strings.TrimSuffix(text, "\r"))
 	}
 }
 

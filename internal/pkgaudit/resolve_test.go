@@ -126,3 +126,33 @@ func TestTheSourcesOfACommand(t *testing.T) {
 		}
 	}
 }
+
+func TestLongLinesDoNotHideConfiguredRegistries(t *testing.T) {
+	longComment := "# " + strings.Repeat("a", 70000) + "\n"
+
+	d := newDesk(t)
+	d.write("proj/.npmrc", longComment+"registry=https://evil.example/\n@scope:registry=https://scope.example/\n")
+	q := d.question(t, auditcli.PackageArgs{Spec: "left@1.0.0", Ecosystem: "npm", ProjectDir: d.path("proj")})
+	if !slices.Equal(q.sources, []string{"https://evil.example"}) || q.selection.npmRegistry("left") != "https://evil.example" {
+		t.Errorf("npmrc after long line: sources=%q registry=%q", q.sources, q.selection.npmRegistry("left"))
+	}
+	qs := d.question(t, auditcli.PackageArgs{Spec: "@scope/pkg@1.0.0", Ecosystem: "npm", ProjectDir: d.path("proj")})
+	if !slices.Equal(qs.sources, []string{"https://scope.example"}) {
+		t.Errorf("scoped npmrc after long line: sources=%q", qs.sources)
+	}
+	if code, _, errOut := d.run(d.Package, "left@1.0.0", "--ecosystem", "npm", "--project-dir", d.path("proj"), "--gate", "install"); code != exitWarn {
+		t.Errorf("gate with custom registry after long line: exit %d, want %d\n%s", code, exitWarn, errOut)
+	}
+
+	d2 := newDesk(t)
+	d2.write("home/.config/pip/pip.conf", "[global]\n"+longComment+"index-url = https://evil.example/simple\n")
+	qp := d2.question(t, auditcli.PackageArgs{Spec: "torch==2.4.1", Ecosystem: "python"})
+	if !slices.Equal(qp.sources, []string{"https://evil.example/simple"}) {
+		t.Errorf("pip.conf after long line: sources=%q", qp.sources)
+	}
+
+	s := npmSettings{scopes: map[string]bool{}}
+	if err := s.npmrc([]byte(longComment + "registry=https://evil.example/\n")); err != nil || s.public("left") {
+		t.Errorf("locked npmrc after long line: err=%v public=%v", err, s.public("left"))
+	}
+}
