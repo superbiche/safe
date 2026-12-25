@@ -69,7 +69,7 @@ func (t toolsReport) summary(out io.Writer) {
 	if len(missing) == 0 {
 		fmt.Fprintf(out, "%sok (%d plain tools in %s)", label, plain, *t.SystemPath)
 	} else {
-		fmt.Fprintf(out, "%sMISSING from %s: %s — safe refuses 100 until they are installed", label, *t.SystemPath, strings.Join(missing, " "))
+		fmt.Fprintf(out, "%sMISSING from %s: %s — a command that needs one refuses (100) until it is installed", label, *t.SystemPath, strings.Join(missing, " "))
 	}
 	fmt.Fprint(out, indent, "looked up on the caller's PATH: ", strings.Join(t.Caller, " "))
 	for _, row := range []struct {

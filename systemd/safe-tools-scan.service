@@ -1,10 +1,11 @@
 [Unit]
-Description=safe tools-scan (High/Critical advisories in installed mise tools, published to ~/Sync/state/tool-vulns)
+Description=safe daily scan (advisories in installed mise tools, published to ~/Sync/state/tool-vulns; Socket scores of what the lockfiles hold)
 
 [Service]
 Type=oneshot
 TimeoutStartSec=45min
 ExecStart="%h/.local/bin/safe" audit tools-scan --publish
+ExecStart="%h/.local/bin/safe" audit socket-prefetch
 WorkingDirectory=%h
 Environment="PATH=%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin"
 StandardInput=null

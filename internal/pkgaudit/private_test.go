@@ -47,11 +47,13 @@ func TestAPrivatePackageComesFromItsRegistryOrIsRefused(t *testing.T) {
 	}{
 		{"mapped", "echo https://npm.example/r/", "@own/x@1.0.0", "", exitPrivate, "ALLOWED_VIA_PRIVATE_REGISTRY: @own/x@1.0.0"},
 		{"mapped elsewhere", "echo https://user:" + madeUp + "@evil.example/r/?token=" + madeUp + "#" + madeUp, "@own/x@1.0.0", "", exitBlock, "https://evil.example/r"},
+		{"npm is asked with its update check off, as the last word", `for last; do :; done; [ "$last" = --update-notifier=false ] && echo https://npm.example/r/`, "@own/x@1.0.0", "", exitPrivate, "ALLOWED_VIA_PRIVATE_REGISTRY"},
 		{"beside the origin", "echo https://npm.example/r-other/", "@own/x@1.0.0", "", exitBlock, "npm.example/r-other"},
 		{"not mapped", "echo undefined", "@own/x@1.0.0", "", exitBlock, "its default registry"},
 		{"npm does not answer", "exit 1", "@own/x@1.0.0", "", exitPrivateAsk, "audit-infrastructure breakage"},
 		{"a range", "echo https://npm.example/r/", "@own/x@^1.0.0", "", exitPrivateAsk, "exact version"},
 		{"no version", "echo https://npm.example/r/", "@own/x", "", exitPrivateAsk, "exact version"},
+		{"an address", "echo https://npm.example/r/", "@own/x@https://user:" + madeUp + "@npm.example/r/x.tgz?token=" + madeUp, "", exitPrivateAsk, "exact version"},
 		{"blocked here", "echo https://npm.example/r/", "@own/x@1.0.0", `{"packages":{"@own/x":{"reason":"no"}}}`, exitBlock, "blocklist names it (no)"},
 		{"a blocklist nobody can read", "echo https://npm.example/r/", "@own/x@1.0.0", `{`, exitPrivateAsk, "could not be read"},
 	} {
@@ -138,6 +140,42 @@ func TestARegisterNobodyCanReadStopsTheAudit(t *testing.T) {
 		d := newDesk(t)
 		d.write("config/run/private-follow-state.json", `{"origins":{}}`)
 		d.write("config/run/"+damage[0], damage[1])
+		code, errOut := d.gateNpm("@own/x@1.0.0")
+		if code != exitInfrastructure || !strings.Contains(errOut, "repair them at an operator terminal") || len(d.asked) != 0 {
+			t.Errorf("%s: exit %d, asked %q\n%s", name, code, d.asked, errOut)
+		}
+	}
+	for name, setup := range map[string]func(*desk){
+		"empty private-registries.json": func(d *desk) {
+			d.write("config/run/private-registries.json", "")
+		},
+		"dangling private-registries.json": func(d *desk) {
+			if err := os.Symlink(d.path("missing.json"), d.path("config/run/private-registries.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"empty private-follow-state.json": func(d *desk) {
+			d.write("config/run/private-follow-state.json", "   \n")
+		},
+		"dangling private-follow-state.json": func(d *desk) {
+			if err := os.Symlink(d.path("missing.json"), d.path("config/run/private-follow-state.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"dangling config.json with follow state": func(d *desk) {
+			d.write("config/run/private-follow-state.json", `{"origins":{}}`)
+			os.Remove(d.path("config/run/config.json"))
+			if err := os.Symlink(d.path("missing.json"), d.path("config/run/config.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unicode-folded follow signers": func(d *desk) {
+			d.write("config/run/private-follow-state.json", `{"origins":{}}`)
+			d.write("config/run/config.json", "{\"follow\":{\"signers\":[\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"],\"\u017figners\":[]}}")
+		},
+	} {
+		d := newDesk(t)
+		setup(d)
 		code, errOut := d.gateNpm("@own/x@1.0.0")
 		if code != exitInfrastructure || !strings.Contains(errOut, "repair them at an operator terminal") || len(d.asked) != 0 {
 			t.Errorf("%s: exit %d, asked %q\n%s", name, code, d.asked, errOut)

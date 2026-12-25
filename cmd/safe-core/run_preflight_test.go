@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/roots"
+	"github.com/superbiche/safe/internal/runcli"
 	"github.com/superbiche/safe/internal/runconfig"
 )
 
@@ -59,11 +60,8 @@ func TestSandboxReview(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			e, ok := parseSandboxEntry([]string{"unknown", "0", "0", "105", "bun", "", "", "0", "0", "0", "0", "fixture", "1.2.3"})
-			if !ok {
-				t.Fatal("invalid fixture")
-			}
-			e.yes, e.force = tc.yes, tc.force
+			e := sandboxEntry{sandboxPackage: sandboxPackage{flags: runcli.Sandbox{Kind: "bun"}, label: "bunx", name: "fixture", version: "1.2.3"},
+				yes: tc.yes, force: tc.force, timeout: 105 * time.Second}
 			input := tc.answer
 			if strings.HasSuffix(input, "\n") {
 				input += "next\n"
@@ -120,19 +118,12 @@ func TestSandboxReview(t *testing.T) {
 
 func TestSandboxEntryBoundary(t *testing.T) {
 	r := roots.Roots{Config: t.TempDir(), Data: t.TempDir()}
-	args := []string{"unknown", "1", "1", "90", "npm", "", "", "0", "0", "0", "0", "fixture", "1.2.3", "--force", ""}
-	for _, tc := range []struct {
-		index int
-		value string
-		want  int
-	}{
-		{0, "unknown", 102}, {0, "known", 100}, {0, "local", 2}, {1, "yes", 2}, {2, "2", 2}, {3, "89", 2}, {3, "100000", 2}, {4, "other", 2},
-	} {
-		a := append([]string{}, args...)
-		a[tc.index] = tc.value
+	e := sandboxEntry{sandboxPackage: sandboxPackage{flags: runcli.Sandbox{Kind: "npm"}, label: "npx", name: "fixture", version: "1.2.3"}, yes: true, force: true}
+	for known, want := range map[bool]int{false: 102, true: 100} {
+		e.known = known
 		in := strings.NewReader("caller")
-		if rc := runPackage(r, a, in, io.Discard, io.Discard); rc != tc.want || in.Len() != 6 {
-			t.Fatal(tc, rc)
+		if rc := e.run(r, in, io.Discard, io.Discard); rc != want || in.Len() != 6 {
+			t.Fatal(known, rc)
 		}
 	}
 	for _, dir := range []string{r.Config, r.Data} {

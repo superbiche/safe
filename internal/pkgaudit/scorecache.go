@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/superbiche/safe/internal/jsonfile"
+	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // The Socket scores already read are kept for some days, one file for each
@@ -110,6 +111,12 @@ func (c scoreCache) read(id cacheIdentity, now time.Time) (result *envelope, age
 	if err != nil {
 		return nil, 0, false, err
 	}
+	if err := strictjson.ExactDocument(raw); err != nil {
+		return nil, 0, false, errInvalidEntry
+	}
+	if err := strictjson.RejectRepeatedMembers(raw); err != nil {
+		return nil, 0, false, errInvalidEntry
+	}
 	var entry cacheEntry
 	document, err := decode(raw)
 	if err != nil || json.Unmarshal(raw, &entry) != nil ||
@@ -150,13 +157,6 @@ func (a *Auditor) cachedScore(ecosystem, name, version string) (own, foreign soc
 		return reading, foreign
 	}
 	return own, reading
-}
-
-// keepScore keeps the score an audit read, unless it only reads.
-func (a *Auditor) keepScore(ecosystem, name, version string, result *envelope) {
-	if !a.readOnly {
-		a.storeScore(ecosystem, name, version, result)
-	}
 }
 
 // storeScore keeps a score. A failure only costs another question.

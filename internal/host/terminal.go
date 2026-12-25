@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/seam"
 )
 
@@ -35,6 +36,7 @@ func (h *Host) OperatorTerminal() bool {
 // controlling terminal, so that a parent that captured stderr cannot hide
 // the question.
 func (h *Host) Printf(format string, args ...any) {
+	args = laneredact.Args(args)
 	if !IsTerminal(h.Stderr) {
 		if tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0); err == nil {
 			defer tty.Close()

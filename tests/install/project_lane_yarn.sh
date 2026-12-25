@@ -2,9 +2,9 @@
 # Hermetic suite: the project lane for Yarn Berry, with the real Yarn 3 and 4 of this machine.
 #
 # Yarn runs for real, against the registry of tests/lib/js_registry.py behind the HTTPS proxy of tests/lib/https_front.py: it keeps its public
-# registry, and no request leaves the machine. The auditor is a stand-in that answers what a case gives it. A command starts at the real
-# wrapper (`safe gate yarn`); the Bash gate of the layout hands it to the compiled lane (cmd/safe-core/yarn_lane_safetest.go), and what the lane
-# hands over ends in a status of the suite's own (LEFT). Only the case of the operator's terminal has one.
+# registry, and no request leaves the machine. The auditor is a stand-in that answers what a case gives it. A command starts at the lane
+# alone (cmd/safe-core/yarn_lane_safetest.go), where what the lane hands over ends in a status of the suite's own (LEFT); the case `gate` starts
+# at the gate. Only the case of the operator's terminal has one.
 #
 # Nothing is installed: a version that is not on the machine is not tested, and the suite says so. The newest Yarn 3 and the newest Yarn 4 run
 # every case, the oldest of each the cases of SHORT.
@@ -90,21 +90,6 @@ launcher() {
   chmod +x "$1/yarn"
 }
 
-# lane_alone: the Bash gate of the layout hands yarn to the lane, and nothing takes what the lane leaves.
-lane_alone() {
-  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-yarn-lane"
-  : > "${LAYOUT}/safe-yarn-lane.bash"
-  rm -f "${LAYOUT}/safe-gate-lib.sh"
-  install -m 0644 "${ROOT}/lib/gate-lib.sh" "${LAYOUT}/safe-gate-lib.sh"
-  cat >> "${LAYOUT}/safe-gate-lib.sh" <<'LANE'
-safe_gate_yarn() {
-  local status=0
-  safe_exec_delegate "${SAFE_DIR}/safe-yarn-lane" "$@" || status=$?
-  exit "${status}"
-}
-LANE
-}
-
 # setup <case>: a layout, a registry and an empty project. Sets CASE, LAYOUT, PROJ, USER_HOME, CONFIG and AUDIT.
 setup() {
   CASE="${WORK}/$1" PROJ="${WORK}/$1/project" USER_HOME="${WORK}/$1/home" CONFIG="${WORK}/$1/roots/config/run/config.json" AUDIT="${WORK}/$1/audit.json"
@@ -112,12 +97,13 @@ setup() {
   mkdir -p "${PROJ}" "${USER_HOME}" "${CONFIG%/*}"
   printf '{"install":{"cooldown_days":3}}\n' > "${CONFIG}"
   launcher "${CASE}/bin" "${YARN}"
-  LAYOUT="$(SAFE_TEST_PORT="${PORT:-}" safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
-  if [[ -z "${PORT:-}" ]]; then lane_alone; fi
+  LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
+  safe_test_program "${ROOT}" "${LAYOUT}" safe-yarn-lane
+  START=("${LAYOUT}/safe-yarn-lane")
   printf '{}' > "${CASE}/packages.json"
   printf '{"advisories":{},"blocklist":[],"socket":{},"gaps":[]}' > "${AUDIT}"
   # The writer of the operator's stores is the real one.
-  mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
+  safe_test_set_aside "${LAYOUT}" safe-audit || return 1
   {
     printf '#!/usr/bin/bash\nknown=%q\nlog=%q\n' "${AUDIT}" "${CASE}/audit.log"
     cat <<'STUB'
@@ -132,7 +118,7 @@ case "$1" in
   package-audit)
     /usr/bin/jq -c --slurpfile known "${known}" '$known[0].socket as $s | {schema_version: 1,
       roots: [.roots[] | ($known[0].scores[.name] // ["clear", 0, "PASS (score=95)"]) as $o | {name, version, outcome: $o[0], gate_exit: $o[1], line: $o[2], causes: ($o[3] // []), cached: false}],
-      cached_blocks: [.cached[]? | select($s[.name + "@" + .version]) | {name, version, line: "BLOCK (critical supply-chain-risk alert)"}], cache_gap: ""}' ;;
+      cached_blocks: [.cached[]? | select($s[.name + "@" + .version]) | {name, version, line: "BLOCK (known malware)"}], cache_gap: ""}' ;;
   record-installed | lane-acceptances | lane-revoke) exec "${0%/*}/safe-audit.real" "$@" ;;
 esac
 STUB
@@ -160,13 +146,13 @@ caller() {
   env -i PATH="${CASE}/bin:${NODE_DIR}:/usr/bin:/bin" HOME="${USER_HOME}" LC_ALL=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" YARN_ENABLE_TELEMETRY=0 \
     YARN_HTTPS_PROXY="http://127.0.0.1:$(cat "${CASE}/front.port")" NODE_EXTRA_CA_CERTS="${TLS}/ca.pem" ${MORE_ENV[@]+"${MORE_ENV[@]}"} "$@"
 }
-# lane <yarn words>: through the wrapper, in the project. Sets RC and OUT.
-lane() { OUT="$(cd "${PROJ}/${IN:-}" && caller "${LAYOUT}/safe" gate yarn -- "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- yarn $*: ${RC}" "${OUT}"; safe_test_scans_done "${CASE}/roots/data"; }
+# lane <yarn words>: a command, in the project. Sets RC and OUT.
+lane() { OUT="$(cd "${PROJ}/${IN:-}" && caller "${START[@]}" "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- yarn $*: ${RC}" "${OUT}"; safe_test_scans_done "${CASE}/roots/data"; }
 # at_terminal <answers> <yarn words>: the same at an operator's terminal, a pty that is fed the answers. Its output is in OUT too.
 at_terminal() {
   printf '%s' "$1" > "${CASE}/answers"
   shift
-  OUT="$(cd "${PROJ}" && caller bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${CASE}/answers"'"' bash "${LAYOUT}/safe" gate yarn -- "$@" 2>&1)"
+  OUT="$(cd "${PROJ}" && caller bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${CASE}/answers"'"' bash "${START[@]}" "$@" 2>&1)"
   RC=$?
   safe_test_scans_done "${CASE}/roots/data"
   [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- at a terminal: yarn $*: ${RC}" "${OUT}"
@@ -442,8 +428,7 @@ case_private() {
   printf 'npmScopes:\n  acme:\n    npmRegistryServer: "https://npm.acme.test"\n    npmAlwaysAuth: true\n    npmAuthToken: "${ACME_TOKEN}"\n' > "${USER_HOME}/.yarnrc.yml"
   MORE_ENV=(ACME_TOKEN=t0ken-1)
   lockfile
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${CONFIG%/*}/private-registries.json" --id acme --ecosystem npm \
-    --origin https://npm.acme.test --namespace '@acme/*' >/dev/null || fail "the private registry"
+  safe_test_private_registry "${LAYOUT}/safe-run" acme npm https://npm.acme.test '@acme/*' || fail "the private registry"
   : > "${CASE}/front.log"
   lane add @acme/ui@1.0.0
   expect "a private package, with the token of the operator's own file" 0
@@ -657,7 +642,8 @@ case_unchanged() {
 
 # A second checkout, whose tree safe install --reuse copied.
 case_reuse() {
-  PORT=safe setup reuse && repair_project
+  setup reuse && repair_project
+  START=("${LAYOUT}/safe" gate yarn --)
   printf '{"install":{"cooldown_days":3,"reuse":{"enabled":true}}}\n' > "${CONFIG}"
   lane install
   expect "the first checkout" 0
@@ -725,9 +711,10 @@ case_terminal() {
   OK="${LEFT}" asks "a project the lane cannot judge" 100 $'y\n' "run this command on the one-shot route?" install
 }
 
-# The compiled gate, with the lane in front of its ordinary gate for yarn.
+# The gate, with the lane in front of the ordinary gate for yarn.
 case_gate() {
-  PORT=safe setup gate && repair_project
+  setup gate && repair_project
+  START=("${LAYOUT}/safe" gate yarn --)
   lane add fixme@1.0.1 left@1.0.0
   expect "the gate judges an update by what it introduces" 0 "safe: project lane: advisories: 1 fixed, 1 already present (highest: critical), 0 introduced"
   same "and installs it" "$(version_of node_modules/fixme)" 1.0.1
@@ -755,8 +742,8 @@ case_after() {
   commit_all
   OUT="$(plain prod)"; RC=$?
   expect "a script of the project that calls Yarn again" 0 "tool ran"
-  OUT="$(cd "${PROJ}" && caller "${LAYOUT}/safe" gate yarn -- prod 2>&1 </dev/null)"; RC=$?
-  expect "the wrapper leaves a script to the gate" "${LEFT}"
+  lane prod
+  expect "the lane leaves a script to the gate" "${LEFT}"
 }
 
 ONLY=("$@")

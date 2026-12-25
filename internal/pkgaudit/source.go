@@ -1,8 +1,6 @@
 package pkgaudit
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
 	"os"
 	"regexp"
@@ -10,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/laneredact"
 )
 
 // publicNpm is the registry npm uses when nothing selects another one.
@@ -47,21 +46,45 @@ func (s selection) first(names ...string) string {
 	return ""
 }
 
-var userinfo = regexp.MustCompile(`\A([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@]+@)(.+)\z`)
+var (
+	userinfo       = regexp.MustCompile(`\A([a-zA-Z][a-zA-Z0-9+.-]*://)([^/]*@)(.+)\z`)
+	inlineUserinfo = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s]*@)`)
+)
 
 // canonicalSource is the form of a source in identities, receipts and
 // messages. What can hold a credential (the user, the query, the fragment) is
 // not in it.
 func canonicalSource(source string) string {
-	scope, url := splitScoped(source)
-	if strings.Contains(url, "://") {
-		url, _, _ = strings.Cut(url, "#")
-		url, _, _ = strings.Cut(url, "?")
-		if m := userinfo.FindStringSubmatch(url); m != nil {
-			url = m[1] + m[3]
+	prefix, rawURL := splitSourcePrefix(source)
+	if strings.Contains(rawURL, "://") {
+		rawURL, _, _ = strings.Cut(rawURL, "#")
+		rawURL, _, _ = strings.Cut(rawURL, "?")
+		if m := userinfo.FindStringSubmatch(rawURL); m != nil {
+			rawURL = m[1] + m[3]
 		}
 	}
-	return scope + strings.TrimRight(url, "/")
+	return laneredact.Lines(prefix + strings.TrimRight(rawURL, "/"))
+}
+
+// redactCredentials strips URL userinfo (including when username or password
+// holds "@") and applies laneredact to remove any remaining credential shapes.
+func redactCredentials(s string) string {
+	if s == "" {
+		return s
+	}
+	return laneredact.Lines(inlineUserinfo.ReplaceAllString(s, `${1}***@`))
+}
+
+// splitSourcePrefix separates "@scope:registry=" or a uv named-index prefix
+// ("name=") from its URL.
+func splitSourcePrefix(source string) (prefix, url string) {
+	if scope, rest := splitScoped(source); scope != "" {
+		return scope, rest
+	}
+	if name, rest, ok := strings.Cut(source, "="); ok && indexName.MatchString(name) && strings.Contains(rest, "://") {
+		return name + "=", rest
+	}
+	return "", source
 }
 
 // splitScoped separates "@scope:registry=" from its URL.
@@ -135,8 +158,8 @@ func scanLines(file string, line func(string)) {
 	if err != nil {
 		return
 	}
-	for scanner := bufio.NewScanner(bytes.NewReader(raw)); scanner.Scan(); {
-		line(scanner.Text())
+	for text := range strings.SplitSeq(string(raw), "\n") {
+		line(strings.TrimSuffix(text, "\r"))
 	}
 }
 
@@ -300,6 +323,14 @@ func (s selection) goSources() []string {
 		}
 	}
 	return out
+}
+
+// publicGoProxy reports whether go asks the public proxy first, as it does by
+// default. With "direct" or "off" it never asks it, and no one else should.
+func (s selection) publicGoProxy() bool {
+	first, _, _ := strings.Cut(strings.ReplaceAll(s.caller.Get("GOPROXY"), "|", ","), ",")
+	first = strings.TrimSuffix(strings.TrimSpace(first), "/")
+	return first == "" || first == "https://proxy.golang.org"
 }
 
 // cargoSource is the source of a registry of cargo by its name, empty for the

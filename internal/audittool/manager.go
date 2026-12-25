@@ -1,17 +1,15 @@
 package audittool
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 // Why the caller's package manager cannot be asked.
@@ -29,11 +27,7 @@ var (
 // RelativeManagerHint goes with ErrRelativeManager.
 const RelativeManagerHint = "put the manager's directory on PATH as an absolute entry before any empty or relative one"
 
-const (
-	wrapperMark   = "# safe-gate-wrapper"
-	wrapperHeader = 4096
-	managerLimit  = 30 * time.Second
-)
+const managerLimit = 30 * time.Second
 
 // Manager finds the caller's own package manager: the first one on the
 // caller's PATH that is not a wrapper of safe, so that an audit never enters
@@ -59,14 +53,14 @@ func (f *Finder) manager(ctx context.Context, name, dir string, everyEntry bool)
 		if !regular(candidate) {
 			continue
 		}
-		mark, err := WrapperMark(candidate)
+		header, err := wrapper.Read(candidate)
 		if err != nil {
 			return "", ErrUnclassified
 		}
-		if mark == "" {
+		if !header.Wrapper {
 			return candidate, nil
 		}
-		if name == "mise" || !strings.HasPrefix(mark, wrapperMark+" ") || !strings.HasSuffix(mark, " tool=mise") {
+		if name == "mise" || header.Tool != "mise" {
 			continue
 		}
 		mise, err := f.manager(ctx, "mise", "", true)
@@ -83,11 +77,11 @@ func (f *Finder) manager(ctx context.Context, name, dir string, everyEntry bool)
 		if real == "" || real == candidate || !regular(real) {
 			continue
 		}
-		mark, err = WrapperMark(real)
+		header, err = wrapper.Read(real)
 		if err != nil {
 			return "", ErrUnclassified
 		}
-		if mark == "" {
+		if !header.Wrapper {
 			return real, nil
 		}
 	}
@@ -112,38 +106,4 @@ func (f *Finder) which(ctx context.Context, mise, name, dir string) string {
 func regular(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular() && host.Executable(path)
-}
-
-// WrapperMark returns the line that marks a file as a wrapper of safe, from
-// its first two lines, and "" for any other file. An error means that the
-// file could not be read, which is not the same as no mark. A file that can
-// be executed and not read is no script.
-func WrapperMark(path string) (string, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, os.ErrPermission) && host.Executable(path) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return "", err
-	}
-	raw, err := io.ReadAll(io.LimitReader(file, wrapperHeader))
-	if err != nil {
-		return "", err
-	}
-	if len(raw) == 0 && info.Size() > 0 {
-		return "", io.ErrUnexpectedEOF
-	}
-	raw, _, _ = bytes.Cut(raw, []byte{0})
-	mark := ""
-	for i, line := range strings.SplitN(string(raw), "\n", 3) {
-		if i < 2 && strings.Contains(line, wrapperMark) {
-			mark = line
-		}
-	}
-	return mark, nil
 }

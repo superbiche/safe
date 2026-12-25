@@ -9,7 +9,7 @@ import (
 
 func TestSetupAndDiffTargets(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "machines.json")
-	if err := os.WriteFile(file, []byte(`{"machines":{"first":{"type":"ssh","host":"server"},"desk":{"type":"local"}}}`), 0600); err != nil {
+	if err := os.WriteFile(file, []byte(`{"machines":{"first":{"type":"ssh","host":"server"},"desk":{"type":"local"},"two,three":{"type":"ssh"}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
@@ -22,9 +22,9 @@ func TestSetupAndDiffTargets(t *testing.T) {
 		{"setup", []string{"--bundle", "latest", "--machine", "first,desk,first", "--validate-path", "a\n"}, []string{"first", "desk", "first"}, "default", "a\n", "", ""},
 		{"setup", []string{"one", "--all", "two,three", "--machine", "desk", "--bundle", "a\n"}, []string{"two,three"}, "a\n", "", "", ""},
 		{"setup", []string{"--bundle", "--all", "--validate-path", "--machine"}, []string{"desk"}, "--all", "--machine", "", ""},
-		{"setup", []string{"--bundle", "x", "--bundle", "", "--all"}, []string{"first", "desk"}, "", "", "", ""},
+		{"setup", []string{"--bundle", "x", "--bundle", "", "--all"}, []string{"first", "desk", "two,three"}, "", "", "", ""},
 		{"diff", nil, []string{"desk"}, "", "", "", ""},
-		{"diff", []string{"--machine", "other", "--all", "--since", "7d", "--project", "a\n"}, []string{"first", "desk"}, "", "", "a\n", "7d"},
+		{"diff", []string{"--machine", "other", "--all", "--since", "7d", "--project", "a\n"}, []string{"first", "desk", "two,three"}, "", "", "a\n", "7d"},
 		{"diff", []string{"--machine", "other", "--machine", "desk,desk", "--project", "a", "--project", "--since", "--since", "1w", "--since", "2 days ago"}, []string{"desk", "desk"}, "", "", "--since", "2 days ago"},
 	} {
 		plan, err := ParseSetupDiff(test.cmd, test.args, file, "default")

@@ -51,8 +51,8 @@ type Candidate struct {
 	Installable  string `json:"installable,omitempty"`
 	CrossesMajor bool   `json:"crosses_major"`
 	// Fixes are the advisories of the version the project has that this one is
-	// without, Keeps how many stay, and BelowHigh how many it adds that are too
-	// low to refuse.
+	// without, Keeps how many stay, and BelowHigh how many it adds that refuse
+	// nothing: below high, or of low impact in a development dependency.
 	Fixes     []string `json:"fixes"`
 	Keeps     int      `json:"keeps"`
 	BelowHigh int      `json:"below_high"`
@@ -143,7 +143,7 @@ func candidate(report Report, release ReleaseReading, now string) *Candidate {
 	}
 	found := Candidate{Version: release.Version, Fixes: []string{}, Keeps: len(report.Advisories.AlreadyPresent)}
 	for _, a := range report.Advisories.Introduced {
-		if a.Class != AdvisoryBelowHigh {
+		if a.Class != AdvisoryBelowHigh && a.Class != AdvisoryDevelopment {
 			return nil
 		}
 		found.BelowHigh++

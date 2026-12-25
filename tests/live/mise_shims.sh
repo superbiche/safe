@@ -9,6 +9,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$ROOT/tests/lib/test-isolation.sh"
 safe_test_setup_isolation
 . "$ROOT/tests/lib/real-tool.sh"
+. "$ROOT/tests/lib/safe-core.sh"
 manager="${MISE_BIN:-$(real_tool mise || real_tool_from_caller mise || true)}"
 if [[ -z "$manager" ]]; then echo 'SKIP: no real mise found'; exit 0; fi
 [[ "$manager" == /* && -x "$manager" && -f "$manager" ]]
@@ -33,7 +34,7 @@ for tool in node npm; do
 done
 cd "$work"
 "$manager" --version
-bash "$ROOT/install.sh" --home-dir "$HOME" --wrappers >"$work/install.log" 2>&1 ||
+{ safe_test_installer "$ROOT" "$work/installer" "$HOME" && "$work/installer/install.sh" --home-dir "$HOME" --wrappers; } >"$work/install.log" 2>&1 ||
   { tail -20 "$work/install.log" >&2; exit 1; }
 for tool in node npm; do
   [[ "$shims/$tool" -ef "$bin/mise" ]]
@@ -45,15 +46,10 @@ for tool in node npm; do
   echo "ok - $tool shim reaches $tools/$tool"
 done
 
-# Both npm queries must reach the same manager under npm's name.
-cat > "$tools/npm" <<'STUB'
-#!/bin/sh
-[ "$1 $2 $3" = "config list --json" ] || exit 1
-echo '{"ignore-scripts":true}'
-STUB
-. "$ROOT/tests/lib/gate-lib-under-test.sh"
-export SAFE_CALLER_PATH="$shims:$bin:$work/manager:/usr/bin:/bin"
-safe_gate_npm_operator_ignore_scripts
-[[ "$SAFE_GATE_NPM_OP_IGNORE_SCRIPTS" == true ]]
-[[ "$(safe_gate_npm_delegate_run config list --json)" == '{"ignore-scripts":true}' ]]
-echo 'ok - both gate queries reach npm through mise'
+# The gate reaches npm through the same manager, under npm's name.
+answer="$(PATH="$shims:$bin:$work/manager:/usr/bin:/bin" "$bin/npm" config list --json)"
+if [[ "$answer" != "npm config list --json" ]]; then
+  echo "not ok - the npm wrapper returned $answer" >&2
+  exit 1
+fi
+echo 'ok - the gate reaches npm through the shim of mise'

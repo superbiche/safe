@@ -48,7 +48,7 @@ func JudgedStore(g *gate.Gate, ecosystem string) (Judged, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Judged{}, err
 	}
-	private, err := privtrust.LoadStrict(privtrust.StoresForConfigRoot(g.Host.Roots.Config))
+	private, err := privtrust.Load(privtrust.StoresForConfigRoot(g.Host.Roots.Config))
 	if err != nil {
 		return Judged{}, err
 	}

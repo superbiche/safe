@@ -6,24 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
 )
 
-func TestProbe(t *testing.T) {
-	data := "header\nosv-scanner\t/bin/a b\ngrype\t\nsyft\t/a\tb\ngovulncheck\t\ncargo-audit\t\npip-audit\t\nsocket\t"
-	e, err := ParseProbe([]byte(data))
-	if err != nil || len(e) != 7 || e.Path("osv-scanner") != "/bin/a b" || e.Path("syft") != "/a\tb" || e["grype"] != nil {
-		t.Fatal(e, err)
-	}
-	for _, bad := range []string{"", strings.TrimSuffix(data, "\t"), data + "\nosv-scanner\t", data + "\x00", data + "\xff"} {
-		if _, err := ParseProbe([]byte(bad)); err == nil {
-			t.Errorf("accepted %q", bad)
-		}
-	}
-}
 func TestCacheRepair(t *testing.T) {
 	d := t.TempDir()
 	file := filepath.Join(d, "tools.json")

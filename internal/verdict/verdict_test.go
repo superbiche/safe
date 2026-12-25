@@ -80,6 +80,8 @@ func TestSocketClassMapping(t *testing.T) {
 		{"high", WARN, "socket_high_alert"},
 		{"low_score", WARN, "socket_low_score"},
 		{"clean", GO, ""},
+		{"", WARN, "socket_error"},
+		{"new", WARN, "socket_error"},
 	} {
 		t.Run(tc.class, func(t *testing.T) {
 			ev := clean()
@@ -111,13 +113,13 @@ func TestMaliciousSiblingBlocksCleanPrimary(t *testing.T) {
 
 func TestUnscorableSiblingIsNotAssumedClean(t *testing.T) {
 	ev := clean()
-	ev.SocketSiblings = []SocketSibling{{Version: "2.5.0", Status: "error"}}
-	got := Decide(ev)
-	if got.Verdict != WARN {
-		t.Fatalf("verdict = %q, want WARN", got.Verdict)
-	}
-	if !hasCause(got.Causes, "socket_error") {
-		t.Fatalf("causes = %v, want socket_error", got.Causes)
+	for _, sibling := range []SocketSibling{{Status: "error"}, {Status: "ok"}, {Status: "ok", Class: "new"}} {
+		sibling.Version = "2.5.0"
+		ev.SocketSiblings = []SocketSibling{sibling}
+		got := Decide(ev)
+		if got.Verdict != WARN || !hasCause(got.Causes, "socket_error") {
+			t.Fatalf("%+v: verdict = %q, causes = %v, want WARN for socket_error", sibling, got.Verdict, got.Causes)
+		}
 	}
 }
 

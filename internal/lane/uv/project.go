@@ -82,6 +82,26 @@ func (c *command) locate(r *lane.Run) *lane.Stop {
 	}
 }
 
+// enclosingWorkspace is the workspace root above project when an ancestor
+// pyproject.toml declares [tool.uv.workspace], or project itself.
+func enclosingWorkspace(project string) string {
+	if raw, err := lane.ReadFile(project + "/pyproject.toml"); err == nil {
+		if doc, err := tomlread.Parse(raw); err == nil && doc.Table("tool", "uv", "workspace") != nil {
+			return project
+		}
+	}
+	for dir := filepath.Dir(project); ; dir = filepath.Dir(dir) {
+		if raw, err := lane.ReadFile(dir + "/pyproject.toml"); err == nil {
+			if doc, err := tomlread.Parse(raw); err == nil && doc.Table("tool", "uv", "workspace") != nil {
+				return dir
+			}
+		}
+		if dir == "/" {
+			return project
+		}
+	}
+}
+
 // findRoot asks uv for the root of the workspace: which directories a
 // workspace has is uv's rule. The command itself would say the same thing
 // about a project uv cannot read.

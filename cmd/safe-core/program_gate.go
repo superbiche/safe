@@ -28,26 +28,8 @@ func newGate(h *host.Host) *gate.Gate {
 	g.Tools["yarn"] = lane.Before(g.Tools["yarn"], yarn.Covers, yarn.Run)
 	g.Tools["composer"] = lane.Before(g.Tools["composer"], composer.Covers, composer.Run)
 	g.Tools["go"] = lane.Before(g.Tools["go"], golang.Covers, golang.Run)
-	g.Tools["cargo"] = lane.Before(g.Tools["cargo"], cargo.Covers, cargo.Run)
+	g.Tools["cargo"] = cargo.Expanded(lane.Before(g.Tools["cargo"], cargo.Covers, cargo.Run))
 	g.Lane, g.Closure = npm.Run, npm.Closure
 	g.Tools["bun"] = lane.Before(g.Tools["bun"], bun.Covers, bun.Run)
 	return g
-}
-
-// gateCommand is "safe gate <tool> [--] <the command>", the line a wrapper
-// runs.
-func gateCommand(tool string) command {
-	return func(h *host.Host, args []string) int {
-		if len(args) > 0 && args[0] == "--" {
-			args = args[1:]
-		}
-		h.MirrorStderr()
-		return newGate(h).Dispatch(tool, args)
-	}
-}
-
-func init() {
-	for _, tool := range newGate(nil).Names() {
-		gateTools[tool] = gateCommand(tool)
-	}
 }

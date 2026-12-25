@@ -185,23 +185,32 @@ func comparator(token string) ([]bound, bool) {
 	if len(parts) > 3 {
 		return nil, false // a prerelease or a build of several words
 	}
-	missing := func(i int) bool {
-		return i >= len(parts) || parts[i] == "" || parts[i] == "x" || parts[i] == "X" || parts[i] == "*"
-	}
-	given := 3
-	if missing(1) {
-		given = 1
-	} else if missing(2) {
-		given = 2
+	wild := func(part string) bool { return part == "x" || part == "X" || part == "*" }
+	// Wildcards may only trail the given numbers, never leave an empty slot
+	// or a part after them.
+	given := len(parts)
+	for i, part := range parts {
+		if wild(part) {
+			if i == 0 {
+				return nil, false
+			}
+			for _, rest := range parts[i+1:] {
+				if !wild(rest) {
+					return nil, false
+				}
+			}
+			given = i
+			break
+		}
 	}
 	var n [3]int
 	for i := range given {
 		part := parts[i]
-		if i == 2 {
-			part = part[:len(part)-len(strings.TrimLeft(part, "0123456789"))]
+		if !strictNumber.MatchString(part) {
+			return nil, false
 		}
 		value, err := strconv.Atoi(part)
-		if err != nil || !digits.MatchString(part) {
+		if err != nil || value > 9007199254740991 {
 			return nil, false
 		}
 		n[i] = value
@@ -210,9 +219,6 @@ func comparator(token string) ([]bound, bool) {
 		return strconv.Itoa(major) + "." + strconv.Itoa(minor) + "." + strconv.Itoa(patch)
 	}
 	low := at(n[0], n[1], n[2])
-	if given == 3 {
-		low = version
-	}
 	// next is the first version after what the given numbers cover.
 	next := at(n[0]+1, 0, 0)
 	if given > 1 {
@@ -268,6 +274,9 @@ func (p packument) tag(name string) string {
 func (p packument) pick(bounds []bound) string {
 	admitted := func(version string) bool {
 		if !strictSemver.MatchString(version) || len(version) > 256 || !npmNumbers(version) {
+			return false
+		}
+		if len(bounds) > 0 && strings.Contains(version, "-") {
 			return false
 		}
 		return !slices.ContainsFunc(bounds, func(b bound) bool { return !b.admits(version) })

@@ -32,39 +32,6 @@ func decideSocket(t *testing.T, baseline, target map[string]map[string]any, sock
 	return Decide(in)
 }
 
-// Each Socket result of a named root has today's exit: an adverse finding is policy (100), every other state that is not
-// clear is the operator's (102); a blocking result is malice (104). Nothing is decided for a clear result.
-func TestSocketOnANamedRootKeepsTodaysExits(t *testing.T) {
-	ev := evidenceOf(read("pk", "1.0.0"))
-	for _, c := range []struct {
-		outcome string
-		status  string
-		class   string
-		exit    int
-	}{
-		{SocketClear, "clear", "", 0},
-		{SocketAdverse, "stopped", ClassSocketRoot, ExitPolicy},
-		{SocketUnavailable, "stopped", ClassSocketRoot, ExitOperator},
-		{SocketRateLimited, "stopped", ClassSocketRoot, ExitOperator},
-		{SocketConsentRequired, "stopped", ClassSocketRoot, ExitOperator},
-		{SocketPending, "stopped", ClassSocketRoot, ExitOperator},
-		{SocketBlocked, "stopped", ClassMalice, ExitBlock},
-	} {
-		report := decideSocket(t, nil, pkgs("pk", "1.0.0"), socketOf(sroot("pk", "1.0.0", c.outcome)), ev)
-		if report.Outcome.Status != c.status || report.Outcome.Class != c.class || report.Outcome.Exit != c.exit {
-			t.Errorf("%s: %+v", c.outcome, report.Outcome)
-		}
-		if len(report.Socket.Roots) != 1 || report.Socket.Roots[0].Outcome != c.outcome {
-			t.Errorf("%s: report %+v", c.outcome, report.Socket)
-		}
-	}
-	// an adverse finding outranks the operator's states for the class's exit
-	report := decideSocket(t, nil, pkgs("a", "1.0.0", "b", "1.0.0"), socketOf(sroot("a", "1.0.0", SocketRateLimited), sroot("b", "1.0.0", SocketAdverse)), evidenceOf(read("a", "1.0.0"), read("b", "1.0.0")))
-	if report.Outcome.Class != ClassSocketRoot || report.Outcome.Exit != ExitPolicy {
-		t.Fatalf("%+v", report.Outcome)
-	}
-}
-
 // A blocking Socket result already in the cache counts for any artifact of the target graph, named or not; one for an
 // identity the target does not carry does not.
 func TestACachedBlockCountsForAnyArtifactOfTheTarget(t *testing.T) {
@@ -99,59 +66,15 @@ func TestOnlyNamedRootsCarriedByTheTargetAreJudged(t *testing.T) {
 	}
 }
 
-// The order: after the Wait class, before missing evidence; a standing acceptance clears a root's class item as today
-// (local exact approval, followed grant, followed install allowance), never a followed advisory override.
-func TestSocketClassOrderAndClearing(t *testing.T) {
-	young := releasesOf(3, SecurityFixExempt, reading("pk", "1.0.0", 10))
-	ev := evidenceOf(read("pk", "1.0.0"))
-	in := Input{Target: graphOf(t, pkgs("pk", "1.0.0")), Evidence: ev, Releases: young, Socket: socketOf(sroot("pk", "1.0.0", SocketRateLimited))}
-	report := Decide(in)
-	if report.Outcome.Class != ClassWait {
-		t.Fatalf("the wait comes first: %+v", report.Outcome)
-	}
+// The classes a decision judges, in their order. Socket has none: what it knows is malware is in the first.
+func TestTheClassesAndTheirOrder(t *testing.T) {
+	report := Decide(Input{Target: graphOf(t, pkgs("pk", "1.0.0")), Evidence: evidenceOf(read("pk", "1.0.0")), Releases: releasesOf(3, SecurityFixExempt, reading("pk", "1.0.0", 10)), Socket: socketOf(sroot("pk", "1.0.0", SocketRateLimited))})
 	order := []string{}
 	for _, class := range report.Classes {
 		order = append(order, class.Class)
 	}
-	if strings.Join(order, ",") != "malice,blocking_advisory,adverse_advisory,wait,socket_root,missing_evidence" {
-		t.Fatalf("class order %v", order)
-	}
-	// missing evidence comes after
-	gap := decideSocket(t, nil, pkgs("pk", "1.0.0"), socketOf(sroot("pk", "1.0.0", SocketRateLimited)), evidenceOf(gap("pk", "1.0.0")))
-	if gap.Outcome.Class != ClassSocketRoot {
-		t.Fatalf("the Socket class comes before missing evidence: %+v", gap.Outcome)
-	}
-	for _, kind := range []string{AcceptLocalExact, AcceptFollowedGrant, AcceptFollowedInstall} {
-		cleared := decideSocket(t, nil, pkgs("pk", "1.0.0"), socketOf(sroot("pk", "1.0.0", SocketConsentRequired)), evidenceOf(read("pk", "1.0.0")).accepting(accept(kind, "pk", "1.0.0")))
-		if cleared.Outcome.Status != "clear" || !cleared.Socket.Roots[0].Cleared || cleared.Socket.Roots[0].ClearedBy[0] != kind {
-			t.Errorf("%s did not clear: %+v / %+v", kind, cleared.Outcome, cleared.Socket)
-		}
-	}
-	uncleared := decideSocket(t, nil, pkgs("pk", "1.0.0"), socketOf(sroot("pk", "1.0.0", SocketConsentRequired)), evidenceOf(read("pk", "1.0.0")).accepting(accept(AcceptFollowedOverride, "pk", "1.0.0")))
-	if uncleared.Outcome.Class != ClassSocketRoot {
-		t.Fatalf("an advisory override cleared a Socket result: %+v", uncleared.Outcome)
-	}
-}
-
-// A cache that could not be read is missing evidence, and an established block still comes first.
-func TestAnUnreadCacheIsMissingEvidenceAfterBlocks(t *testing.T) {
-	sock := socketOf()
-	sock.CacheGap = "the Socket cache could not be read"
-	report := decideSocket(t, nil, pkgs("pk", "1.0.0"), sock, evidenceOf(read("pk", "1.0.0")))
-	if report.Outcome.Class != ClassMissingEvidence || report.Outcome.Exit != ExitOperator || !strings.Contains(report.Coverage[0].Gap, "socket cache not read") {
-		t.Fatalf("%+v / %+v", report.Outcome, report.Coverage)
-	}
-	blocked := decideSocket(t, nil, pkgs("pk", "1.0.0"), sock, evidenceOf(read("pk", "1.0.0")).blocklisted("pk"))
-	if blocked.Outcome.Class != ClassMalice {
-		t.Fatalf("%+v", blocked.Outcome)
-	}
-}
-
-// No Socket evidence given: the class does not exist and nothing about Socket is judged.
-func TestNoSocketEvidenceNoClass(t *testing.T) {
-	report := decideSocket(t, nil, pkgs("pk", "1.0.0"), nil, evidenceOf(read("pk", "1.0.0")))
-	if report.Socket != nil || len(report.Classes) != 4 {
-		t.Fatalf("%+v", report.Classes)
+	if strings.Join(order, ",") != "malice,blocking_advisory,adverse_advisory,wait,missing_evidence" || report.Outcome.Class != ClassWait {
+		t.Fatalf("class order %v, %+v", order, report.Outcome)
 	}
 }
 
@@ -245,13 +168,13 @@ func TestARootNobodyAskedSocketAboutIsNotScored(t *testing.T) {
 	}
 }
 
-// Where Socket only informs, no result but known malware holds the command back, and nothing but a clear result is recorded.
+// No result but known malware holds the command back, and nothing but a clear result is recorded.
 func TestSocketInformsAndOnlyMalwareBlocks(t *testing.T) {
 	target := pkgs("pk", "1.0.0", "dep", "2.0.0")
 	ev := evidenceOf(read("pk", "1.0.0"), read("dep", "2.0.0"))
 	informs := func(root, introduced SocketRoot) *SocketEvidence {
 		sock := socketOf(root)
-		sock.Informs, sock.Introduced, sock.CacheGap = true, []SocketRoot{introduced}, "denied"
+		sock.Introduced, sock.CacheGap = []SocketRoot{introduced}, "denied"
 		return sock
 	}
 	clear := sroot("dep", "2.0.0", SocketClear)
@@ -292,9 +215,7 @@ func TestAConfirmedRootWithASocketFindingIsNotRecorded(t *testing.T) {
 	ev.Answered = []Answered{{Name: "pk", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{"GHSA-1"}}}
 	ev = ev.accepting(accept(AcceptLocalExact, "pk", "1.0.0"))
 	for outcome, want := range map[string]int{SocketClear: 1, SocketAdverse: 0, SocketPending: 0} {
-		sock := socketOf(sroot("pk", "1.0.0", outcome))
-		sock.Informs = true
-		report := decideSocket(t, nil, pkgs("pk", "1.0.0"), sock, ev)
+		report := decideSocket(t, nil, pkgs("pk", "1.0.0"), socketOf(sroot("pk", "1.0.0", outcome)), ev)
 		if report.Outcome.Status != "clear" || len(report.ConfirmedRecords) != want {
 			t.Errorf("%s: %+v, records %v", outcome, report.Outcome, report.ConfirmedRecords)
 		}

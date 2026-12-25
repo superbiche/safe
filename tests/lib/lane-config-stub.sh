@@ -1,24 +1,16 @@
 # The hermetic Node stand-in supplies canned replies and copies part of the
-# settings policy to exercise Bash routing and diagnostics. The live suite
+# settings policy to exercise the lane's diagnostics. The live suite
 # holds the production policy against npm's actual loader.
 safe_test_lane_config_causes() {
   printf '%s\n' alternate_config changed_config control_variable frozen_parity invariant parity projection_parity relative_tls_file setting setting_expansion startup untrusted_expansion
 }
 
-safe_test_lockdiff_config_causes() {
-  printf '%s\n' alternate_config changed_config parity projection_parity relative_tls_file runtime_mismatch unreadable_config untrusted_expansion
-}
-
 safe_test_lane_config_reply() {
-  local mode="${3:-}" answer cause
+  local answer cause
   answer="$(safe_test_lane_config_answer "$@")" || return "$?"
   cause="$(/usr/bin/jq -r '.cause // ""' <<<"${answer}" 2>/dev/null)" || return 3
   if [[ -n "${cause}" ]]; then
-    if [[ "${mode}" == config-lockdiff ]]; then
-      safe_test_lockdiff_config_causes | /usr/bin/grep -Fxq -- "${cause}" || return 3
-    else
-      safe_test_lane_config_causes | /usr/bin/grep -Fxq -- "${cause}" || return 3
-    fi
+    safe_test_lane_config_causes | /usr/bin/grep -Fxq -- "${cause}" || return 3
   fi
   printf '%s' "${answer}"
 }
@@ -31,25 +23,6 @@ safe_test_lane_config_answer() (
     else
       printf '{"names":[]}'
     fi
-    return
-  fi
-  if [[ "${mode}" == config-lockdiff ]]; then
-    if [[ -f "${HOME}/.stub-lockdiff-trap-term" ]]; then
-      trap '' TERM
-    fi
-    if [[ -f "${HOME}/.stub-lockdiff-sleep" ]]; then
-      : > "${HOME}/.stub-lockdiff-paused"
-      /usr/bin/sleep "$(/usr/bin/cat "${HOME}/.stub-lockdiff-sleep")"
-    fi
-    if [[ -f "${HOME}/.stub-lockdiff-status" ]]; then
-      exit "$(/usr/bin/cat "${HOME}/.stub-lockdiff-status")"
-    fi
-    if [[ -f "${HOME}/.stub-lockdiff-audit.json" ]]; then
-      /usr/bin/cat "${HOME}/.stub-lockdiff-audit.json"
-      return
-    fi
-    /usr/bin/jq -e 'type == "object" and (.projectDir | type == "string") and (.scratchDir | type == "string") and (.launcher | type == "object")' <<<"${input}" >/dev/null || return 3
-    printf '{"ok":true}'
     return
   fi
   local phase dir cfg reg snap_cfg="" snap_reg="" scope key
@@ -126,5 +99,8 @@ safe_test_lane_config_answer() (
       return
     fi
   done
-  /usr/bin/jq -cn --argjson registries "${reg}" --argjson cfg "${cfg}" '{$registries, platform: ($cfg | {os,cpu,libc,omit,include})}'
+  local credentials=false # the registries of the user's own file are all this stand-in reads of them
+  ! /usr/bin/grep -qsE '^(@[^/]+:)?registry=[a-z]+://[^/]*@' "${HOME}/.npmrc" || credentials=true
+  /usr/bin/jq -cn --argjson registries "${reg}" --argjson cfg "${cfg}" --argjson credentials "${credentials}" \
+    '{$registries, credentialsInURL: $credentials, platform: ($cfg | {os,cpu,libc,omit,include})}'
 )

@@ -3,6 +3,8 @@
 package composer
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path"
 	"slices"
@@ -122,9 +124,115 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 	return nil
 }
 
+// readAuth validates project auth.json, global auth.json and COMPOSER_AUTH
+// before Composer runs and conceals every credential they hold. Parse failures
+// name the source and never print its content.
+func (c *command) readAuth(r *lane.Run) (homeAuth, projectAuth, envAuth object, stop *lane.Stop) {
+	conceal := func(values ...string) {
+		c.rt.addSecrets(values...)
+		r.Conceal(values...)
+	}
+	if c.auth {
+		raw, err := lane.ReadFile(c.snapshot + "/" + authFile)
+		if err != nil {
+			return nil, nil, nil, lane.Broken("cannot read back the snapshot of "+authFile, "fix temporary storage and retry")
+		}
+		doc, err := decodeObject(raw)
+		if err != nil {
+			return nil, nil, nil, lane.Refuse(host.Policy, authFile+" cannot be parsed as a JSON object", "repair "+authFile+" and retry")
+		}
+		projectAuth = doc
+		conceal(extractSecrets(doc)...)
+	}
+	if c.rt.home != "" {
+		globalPath := c.rt.home + "/" + authFile
+		raw, err := os.ReadFile(globalPath)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return nil, nil, nil, lane.Refuse(host.Policy, laneredact.Text(globalPath)+" cannot be read", "repair "+laneredact.Text(globalPath)+" and retry")
+		default:
+			doc, err := decodeObject(raw)
+			if err != nil {
+				return nil, nil, nil, lane.Refuse(host.Policy, laneredact.Text(globalPath)+" cannot be parsed as a JSON object", "repair "+laneredact.Text(globalPath)+" and retry")
+			}
+			homeAuth = doc
+			conceal(extractSecrets(doc)...)
+		}
+	}
+	if raw := r.Gate.Host.Caller.Get("COMPOSER_AUTH"); raw != "" {
+		doc, err := decodeObject([]byte(raw))
+		if err != nil {
+			return nil, nil, nil, lane.Refuse(host.Policy, "the environment variable COMPOSER_AUTH cannot be parsed as a JSON object", "repair COMPOSER_AUTH and retry")
+		}
+		envAuth = doc
+		conceal(append(extractSecrets(doc), raw)...)
+	}
+	return homeAuth, projectAuth, envAuth, nil
+}
+
+// extractSecrets returns every credential string from a Composer auth or
+// config object.
+func extractSecrets(doc object) (values []string) {
+	add := func(value string) {
+		if value != "" && !slices.Contains(values, value) {
+			values = append(values, value)
+		}
+	}
+	for _, key := range []string{"bearer", "github-oauth", "gitlab-oauth", "gitlab-token", "forgejo-token"} {
+		for _, entry := range doc.object(key) {
+			switch v := entry.(type) {
+			case string:
+				add(v)
+			case map[string]any:
+				add(object(v).text("token"))
+			}
+		}
+	}
+	for _, entry := range doc.object("http-basic") {
+		if m, ok := entry.(map[string]any); ok {
+			add(object(m).text("password"))
+		}
+	}
+	for _, entry := range doc.object("bitbucket-oauth") {
+		if m, ok := entry.(map[string]any); ok {
+			o := object(m)
+			add(o.text("consumer-key"))
+			add(o.text("consumer-secret"))
+		}
+	}
+	for _, entry := range doc.object("custom-headers") {
+		if list, ok := entry.([]any); ok {
+			for _, item := range list {
+				if header, ok := item.(string); ok {
+					add(header)
+					if _, after, hasColon := strings.Cut(header, ":"); hasColon {
+						add(strings.TrimSpace(after))
+					}
+				}
+			}
+		}
+	}
+	return values
+}
+
 // configure reads the settings of the operator and of the project. Composer
 // joins the two, and the project's win.
 func (c *command) configure(r *lane.Run, own manifest) *lane.Stop {
+	homeAuth, projectAuth, envAuth, stop := c.readAuth(r)
+	if stop != nil {
+		return stop
+	}
+	if envAuth != nil {
+		if names := nonAuthKeys(envAuth); len(names) > 0 {
+			return r.Unsupported("COMPOSER_AUTH with the non-authentication setting " + strings.Join(names, ", ")).As(lane.CommandForm)
+		}
+	}
+	if projectAuth != nil {
+		if names := nonAuthKeys(projectAuth); len(names) > 0 {
+			r.Collect("auth.json with the non-authentication setting "+strings.Join(names, ", "), authFile)
+		}
+	}
 	home := manifest{object{}}
 	if raw, err := os.ReadFile(c.rt.home + "/config.json"); err == nil {
 		doc, err := decodeObject(raw)
@@ -136,11 +244,22 @@ func (c *command) configure(r *lane.Run, own manifest) *lane.Stop {
 		}
 		home.object = doc
 	}
-	for _, from := range []struct {
+	for _, cfg := range []object{home.object.object("config"), own.object.object("config")} {
+		secrets := extractSecrets(cfg)
+		c.rt.addSecrets(secrets...)
+		r.Conceal(secrets...)
+	}
+	type configSource struct {
 		doc   manifest
 		where string
 		files []string
-	}{{home, "Composer's global configuration", nil}, {own, "composer.json", []string{"composer.json"}}} {
+	}
+	sources := []configSource{{home, "Composer's global configuration", nil}}
+	if homeAuth != nil {
+		sources = append(sources, configSource{manifest{object{"config": map[string]any(homeAuth)}}, "Composer's global auth.json", nil})
+	}
+	sources = append(sources, configSource{own, "composer.json", []string{"composer.json"}})
+	for _, from := range sources {
 		config := from.doc.object.object("config")
 		var found []string
 		if names := unknownSettings(config); len(names) > 0 {
@@ -159,7 +278,7 @@ func (c *command) configure(r *lane.Run, own manifest) *lane.Stop {
 		}
 		for _, repository := range followed {
 			if repository.kind == "path" {
-				c.show(r, repository.url, "composer.json")
+				c.show(r, repository.url, from.files...)
 			}
 		}
 		if rules, given := config["allow-plugins"]; given {
@@ -227,8 +346,18 @@ func (c *command) autoload(r *lane.Run, own manifest) {
 			r.Collect("an autoload path that is not a directory of the project's own ("+laneredact.Text(scanned)+")", "composer.json")
 		case err == nil && !info.IsDir() && !info.Mode().IsRegular():
 			r.Collect("an autoload path through a link ("+laneredact.Text(scanned)+")", "composer.json")
-		case !slices.Contains(c.links, first):
-			c.links = append(c.links, first)
+		default:
+			if _, pathErr := projectPath(r.Project, clean); pathErr != nil && !errors.Is(pathErr, fs.ErrNotExist) {
+				if errors.Is(pathErr, errOutsideProject) {
+					r.Collect("an autoload path outside the project ("+laneredact.Text(scanned)+")", "composer.json")
+				} else {
+					r.Collect("an autoload path that cannot be read ("+laneredact.Text(scanned)+")", "composer.json")
+				}
+				continue
+			}
+			if !slices.Contains(c.links, first) {
+				c.links = append(c.links, first)
+			}
 		}
 	}
 }

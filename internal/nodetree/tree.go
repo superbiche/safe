@@ -7,8 +7,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/superbiche/safe/internal/linkpath"
 )
 
 // Options names the tree to check.
@@ -46,6 +49,8 @@ type Report struct {
 type installed struct {
 	name, version string
 	store         bool
+	// at is the folder, relative to the project.
+	at string
 }
 
 // Check compares the installed tree with the lockfile. An error means the
@@ -96,7 +101,7 @@ func Check(o Options) (Report, error) {
 		}
 		r.Problems = append(r.Problems, lp...)
 	}
-	r.Problems = append(append([]string{}, compare(lf.Entries, found)...), r.Problems...)
+	r.Problems = append([]string{}, slices.Concat(compare(lf.Entries, found), misplaced(lf.Entries, found), r.Problems)...)
 	r.Expected = len(uniqueEntries(lf.Entries))
 	r.Installed = len(uniqueInstalled(found))
 	return r, nil
@@ -336,7 +341,7 @@ func readPackage(dir, rel string, e fs.DirEntry, honorBundles bool) ([]installed
 	}
 	// A git or tarball package may write its version as "v2.8.9".
 	pj.Version = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(pj.Version), "v"), "=")
-	out := []installed{{name: pj.Name, version: pj.Version}}
+	out := []installed{{name: pj.Name, version: pj.Version, at: filepath.ToSlash(rel)}}
 	// Bundled dependencies ship inside the package's own tarball and are
 	// not lockfile entries for every manager: those the package names are
 	// its own; anything else nested beside them is checked as usual.
@@ -439,6 +444,11 @@ func checkLinks(o Options, rel string, exclude map[string]bool, optional, known 
 		}
 		return false
 	}
+	trees := map[string]string{}
+	for _, m := range o.Modules {
+		trees[filepath.Join(targetReal, m)] = filepath.Join(o.Source, m)
+	}
+	links := linkpath.New(trees)
 	root := filepath.Join(o.Source, rel)
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -471,6 +481,14 @@ func checkLinks(o Options, rel string, exclude map[string]bool, optional, known 
 			return nil
 		}
 		logical := filepath.Join(o.Target, filepath.Dir(where), dest)
+		// The text of a link says where it seems to lead. Another link on its
+		// way can take it elsewhere.
+		physical, lost := links.Follow(filepath.Join(targetReal, where))
+		if lost != nil && !errors.Is(lost, fs.ErrNotExist) {
+			problems = append(problems, fmt.Sprintf("symlink %s -> %s cannot be followed (%v)", where, dest, lost))
+			return nil
+		}
+		outside := !within(physical, targetReal)
 		if inModules(logical) {
 			// It travels with the copy: it must resolve in the tree copied.
 			// An isolated layout links every optional dependency, installed
@@ -481,8 +499,10 @@ func checkLinks(o Options, rel string, exclude map[string]bool, optional, known 
 			resolved := filepath.Join(o.Source, filepath.Dir(where), dest)
 			pkg := storePackage(resolved)
 			hoistOrphan := pkg != "" && !known[pkg] && inHoistDir(where)
-			if _, err := os.Stat(resolved); err != nil && !optional[pkg] && !hoistOrphan {
+			if _, err := os.Stat(p); err != nil && !optional[pkg] && !hoistOrphan {
 				problems = append(problems, fmt.Sprintf("symlink %s -> %s dangles in the installed tree", where, dest))
+			} else if outside && !systemPath(physical) {
+				problems = append(problems, fmt.Sprintf("symlink %s -> %s leads outside the project through another link", where, dest))
 			}
 			return nil
 		}
@@ -491,12 +511,9 @@ func checkLinks(o Options, rel string, exclude map[string]bool, optional, known 
 			return nil
 		}
 		at, _ := filepath.Rel(o.Target, logical)
-		physical, err := filepath.EvalSymlinks(logical)
-		if err != nil {
+		if lost != nil {
 			problems = append(problems, fmt.Sprintf("symlink %s -> %s would dangle here (%s is absent)", where, dest, at))
-			return nil
-		}
-		if physical != targetReal && !strings.HasPrefix(physical, targetReal+string(filepath.Separator)) {
+		} else if outside {
 			problems = append(problems, fmt.Sprintf("symlink %s -> %s leads outside the project through another link", where, dest))
 		}
 		return nil
@@ -654,6 +671,46 @@ func compare(entries []Entry, found []installed) []string {
 	sort.Strings(missing)
 	sort.Strings(extra)
 	return append(missing, extra...)
+}
+
+// misplaced finds the packages of the lockfile that are in the tree, in
+// another folder than the one the lockfile gives them: a package would then
+// load another copy than the locked one. What is absent or unknown is
+// compare's to say.
+func misplaced(entries []Entry, found []installed) []string {
+	places, known, at := map[string]Entry{}, map[string]bool{}, map[string]installed{}
+	for _, e := range entries {
+		if e.place != "" {
+			places[e.place] = e
+			known[e.Name+"@"+e.Version] = true
+		}
+	}
+	if len(places) == 0 {
+		return nil
+	}
+	have := map[string]bool{}
+	for _, f := range found {
+		at[f.at] = f
+		have[f.name+"@"+f.version] = true
+	}
+	var out []string
+	for place, e := range places {
+		f, there := at[place]
+		switch {
+		case looseVersion(e.Version):
+		case there && (f.name != e.Name || f.version != e.Version) && known[f.name+"@"+f.version]:
+			out = append(out, fmt.Sprintf("%s holds %s@%s, and the lockfile puts %s@%s there", place, f.name, f.version, e.Name, e.Version))
+		case !there && !e.Optional && have[e.Name+"@"+e.Version]:
+			out = append(out, fmt.Sprintf("missing %s@%s in %s", e.Name, e.Version, place))
+		}
+	}
+	for place, f := range at {
+		if _, ok := places[place]; !ok && known[f.name+"@"+f.version] {
+			out = append(out, fmt.Sprintf("%s holds %s@%s, and the lockfile puts nothing there", place, f.name, f.version))
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func uniqueEntries(entries []Entry) map[string]bool {

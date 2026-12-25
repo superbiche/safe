@@ -129,8 +129,25 @@ func Scan(ctx context.Context, o Options) Report {
 		SeverityFloor: SeverityFloor,
 		Errors:        []ToolErr{},
 	}
-	r.Scanners.Syft = toolVersion(ctx, o.Syft)
-	r.Scanners.Grype = toolVersion(ctx, o.Grype)
+	var cwd string
+	if o.CacheDir != "" {
+		if err := os.MkdirAll(o.CacheDir, 0o700); err != nil {
+			return r.fail("sbom cache: %v", err)
+		}
+		var err error
+		if cwd, err = os.MkdirTemp(o.CacheDir, ".cwd-*"); err != nil {
+			return r.fail("scanner scratch dir: %v", err)
+		}
+	} else {
+		var err error
+		if cwd, err = os.MkdirTemp("", "safe-toolscan-cwd-*"); err != nil {
+			return r.fail("scanner scratch dir: %v", err)
+		}
+	}
+	defer os.RemoveAll(cwd)
+
+	r.Scanners.Syft = toolVersion(ctx, cwd, o.Syft)
+	r.Scanners.Grype = toolVersion(ctx, cwd, o.Grype)
 
 	if r.Scanners.Syft == nil || r.Scanners.Grype == nil {
 		return r.fail("syft and grype are both required (syft %s, grype %s)", found(r.Scanners.Syft), found(r.Scanners.Grype))
@@ -148,7 +165,7 @@ func Scan(ctx context.Context, o Options) Report {
 		// Maintenance is best effort. A cleanup error must not suppress a scan.
 		_ = grypedb.Clean(o.Home, o.Now())
 	}
-	r.DB = refreshDB(ctx, o.Grype)
+	r.DB = refreshDB(ctx, cwd, o.Grype)
 	if r.DB.Usable == nil || !*r.DB.Usable {
 		return r.fail("grype database unusable after update attempt")
 	}
@@ -160,7 +177,7 @@ func Scan(ctx context.Context, o Options) Report {
 	r.Tools = []Tool{}
 	r.Unscanned = []string{}
 	for _, in := range scope {
-		sbom, err := cachedSBOM(ctx, o, *r.Scanners.Syft, in)
+		sbom, err := cachedSBOM(ctx, cwd, o, *r.Scanners.Syft, in)
 		if err != nil {
 			r.Errors = append(r.Errors, ToolErr{in.tool, in.version, "sbom", err.Error()})
 			continue
@@ -175,7 +192,7 @@ func Scan(ctx context.Context, o Options) Report {
 			r.Unscanned = append(r.Unscanned, in.tool+"@"+in.version)
 			continue
 		}
-		advs, err := match(ctx, o.Grype, sbom)
+		advs, err := match(ctx, cwd, o.Grype, sbom)
 		if err != nil {
 			r.Errors = append(r.Errors, ToolErr{in.tool, in.version, "match", err.Error()})
 			continue
@@ -251,11 +268,11 @@ func run(ctx context.Context, timeout time.Duration, dir string, env []string, n
 // Scanners must not spend a run checking for their own updates.
 var quiet = []string{"SYFT_CHECK_FOR_APP_UPDATE=false", "GRYPE_CHECK_FOR_APP_UPDATE=false"}
 
-func toolVersion(ctx context.Context, bin string) *string {
+func toolVersion(ctx context.Context, cwd, bin string) *string {
 	if bin == "" {
 		return nil
 	}
-	out, err := run(ctx, miseTimeout, "", quiet, bin, "version", "-o", "json")
+	out, err := run(ctx, miseTimeout, cwd, quiet, bin, "version", "-o", "json")
 	if err != nil {
 		return nil
 	}
@@ -319,13 +336,13 @@ func resolveScope(ctx context.Context, o Options) ([]install, int, error) {
 	return scope, len(prunable), nil
 }
 
-func refreshDB(ctx context.Context, grype string) DB {
+func refreshDB(ctx context.Context, cwd, grype string) DB {
 	var db DB
-	if _, err := run(ctx, dbTimeout, "", quiet, grype, "db", "update"); err != nil {
+	if _, err := run(ctx, dbTimeout, cwd, quiet, grype, "db", "update"); err != nil {
 		msg := err.Error()
 		db.UpdateError = &msg
 	}
-	out, err := run(ctx, miseTimeout, "", quiet, grype, "db", "status", "-o", "json")
+	out, err := run(ctx, miseTimeout, cwd, quiet, grype, "db", "status", "-o", "json")
 	if err != nil {
 		return db
 	}
@@ -346,7 +363,7 @@ func refreshDB(ctx context.Context, grype string) DB {
 // The cache key covers what decides an SBOM's content: the directory (its
 // path and modification time, which a forced reinstall changes), the syft
 // version and the cataloger selection.
-func cachedSBOM(ctx context.Context, o Options, syftVersion string, in install) (string, error) {
+func cachedSBOM(ctx context.Context, cwd string, o Options, syftVersion string, in install) (string, error) {
 	st, err := os.Stat(in.path)
 	if err != nil {
 		return "", err
@@ -367,7 +384,7 @@ func cachedSBOM(ctx context.Context, o Options, syftVersion string, in install) 
 	}
 	tmp.Close()
 	defer os.Remove(tmp.Name())
-	if _, err := run(ctx, syftTimeout, "", quiet, o.Syft, "scan", "dir:"+in.path, "-q",
+	if _, err := run(ctx, syftTimeout, cwd, quiet, o.Syft, "scan", "dir:"+in.path, "-q",
 		"--select-catalogers", syftCatalogers, "-o", "syft-json="+tmp.Name()); err != nil {
 		return "", err
 	}
@@ -394,11 +411,11 @@ func countArtifacts(sbom string) (int, error) {
 	return len(*doc.Artifacts), nil
 }
 
-func match(ctx context.Context, grype, sbom string) ([]Advisory, error) {
+func match(ctx context.Context, cwd, grype, sbom string) ([]Advisory, error) {
 	// The database was refreshed once for the run; a per-tool update would
 	// let one run match different tools against different databases.
 	env := append([]string{"GRYPE_DB_AUTO_UPDATE=false"}, quiet...)
-	out, err := run(ctx, grypeTimeout, "", env, grype, "sbom:"+sbom, "-q", "-o", "json")
+	out, err := run(ctx, grypeTimeout, cwd, env, grype, "sbom:"+sbom, "-q", "-o", "json")
 	if err != nil {
 		return nil, err
 	}

@@ -416,12 +416,8 @@ set_knobs() {
   } > "${STUB_HOME}/.stub-knobs"
 }
 
-# scan_found: what the scan after the last command found. The Bash lane waits for it and has it in its report; the compiled one leaves it to a process of its own.
-scan_found() {
-  if safe_test_ported safe; then jq -c '.last // .failed' "${ROOTS}"/data/project-lane/scans/*.json
-  else jq -c .scan "$(find "${ROOTS}/data" -name '*.json' -path '*/reports/*' | head -n 1)"; fi
-}
-bash_says() { safe_test_ported safe || grep -qE "$1" "${CASE}/stderr"; }
+# scan_found: what the scan that the last command left behind found.
+scan_found() { jq -c '.last // .failed' "${ROOTS}"/data/project-lane/scans/*.json; }
 
 run_gate() {
   local rc=0
@@ -447,6 +443,9 @@ run_gate_with_marker() {
   LAST_RC="${rc}"
   safe_test_scans_done "${ROOTS}/data"
 }
+
+# No install is remembered and no package is pinned. Registering the private registry created both stores, empty.
+nothing_is_recorded() { jq -es 'map(.packages) == [{}, {}]' "${RUN_CFG}/install-known.json" "${RUN_CFG}/host-allow.json" >/dev/null; }
 
 # Assert that no public evidence (OSV packages or Socket roots/cached) carries a given package name.
 assert_not_in_public_requests() {
@@ -529,24 +528,16 @@ SRI_CORP="$(sri_of "corp-lib-1.0.0")"
 SRI_PUB="$(sri_of "pub-1.0.0")"
 SRI_CONF="$(sri_of "conf-lib-1.0.0")"
 
-# The Go leaves the private names out for every caller, with or without --filter-private-npm (ticket 2117), in the lockfiles of every package manager; syft, which asks nobody, reads the
+# The private names are left out for every caller, with or without --filter-private-npm (ticket 2117), in the lockfiles of every package manager; syft, which asks nobody, reads the
 # files of the project as they are (ticket 2133).
-if safe_test_ported safe-audit; then
-  names_for_syft='\.npmrc'
-  no_flag='.private_npm_filter.filtered == true and .private_npm_filter.omitted == 1'
-  asks_public='^(OSV_LOCK|NPM_AUDIT_FILE)'
-  q1_status=ok q1_omitted=3
-else
-  names_for_syft='@corp/lib|@corp/app|bundled-priv-helper|\.npmrc'
-  no_flag='has("private_npm_filter") | not'
-  asks_public='^(OSV_LOCK|NPM_AUDIT_FILE|SYFT_FILE)'
-  q1_status=partial q1_omitted=1
-fi
+names_for_syft='\.npmrc'
+no_flag='.private_npm_filter.filtered == true and .private_npm_filter.omitted == 1'
+asks_public='^(OSV_LOCK|NPM_AUDIT_FILE)'
+q1_status=ok q1_omitted=3
 
 # --- Case 1: Trusted private origin end-to-end (install + ci + scan filtering + logging) ---
 setup_case c1_trusted || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${PROJ}/.npmrc"
 printf '{"name":"@corp/app","version":"1.0.0","dependencies":{"pub":"1.0.0"}}\n' > "${PROJ}/package.json"
 printf '{"name":"demo/app","require":{"vendor/vuln":"1.0.0"}}\n' > "${PROJ}/composer.json"
@@ -595,9 +586,7 @@ if (( LAST_RC == 0 )) \
   && ! grep -E '^NPM_AUDIT_FILE' "${LOG}" | grep -qE '@corp/lib|@corp/app|bundled-priv-helper|\.npmrc' \
   && grep -E '^SYFT_FILE' "${LOG}" | grep -q 'composer\.lock' \
   && ! grep -E '^SYFT_FILE' "${LOG}" | grep -qE "${names_for_syft}" \
-  && grep -q "^COMPOSER_AUDIT	${PROJ}	" "${LOG}" \
-  && bash_says '2 private-registry lockfile entry\(ies\) omitted from npm scanners so no private identity reaches public scanners' \
-  && bash_says 'critical findings: composer 1; detail: safe audit repo-audit . --filter-private-npm'; then
+  && grep -q '^COMPOSER_AUDIT	' "${LOG}" && ! grep -q "^COMPOSER_AUDIT	${PROJ}	" "${LOG}"; then
   pass "c1_trusted: install binds trusted private artifact, logs ALLOWED_VIA_PRIVATE_REGISTRY + JSONL, filters npm scanners while reporting composer critical"
 else
   fail "c1_trusted: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr") log=$(cat "${LOG}")"
@@ -626,8 +615,7 @@ fi
 
 # --- Case 2: Ruling a43 pre-projection block (104) on unmapped scope ---
 setup_case c2_ruling_a43 || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '{"name":"pub-app","version":"1.0.0","dependencies":{"pub":"1.0.0"}}\n' > "${PROJ}/package.json"
 commit_proj
 run_gate install pub@1.0.0
@@ -639,8 +627,7 @@ fi
 
 # --- Case 3: Public namesake violation (104) unattended + all 4 agent markers + PTY typed override ---
 setup_case c3_namesake || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${PROJ}/.npmrc"
 printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0"}}\n' > "${PROJ}/package.json"
 cat > "${PROJ}/package-lock.json" <<JSON
@@ -682,7 +669,7 @@ fi
 run_gate_pty $'@corp/lib@1.0.0\n' ci
 if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" ]] \
   && grep -q 'BLOCK_TTY_OVERRIDE.*signal=private_origin' "${RUN_DATA}/audit.log" \
-  && [[ ! -e "${RUN_CFG}/install-known.json" && ! -e "${RUN_CFG}/host-allow.json" ]] \
+  && nothing_is_recorded \
   && assert_not_in_public_requests '@corp/lib'; then
   pass "c3_namesake: PTY typed override installs once, logs BLOCK_TTY_OVERRIDE, records nothing, zero public requests"
 else
@@ -692,8 +679,7 @@ fi
 # --- Case 4: Conflicting trusted origins (102) -> confirmed at terminal ends in publication ---
 setup_case c4_conflict || exit 1
 SIGNER="DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id conf-a --ecosystem npm --origin https://one.corp.example --namespace '@conf/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" conf-a npm https://one.corp.example '@conf/*' || exit 1
 cat > "${RUN_CFG}/private-follow-state.json" <<JSON
 {
   "origins": {
@@ -751,7 +737,7 @@ run_gate_pty $'y\n' ci
 if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@conf/lib/package.json" && -f "${PROJ}/node_modules/pub/package.json" ]] \
   && grep -q 'PRIVATE_TTY_OVERRIDE.*cause=conflict' "${RUN_DATA}/audit.log" \
   && grep -q 'not recorded as judged: a private-origin review was confirmed' "${CASE}/pty.out" \
-  && [[ ! -e "${RUN_CFG}/install-known.json" && ! -e "${RUN_CFG}/host-allow.json" ]] \
+  && nothing_is_recorded \
   && assert_not_in_public_requests '@conf/lib'; then
   pass "c4_conflict: PTY [y] confirmation ends in verified publication, logs PRIVATE_TTY_OVERRIDE, records nothing"
 else
@@ -874,49 +860,11 @@ else
   fail "c7_probe frozen mismatch: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"
 fi
 
-# --- Case 8: Post-publication scan filter failure never falls back to unfiltered project ---
-# The Go filters in its own process: internal/treescan (TestALockfileThatCannotBeFilteredIsGivenToNobody).
-if ! safe_test_ported safe-audit; then
-setup_case c8_scan_fail || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
-# Replace safe-core with a wrapper that fails ONLY on project-filter-lockfile
-mv "${LAYOUT}/safe-core" "${LAYOUT}/safe-core.real"
-cat > "${LAYOUT}/safe-core" <<'STUB'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "project-filter-lockfile" ]]; then
-  printf 'simulated filter failure\n' >&2
-  exit 100
-fi
-exec "${0}.real" "$@"
-STUB
-chmod +x "${LAYOUT}/safe-core"
-printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${PROJ}/.npmrc"
-printf '{"name":"app","version":"1.0.0","dependencies":{"pub":"1.0.0"}}\n' > "${PROJ}/package.json"
-cat > "${PROJ}/package-lock.json" <<JSON
-{
-  "name": "app", "version": "1.0.0", "lockfileVersion": 3,
-  "packages": {
-    "": {"name": "app", "version": "1.0.0", "dependencies": {"pub": "1.0.0"}},
-    "node_modules/pub": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/pub/-/pub-1.0.0.tgz", "integrity": "${SRI_PUB}"}
-  }
-}
-JSON
-commit_proj
-run_gate ci
-if (( LAST_RC == 0 )) \
-  && ! grep -qE '^(OSV_LOCK|NPM_AUDIT_CWD|SYFT_FILE|COMPOSER_AUDIT)' "${LOG}" \
-  && bash_says 'project scan: did not complete \(it failed\)' && jq -e '.status == "not_completed" and .reason == "failed"' <(scan_found) >/dev/null; then
-  pass "c8_scan_fail: filter failure aborts repo-audit before any scanner runs (never falls back to unfiltered project, never reports clean scan)"
-else
-  fail "c8_scan_fail: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr") log=$(cat "${LOG}")"
-fi
-fi
+# Case 8, a lockfile that cannot be filtered: internal/treescan (TestALockfileThatCannotBeFilteredIsGivenToNobody).
 
 # --- Case 9: Direct repo-audit without --filter-private-npm; with it records private_npm_filter and isolates cache ---
 setup_case c9_repo_audit_flag || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0","pub":"1.0.0"}}\n' > "${PROJ}/package.json"
 cat > "${PROJ}/package-lock.json" <<JSON
 {
@@ -978,8 +926,7 @@ fi
 
 # (ii) @corp/* registered -> osv-scanner receives filtered package-lock.json only (neither yarn.lock nor pnpm-lock.yaml), status partial naming both
 setup_case c10_unfilt_reg || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${PROJ}/.npmrc"
 printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0","pub":"1.0.0"}}\n' > "${PROJ}/package.json"
 cat > "${PROJ}/package-lock.json" <<JSON
@@ -1002,10 +949,8 @@ q1ii_rc=$?
 if (( q1ii_rc == 0 )) \
   && grep -E '^OSV_LOCK' "${LOG}" | grep -q 'pub' \
   && ! grep -E '^OSV_LOCK' "${LOG}" | grep -q '@corp/lib' \
-  && jq -e --arg status "${q1_status}" --argjson omitted "${q1_omitted}" '.tool_status["osv-scanner"].status == $status and .private_npm_filter.filtered == true and .private_npm_filter.omitted == $omitted' "${CASE}/q1-ii.json" >/dev/null 2>&1 \
-  && { safe_test_ported safe-audit || { ! grep -E '^OSV_LOCK' "${LOG}" | grep -qE 'yarn\.lock|pnpm-lock\.yaml' \
-    && jq -e '.tool_status["osv-scanner"].note | contains("yarn.lock") and contains("pnpm-lock.yaml")' "${CASE}/q1-ii.json" >/dev/null 2>&1; }; }; then
-  pass "c10_q1_ii: with @corp/* registered, yarn.lock and pnpm-lock.yaml reach osv-scanner without the private packages (Go), or not at all, which marks it partial naming both (Bash)"
+  && jq -e --arg status "${q1_status}" --argjson omitted "${q1_omitted}" '.tool_status["osv-scanner"].status == $status and .private_npm_filter.filtered == true and .private_npm_filter.omitted == $omitted' "${CASE}/q1-ii.json" >/dev/null 2>&1; then
+  pass "c10_q1_ii: with @corp/* registered, yarn.lock and pnpm-lock.yaml reach osv-scanner without the private packages"
 else
   fail "c10_q1_ii: rc=${q1ii_rc} res=$(cat "${CASE}/q1-ii.json" 2>/dev/null) log=$(cat "${LOG}")"
 fi
@@ -1017,18 +962,15 @@ rep_q1="$(find "${ROOTS}/data" -name '*.json' -path '*/reports/*' 2>/dev/null | 
 if (( LAST_RC == 0 )) \
   && ! grep -E '^OSV_LOCK' "${LOG}" | grep -q '@corp/lib' \
   && [[ -n "${rep_q1}" ]] \
-  && jq -e --argjson omitted "${q1_omitted}" '.summary.private_npm_filtered == true and .summary.private_npm_omitted == $omitted' <(scan_found) >/dev/null 2>&1 \
-  && { safe_test_ported safe-audit || { bash_says 'project scan: scanner coverage:.*osv-scanner partial.*that coverage is missing' \
-    && jq -e 'any(.summary.coverage_gaps[]; .scanner == "osv-scanner" and .status == "partial")' <(scan_found) >/dev/null 2>&1; }; }; then
-  pass "c10_q1_iii: the lane's scan document says how many were left out (Bash: and the lane prints the partial coverage)"
+  && jq -e --argjson omitted "${q1_omitted}" '.summary.private_npm_filtered == true and .summary.private_npm_omitted == $omitted' <(scan_found) >/dev/null 2>&1; then
+  pass "c10_q1_iii: the lane's scan document says how many were left out"
 else
   fail "c10_q1_iii: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr") rep=$( [[ -n "${rep_q1}" ]] && cat "${rep_q1}" )"
 fi
 
 # --- Case 11 (Q2): npm-shrinkwrap.json filtered under --filter-private-npm ---
 setup_case c11_shrinkwrap || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${PROJ}/.npmrc"
 printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0","pub":"1.0.0"}}\n' > "${PROJ}/package.json"
 cat > "${PROJ}/npm-shrinkwrap.json" <<JSON
@@ -1057,57 +999,6 @@ if (( sw_rc == 0 )) \
   pass "c11_shrinkwrap: npm-shrinkwrap.json is filtered under that name for osv-scanner, npm audit (no .npmrc), and staged syft (Go: as it is)"
 else
   fail "c11_shrinkwrap: rc=${sw_rc} res=$(cat "${CASE}/sw.json" 2>/dev/null) log=$(cat "${LOG}")"
-fi
-
-# --- Case 12 (Q3): safe_gate_project_lane_private_names defense-in-depth guard ---
-# The stand-in edits what one program of the Bash lane answers to another. The compiled lane has no such answer.
-if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
-  printf '# c12_private_names_guard: held by TestAPrivateNameNeverReachesAPublicRequest (internal/lane)\n'
-else
-setup_case c12_private_names_guard || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
-# Stand-in safe-core wrapper (quoted here-doc, builtins + abs paths) injecting a private name into project-diff's evidence_request
-mv "${LAYOUT}/safe-core" "${LAYOUT}/safe-core.real"
-cat > "${LAYOUT}/safe-core" <<'STUB'
-#!/usr/bin/env bash
-set -u
-if [[ "${1:-}" == "project-diff" ]]; then
-  out="$("${0}.real" "$@")"
-  rc=$?
-  if (( rc == 0 )); then
-    /usr/bin/jq -c '.evidence_request += [{"name":"@corp/lib","version":"1.0.0"}]' <<<"${out}"
-    exit 0
-  fi
-  exit "${rc}"
-fi
-exec "${0}.real" "$@"
-STUB
-chmod +x "${LAYOUT}/safe-core"
-printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${PROJ}/.npmrc"
-printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0","pub":"1.0.0"}}\n' > "${PROJ}/package.json"
-cat > "${PROJ}/package-lock.json" <<JSON
-{
-  "name": "app", "version": "1.0.0", "lockfileVersion": 3,
-  "packages": {
-    "": {"name": "app", "version": "1.0.0", "dependencies": {"@corp/lib": "1.0.0", "pub": "1.0.0"}},
-    "node_modules/@corp/lib": {"version": "1.0.0", "resolved": "https://npm.corp.example/api/npm/@corp/lib/-/lib-1.0.0.tgz", "integrity": "${SRI_CORP}"},
-    "node_modules/pub": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/pub/-/pub-1.0.0.tgz", "integrity": "${SRI_PUB}"}
-  }
-}
-JSON
-commit_proj
-run_gate ci
-if (( LAST_RC == 100 )) \
-  && grep -q 'private name @corp/lib reached the public evidence request' "${CASE}/stderr" \
-  && grep -q 'audit-infrastructure breakage' "${CASE}/stderr" \
-  && ! grep -q '^EVIDENCE_INPUT' "${LOG}" \
-  && ! grep -q '^SOCKET_INPUT' "${LOG}" \
-  && [[ ! -d "${PROJ}/node_modules" ]]; then
-  pass "c12_private_names_guard: defense-in-depth guard refuses 100 on leaked private name before any public evidence call or write"
-else
-  fail "c12_private_names_guard: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr") log=$(cat "${LOG}")"
-fi
 fi
 
 # --- Case 13: a namespace query that fails, or answers another shape, fails the filtered scan ---
@@ -1159,72 +1050,12 @@ else
   fail "c13_ns_query_fails: rc=${ns_i_rc} err=$(cat "${CASE}/ns-i.err" 2>/dev/null) res=$(cat "${CASE}/ns-i.json" 2>/dev/null) log=$(cat "${LOG}")"
 fi
 
-# The Go asks no other program: it reads the stores itself.
-if ! safe_test_ported safe-audit; then
-# (ii) The core exits 0 with a document of another shape. The stand-in replies the line the case
-#      wrote beside it; the first answer is the control: the core's own "nothing is registered"
-#      document is accepted, so the refusals below are due to the shape and to nothing else.
-setup_case c13_ns_query_shape || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
-mv "${LAYOUT}/safe-core" "${LAYOUT}/safe-core.real"
-cat > "${LAYOUT}/safe-core" <<'STUB'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "project-admit" && "${2:-}" == "--private-origins" && $# -eq 2 ]]; then
-  IFS= read -r answer < "${0}.answer"
-  printf '%s\n' "${answer}"
-  exit 0
-fi
-exec "${0}.real" "$@"
-STUB
-chmod +x "${LAYOUT}/safe-core"
-write_c13_project
-printf '%s\n' '{"schema_version":1,"ok":true,"refusals":[],"names":[],"checked":[]}' > "${LAYOUT}/safe-core.answer"
-( cd "${PROJ}" && env -u SSL_CERT_FILE HOME="${STUB_HOME}" PATH="${STUB_BIN}:/usr/bin:/bin" STUB_LOG="${LOG}" \
-    "${LAYOUT}/safe-audit.real" repo-audit . --deps-only --allow-missing-tools --filter-private-npm --result-out "${CASE}/ns-ctl.json" >/dev/null 2>"${CASE}/ns-ctl.err" )
-ns_ctl_rc=$?
-if (( ns_ctl_rc == 0 )) \
-  && grep -E '^OSV_LOCK' "${LOG}" | grep -q '@corp/lib' \
-  && jq -e '.private_npm_filter.filtered == false and .private_npm_filter.omitted == 0' "${CASE}/ns-ctl.json" >/dev/null 2>&1; then
-  pass "c13_ns_query_shape (control): the stand-in's answer decides: the core's own 'nothing registered' document is accepted and the scan runs unfiltered"
-else
-  fail "c13_ns_query_shape (control): rc=${ns_ctl_rc} err=$(cat "${CASE}/ns-ctl.err" 2>/dev/null) log=$(cat "${LOG}")"
-fi
-ns_shape_n=0
-while IFS= read -r ns_answer; do
-  ns_shape_n=$((ns_shape_n + 1))
-  printf '%s\n' "${ns_answer}" > "${LAYOUT}/safe-core.answer"
-  : > "${LOG}"
-  rm -f -- "${CASE}/ns-ii.json"
-  ( cd "${PROJ}" && env -u SSL_CERT_FILE HOME="${STUB_HOME}" PATH="${STUB_BIN}:/usr/bin:/bin" STUB_LOG="${LOG}" \
-      "${LAYOUT}/safe-audit.real" repo-audit . --deps-only --allow-missing-tools --filter-private-npm --result-out "${CASE}/ns-ii.json" >/dev/null 2>"${CASE}/ns-ii.err" )
-  ns_ii_rc=$?
-  if (( ns_ii_rc != 0 )) \
-    && grep -q 'cannot read private-registry stores (exit 0)' "${CASE}/ns-ii.err" \
-    && ! grep -qE '^(OSV_LOCK|NPM_AUDIT|SYFT_FILE)' "${LOG}" \
-    && [[ ! -s "${CASE}/ns-ii.json" ]]; then
-    pass "c13_ns_query_shape (${ns_shape_n}): the answer ${ns_answer} fails repo-audit --filter-private-npm before any scanner runs"
-  else
-    fail "c13_ns_query_shape (${ns_shape_n}): answer=${ns_answer} rc=${ns_ii_rc} err=$(cat "${CASE}/ns-ii.err" 2>/dev/null) res=$(cat "${CASE}/ns-ii.json" 2>/dev/null) log=$(cat "${LOG}")"
-  fi
-done <<'ANSWERS'
-{"ok":true}
-{"schema_version":1,"ok":true,"private_namespaces":null}
-{"schema_version":1,"ok":false,"private_namespaces":[]}
-{"schema_version":1,"ok":false}
-{"schema_version":1,"ok":true,"private_namespaces":"@corp/*"}
-{"schema_version":1,"ok":true,"private_namespaces":[1]}
-[{"schema_version":1,"ok":true}]
-ANSWERS
-fi
-
 # --- Case 14: npm audit reads the npm lockfile of every project root, listed by discovery or not ---
 # Discovery lists regular files a project's .safe-audit does not ignore. A lockfile that is a symbolic
 # link, or an ignored one, is still what `npm audit` reads in its directory: it is filtered like the others.
 for c14_shape in nested_link ignored_by_config; do
   setup_case "c14_${c14_shape}" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
   c14_lock="${CASE}/lock.json"
   cat > "${c14_lock}" <<JSON
 {
@@ -1269,8 +1100,7 @@ done
 # With a .safe-audit at the top, the top is the one project root: sub/ is not one, npm audit does
 # not run there, and sub/package-lock.json reaches osv-scanner only through the list of lockfiles.
 setup_case c15_lock_outside_roots || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '# one project\n' > "${PROJ}/.safe-audit"
 mkdir -p "${PROJ}/sub"
 printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0","pub":"1.0.0"}}\n' > "${PROJ}/sub/package.json"

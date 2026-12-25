@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -58,12 +59,14 @@ type Peers struct {
 
 // Auditor is one run of a package command.
 type Auditor struct {
-	host     *host.Host
-	tools    *audittool.Finder
-	lead     auditcli.Lead
-	peers    Peers
-	noInit   bool // the caller asked that no store is created
-	readOnly bool // the command only reads: it writes no store and no cache
+	host   *host.Host
+	tools  *audittool.Finder
+	lead   auditcli.Lead
+	peers  Peers
+	noInit bool // the caller asked that no store is created
+	// ownHelper: the program that hands over Socket's login is taken from the
+	// operator's locations, never from the caller's PATH.
+	ownHelper bool
 	// bodyInFile keeps what is asked out of the arguments of curl, whatever
 	// its size.
 	bodyInFile bool
@@ -163,6 +166,51 @@ func (a *Auditor) getSaying(stderr io.Writer, url string, seconds int, more ...s
 // missing one means.
 func (a *Auditor) download(args ...string) ([]byte, error) { return a.request(nil, args...) }
 
+// urlMayCarryCredential reports whether address has userinfo in its authority
+// or carries a query string or fragment. An "@" in the path (such as an npm
+// scoped package) is not userinfo.
+func urlMayCarryCredential(address string) bool {
+	if strings.ContainsAny(address, "?#") {
+		return true
+	}
+	if _, rest, ok := strings.Cut(address, "://"); ok {
+		authority, _, _ := strings.Cut(rest, "/")
+		return strings.Contains(authority, "@")
+	}
+	return strings.Contains(address, "@")
+}
+
+// downloadURL fetches address in silence. When address may carry a credential
+// (userinfo, query, or fragment), it passes the URL via a private 0600 curl
+// config file so credentials never appear in process arguments.
+func (a *Auditor) downloadURL(address string, args ...string) ([]byte, error) {
+	if !urlMayCarryCredential(address) {
+		return a.download(append(args, address)...)
+	}
+	if strings.ContainsAny(address, "\r\n\x00") {
+		return nil, errors.New("address contains a control character")
+	}
+	if a.scratch == "" {
+		dir, err := a.host.MkdirTemp("safe-audit.*")
+		if err != nil {
+			return nil, err
+		}
+		a.scratch = dir
+	}
+	f, err := os.CreateTemp(a.scratch, "curl-url-*")
+	if err != nil {
+		return nil, err
+	}
+	path := f.Name()
+	defer os.Remove(path)
+	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(address)
+	_, err = f.WriteString(`url = "` + escaped + "\"\n")
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	return a.download(append(args, "-K", path)...)
+}
+
 // curl runs one request and gives what the server answered.
 func (a *Auditor) curl(stderr io.Writer, args ...string) ([]byte, error) {
 	cmd := a.host.Command(a.ctx, "curl", args...)
@@ -190,7 +238,7 @@ func (a *Auditor) kev() (*kev.Catalog, string) {
 	if !a.kevLoaded {
 		a.kevLoaded = true
 		store := kev.Store{Dir: a.dataDir() + "/ioc/catalogs"}
-		if !a.readOnly && !a.noInit {
+		if !a.noInit {
 			store.Refresh(a.now(), func() ([]byte, error) {
 				return a.download("-fsS", "--connect-timeout", "4", "--max-time", "8", kev.URL())
 			})

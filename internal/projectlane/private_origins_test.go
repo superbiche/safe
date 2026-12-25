@@ -407,6 +407,17 @@ func TestDecidePrivateOriginsOutcomesAndIsolation(t *testing.T) {
 		t.Fatalf("blocklist on private: %+v", rep.Outcome)
 	}
 
+	// 2b. A blocklist nobody read is a gap, not a clear, though no public identity was asked about.
+	unread := Evidence{SchemaVersion: EvidenceSchema, Policy: Policy{BlockSeverities: []string{"critical"}}, Unread: "the advisory reader exited 1"}
+	rep = Decide(Input{Target: gTrusted, Evidence: unread})
+	if rep.Outcome.Class != ClassMissingEvidence || rep.Outcome.Exit != ExitOperator || len(rep.Coverage) != 1 || rep.Coverage[0].Cause != GapBlocklist {
+		t.Fatalf("unread blocklist: %+v %+v", rep.Outcome, rep.Coverage)
+	}
+	rep = Decide(Input{Target: gTrusted, Evidence: unread, Confirmations: Confirmations{SchemaVersion: 1, EvidenceGap: true}})
+	if rep.Outcome.Status != "clear" || !rep.Unjudged {
+		t.Fatalf("the operator goes on without it, and the lockfile is not recorded as judged: %+v", rep.Outcome)
+	}
+
 	// 3. Public namesake (AC2) -> Malice (private_origin, 104) decided first; override installs public namesake with no public evidence, never recorded.
 	namesakeLock := writePrivateLock(t, dir, "namesake.json", map[string]any{
 		"node_modules/@corp/lib": map[string]any{
@@ -790,25 +801,6 @@ func TestFilterForScan(t *testing.T) {
 	}
 	if !strings.Contains(string(fLock), "left-pad") || !strings.Contains(string(fMan), "left-pad") {
 		t.Fatalf("filtered outputs dropped public dependency left-pad")
-	}
-}
-
-func TestReadConfirmationsPrivateReview(t *testing.T) {
-	withPR := `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"private_review":[{"name":"@corp/lib","version":"1.0.0"}],"answered":[]}`
-	c, err := ReadConfirmations([]byte(withPR))
-	if err != nil || len(c.PrivateReview) != 1 || c.PrivateReview[0].Name != "@corp/lib" {
-		t.Fatalf("got %+v err=%v", c, err)
-	}
-	for name, raw := range map[string]string{
-		"not list":        `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"private_review":{},"answered":[]}`,
-		"missing version": `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"private_review":[{"name":"@corp/lib"}],"answered":[]}`,
-		"empty name":      `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"private_review":[{"name":"","version":"1.0.0"}],"answered":[]}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := ReadConfirmations([]byte(raw)); err == nil {
-				t.Fatalf("expected error for %s", name)
-			}
-		})
 	}
 }
 

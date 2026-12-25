@@ -1,13 +1,8 @@
 package projectlane
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
 	"sort"
 	"strings"
-
-	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // Operator confirmations for ONE command (spec 1625, "Decision"). A standing acceptance is an authority the operator's own
@@ -16,7 +11,6 @@ import (
 //   - a typed override of a malice signal on an exact artifact (never recorded, whatever happens next);
 //   - the deliberate confirmation of missing evidence (the advisory reading, the baseline or a publish time could not be
 //     read), for this command, recording nothing;
-//   - a named root's Socket result accepted for this command (an audit infrastructure outage on its Socket reading).
 //
 // Everything else the operator accepts at the terminal is RECORDED when it is given, by today's writers, and reaches the
 // decision as a standing acceptance on the next reading of the stores.
@@ -29,7 +23,6 @@ type Confirmations struct {
 	SchemaVersion int        `json:"schema_version"`
 	Malice        []Identity `json:"malice"`
 	EvidenceGap   bool       `json:"evidence_gap"`
-	Socket        []Identity `json:"socket"`
 	// PrivateReview holds per-command confirmations for private_origin_review
 	// items (conflicting origins, bundled private package). Never recorded.
 	PrivateReview []Identity `json:"private_review,omitempty"`
@@ -53,107 +46,6 @@ type Answered struct {
 
 // ConfirmedByOperator is the kind recorded as the authority that cleared an item for this command.
 const ConfirmedByOperator = "operator_command"
-
-// ReadConfirmations decodes the document strictly: one JSON document, no repeated or unknown member, every member present.
-func ReadConfirmations(raw []byte) (Confirmations, error) {
-	if err := strictjson.RejectRepeatedMembers(raw); err != nil {
-		return Confirmations{}, fmt.Errorf("confirmations: %w", err)
-	}
-	var shape map[string]any
-	if err := json.Unmarshal(raw, &shape); err != nil || shape == nil {
-		return Confirmations{}, fmt.Errorf("confirmations: not a JSON object")
-	}
-	topKeys := []string{"schema_version", "malice", "evidence_gap", "socket", "answered"}
-	listKeys := []string{"malice", "socket"}
-	if _, hasPrivateReview := shape["private_review"]; hasPrivateReview {
-		topKeys = append(topKeys, "private_review")
-		listKeys = append(listKeys, "private_review")
-	}
-	if err := requireKeys(shape, "", topKeys...); err != nil {
-		return Confirmations{}, fmt.Errorf("confirmations: %w", err)
-	}
-	for _, key := range listKeys {
-		items, ok := shape[key].([]any)
-		if !ok {
-			return Confirmations{}, fmt.Errorf("confirmations: %s must be a list", key)
-		}
-		for i, item := range items {
-			object, ok := item.(map[string]any)
-			if !ok {
-				return Confirmations{}, fmt.Errorf("confirmations: %s[%d] must be an object", key, i)
-			}
-			if err := requireKeys(object, fmt.Sprintf("%s[%d].", key, i), "name", "version"); err != nil {
-				return Confirmations{}, fmt.Errorf("confirmations: %w", err)
-			}
-		}
-	}
-	answered, ok := shape["answered"].([]any)
-	if !ok {
-		return Confirmations{}, fmt.Errorf("confirmations: answered must be a list")
-	}
-	for i, item := range answered {
-		object, ok := item.(map[string]any)
-		if !ok {
-			return Confirmations{}, fmt.Errorf("confirmations: answered[%d] must be an object", i)
-		}
-		ansKeys := []string{"name", "version", "class", "token"}
-		if _, hasAdv := object["advisories"]; hasAdv {
-			ansKeys = append(ansKeys, "advisories")
-		}
-		if err := requireKeys(object, fmt.Sprintf("answered[%d].", i), ansKeys...); err != nil {
-			return Confirmations{}, fmt.Errorf("confirmations: %w", err)
-		}
-		if rawAdv, hasAdv := object["advisories"]; hasAdv {
-			advList, ok := rawAdv.([]any)
-			if !ok {
-				return Confirmations{}, fmt.Errorf("confirmations: answered[%d].advisories must be a list", i)
-			}
-			for j, elem := range advList {
-				if _, ok := elem.(string); !ok {
-					return Confirmations{}, fmt.Errorf("confirmations: answered[%d].advisories[%d] must be a string", i, j)
-				}
-			}
-		}
-	}
-	var confirmations Confirmations
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&confirmations); err != nil {
-		return Confirmations{}, fmt.Errorf("confirmations: %w", err)
-	}
-	if decoder.More() {
-		return Confirmations{}, fmt.Errorf("confirmations: more than one JSON document")
-	}
-	if confirmations.SchemaVersion != ConfirmationsSchema {
-		return Confirmations{}, fmt.Errorf("confirmations: unsupported schema_version %d (this reader knows %d)", confirmations.SchemaVersion, ConfirmationsSchema)
-	}
-	for _, list := range [][]Identity{confirmations.Malice, confirmations.Socket, confirmations.PrivateReview} {
-		for i, identity := range list {
-			if identity.Name == "" || identity.Version == "" {
-				return Confirmations{}, fmt.Errorf("confirmations: item %d: name and version are required", i)
-			}
-		}
-	}
-	for i, item := range confirmations.Answered {
-		if item.Name == "" || item.Version == "" {
-			return Confirmations{}, fmt.Errorf("confirmations: answered[%d]: name and version are required", i)
-		}
-		switch item.Class {
-		case ClassBlockingAdvisory, ClassAdverseAdvisory, ClassWait, ClassSocketRoot:
-		default:
-			return Confirmations{}, fmt.Errorf("confirmations: answered[%d]: unknown class %q", i, item.Class)
-		}
-		switch item.Token {
-		case "", "WARN_TTY_OVERRIDE", "GO_SOCKET_DECLINED", "GO_PENDING_CONFIRMED":
-		default:
-			return Confirmations{}, fmt.Errorf("confirmations: answered[%d]: unknown token %q", i, item.Token)
-		}
-		if item.Class != ClassAdverseAdvisory && len(item.Advisories) > 0 {
-			return Confirmations{}, fmt.Errorf("confirmations: answered[%d]: advisories apply only to %s", i, ClassAdverseAdvisory)
-		}
-	}
-	return confirmations, nil
-}
 
 func (c Confirmations) has(list []Identity, identity Identity) bool {
 	for _, item := range list {
@@ -315,18 +207,6 @@ func outstandingClasses(report Report, in Input) []OutstandingClass {
 						Detail: "published " + wait.Published + ", installable " + wait.Installable})
 				}
 			}
-		case ClassSocketRoot:
-			if report.Socket != nil {
-				for _, root := range report.Socket.Roots {
-					// a Socket BLOCK is malice and nothing else: it never belongs to this class
-					if root.Cleared || root.Outcome == SocketBlocked {
-						continue
-					}
-					causes := rootCausesOf(in, root.Name, root.Version)
-					entry.Items = append(entry.Items, OutstandingItem{Name: root.Name, Version: root.Version, Host: hostOf(root.Name, root.Version),
-						Advisories: causes, Carried: []string{}, Outcome: root.Outcome, Detail: root.Line, Root: true, Class: class.Class})
-				}
-			}
 		case ClassPrivateReview:
 			for _, item := range report.PrivateReview {
 				if item.Confirmed {
@@ -356,17 +236,6 @@ func outstandingClasses(report Report, in Input) []OutstandingClass {
 		out = append(out, entry)
 	}
 	return out
-}
-
-func rootCausesOf(in Input, name, version string) []string {
-	if in.Socket != nil {
-		for _, root := range in.Socket.Roots {
-			if root.Name == name && root.Version == version && root.Causes != nil {
-				return root.Causes
-			}
-		}
-	}
-	return []string{}
 }
 
 func firstNonEmpty(values ...string) string {

@@ -44,6 +44,9 @@ func (r resolution) single() string {
 const maxVersions = 4
 
 func (a *Auditor) resolve(q *question) resolution {
+	if q.addressed {
+		return resolution{}
+	}
 	if q.version != "" && q.version != "latest" && exactVersion(q.ecosystem, q.version) {
 		version := q.version
 		if q.ecosystem == "npm" {
@@ -74,7 +77,7 @@ func (a *Auditor) resolve(q *question) resolution {
 			return strings.TrimPrefix(text(member(releases[0], "version")), "v")
 		})
 	case "go":
-		r = a.resolveLatest(q, false, "proxy.golang.org", "https://proxy.golang.org/"+proxyPath(q.name)+"/@latest", func(d any) string {
+		r = a.resolveLatest(q, len(q.sources) > 0 || !q.selection.publicGoProxy(), "proxy.golang.org", "https://proxy.golang.org/"+proxyPath(q.name)+"/@latest", func(d any) string {
 			return text(member(d, "Version"))
 		})
 	}
@@ -128,8 +131,8 @@ func (a *Auditor) resolveNpm(q *question) resolution {
 		return resolution{}
 	}
 	registry := q.selection.npmRegistry(q.name)
-	raw, err := a.download("-fsS", "--max-time", "5", "-H", "Accept: application/vnd.npm.install-v1+json",
-		registry+"/"+strings.ReplaceAll(q.name, "/", "%2F"))
+	raw, err := a.downloadURL(registry+"/"+strings.ReplaceAll(q.name, "/", "%2F"),
+		"-fsS", "--max-time", "5", "-H", "Accept: application/vnd.npm.install-v1+json")
 	if err != nil {
 		return resolution{}
 	}

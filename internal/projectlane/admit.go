@@ -383,7 +383,6 @@ type AdmitInput struct {
 	Args           []string
 	ManifestFile   string
 	LockfileFile   string
-	ConfigFile     string
 	RegistriesFile string
 	NpmrcFile      string
 	// AllowWorkspaces permits a root manifest `workspaces` field (validated
@@ -746,15 +745,6 @@ func Admit(in AdmitInput) (Admission, error) {
 		config["scope"] = rc.Scope
 		for k, v := range rc.Scoped {
 			config[k] = v
-		}
-		checkRegistries("npm", config, names, in.Private, refuseConfigExit)
-	} else if in.ConfigFile != "" {
-		raw, err := os.ReadFile(in.ConfigFile)
-		if err != nil {
-			return result, err
-		}
-		if err := json.Unmarshal(raw, &config); err != nil || config == nil {
-			return result, fmt.Errorf("configuration: not a JSON object")
 		}
 		checkRegistries("npm", config, names, in.Private, refuseConfigExit)
 	}

@@ -47,7 +47,7 @@ var personal = []string{
 // values are the settings the lane follows for these values alone.
 var values = map[string][]string{
 	"nodeLinker": {"isolated", "hoisted"}, "enableGlobalVirtualStore": {"false"}, "injectWorkspacePackages": {"false"}, "sharedWorkspaceLockfile": {"true"},
-	"lockfile": {"true"}, "blockExoticSubdeps": {"true"}, "symlink": {"true"}, "runtimeOnFail": {"ignore", "warn", "error"},
+	"lockfile": {"true"}, "blockExoticSubdeps": {"true"}, "symlink": {"true"}, "runtimeOnFail": {"ignore", "warn", "error"}, "strictSsl": {"true"},
 }
 
 // placing reports whether a setting says only where packages are put down, or
@@ -60,10 +60,34 @@ func placing(key string) bool {
 // lane does not check: the same, then.
 var layouts = map[string]string{"nodeLinker": "pnp", "enableGlobalVirtualStore": "true", "symlink": "false"}
 
+// isTokenHelper reports whether a setting key names a credential helper
+// program, in any spelling or case.
+func isTokenHelper(key string) bool {
+	norm := strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(key))
+	return strings.Contains(norm, "tokenhelper")
+}
+
+// registrySetting reports whether a //host/:<field> key is a non-executing
+// registry setting the lane follows on the command line or in the environment.
+func registrySetting(key string) bool {
+	if !strings.HasPrefix(key, "//") {
+		return false
+	}
+	at := strings.LastIndexByte(key, ':')
+	if at < 0 {
+		return false
+	}
+	switch strings.ToLower(key[at+1:]) {
+	case "_authtoken", "_auth", "_password", "username", "email", "always-auth", "alwaysauth", "always_auth", "certfile", "keyfile", "cafile":
+		return true
+	}
+	return false
+}
+
 // follows reports whether the lane knows a setting in effect, from wherever.
 func follows(key string) bool {
 	return slices.Contains(known, key) || slices.Contains(personal, key) ||
-		strings.HasPrefix(key, "//") || strings.HasPrefix(key, "@") && strings.HasSuffix(key, ":registry")
+		registrySetting(key) || strings.HasPrefix(key, "@") && strings.HasSuffix(key, ":registry")
 }
 
 // camel is the name in a file of a setting of the environment.
@@ -87,6 +111,8 @@ type workspaceFile struct {
 	allowed []string
 	// foreign: supportedArchitectures asks for other machines' packages.
 	foreign bool
+	// scriptsOff: pnpm-workspace.yaml sets ignoreScripts: true.
+	scriptsOff bool
 	// placed are the settings that leave the installation to pnpm.
 	placed []string
 	// doubts are what keeps the lane from judging the project.
@@ -238,7 +264,22 @@ func readWorkspace(raw []byte) (w workspaceFile, err error) {
 		}
 	}
 	w.foreign = !doc.Get("supportedArchitectures").Empty()
+	w.scriptsOff, _ = doc.Get("ignoreScripts").Bool()
 	return w, nil
+}
+
+// configKeepsScriptsOff reports whether a pnpm config.yaml keeps scripts off.
+func configKeepsScriptsOff(raw []byte) bool {
+	docs, err := yamlsubset.Parse(raw)
+	if err != nil || len(docs) == 0 {
+		return false
+	}
+	for _, key := range []string{"ignoreScripts", "ignore-scripts"} {
+		if yes, _ := docs[0].Get(key).Bool(); yes {
+			return true
+		}
+	}
+	return false
 }
 
 func insideProject(file string) bool {

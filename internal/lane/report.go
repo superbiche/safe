@@ -28,13 +28,20 @@ func (r *Run) sayReport(d *decision) {
 			r.Say("%s", laneredact.Text(line))
 		}
 	}
+	if line := developmentLine(report.Advisories); line != "" {
+		r.Say("%s", laneredact.Text(line))
+	}
 	complete := 0
 	for _, id := range d.evidence.Identities {
 		if id.Coverage == "complete" {
 			complete++
 		}
 	}
-	r.Say("evidence: %d of %d identities read completely; blocklist checked by name (%d hits)", complete, len(d.evidence.Identities), len(d.evidence.Blocklist))
+	blocklist := fmt.Sprintf("blocklist checked by name (%d hits)", len(d.evidence.Blocklist))
+	if d.evidence.Unread != "" {
+		blocklist = "the blocklist was not read"
+	}
+	r.Say("evidence: %d of %d identities read completely; %s", complete, len(d.evidence.Identities), blocklist)
 	for _, line := range r.cooldownLines(*report.Cooldown) {
 		r.Say("%s", laneredact.Text(line))
 	}
@@ -71,7 +78,7 @@ func highest(severities []string) string {
 
 func advisoryLine(a projectlane.AdvisoryReport) string {
 	var severities []string
-	exposed, below := 0, 0
+	exposed, below, development := 0, 0, 0
 	for _, present := range a.AlreadyPresent {
 		severities = append(severities, present.Severity)
 		if present.ExposureChanged {
@@ -79,8 +86,11 @@ func advisoryLine(a projectlane.AdvisoryReport) string {
 		}
 	}
 	for _, introduced := range a.Introduced {
-		if introduced.Class == "below_high" {
+		switch introduced.Class {
+		case projectlane.AdvisoryBelowHigh:
 			below++
+		case projectlane.AdvisoryDevelopment:
+			development++
 		}
 	}
 	line := fmt.Sprintf("advisories: %d fixed, %d already present (highest: %s)", len(a.Fixed), len(a.AlreadyPresent), highest(severities))
@@ -88,10 +98,29 @@ func advisoryLine(a projectlane.AdvisoryReport) string {
 		line += fmt.Sprintf(", exposure changed on %d", exposed)
 	}
 	line += fmt.Sprintf(", %d introduced below high", below)
-	if gating := len(a.Introduced) - below; gating > 0 {
+	if development > 0 {
+		line += fmt.Sprintf(", %d introduced of low impact on development dependencies", development)
+	}
+	if gating := len(a.Introduced) - below - development; gating > 0 {
 		line += fmt.Sprintf(", %d introduced at high or above", gating)
 	}
 	return line
+}
+
+// developmentLine names the introduced advisories that would stop the command
+// on a dependency that ships.
+func developmentLine(a projectlane.AdvisoryReport) string {
+	var named []string
+	for _, i := range a.Introduced {
+		if i.Class == projectlane.AdvisoryDevelopment {
+			named = append(named, fmt.Sprintf("%s@%s %s (%s)", i.Name, strings.Join(i.Versions, ", "), i.ID, i.Severity))
+		}
+	}
+	if len(named) == 0 {
+		return ""
+	}
+	return "INFO: only development dependencies carry " + strings.Join(named, "; ") +
+		", and GitHub lists its kind of weakness as of low impact there: it does not stop the command"
 }
 
 // npm reports whether the command is npm's, whose text scripts already read:

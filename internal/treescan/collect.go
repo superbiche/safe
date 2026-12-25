@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,18 +20,49 @@ import (
 	"github.com/superbiche/safe/internal/grypedb"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/scanreport"
+	"github.com/superbiche/safe/internal/tomlread"
 )
 
 // collector runs the scanners over project trees of the machine it runs on.
 type collector struct {
-	h       *host.Host
-	ctx     context.Context
-	tools   *audittool.Finder
-	work    string // a private directory its owner removes
-	private *private
-	pip     []string // the requirement files the command named
-	localDB bool     // grype uses its database as it is
-	quiet   bool     // discovery prints nothing
+	h         *host.Host
+	ctx       context.Context
+	tools     *audittool.Finder
+	work      string // a private directory its owner removes
+	empty     string // an empty directory scanners start in, away from project configs
+	osvConfig string // an empty osv-scanner config file that overrides per-directory toml
+	private   *private
+	pip       []string // the requirement files the command named
+	localDB   bool     // grype uses its database as it is
+	quiet     bool     // discovery prints nothing
+}
+
+func (c *collector) emptyDir() (string, error) {
+	if c.empty != "" {
+		return c.empty, nil
+	}
+	dir, err := os.MkdirTemp(c.work, "cwd.")
+	if err != nil {
+		return "", err
+	}
+	c.empty = dir
+	return dir, nil
+}
+
+func (c *collector) emptyOsvConfig() (string, error) {
+	if c.osvConfig != "" {
+		return c.osvConfig, nil
+	}
+	dir, err := os.MkdirTemp(c.work, "osvcfg.")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "osv-scanner.toml")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		return "", err
+	}
+	c.osvConfig = path
+	return path, nil
 }
 
 // evidence is what the scanners answered, in the documents scanreport reads.
@@ -167,7 +199,7 @@ func (c *collector) osv(files []string) (doc osvResult, counts map[string]int) {
 	audittool.Verbosef(c.h, "osv-scanner=%s lockfiles=%d dropped=%d", scanner, len(scannable), len(dropped))
 	var failed []string
 	if len(scannable) > 0 {
-		doc.Results, failed = c.osvFiles(scanner, scannable)
+		doc.Results, failed = c.osvFiles(scanner, scannable, origin)
 		if len(failed) == len(scannable) {
 			return osvResult{Results: []json.RawMessage{}, Error: "osv-scanner failed"}, nil
 		}
@@ -208,29 +240,63 @@ func (c *collector) osv(files []string) (doc osvResult, counts map[string]int) {
 	return doc, counts
 }
 
+// hasNoPackages reports whether stderr carries osv-scanner's empty-scan line
+// without an extractor or enricher error whose path might contain those words.
+func hasNoPackages(stderr []byte) bool {
+	found := false
+	for line := range lines(stderr) {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "Error running ") || strings.Contains(trimmed, "extraction failed") {
+			return false
+		}
+		if trimmed == noPackages || strings.HasPrefix(trimmed, noPackages+",") {
+			found = true
+		}
+	}
+	return found
+}
+
 // osvFiles scans the files together. A scanner that stops at one file loses
 // the others, so the files are then scanned one by one, and failed names those
 // it cannot read.
-func (c *collector) osvFiles(scanner string, files []string) (results []json.RawMessage, failed []string) {
+func (c *collector) osvFiles(scanner string, files []string, origin map[string]string) (results []json.RawMessage, failed []string) {
+	cwd, err := c.emptyDir()
+	if err != nil {
+		audittool.Warnf(c.h, "osv-scanner failed: %v", err)
+		return nil, files
+	}
+	cfg, err := c.emptyOsvConfig()
+	if err != nil {
+		audittool.Warnf(c.h, "osv-scanner failed: %v", err)
+		return nil, files
+	}
 	scan := func(files []string) ([]json.RawMessage, bool) {
 		// --all-packages: a lockfile whose packages are all clean must not look
-		// like one the scanner found empty.
-		args := []string{"scan", "source", "--format", "json", "--all-packages"}
+		// like one the scanner found empty. --config suppresses any
+		// osv-scanner.toml in the scanned project.
+		args := []string{"scan", "source", "--format", "json", "--all-packages", "--config=" + cfg}
 		for _, file := range files {
 			args = append(args, "--lockfile="+file)
 		}
-		out, stderr, code := output(c.tools.Probed(c.ctx, scanner, args...))
-		// The output decides, never the status: a finding is a failure status,
-		// and a scanner that wrote nothing can end well.
+		cmd := c.tools.Probed(c.ctx, scanner, args...)
+		cmd.Dir = cwd
+		out, stderr, code := output(cmd)
+		// osv-scanner documents 0 (clean), 1 (findings) and 128 (no packages).
+		// With --all-packages, error exits such as 127 still emit results with
+		// empty vulnerabilities, so only 0 and 1 carry a completed result.
 		var doc struct{ Results []json.RawMessage }
-		if json.Unmarshal(out, &doc) == nil && doc.Results != nil {
+		if (code == 0 || code == 1) && json.Unmarshal(out, &doc) == nil && doc.Results != nil {
 			return doc.Results, true
 		}
-		if bytes.Contains(stderr, []byte(noPackages)) {
+		if code == 128 && hasNoPackages(stderr) {
 			return nil, true
 		}
 		if len(files) == 1 {
-			audittool.Warnf(c.h, "osv-scanner failed (exit %d)", code)
+			name := origin[files[0]]
+			if name == "" {
+				name = files[0]
+			}
+			audittool.Warnf(c.h, "osv-scanner failed for %s (exit %d)", name, code)
 			audittool.Warnf(c.h, "osv-scanner stderr: %s", audittool.Clean(extract(stderr, 240)))
 		}
 		return nil, false
@@ -272,21 +338,46 @@ func emptySBOM(note string) []byte {
 }
 
 func (c *collector) syft(source string, excludes []string) json.RawMessage {
+	if c.tools.Resolve("syft") == "" {
+		return emptySBOM("syft unavailable")
+	}
+	out, err := c.runSyft(source, excludes)
+	if err != nil {
+		return emptySBOM("syft failed")
+	}
+	return out
+}
+
+func (c *collector) runSyft(source string, excludes []string) (json.RawMessage, error) {
 	scanner := c.tools.Resolve("syft")
 	if scanner == "" {
-		return emptySBOM("syft unavailable")
+		return nil, errors.New("syft unavailable")
+	}
+	cwd, err := c.emptyDir()
+	if err != nil {
+		audittool.Warnf(c.h, "syft failed for %s: %v", source, err)
+		return nil, err
 	}
 	args := []string{"dir:" + source, "-o", "cyclonedx-json"}
 	for _, pattern := range excludes {
 		args = append(args, "--exclude", pattern)
 	}
 	audittool.Verbosef(c.h, "syft=%s source=%s excludes=%d", scanner, source, len(excludes))
-	out, stderr, code := output(c.tools.Probed(c.ctx, scanner, args...))
+	cmd := c.tools.Probed(c.ctx, scanner, args...)
+	cmd.Dir = cwd
+	out, stderr, code := output(cmd)
 	if code != 0 {
 		audittool.Warnf(c.h, "syft failed for %s (exit %d): %s", source, code, audittool.Clean(extract(stderr, 240)))
-		return emptySBOM("syft failed")
+		return nil, fmt.Errorf("syft failed (exit %d)", code)
 	}
-	return out
+	var doc struct {
+		Components []json.RawMessage `json:"components"`
+	}
+	if json.Unmarshal(out, &doc) != nil || doc.Components == nil {
+		audittool.Warnf(c.h, "syft failed for %s: output missing components array", source)
+		return nil, errors.New("syft output missing components array")
+	}
+	return out, nil
 }
 
 // grype matches an inventory against its own database, which asks nobody. It
@@ -298,6 +389,11 @@ func (c *collector) grype(sbom []byte) json.RawMessage {
 		return []byte(`{"matches":[],"skipped":"grype unavailable"}` + "\n")
 	}
 	failed := []byte(`{"matches":[],"error":"grype failed"}` + "\n")
+	cwd, err := c.emptyDir()
+	if err != nil {
+		audittool.Warnf(c.h, "grype failed: %v", err)
+		return failed
+	}
 	file, err := c.private.write("grype.", "sbom.json", string(c.private.inventory(sbom)))
 	if err != nil {
 		audittool.Warnf(c.h, "grype failed: %v", err)
@@ -305,6 +401,7 @@ func (c *collector) grype(sbom []byte) json.RawMessage {
 	}
 	c.cleanDownloads()
 	cmd := c.tools.Probed(c.ctx, scanner, "sbom:"+file, "-o", "json", "-q")
+	cmd.Dir = cwd
 	if c.localDB {
 		// Its caller has a deadline that a download of the database would eat.
 		cmd.Env = append(cmd.Env, "GRYPE_DB_AUTO_UPDATE=false")
@@ -312,6 +409,13 @@ func (c *collector) grype(sbom []byte) json.RawMessage {
 	out, stderr, code := output(cmd)
 	if code != 0 {
 		audittool.Warnf(c.h, "grype failed (exit %d): %s", code, audittool.Clean(extract(stderr, 240)))
+		return failed
+	}
+	var doc struct {
+		Matches []json.RawMessage `json:"matches"`
+	}
+	if json.Unmarshal(out, &doc) != nil || doc.Matches == nil {
+		audittool.Warnf(c.h, "grype failed: output missing matches array")
 		return failed
 	}
 	return out
@@ -398,9 +502,12 @@ func (c *collector) npm(dir string) ecoaudit.Row {
 		if has("pnpm-lock.yaml", "yarn.lock") {
 			return notRun(scanner, "unsupported", "npm audit cannot read pnpm/yarn lockfiles; osv-scanner covers that evidence")
 		}
+		if has("bun.lock") {
+			return notRun(scanner, "unsupported", "npm audit cannot read bun lockfiles; osv-scanner covers that evidence")
+		}
 		return notRun(scanner, "unsupported", "no lockfile: these npm dependencies are not audited")
 	}
-	registry, ok := npmRegistry(dir)
+	registry, ok := npmRegistry(dir, c.private.view)
 	if !ok {
 		return notRun(scanner, "unsupported", "the project's .npmrc names a registry of its own, which this audit does not ask; osv-scanner covers the lockfile")
 	}
@@ -418,35 +525,32 @@ func (c *collector) npm(dir string) ecoaudit.Row {
 // composer audits what is installed, which can differ from the lockfile. The
 // lockfile is read when nothing is installed. The evidence says which one
 // decided, for the scan cache: an installed tree has no digest.
+//
+// Composer runs in a staged directory whose composer.json drops project audit
+// and policy ignores, scripts and plugin settings, and always disables plugins
+// and scripts on the command line.
 func (c *collector) composer(dir string) ecoaudit.Row {
 	const scanner = "composer-audit"
-	out := c.in(dir, "composer", nil, "audit", "--format=json")
+	stage, vendor, lockHidden, err := c.stageComposer(dir)
+	if err != nil {
+		return notRun(scanner, "error", err.Error())
+	}
+	var env []string
+	if c.h.Caller.Get("COMPOSER_VENDOR_DIR") != "" {
+		env = []string{"COMPOSER_VENDOR_DIR=" + vendor}
+	}
+	out := c.in(stage, "composer", env, "audit", "--no-plugins", "--no-scripts", "--no-interaction", "--format=json")
 	var answer map[string]json.RawMessage
 	_ = json.Unmarshal(out.Raw, &answer)
 	if out.Exit == 0 || answer["advisories"] != nil || !bytes.Contains(out.Stderr, []byte("No installed packages found")) ||
 		!regular(filepath.Join(dir, "composer.lock")) {
 		return ecoaudit.Normalize(scanner, out, "installed", "")
 	}
-	out = c.in(dir, "composer", nil, "audit", "--locked", "--format=json")
+	if lockHidden {
+		return notRun(scanner, "error", "composer audit was not given the lockfile: a private package could not be left out")
+	}
+	out = c.in(stage, "composer", env, "audit", "--locked", "--no-plugins", "--no-scripts", "--no-interaction", "--format=json")
 	evidence := "lock"
-	vendor := c.h.Caller.Get("COMPOSER_VENDOR_DIR")
-	if vendor == "" {
-		var manifest struct {
-			Config struct {
-				Vendor string `json:"vendor-dir"`
-			} `json:"config"`
-		}
-		if raw, err := os.ReadFile(filepath.Join(dir, "composer.json")); err == nil {
-			_ = json.Unmarshal(raw, &manifest)
-		}
-		vendor = manifest.Config.Vendor
-	}
-	if vendor == "" {
-		vendor = "vendor"
-	}
-	if !filepath.IsAbs(vendor) {
-		vendor = filepath.Join(dir, vendor)
-	}
 	// Composer gives the same refusal when it read an installed tree whose
 	// packages are gone. A directory that comes back changes that answer.
 	if regular(filepath.Join(vendor, "composer", "installed.json")) {
@@ -455,12 +559,135 @@ func (c *collector) composer(dir string) ecoaudit.Row {
 	return ecoaudit.Normalize(scanner, out, evidence, "audited composer.lock (no installed packages)")
 }
 
-// cargo names the lockfile: without one, cargo-audit would write it.
+// composerAuth are the settings of a project's auth.json that are credentials.
+// Composer reads the file as settings, so any other one could hide advisories.
+var composerAuth = []string{"bearer", "bitbucket-oauth", "client-certificate", "custom-headers", "forgejo-token",
+	"github-oauth", "gitlab-oauth", "gitlab-token", "http-basic"}
+
+// stageComposerAuth copies the credentials of the project's auth.json: the
+// repositories of the project can need them.
+func stageComposerAuth(dir, stage string) error {
+	raw, err := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var doc map[string]json.RawMessage
+	if err != nil || json.Unmarshal(raw, &doc) != nil {
+		return errors.New("the project's auth.json could not be read")
+	}
+	maps.DeleteFunc(doc, func(name string, _ json.RawMessage) bool { return !slices.Contains(composerAuth, name) })
+	if raw, err = json.Marshal(doc); err != nil || os.WriteFile(filepath.Join(stage, "auth.json"), raw, 0o600) != nil {
+		return errors.New("the project's auth.json could not be staged")
+	}
+	return nil
+}
+
+// stageComposer copies a sanitized composer.json and any filtered composer.lock
+// into a private directory so project audit ignores, plugins and scripts cannot
+// suppress findings or run code, and registered private Composer packages never
+// reach public Packagist.
+func (c *collector) stageComposer(dir string) (stage, vendor string, lockHidden bool, err error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "composer.json"))
+	if err != nil {
+		return "", "", false, errors.New("composer.json could not be read")
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return "", "", false, errors.New("composer.json could not be parsed")
+	}
+	vendor = c.h.Caller.Get("COMPOSER_VENDOR_DIR")
+	cfg, _ := doc["config"].(map[string]any)
+	if vendor == "" && cfg != nil {
+		if v, ok := cfg["vendor-dir"].(string); ok {
+			vendor = v
+		}
+	}
+	if vendor == "" {
+		vendor = "vendor"
+	}
+	if !filepath.IsAbs(vendor) {
+		vendor = filepath.Join(dir, vendor)
+	}
+	if c.private.names["composer"] != nil {
+		installed := filepath.Join(vendor, "composer", "installed.json")
+		if regular(installed) {
+			installedRaw, readErr := os.ReadFile(installed)
+			if readErr != nil || c.private.mentions("composer", string(installedRaw)) {
+				return "", "", false, errors.New("composer audit was not given the installed tree: a private package could not be left out")
+			}
+		}
+		for _, depKey := range []string{"require", "require-dev", "replace", "provide", "conflict", "suggest"} {
+			if deps, ok := doc[depKey].(map[string]any); ok {
+				for k := range deps {
+					if c.private.starts("composer", k) {
+						delete(deps, k)
+					}
+				}
+			}
+		}
+		if name, ok := doc["name"].(string); ok && c.private.starts("composer", name) {
+			doc["name"] = "safe/private-omitted"
+		}
+	}
+	delete(doc, "scripts")
+	delete(doc, "plugins")
+	cleanCfg := map[string]any{}
+	for k, v := range cfg {
+		if k == "audit" || k == "policy" || k == "allow-plugins" {
+			continue
+		}
+		cleanCfg[k] = v
+	}
+	cleanCfg["vendor-dir"] = vendor
+	doc["config"] = cleanCfg
+	stagedJSON, err := json.Marshal(doc)
+	if err != nil {
+		return "", "", false, errors.New("composer.json could not be staged")
+	}
+	stage, err = os.MkdirTemp(c.work, "composer.")
+	if err != nil {
+		return "", "", false, errors.New("composer audit scratch directory failed")
+	}
+	if err := os.WriteFile(filepath.Join(stage, "composer.json"), stagedJSON, 0o600); err != nil {
+		return "", "", false, errors.New("composer.json could not be staged")
+	}
+	if err := stageComposerAuth(dir, stage); err != nil {
+		return "", "", false, err
+	}
+	lockPath := filepath.Join(dir, "composer.lock")
+	if regular(lockPath) {
+		file, ok := c.private.lockfile(lockPath)
+		if !ok {
+			lockHidden = true
+		} else {
+			lockRaw, err := os.ReadFile(file.path)
+			if err != nil || os.WriteFile(filepath.Join(stage, "composer.lock"), lockRaw, 0o600) != nil {
+				return "", "", false, errors.New("composer.lock could not be staged")
+			}
+		}
+	}
+	return stage, vendor, lockHidden, nil
+}
+
+// cargo names the lockfile: without one, cargo-audit would write it. The
+// lockfile is staged in an empty private directory so a project's
+// .cargo/audit.toml cannot ignore advisories or point to a fake database.
+// The scanner is started by its own path. Through cargo, the first cargo-audit
+// of the caller's PATH would answer, which can be a file of the project.
 func (c *collector) cargo(dir string) ecoaudit.Row {
-	if !regular(filepath.Join(dir, "Cargo.lock")) {
+	lockPath := filepath.Join(dir, "Cargo.lock")
+	if !regular(lockPath) {
 		return notRun("cargo-audit", "skipped", "Cargo.lock missing: Rust dependencies at this root were not audited; provide the lockfile and retry")
 	}
-	return ecoaudit.Normalize("cargo-audit", c.in(dir, "cargo", nil, "audit", "--json", "--file", "Cargo.lock"), "", "")
+	raw, err := os.ReadFile(lockPath)
+	if err != nil {
+		return notRun("cargo-audit", "error", "Cargo.lock could not be read")
+	}
+	stage, err := os.MkdirTemp(c.work, "cargo.")
+	if err != nil || os.WriteFile(filepath.Join(stage, "Cargo.lock"), raw, 0o600) != nil {
+		return notRun("cargo-audit", "error", "Cargo.lock could not be staged")
+	}
+	return ecoaudit.Normalize("cargo-audit", c.in(stage, "cargo-audit", nil, "audit", "--json", "--file", "Cargo.lock"), "", "")
 }
 
 // govulncheck loads the packages of the project, and Go downloads the modules
@@ -560,9 +787,18 @@ func uvWorkspace(base, dir string) string {
 		if err != nil || relErr != nil {
 			return ""
 		}
-		for _, table := range packageTables(string(raw)) {
+		doc, err := tomlread.Parse(raw)
+		if err != nil {
+			return ""
+		}
+		entries, whole := doc.Tables("package")
+		if !whole {
+			return ""
+		}
+		for _, entry := range entries {
+			source := entry.Table("source")
 			for _, kind := range []string{"editable", "virtual"} {
-				if table.value("source") == fmt.Sprintf(`{ %s = "%s" }`, kind, rel) {
+				if member := source.Text(kind); member != "" && filepath.Clean(member) == rel {
 					return root
 				}
 			}

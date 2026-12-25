@@ -1,14 +1,10 @@
 package projectlane
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // The cooldown of the project lane (spec 1625, "Cooldown").
@@ -74,23 +70,6 @@ type ReleasePolicy struct {
 type NamedRoot struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
-}
-
-// ReleaseQuery is one identity whose publish time is wanted, with the registry
-// host it was resolved from.
-type ReleaseQuery struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Host    string `json:"host"`
-}
-
-// ReleaseRequest is the input of the reading: the policy, the exact versions
-// the caller named, and the identities to read (see CooldownCandidates).
-type ReleaseRequest struct {
-	SchemaVersion int            `json:"schema_version"`
-	Policy        ReleasePolicy  `json:"policy"`
-	Roots         []NamedRoot    `json:"roots"`
-	Identities    []ReleaseQuery `json:"identities"`
 }
 
 // ReleaseReading is what was read for one identity. Status "read" carries the
@@ -429,147 +408,9 @@ func waitClass(report CooldownReport) ClassOutcome {
 	return outcome
 }
 
-// ReadReleases decodes a releases document strictly, like the evidence: no
-// repeated member, no unknown member, every member present, every value in its
-// domain. A document that cannot be read is an error, never an empty reading.
-func ReadReleases(raw []byte) (Releases, error) {
-	if err := strictjson.RejectRepeatedMembers(raw); err != nil {
-		return Releases{}, fmt.Errorf("releases: %w", err)
-	}
-	var shape map[string]any
-	if err := json.Unmarshal(raw, &shape); err != nil || shape == nil {
-		return Releases{}, fmt.Errorf("releases: not a JSON object")
-	}
-	if err := requireKeys(shape, "", "schema_version", "now", "policy", "identities"); err != nil {
-		return Releases{}, fmt.Errorf("releases: %w", err)
-	}
-	if err := requireKeys(asObject(shape["policy"]), "policy.", "cooldown_days", "security_fix"); err != nil {
-		return Releases{}, fmt.Errorf("releases: %w", err)
-	}
-	items, ok := shape["identities"].([]any)
-	if !ok {
-		return Releases{}, fmt.Errorf("releases: identities must be a list")
-	}
-	for i, item := range items {
-		object, ok := item.(map[string]any)
-		if !ok {
-			return Releases{}, fmt.Errorf("releases: identities[%d] must be an object", i)
-		}
-		if err := requireKeys(object, fmt.Sprintf("identities[%d].", i), "name", "version", "host", "root", "status", "published", "gap"); err != nil {
-			return Releases{}, fmt.Errorf("releases: %w", err)
-		}
-	}
-	var releases Releases
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&releases); err != nil {
-		return Releases{}, fmt.Errorf("releases: %w", err)
-	}
-	if decoder.More() {
-		return Releases{}, fmt.Errorf("releases: more than one JSON document")
-	}
-	if err := releases.validate(); err != nil {
-		return Releases{}, fmt.Errorf("releases: %w", err)
-	}
-	return releases, nil
-}
-
-func asObject(value any) map[string]any {
-	object, _ := value.(map[string]any)
-	if object == nil {
-		return map[string]any{}
-	}
-	return object
-}
-
-func (p ReleasePolicy) validate() error {
-	if p.CooldownDays < 0 || p.CooldownDays > MaxCooldownDays {
-		return fmt.Errorf("policy.cooldown_days must be between 0 and %d", MaxCooldownDays)
-	}
-	if p.SecurityFix != SecurityFixExempt && p.SecurityFix != SecurityFixEnforce {
-		return fmt.Errorf("policy.security_fix must be exempt or enforce")
-	}
-	return nil
-}
-
-func (r Releases) validate() error {
-	if r.SchemaVersion != ReleasesSchema {
-		return fmt.Errorf("unsupported schema_version %d (this reader knows %d)", r.SchemaVersion, ReleasesSchema)
-	}
-	if _, err := time.Parse(time.RFC3339, r.Now); err != nil {
-		return fmt.Errorf("now is not a date")
-	}
-	if err := r.Policy.validate(); err != nil {
-		return err
-	}
-	seen := map[Identity]struct{}{}
-	for i, reading := range r.Identities {
-		if reading.Name == "" || reading.Version == "" {
-			return fmt.Errorf("identities[%d]: name and version are required", i)
-		}
-		key := Identity{Name: reading.Name, Version: reading.Version}
-		if _, dup := seen[key]; dup {
-			return fmt.Errorf("identities[%d]: %s@%s is given more than once", i, key.Name, key.Version)
-		}
-		seen[key] = struct{}{}
-		switch reading.Status {
-		case ReadingRead:
-			if _, err := time.Parse(time.RFC3339, reading.Published); err != nil || reading.Gap != "" {
-				return fmt.Errorf("identities[%d]: a reading carries a publish time and no gap", i)
-			}
-		case ReadingBounded:
-			if _, err := time.Parse(time.RFC3339, reading.Published); err != nil || reading.Gap != "" {
-				return fmt.Errorf("identities[%d]: a bounded reading carries the last-modified time and no gap", i)
-			}
-		case ReadingMissing, ReadingSkipped:
-			if reading.Published != "" || reading.Gap == "" {
-				return fmt.Errorf("identities[%d]: a reading without a time carries a gap and no publish time", i)
-			}
-		default:
-			return fmt.Errorf("identities[%d]: unknown status %q", i, reading.Status)
-		}
-	}
-	return nil
-}
-
-// ReadReleaseRequest decodes the request of the reading strictly.
-func ReadReleaseRequest(raw []byte) (ReleaseRequest, error) {
-	if err := strictjson.RejectRepeatedMembers(raw); err != nil {
-		return ReleaseRequest{}, fmt.Errorf("release request: %w", err)
-	}
-	var shape map[string]any
-	if err := json.Unmarshal(raw, &shape); err != nil || shape == nil {
-		return ReleaseRequest{}, fmt.Errorf("release request: not a JSON object")
-	}
-	if err := requireKeys(shape, "", "schema_version", "policy", "roots", "identities"); err != nil {
-		return ReleaseRequest{}, fmt.Errorf("release request: %w", err)
-	}
-	var request ReleaseRequest
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		return ReleaseRequest{}, fmt.Errorf("release request: %w", err)
-	}
-	if request.SchemaVersion != ReleasesSchema {
-		return ReleaseRequest{}, fmt.Errorf("release request: unsupported schema_version %d", request.SchemaVersion)
-	}
-	if err := request.Policy.validate(); err != nil {
-		return ReleaseRequest{}, fmt.Errorf("release request: %w", err)
-	}
-	if request.Roots == nil || request.Identities == nil {
-		return ReleaseRequest{}, fmt.Errorf("release request: roots and identities must be lists")
-	}
-	for i, item := range request.Identities {
-		if item.Name == "" || item.Version == "" || item.Host == "" {
-			return ReleaseRequest{}, fmt.Errorf("release request: identities[%d]: name, version and host are required", i)
-		}
-	}
-	return request, nil
-}
-
-// tolerates finds the operator's standing tolerance for one artifact: it clears a wait or a Socket result only when
-// EVERY cause of the item is one it lists (today's install.auto_allow_tolerate rule). An item with no cause (a consent
-// ask, a pending score) is not a WARN, so a tolerance never covers it.
+// tolerates finds the operator's standing tolerance for one artifact: it clears an item only when EVERY cause of
+// the item is one it lists (the ordinary gate's install.auto_allow_tolerate rule). An item with no cause is not a WARN, so
+// a tolerance never covers it.
 func tolerates(occurrence Occurrence, doc Evidence, target Graph, causes []string) (string, bool) {
 	if len(causes) == 0 {
 		return "", false

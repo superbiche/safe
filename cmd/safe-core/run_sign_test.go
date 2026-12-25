@@ -39,9 +39,7 @@ func fixtureGPG(t *testing.T) (string, func(...string) string) {
 		t.Fatal("shared GPG agent")
 	}
 	t.Cleanup(func() {
-		cmd := exec.Command("/usr/bin/gpgconf", "--homedir", dir, "--kill", "all")
-		cmd.Env = env
-		_ = cmd.Run()
+		gpgconf(dir, home, "--kill", "all")
 		os.RemoveAll(home)
 	})
 	gpg := func(args ...string) string {
@@ -56,6 +54,12 @@ func fixtureGPG(t *testing.T) (string, func(...string) string) {
 	}
 	gpg("--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", "Fixture <signer@example.invalid>", "ed25519", "sign", "0")
 	return home, gpg
+}
+
+func gpgconf(keys, home string, args ...string) ([]byte, error) {
+	cmd := exec.Command("/usr/bin/gpgconf", append([]string{"--homedir", keys}, args...)...)
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "LC_ALL=C"}
+	return cmd.CombinedOutput()
 }
 
 func TestNativeHostSignBoundary(t *testing.T) {

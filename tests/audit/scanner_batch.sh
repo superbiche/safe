@@ -32,6 +32,8 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 # cases are skipped, as the contract case below always was.
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
+# shellcheck source=tests/lib/lane-calls.sh
+. "$ROOT/tests/lib/lane-calls.sh"
 SC_OK=0
 if safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core-ev" 2>/dev/null; then SC_OK=1; fi
 # the reader finds its core beside itself and nowhere else (ticket 1682): a copy of the components is laid out with the built core beside them;
@@ -420,64 +422,6 @@ case_unreadable_blocklist_fails_closed() {
   fi
 }
 
-# A jq in front of the real one, for the blocklist cases of ticket 1885: `tear N` lets the N first readings of blocked.json through and tears the file right
-# after the Nth (a store replaced between its validation and its search), `lookup NAME` fails every lookup of NAME in it. blocklist_jq_off removes it.
-# A reading is a jq that is given the file, or the one that validates what was read of it (the reader opens the file itself since ticket 3599).
-blocklist_jq() {
-  printf '%s' "${2:-}" > "$TEST_ROOT/blocklist-jq.arg"
-  printf '#!/usr/bin/bash\nhow=%q state=%q file=%q\n' "$1" "$TEST_ROOT/blocklist-jq.arg" "$RUN_DIR/blocked.json" > "$MOCKBIN/jq"
-  cat >> "$MOCKBIN/jq" <<'JQ'
-arg="$(<"$state")"
-[[ "$how" != lookup || " $* " != *" --arg p $arg "*packages* ]] || exit 5
-rc=0; /usr/bin/jq "$@" || rc=$?
-[[ "$how" == tear && "$arg" -gt 0 ]] || exit "$rc"
-for a in "$@"; do
-  [[ "$a" == */blocked.json || "$a" == *'"not a blocklist"'* ]] || continue
-  printf '%s' "$((arg - 1))" > "$state"
-  (( arg > 1 )) || printf '{ torn' > "$file"
-done
-exit "$rc"
-JQ
-  chmod +x "$MOCKBIN/jq"
-}
-blocklist_jq_off() { rm -f -- "$MOCKBIN/jq" "$TEST_ROOT/blocklist-jq.arg"; }
-
-case_blocklist_is_read_once_and_a_failed_lookup_is_breakage() {
-  ! safe_test_ported safe-audit || return 0   # one jq process for each reading
-  setup_case blocklist-once
-  MOCK_BATCH_FIXTURE="$FIXDIR/batch-blocklist-once.json"
-  printf '{"results": [{}]}\n' > "$MOCK_BATCH_FIXTURE"
-  local modes=batch mode when rc out err="$TEST_ROOT/blocklist-once.err" hit
-  (( ! SC_OK )) || modes='batch evidence'
-  for mode in $modes; do
-    [[ "$mode" == batch ]] && hit='.[0].level == "fatal" and .[0].package == "evil"' || hit='.blocklist == [{name: "evil", reason: "op-1885"}]'
-    # torn after its first reading, or after its second: what was validated is what is searched
-    for when in 1 2; do
-      printf '{"packages": {"evil": {"reason": "op-1885"}}}\n' > "$RUN_DIR/blocked.json"
-      blocklist_jq tear "$when"
-      rc=0; out=$(printf '{"packages":[{"name":"evil","version":"1.0.0"}]}' | "run_$mode" 2>"$err") || rc=$?
-      blocklist_jq_off
-      # one reading, so the file is torn after the first and never after a second
-      if [[ "$rc" == 0 && ( "$when" != 1 || "$(<"$RUN_DIR/blocked.json")" == '{ torn' ) ]] && jq -e "$hit" <<<"$out" >/dev/null 2>&1; then
-        pass "$mode: a blocklist torn after reading $when still blocks what it named"
-      else
-        printf 'rc=%s out=%s err=%s\n' "$rc" "$out" "$(cat "$err")" >&2
-        fail "$mode: a blocklist torn after reading $when still blocks what it named"
-      fi
-    done
-    printf '{"packages": {"evil": {"reason": "op-1885"}}}\n' > "$RUN_DIR/blocked.json"
-    blocklist_jq lookup evil
-    rc=0; out=$(printf '{"packages":[{"name":"evil","version":"1.0.0"}]}' | "run_$mode" 2>"$err") || rc=$?
-    blocklist_jq_off
-    if [[ "$rc" == 4 && -z "$out" ]] && grep -q "blocklist file unreadable" "$err"; then
-      pass "$mode: a blocklist lookup that fails ends the run (exit 4, nothing on stdout)"
-    else
-      printf 'rc=%s out=%s err=%s\n' "$rc" "$out" "$(cat "$err")" >&2
-      fail "$mode: a blocklist lookup that fails ends the run (exit 4, nothing on stdout)"
-    fi
-  done
-}
-
 # jq keeps the last of two members with one name and says nothing: a second "packages" emptied the list, and what the first one blocks read as
 # "not blocked" (ticket 3599). A document that names a member twice, at any depth, is no blocklist, as it is for `safe run`.
 case_blocklist_that_names_a_member_twice_fails_closed() {
@@ -517,23 +461,6 @@ DOCS
       printf 'rc=%s out=%s err=%s\n' "$rc" "$out" "$(cat "$err")" >&2
       fail "$mode: a blocklist whose member names all differ is read, and blocks what it names"
     fi
-  done
-  # A core that cannot say whether a member is there twice is breakage of its own, with its own recovery: the file is not to blame.
-  (( SC_OK )) && ! safe_test_ported safe-audit || return 0
-  local fake="$TEST_ROOT/fake-core-blocklist" answer
-  make_fake_core "$fake"
-  printf '{"packages": {"evil": {"reason": "op-3599"}}}\n' > "$RUN_DIR/blocked.json"
-  for mode in batch evidence; do
-    for answer in exit2 garbage; do
-      : > "$TEST_ROOT/fake-count"
-      rc=0; out=$(printf '%s' "$input" | BATCH_AUDIT="$(audit_with_core "$fake" fake-blocklist)" FAKE_COUNT="$TEST_ROOT/fake-count" FAKE_MODE="$answer" FAKE_OK=0 "run_$mode" 2>"$err") || rc=$?
-      if [[ "$rc" == 4 && -z "$out" ]] && grep -q "repeated-member check of safe-core is unusable" "$err" && ! grep -q "blocklist file unreadable" "$err"; then
-        pass "$mode: a blocklist check that answers '$answer' ends the run and names the core, not the file"
-      else
-        printf 'rc=%s out=%s err=%s\n' "$rc" "$out" "$(cat "$err")" >&2
-        fail "$mode: a blocklist check that answers '$answer' ends the run and names the core, not the file"
-      fi
-    done
   done
 }
 
@@ -774,33 +701,33 @@ case_same_name_different_versions_stay_distinct() {
 # --- cases: gate env injection -----------------------------------------------
 
 case_gate_injects_scanner_env() {
-  # The adapter is the file beside the dispatcher (ticket 1682, part A fix round): SAFE_CONFIG_DIR and HOME name nothing of it; the gate's adapter
-  # is ALWAYS the delegate's scanner when it is installed (a caller's value is overwritten, ticket 1682, B3); no file beside the dispatcher (a development checkout) → no export, and
-  # the caller's own value is left.
+  # The adapter is the file beside the dispatcher: SAFE_CONFIG_DIR and HOME name nothing of it. The gate's adapter is always the delegate's scanner when it is installed (a caller's value
+  # is overwritten); with no file beside the dispatcher (a development checkout) nothing is set, and the caller's own value is left.
   setup_case gateinj
   local confdir="$TEST_ROOT/gateconf" tooldir="$TEST_ROOT/gatetools" disp="$TEST_ROOT/gatedisp" bare="$TEST_ROOT/gatebare"
-  mkdir -p "$confdir" "$tooldir" "$disp" "$bare" "$TEST_ROOT/gatehome/.config/safe"
+  mkdir -p "$confdir" "$tooldir" "$TEST_ROOT/gatehome/.config/safe"
+  safe_test_layout "$ROOT" "$disp" --strict-env >/dev/null && safe_test_layout "$ROOT" "$bare" --strict-env >/dev/null || { fail "the two layouts"; return; }
   printf '// planted adapter\n' > "$confdir/scanner.mjs"
   printf '// planted adapter\n' > "$TEST_ROOT/gatehome/.config/safe/scanner.mjs"
   printf '// rendered adapter\n' > "$disp/safe-scanner.mjs"
   printf '// a file of another program of the same short name\n' > "$disp/scanner.mjs"
-  cat > "$tooldir/faketool" <<'STUB'
+  cat > "$tooldir/npm" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "${AUBE_SECURITY_SCANNER:-UNSET}"
 STUB
-  chmod +x "$tooldir/faketool"
-  local lib="$ROOT/lib/gate-lib.sh" out ok=1
+  chmod +x "$tooldir/npm"
+  local out ok=1
   out=$(PATH="$tooldir:/usr/bin:/bin" SAFE_CONFIG_DIR="$confdir" HOME="$TEST_ROOT/gatehome" \
-    bash -c "SAFE_DIR='$disp'; source '$ROOT/tests/lib/gate-lib-under-test.sh'; safe_gate_exec_real faketool")
+    "$disp/safe" gate npm -- run build 2>/dev/null)
   [[ "$out" == "$disp/safe-scanner.mjs" ]] || { printf 'beside the dispatcher: %s\n' "$out" >&2; ok=0; }
   out=$(PATH="$tooldir:/usr/bin:/bin" AUBE_SECURITY_SCANNER=/caller/own.mjs \
-    bash -c "SAFE_DIR='$disp'; source '$ROOT/tests/lib/gate-lib-under-test.sh'; safe_gate_exec_real faketool")
+    "$disp/safe" gate npm -- run build 2>/dev/null)
   [[ "$out" == "$disp/safe-scanner.mjs" ]] || { printf 'caller-set, adapter installed: %s\n' "$out" >&2; ok=0; }
   out=$(PATH="$tooldir:/usr/bin:/bin" AUBE_SECURITY_SCANNER=/caller/own.mjs \
-    bash -c "SAFE_DIR='$bare'; source '$ROOT/tests/lib/gate-lib-under-test.sh'; safe_gate_exec_real faketool")
+    "$bare/safe" gate npm -- run build 2>/dev/null)
   [[ "$out" == "/caller/own.mjs" ]] || { printf 'caller-set, no adapter: %s\n' "$out" >&2; ok=0; }
   out=$(PATH="$tooldir:/usr/bin:/bin" SAFE_CONFIG_DIR="$confdir" HOME="$TEST_ROOT/gatehome" \
-    bash -c "SAFE_DIR='$bare'; source '$ROOT/tests/lib/gate-lib-under-test.sh'; safe_gate_exec_real faketool")
+    "$bare/safe" gate npm -- run build 2>/dev/null)
   [[ "$out" == "UNSET" ]] || { printf 'nothing beside the dispatcher (planted ones elsewhere): %s\n' "$out" >&2; ok=0; }
   if [[ "$ok" == "1" ]]; then
     pass "gate injects AUBE_SECURITY_SCANNER from beside the dispatcher only (config dir and HOME name nothing; the adapter wins over a caller's value; none beside, the caller's value is left)"
@@ -821,7 +748,7 @@ node_missing() { # <label>
   if [[ "${SAFE_TEST_STRICT:-}" == "1" ]]; then fail "$1: node is not available and SAFE_TEST_STRICT=1 (the adapter cases must run)"; else pass "$1 (SKIPPED: node not available)"; fi
 }
 
-# The adapter names its auditor by an absolute path that install.sh writes into it (no environment variable, no PATH): a copy rendered the same
+# The adapter names its auditor by an absolute path that the installer writes into it (no environment variable, no PATH): a copy rendered the same
 # way, naming <exe>, is what each case runs. (An adapter that was never rendered refuses: case_adapter_unrendered_refuses.)
 adapter_run() { # <exe> <command...>
   local exe="$1" exe_json
@@ -1384,7 +1311,7 @@ case_evidence_unreadable_blocklist_fails_closed() {
 case_evidence_document_is_read_by_the_decision() {
   # The two sides of the contract in one run: the evidence this mode writes,
   # untouched (the standing acceptances are a separate input of the decision),
-  # is a document safe-core's decision reads; its exit status is the
+  # is a document the lane's decision reads; its exit status is the
   # outcome's; a malformed answer on the target side is Missing evidence there.
   setup_case ev-contract
   MOCK_BATCH_FIXTURE="$FIXDIR/batch-ev-contract.json"
@@ -1397,39 +1324,16 @@ case_evidence_document_is_read_by_the_decision() {
   jq -n --arg sri "$sri" '{lockfileVersion: 3, packages: ({"": {name: "root"}} + ([["crit","1.0.0"],["mal","1.0.0"],["fine","1.0.0"]] | map({key: ("node_modules/" + .[0]),
     value: {version: .[1], resolved: ("https://registry.npmjs.org/" + .[0] + "/-/" + .[0] + "-" + .[1] + ".tgz"),
             integrity: $sri}}) | from_entries))}' > "$lock"
-  out=$("$SAFE_TEST_CORE" project-decide --no-baseline --evidence "$evidence" "$lock") || rc=$?
+  out=$(lane_step decide --no-baseline --evidence "$evidence" "$lock") || rc=$?
   if [[ "$rc" == "104" ]] \
     && jq -e '.outcome == {status:"stopped",class:"malice",exit:104}
         and (.malice | length == 1 and .[0].name == "mal" and .[0].versions == ["1.0.0"] and .[0].id == "MAL-2026-1")
         and (.advisories.introduced | length == 1 and .[0].name == "crit" and .[0].class == "blocking")' <<<"$out" >/dev/null; then
-    pass "evidence: the document the mode writes is the one safe-core project-decide reads, unmodified, and the exit is the outcome's"
+    pass "evidence: the document the mode writes is the one the lane's decision reads, unmodified, and the exit is the outcome's"
   else
     printf 'rc=%s out=%s\n' "$rc" "$out" >&2
-    fail "evidence: the document the mode writes is the one safe-core project-decide reads, unmodified, and the exit is the outcome's"
+    fail "evidence: the document the mode writes is the one the lane's decision reads, unmodified, and the exit is the outcome's"
   fi
-}
-
-# A stand-in for safe-core that reports the tree's version and answers the
-# repeated-member check as told: the real answer for the first FAKE_OK calls,
-# then FAKE_MODE ("exit2": status 2, "garbage": status 0 with a non-array on
-# stdout).
-make_fake_core() { # <path>
-  cat > "$1" <<FAKE
-#!/usr/bin/env bash
-if [[ "\${1:-}" == "--version" ]]; then printf '%s\n' "$(tr -d '[:space:]' < "$ROOT/VERSION")"; exit 0; fi
-if [[ "\${1:-}" == audit-@(dispatch|stores|command) ]]; then exec "$SAFE_TEST_CORE" "\$@"; fi
-count_file="\${FAKE_COUNT:?}"
-count=\$(( \$(cat "\$count_file" 2>/dev/null || echo 0) + 1 ))
-printf '%s' "\$count" > "\$count_file"
-if (( count > \${FAKE_OK:-0} )); then
-  case "\${FAKE_MODE:-exit2}" in
-    exit2) exit 2 ;;
-    garbage) printf 'not an array\n'; exit 0 ;;
-  esac
-fi
-exec "$SAFE_TEST_CORE" "\$@"
-FAKE
-  chmod +x "$1"
 }
 
 case_evidence_duplicate_in_one_result_keeps_its_neighbour() {
@@ -1496,42 +1400,6 @@ case_evidence_checker_does_not_fail_open() {
     printf 'rc=%s out=%s\n' "$rc" "$out" >&2
     fail "evidence: a NaN in the batch answer is a malformed answer, not a clean reading"
   fi
-  ! safe_test_ported safe-audit || return 0
-  # A checker that cannot answer is breakage (exit 4), never "no duplicate". No blocklist here: it is the first document the checker is
-  # asked about (case_blocklist_that_names_a_member_twice_fails_closed), and these rows count the calls for the answers of the service.
-  rm -f -- "$RUN_DIR/blocked.json"
-  local fake="$TEST_ROOT/fake-core"
-  make_fake_core "$fake"
-  printf '{"results":[{},{}]}\n' > "$MOCK_BATCH_FIXTURE"
-  local mode
-  for mode in exit2 garbage; do
-    rc=0
-    : > "$TEST_ROOT/fake-count"
-    out=$(printf '%s' "$input" | BATCH_AUDIT="$(audit_with_core "$fake" fake)" FAKE_COUNT="$TEST_ROOT/fake-count" FAKE_MODE="$mode" FAKE_OK=0 run_evidence 2>"$TEST_ROOT/fake.err") || rc=$?
-    if [[ "$rc" == "4" && -z "$out" ]] && grep -q "unusable" "$TEST_ROOT/fake.err"; then
-      pass "evidence: a checker that answers '$mode' is audit-infrastructure breakage (exit 4)"
-    else
-      printf 'rc=%s out=%s\n' "$rc" "$out" >&2
-      fail "evidence: a checker that answers '$mode' is audit-infrastructure breakage (exit 4)"
-    fi
-  done
-  # The same at the page boundary (second call) and the detail boundary (third).
-  printf '{"results":[{"vulns":[{"id":"TEST-A"}],"next_page_token":"tok"},{}]}\n' > "$MOCK_BATCH_FIXTURE"
-  printf '{"vulns":[{"id":"TEST-A"}]}\n' > "$FIXDIR/query-ev-fake.json"
-  printf '{"id": "TEST-A", "database_specific": {"severity": "CRITICAL"}}\n' > "$FIXDIR/vuln-TEST-A.json"
-  local ok
-  for ok in 1 2; do
-    rc=0
-    : > "$TEST_ROOT/fake-count"
-    out=$(printf '%s' "$input" | BATCH_AUDIT="$(audit_with_core "$fake" fake)" FAKE_COUNT="$TEST_ROOT/fake-count" FAKE_MODE=exit2 FAKE_OK="$ok" \
-      MOCK_QUERY_FIXTURE="$FIXDIR/query-ev-fake.json" run_evidence 2>"$TEST_ROOT/fake.err") || rc=$?
-    if [[ "$rc" == "4" && -z "$out" ]] && grep -q "unusable" "$TEST_ROOT/fake.err"; then
-      pass "evidence: an unusable checker after $ok good call(s) is exit 4 (page/detail boundary)"
-    else
-      printf 'rc=%s out=%s\n' "$rc" "$out" >&2
-      fail "evidence: an unusable checker after $ok good call(s) is exit 4 (page/detail boundary)"
-    fi
-  done
 }
 
 case_evidence_page_and_detail_answers_are_checked_too() {
@@ -1782,60 +1650,6 @@ case_cache_a_reading_is_trusted_for_a_day_at_most() {
   if (( ok )); then pass "cache: a reading is trusted for a day at most, and never when it is dated in the future"; else fail "cache: a reading is trusted for a day at most, and never when it is dated in the future"; fi
 }
 
-case_cache_the_reader_checks_what_the_core_answers() {
-  ! safe_test_ported safe-audit || return 0
-  setup_cache_case cache-liar
-  local liar="$CASE_HOME/liar-core" ref out ok=1 mode
-  ref=$(cache_doc); rm -rf "$STATE/advisory-records"
-  # A core that answers the question wrongly, one way at a time, with every other hit honest and fresh. The reader's reading of a reply is the
-  # core's own strict check (project-advisory-check), which the liar leaves alone: a hit nobody asked for (another stamp, another package), a band
-  # that is not one of the four, a reading dated in the future or older than a day, a withdrawn record that carries a band, a hit with a member
-  # too many, an envelope of another schema, an envelope with a member too many, two envelopes, two hits for one key (alike and conflicting). None
-  # may be taken: all three records are fetched and the document is the honest one.
-  cat > "$liar" <<'LIAR'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "project-advisory-get" ]]; then
-  cat >/dev/null
-  doc=$(jq -cn --argjson now "$(date +%s)" --arg mode "${LIAR_MODE:?}" '
-    def hit($id; $m; $p; $sev): {id: $id, modified: $m, package: $p, severity: $sev, withdrawn: false, fetched: $now};
-    def honest: [hit("GHSA-c-1"; "2026-01-01T00:00:00.000001Z"; "a"; "critical"), hit("GHSA-c-1"; "2026-01-01T00:00:00.000001Z"; "b"; "critical"),
-                 hit("GHSA-m-2"; "2026-02-02T00:00:00.000002Z"; "b"; "moderate")];
-    {schema_version: 1, hits: (honest + (
-      if $mode == "unasked-stamp" then [hit("GHSA-c-1"; "WRONG"; "a"; "low")]
-      elif $mode == "unasked-package" then [hit("GHSA-c-1"; "2026-01-01T00:00:00.000001Z"; "zzz"; "low")]
-      elif $mode == "unknown-band" then [hit("GHSA-m-2"; "2026-02-02T00:00:00.000002Z"; "b"; "bogus")]
-      elif $mode == "future" then [(hit("GHSA-m-2"; "2026-02-02T00:00:00.000002Z"; "b"; "low") | .fetched = $now + 3600)]
-      elif $mode == "stale" then [(hit("GHSA-m-2"; "2026-02-02T00:00:00.000002Z"; "b"; "low") | .fetched = $now - 90000)]
-      elif $mode == "withdrawn-with-band" then [(hit("GHSA-w-3"; "2026-03-03T00:00:00.000003Z"; "d"; "high") | .withdrawn = true)]
-      elif $mode == "extra-member" then [(hit("GHSA-m-2"; "2026-02-02T00:00:00.000002Z"; "b"; "low") | .extra = 1)]
-      elif $mode == "same-hit-twice" then [hit("GHSA-m-2"; "2026-02-02T00:00:00.000002Z"; "b"; "moderate")]
-      elif $mode == "conflicting-hits" then [hit("GHSA-m-2"; "2026-02-02T00:00:00.000002Z"; "b"; "low")]
-      else [] end)) }
-    | if $mode == "schema" then .schema_version = 2
-      elif $mode == "extended-envelope" then . + {extra: 1}
-      else . end')
-  if [[ "$LIAR_MODE" == two-envelopes ]]; then printf '%s\n%s\n' "$doc" "$doc"; else printf '%s\n' "$doc"; fi
-  exit 0
-fi
-exec "${REAL_CORE:?}" "$@"
-LIAR
-  chmod +x "$liar"
-  # the honest hits alone are taken (control): nothing is fetched for them
-  for mode in honest unasked-stamp unasked-package unknown-band future stale withdrawn-with-band extra-member same-hit-twice conflicting-hits schema extended-envelope two-envelopes; do
-    : > "$OSV_LOG"
-    out=$(printf '%s' "$CACHE_REQUEST" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" REAL_CORE="$SAFE_TEST_CORE" LIAR_MODE="$mode" \
-      OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$(audit_with_core "$liar" liar "$MOCK2BIN:$MOCKBIN")" scanner-batch --evidence --state-dir "$STATE" 2>/dev/null) || ok=0
-    if [[ "$mode" == honest ]]; then
-      # GHSA-c-1 (both packages) and GHSA-m-2 come from the answer; only the withdrawn GHSA-w-3 is fetched
-      [[ "$(log_count detail)" == 1 ]] || { printf 'honest: details fetched %s, want 1\n' "$(log_count detail)" >&2; ok=0; }
-    else
-      [[ "$(log_count detail)" == 3 ]] || { printf '%s: details fetched %s, want 3\n' "$mode" "$(log_count detail)" >&2; ok=0; }
-    fi
-    [[ "$(jq -S . <<<"$out")" == "$(jq -S . <<<"$ref")" ]] || { printf '%s: the document differs from the honest one\n' "$mode" >&2; ok=0; }
-  done
-  if (( ok )); then pass "cache: the reader takes nothing the core answers that it did not ask for or cannot check (unasked, unknown band, future, stale, withdrawn with a band, extra member, two hits for one key, other schema, extended or doubled envelope)"; else fail "cache: the reader takes nothing the core answers that it did not ask for or cannot check"; fi
-}
-
 case_cache_without_the_argument_there_is_no_cache() {
   setup_cache_case cache-noarg
   local out ok=1 other
@@ -1856,18 +1670,6 @@ case_cache_without_the_argument_there_is_no_cache() {
   printf '%s' "$CACHE_REQUEST" | run_ev2 >/dev/null 2>&1 || true
   [[ ! -e "$STATE/advisory-records" ]] || ok=0
   if (( ok )); then pass "cache: without the state-directory argument (or with one that is not an absolute path) there is no cache, whatever the environment holds"; else fail "cache: without the state-directory argument there is no cache"; fi
-}
-
-case_cache_is_bounded_at_ten_thousand_entries() {
-  setup_cache_case cache-cap
-  local f readings now
-  now=$(date +%s)
-  jq -cn --argjson now "$now" '{classifier: "c", readings: [range(10000) | {id: ("GHSA-" + tostring), modified: "s", package: "p", severity: "low", withdrawn: false, fetched: $now}]}' \
-    | "$SAFE_TEST_CORE" project-advisory-put --state-dir "$STATE"
-  [[ "$(store_count)" == 10000 ]] || { fail "cache: 10,000 readings were not all stored ($(store_count))"; return; }
-  jq -cn --argjson now "$now" '{classifier: "c", readings: [{id: "GHSA-extra", modified: "s", package: "p", severity: "low", withdrawn: false, fetched: $now}]}' \
-    | "$SAFE_TEST_CORE" project-advisory-put --state-dir "$STATE"
-  if [[ "$(store_count)" == 10000 ]]; then pass "cache: the 10,001st entry does not grow the store beyond its bound"; else fail "cache: the 10,001st entry does not grow the store beyond its bound ($(store_count))"; fi
 }
 
 case_chunks_of_a_thousand_read_what_chunks_of_a_hundred_read() {
@@ -2011,34 +1813,6 @@ case_cache_a_second_stamp_from_a_page_is_no_hit() {
   if (( ok )); then pass "cache: a stamp a page gives that differs from the batch's is no hit and no store (the record is fetched and read as it now is, the entry that existed is as it was)"; else fail "cache: a stamp a page gives that differs from the batch's is no hit and no store"; fi
 }
 
-case_cache_a_stamp_that_could_not_be_noted_leaves_the_cache_alone() {
-  ! safe_test_ported safe-audit || return 0   # a stamp is noted in a file only by the Bash
-  # A page's stamps are appended to a file of the scratch directory; when one cannot be noted, the cache is neither read nor written for the command:
-  # the warm entry is not taken (the record is fetched and read as it now is), and nothing is stored or changed. The failure is made by a `jq` first on
-  # the PATH that fails the one call that appends a page's stamps (and nothing else).
-  setup_cache_case cache-stamp-unnoted
-  local out ok=1 shim="$CASE_HOME/shim" before_entry
-  printf '%s' '{"packages":[{"name":"a","version":"1.0.0"}]}' > "$CASE_HOME/req.json"
-  out=$(run_ev2 --state-dir "$STATE" < "$CASE_HOME/req.json" 2>/dev/null) || ok=0
-  before_entry="$(sha256sum "$STATE"/advisory-records/* | cut -d' ' -f1)"
-  mkdir -p "$shim"
-  printf '#!/usr/bin/env bash\nif [[ "$*" == *"then (.vulns // [])[] | select(type"* ]]; then exit 5; fi\nexec /usr/bin/jq "$@"\n' > "$shim/jq"
-  chmod +x "$shim/jq"
-  # the same warm store, the page now present with the batch's own stamp (so the cache would take the warm entry if it were consulted), and the record changed
-  jq '.tokens = ["a@1.0.0"] | .pages = {"a@1.0.0": [{id: "GHSA-c-1", modified: "2026-01-01T00:00:00.000001Z"}]} | .records["GHSA-c-1"].database_specific.severity = "LOW"' "$OSV_DB" > "$OSV_DB.new" && mv "$OSV_DB.new" "$OSV_DB"
-  : > "$OSV_LOG"
-  out=$(env -i PATH="$shim:$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
-    bash "$(safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-shim-jq" --tools-dir "$shim:$MOCK2BIN:$MOCKBIN")")/safe-audit" scanner-batch --evidence --state-dir "$STATE" < "$CASE_HOME/req.json" 2>/dev/null) || ok=0
-  [[ "$(log_count detail)" == 1 ]] || { printf 'the warm entry was taken (details %s)\n' "$(log_count detail)" >&2; ok=0; }
-  jq -e '.identities[0].advisories[0].severity == "low"' <<<"$out" >/dev/null || { printf 'document: %s\n' "$out" >&2; ok=0; }
-  [[ "$(store_count)" == 1 && "$(sha256sum "$STATE"/advisory-records/* | cut -d' ' -f1)" == "$before_entry" ]] || { printf 'the store changed\n' >&2; ok=0; }
-  # control: the same run without the failure takes the warm entry (so the case above is about the failure and nothing else)
-  : > "$OSV_LOG"
-  out=$(run_ev2 --state-dir "$STATE" < "$CASE_HOME/req.json" 2>/dev/null) || ok=0
-  [[ "$(log_count detail)" == 0 ]] || { printf 'the control did not take the warm entry\n' >&2; ok=0; }
-  if (( ok )); then pass "cache: a stamp that could not be noted leaves the cache neither read nor written for the command"; else fail "cache: a stamp that could not be noted leaves the cache neither read nor written for the command"; fi
-}
-
 case_cache_a_withdrawal_that_is_not_a_timestamp_is_not_a_fact() {
   # F4. In the evidence mode a `withdrawn` member that is not a timestamp makes the record malformed: missing evidence for the identity and
   # nothing stored; once the service repairs the record under the same stamp the next command reads it as it is. A timestamp (with a fraction
@@ -2138,37 +1912,6 @@ case_evidence_input_validity_is_the_verdict_modes() {
   if (( ok )); then pass "evidence: its request is judged malformed exactly when the verdict mode's validator judges it so"; else fail "evidence: its request validity differs from the verdict mode's"; fi
 }
 
-case_evidence_locals_are_never_exported_and_a_callers_export_changes_nothing() {
-  # A local keeps the export attribute of a caller's variable of the same name, and a document in it would travel in the environment of every program
-  # the mode starts (5,000 short names return nothing then). Every local of the mode is declared `local +x` (static: derived from the source of the
-  # mode and its helpers, so a new local that forgets it fails here), and the reader, with EVERY name the mode declares exported by the caller (the
-  # names are taken from the source too), still reads 5,000 identities.
-  ! safe_test_ported safe-audit || return 0   # no variable of the caller reaches a tool of the Go
-  setup_cache_case exports
-  local names source ok=1 request out
-  source=$(awk '/^scanner_batch_(evidence_command|cache_plan|cache_get|cache_put|withdrawal_state|blocklist_candidates|classifier|parse|standalone_input)\(\) \{/{f=1} f{print} f&&/^\}/{f=0}' "$LAYOUT/safe-audit")
-  # every `local` (not an array) carries +x
-  if grep -E '^[[:space:]]*local [^-+]' <<<"$source" | grep -q .; then
-    printf 'a local without +x: %s\n' "$(grep -E '^[[:space:]]*local [^-+]' <<<"$source" | head -3)" >&2; ok=0
-  fi
-  names=$(grep -E '^[[:space:]]*local \+x ' <<<"$source" | sed -E 's/^[[:space:]]*local \+x //' | tr ' ' '\n' | sed -E 's/=.*$//' | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | sort -u)
-  [[ "$(wc -l <<<"$names")" -ge 20 ]] || { printf 'too few locals found (%s)\n' "$(wc -l <<<"$names")" >&2; ok=0; }
-  request=$(jq -cn '{packages: [range(5000) | {name: ("p" + tostring), version: "1.0.0"}]}')
-  local -a exported=()
-  while IFS= read -r name; do [[ -z "$name" ]] || exported+=("$name="); done <<<"$names"
-  exported+=(SCANNER_BATCH_PATHS= SCANNER_BATCH_BLOCK_CANDIDATES= SCANNER_BATCH_CORE_BIN=)
-  out=$(printf '%s' "$request" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
-    "${exported[@]}" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>"$CASE_HOME/exports.err") || { head -3 "$CASE_HOME/exports.err" >&2; ok=0; }
-  jq -e '(.identities | length) == 5000 and ([.identities[] | .coverage] | all(. == "complete"))' <<<"$out" >/dev/null || { printf 'the reading with every local name exported by the caller did not return 5,000 complete identities\n' >&2; ok=0; }
-  # the names a reviewer found (the request's and the document's variables of the first version)
-  for name in input document cached_map pkgs advisories; do
-    out=$(printf '%s' "$request" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
-      "$name=" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>/dev/null) || ok=0
-    jq -e '.identities | length == 5000' <<<"$out" >/dev/null || { printf 'with %s exported by the caller: not 5,000 identities\n' "$name" >&2; ok=0; }
-  done
-  if (( ok )); then pass "evidence: every local of the mode is un-exported, and a caller that exported every one of their names (and the reviewer's) changes nothing of a 5,000-identity reading"; else fail "evidence: the caller's exports change the reading, or a local lacks +x"; fi
-}
-
 case_cache_one_stamp_too_long_for_the_core_costs_no_other_hit() {
   # The shell counts bytes as the core does (one unit), and a key the store cannot hold is left out of the question: a stamp of 257 two-byte characters
   # (514 bytes, 257 characters) beside an ordinary one: the second command fetches only the record with the long stamp, the ordinary one is a hit.
@@ -2213,7 +1956,6 @@ case_paginated_requery_enforces_id_schema
 case_severity_scoped_to_queried_package
 case_numeric_detail_id_fails_closed
 case_blocklist_entry_schema_fails_closed
-case_blocklist_is_read_once_and_a_failed_lookup_is_breakage
 case_blocklist_that_names_a_member_twice_fails_closed
 case_same_name_different_versions_stay_distinct
 case_multidoc_raw_page_fails_closed
@@ -2253,18 +1995,14 @@ if (( SC_OK )); then
   case_cache_stores_nothing_for_a_failed_malformed_or_unclassifiable_record
   case_cache_never_delays_a_malware_record_or_a_new_advisory
   case_cache_a_reading_is_trusted_for_a_day_at_most
-  case_cache_the_reader_checks_what_the_core_answers
   case_cache_without_the_argument_there_is_no_cache
   case_evidence_reads_five_thousand_identities_with_long_names
   case_cache_a_second_stamp_from_a_page_is_no_hit
   case_cache_a_withdrawal_that_is_not_a_timestamp_is_not_a_fact
-  case_cache_a_stamp_that_could_not_be_noted_leaves_the_cache_alone
   case_evidence_names_longer_than_a_registry_accepts_are_malformed_input
   case_evidence_input_validity_is_the_verdict_modes
-  case_evidence_locals_are_never_exported_and_a_callers_export_changes_nothing
   case_cache_one_stamp_too_long_for_the_core_costs_no_other_hit
   case_cache_the_reader_and_the_writer_name_a_stamp_alike
-  case_cache_is_bounded_at_ten_thousand_entries
   case_chunks_of_a_thousand_read_what_chunks_of_a_hundred_read
   case_blocklist_read_once_agrees_with_the_per_name_reading
 else

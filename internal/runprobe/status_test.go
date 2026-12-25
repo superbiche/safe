@@ -10,26 +10,6 @@ import (
 	"github.com/superbiche/safe/internal/roots"
 )
 
-func TestRunnerConstants(t *testing.T) {
-	raw, err := os.ReadFile("../../bin/safe-run")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sh := string(raw)
-	if !strings.Contains(sh, "\nSAFE_RUN_VERSION=\""+Version+"\"\n") {
-		t.Fatal("runner version drift")
-	}
-	keys := []string{"NODE_IMAGE_DEFAULT", "NODE_IMAGE_ALT", "BUN_IMAGE", "UV_IMAGE_DEFAULT", "UV_IMAGE_ALT", "PYTHON_IMAGE_DEFAULT", "PYTHON_IMAGE_ALT"}
-	if len(keys) != len(images) {
-		t.Fatal(images)
-	}
-	for i, k := range keys {
-		if !strings.Contains(sh, "\n"+k+"=\""+images[i]+"\"\n") {
-			t.Errorf("%s image drift", k)
-		}
-	}
-}
-
 func write(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -75,9 +55,6 @@ func TestManager(t *testing.T) {
 	}
 	if state, p := manager(dir + "/alias/"); state != "mise" || p != dir+"/alias/mise" {
 		t.Fatal(state, p)
-	}
-	if _, err := wrapper(dir); err == nil {
-		t.Fatal("classified directory")
 	}
 }
 

@@ -54,7 +54,12 @@ def run_cases(node, npm_dir, original, root, never):
         result = subprocess.run([node, str(probe), str(npm_path), mode], input=json.dumps(config),
                                 text=True, capture_output=True, timeout=15, cwd=snap,
                                 env={"HOME": str(home), "PATH": "/usr/bin:/bin", **(env or {})})
-        return result.returncode, json.loads(result.stdout) if result.stdout else {}
+        reply = json.loads(result.stdout) if result.stdout else {}
+        if mode == "config-discover":
+            # The ages npm would apply on its own are no part of the policy.
+            for key in ("age", "ageExcludes"):
+                reply.pop(key, None)
+        return result.returncode, reply
 
     def matches(result, cause, key):
         status, reply = result
@@ -133,6 +138,15 @@ def run_cases(node, npm_dir, original, root, never):
     check("control variable", (" || control(name)", ""), discover("control_variable", auth, auth + '="\\u0024{PWD}"\n'))
     check("alternate npmrc", disable("!operatorLayer(cfg, layer)"),
           discover("alternate_config", auth, env={"npm_config_userconfig": str(alternate)}))
+    # npm names the entries of its cache by the address it asked: the lane keeps no cache where an address holds a password.
+    def told(expected, rc):
+        status, reply = run("config-audit", doc, rc)
+        return status == 0 and "cause" not in reply and reply.get("credentialsInURL") is expected
+    check("credentials in a registry's address", ("url.username !== '' || url.password !== ''", "false"),
+          lambda: told(True, "@corp:registry=https://user:fixture@npm.corp.example/\n")
+          and told(True, "registry=https://user:fixture@npm.corp.example/\n")
+          and told(True, "@corp:registry=https://token@npm.corp.example/\n")
+          and told(False, "@corp:registry=https://npm.corp.example/\n//npm.corp.example/:_authToken=fixture\n"))
     prefix = root / "redirect"
     (prefix / "etc").mkdir(parents=True)
     (prefix / "etc/npmrc").write_text(auth + "=${FIXTURE_TOKEN}\n")
@@ -275,12 +289,15 @@ def run_cases(node, npm_dir, original, root, never):
         ("package-lock", "false", "get('package-lock') !== true"),
         ("save", "false", "get('save') === false"),
         ("dry-run", "true", "get('dry-run') !== (phase === 'frozen-check')"),
-        ("legacy-peer-deps", "true", "get(key) === true"),
-        ("strict-peer-deps", "true", "get(key) === true"),
-        ("force", "true", "get(key) === true"),
         ("before", "2030-01-01", "get('before') != null"),
     ]:
         checks.append((key, disable(condition), audit("setting", key, f"{key}={value}\n")))
+
+    # The settings the lane hands to both npm runs: the audit takes them.
+    for key in ("legacy-peer-deps", "strict-peer-deps", "force"):
+        status, reply = run("config-audit", doc, f"{key}=true\n")
+        if status != 0 or "files" not in reply or reply.get("legacyPeers") != (key == "legacy-peer-deps"):
+            sys.exit(f"{key}: a setting the lane carries was not accepted")
 
     for key, good, bad in [
         ("ignore-scripts", "true", "false"), ("audit", "false", "true"), ("fund", "false", "true"),

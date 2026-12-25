@@ -96,7 +96,7 @@ func (r *run) scan(m auditmachine.Machine, project string, options auditmachine.
 	if target == "" {
 		target = r.scanRoot(m)
 	}
-	view, err := privtrust.LoadStrict(privtrust.StoresForConfigRoot(r.h.Roots.Config))
+	view, err := privtrust.Load(privtrust.StoresForConfigRoot(r.h.Roots.Config))
 	if err != nil {
 		// What is not known to be private would be asked about in public.
 		return "", fmt.Errorf("cannot read private-registry stores (%v); nothing was scanned: safe audit asks public services about every package it does not know as private", err)
@@ -237,10 +237,33 @@ func (r *run) stage(base string, inv *discovery.Inventory, mode string) (string,
 }
 
 // The tools whose version decides what a cached result says.
-var cachedTools = []string{"osv-scanner", "syft", "grype", "npm", "composer", "cargo", "cargo-audit", "govulncheck", "pip-audit"}
+var cachedTools = []string{"osv-scanner", "syft", "grype", "npm", "composer", "cargo-audit", "govulncheck", "pip-audit"}
 
 func (r *run) bind(request scancache.Request, base string, inv *discovery.Inventory, c *collector) (scancache.Binding, error) {
-	in := scancache.Inputs{Root: base, Tools: map[string]string{}, Roots: inv.Roots, Files: slices.Concat(inv.Lockfiles, inv.Manifests, c.pip)}
+	files := slices.Concat(inv.Lockfiles, inv.Manifests, c.pip)
+	var reqSeeds []string
+	for _, file := range inv.Manifests {
+		if isRequirementsName(file) {
+			reqSeeds = append(reqSeeds, file)
+		}
+	}
+	for _, root := range inv.Roots {
+		for _, name := range []string{"requirements.txt", "requirements-dev.txt"} {
+			path := filepath.Join(root, name)
+			if _, err := os.Stat(path); err == nil {
+				reqSeeds = append(reqSeeds, path)
+			} else if !os.IsNotExist(err) {
+				return scancache.Binding{}, err
+			}
+		}
+	}
+	reqSeeds = append(reqSeeds, c.pip...)
+	extra, err := requirementIncludes(reqSeeds)
+	if err != nil {
+		return scancache.Binding{}, err
+	}
+	files = append(files, extra...)
+	in := scancache.Inputs{Root: base, Tools: map[string]string{}, Roots: inv.Roots, Files: files}
 	for _, tool := range cachedTools {
 		in.Tools[tool] = r.tools.Resolve(tool)
 	}

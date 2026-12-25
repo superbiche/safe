@@ -30,7 +30,6 @@ export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) a
 export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_RUN="$ROOT/bin/safe-run"
 . "$ROOT/tests/lib/safe-core.sh"
 
 pass() { printf 'ok - %s\n' "$*"; }
@@ -41,16 +40,13 @@ require() { command -v "$1" >/dev/null 2>&1 || fail "missing required command: $
 require bash
 require jq
 
-bash -n "$SAFE_RUN"
-pass "bash syntax"
-
 tmp="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail "cannot build safe-core"
 
 mkdir -p "$tmp/bin"
 # a copy of safe-run that looks for its plain tools (the stub curl) in $tmp/bin first: the programs read no PATH of the caller's
-SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin" --seam SAFE_RUN_NO_INIT)")/safe-run"
+SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")")/safe-run"
 
 # Stub curl: the integrity re-fetch import performs. Known versions return an
 # integrity; `drift-pkg` returns one that DIFFERS from the export file; any
@@ -90,11 +86,10 @@ JSON
 fresh_config() { rm -rf "$tmp/config"; mkdir -p "$tmp/config"; }
 
 run_safe_run() {
-  # NO_INIT so we control the config-dir state per case.
+  # The case controls the state of the config directory.
   SAFE_RUN_CONFIG_DIR="$tmp/config" \
   SAFE_RUN_DATA_DIR="$tmp/data" \
   SAFE_AUDIT_DATA_DIR="$tmp/audit-data" \
-  SAFE_RUN_NO_INIT=1 \
   PATH="$tmp/bin:$PATH" \
     "$SAFE_RUN" "$@"
 }
@@ -110,7 +105,7 @@ sys.exit(os.waitstatus_to_exitcode(status))
 }
 
 # --- export: read-only on a bare machine ----------------------------------
-# NO_INIT unset so ensure_dirs would run for a non-exempt path; export is
+# Another command would make the directories here; export is
 # exempt, so it must read-only-report and seed nothing.
 rm -rf "$tmp/config"
 out=$(SAFE_RUN_CONFIG_DIR="$tmp/config" SAFE_RUN_DATA_DIR="$tmp/data" \
@@ -197,7 +192,7 @@ if command -v python3 >/dev/null 2>&1; then
   # --- import (real, TTY): registry-fetched sha, preserved reason + date ---
   fresh_config
   printf '{"packages":{}}\n' > "$tmp/config/host-allow.json"
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/export.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/export.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY import failed: $out"
   entry=$(jq -c '.packages["fresh-pkg"]' "$tmp/config/host-allow.json")
   [[ "$(jq -r '.version' <<<"$entry")" == "1.2.3" ]] || fail "import wrong version: $entry"
@@ -215,7 +210,7 @@ if command -v python3 >/dev/null 2>&1; then
   "epoch-pkg":{"version":"1!2.0","sha":"sha256-DEADBEEF","ecosystem":"python","added":"2026-07-01","reason":"epoch pin"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/epoch.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/epoch.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY epoch import failed: $out"
   [[ "$(jq -r '.packages["epoch-pkg"].version' "$tmp/config/host-allow.json")" == "1!2.0" ]] || fail "a legal PEP440 epoch pin must import: $out"
   [[ "$(jq -r '.packages["epoch-pkg"].sha' "$tmp/config/host-allow.json")" == "sha256-DEADBEEF" ]] || fail "epoch import must store the pypi-verified sha"
@@ -231,26 +226,26 @@ JSON
 
   # update (TTY, registry re-verified) -> op=update; the update prompts
   # [y/N], so the pty needs the answer piped in.
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow update epoch-pkg@1!2.0"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' PATH='$tmp/bin':\$PATH '$tmp/update' host-allow update epoch-pkg@1!2.0"
   out=$(printf 'y\n' | pty_run "$cmd" 2>&1) || fail "TTY update failed: $out"
   grep -q 'HOST_ALLOW_WRITE.*op=update' "$audit_log_file" ||
     fail "the update write did not log HOST_ALLOW_WRITE op=update"
 
   # add (TTY, registry re-verified) -> op=add
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow add epoch-pkg@1!2.0 --ecosystem python"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' PATH='$tmp/bin':\$PATH '$tmp/update' host-allow add epoch-pkg@1!2.0 --ecosystem python"
   out=$(printf 'y\n' | pty_run "$cmd" 2>&1) || fail "TTY add failed: $out"
   grep -q 'HOST_ALLOW_WRITE.*op=add entries=1' "$audit_log_file" ||
     fail "the add write did not log HOST_ALLOW_WRITE op=add entries=1"
 
   # remove -> op=remove with the remaining store size
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow remove epoch-pkg"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow remove epoch-pkg"
   out=$(printf 'y\n' | pty_run "$cmd" 2>&1) || fail "remove failed: $out"
   grep -q 'HOST_ALLOW_WRITE.*op=remove entries=0' "$audit_log_file" ||
     fail "the remove write did not log HOST_ALLOW_WRITE op=remove entries=0"
 
   # Re-add epoch-pkg (it stays in the store) so review proves the TRUST-tier
   # write events do not count as usage: epoch-pkg has zero EXEC/override use.
-  cmd="SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow add epoch-pkg@1!2.0 --ecosystem python"
+  cmd="SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' PATH='$tmp/bin':\$PATH '$tmp/update' host-allow add epoch-pkg@1!2.0 --ecosystem python"
   out=$(printf 'y\n' | pty_run "$cmd" 2>&1) || fail "TTY re-add failed: $out"
   review_json=$(SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$tmp/config" SAFE_RUN_DATA_DIR="$tmp/data" \
     SAFE_AUDIT_DATA_DIR="$tmp/audit-data" PATH="$tmp/bin:$PATH" \
@@ -267,7 +262,7 @@ JSON
   "fresh-pkg":{"version":"1.2.3","sha":"sha512-FRESH","ecosystem":"npm","added":"2026-02-30","reason":"impossible date"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/baddate.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/baddate.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY bad-date import failed: $out"
   stored_date=$(jq -r '.packages["fresh-pkg"].added' "$tmp/config/host-allow.json")
   [[ "$stored_date" != "2026-02-30" ]] || fail "a calendar-invalid date must not be persisted"
@@ -287,7 +282,7 @@ JSON
   "ghost-pkg":{"version":"1.0.0","sha":"sha512-x","ecosystem":"npm","added":"2026-07-01","reason":"exact but unknown to registry"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/evil.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/evil.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY evil import failed: $out"
   [[ "$(jq -r '.packages | length' "$tmp/config/host-allow.json")" == "0" ]] || fail "no non-exact / unverifiable spec may be written: $(jq -c .packages "$tmp/config/host-allow.json")"
   grep -q "not an exact pinned version" <<<"$out" || fail "must reject non-exact versions: $out"
@@ -322,7 +317,7 @@ JSON
   "fresh-pkg":{"version":"1.2.3","sha":"sha512-FRESH","ecosystem":"npm","added":"2026-07-01","reason":"valid after a bad sibling"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/mixed-shape.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/mixed-shape.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY mixed-shape import must not abort: $out"
   grep -q "entry is not an object" <<<"$out" || fail "must explain the non-object skip: $out"
   [[ "$(jq -r '.packages | keys | join(",")' "$tmp/config/host-allow.json")" == "fresh-pkg" ]] || fail "the valid entry must still be applied (no partial-write abort): $(jq -c .packages "$tmp/config/host-allow.json")"
@@ -338,7 +333,7 @@ JSON
   "conflict-pkg":{"version":"2.0.0","sha":"sha512-TWO","ecosystem":"npm","added":"2026-07-01","reason":"machine-1 newer"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/conflict.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/conflict.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY conflict import failed: $out"
   grep -q "CONFLICT conflict-pkg" <<<"$out" || fail "must report the conflict: $out"
   grep -qF 'resolve with: safe run host-allow update conflict-pkg@2.0.0' <<<"$out" || fail "conflict remediation text changed: $out"
@@ -354,7 +349,7 @@ JSON
   "drift-pkg":{"version":"9.9.9","sha":"sha512-STALE","ecosystem":"npm","added":"2026-07-01","reason":"machine-1"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/drift.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/drift.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY drift import failed: $out"
   grep -q "skip wrong-pkg@9.9.9" <<<"$out" || fail "must skip another package with the same version and hash"
   grep -q "integrity mismatch" <<<"$out" || fail "must flag the integrity mismatch: $out"
@@ -371,7 +366,7 @@ JSON
   "weird-eco-pkg":{"version":"1.0.0","sha":"sha512-Z","ecosystem":"cobol","added":"2026-07-01","reason":"nope"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/mixed.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/mixed.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY mixed import failed: $out"
   [[ "$(jq -r '.packages | keys | join(",")' "$tmp/config/host-allow.json")" == "fresh-pkg" ]] || fail "only the valid entry should be written: $(jq -c .packages "$tmp/config/host-allow.json")"
   grep -q "no-reason-pkg" <<<"$out" && grep -q "could not verify" <<<"$out" || fail "reason-less entry must reach verification, not a reason skip: $out"

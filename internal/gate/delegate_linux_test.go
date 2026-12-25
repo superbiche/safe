@@ -1,3 +1,5 @@
+//go:build linux
+
 package gate
 
 import (
@@ -6,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 const (
@@ -38,6 +42,11 @@ func TestTheDelegateIsTheFirstProgramThatIsNotAWrapper(t *testing.T) {
 	if d, line := m.find("npm", "text", "dir", "wrap", "real"); d.Path != "real/npm" || line != "" {
 		t.Errorf("%+v %s", d, line)
 	}
+	// Every byte of an entry of PATH is part of its name, a line break too.
+	m.program("real\n/npm", realText)
+	if d, line := m.find("npm", "wrap", "real\n"); d.Path != "real\n/npm" || line != "" {
+		t.Errorf("%+v %s", d, line)
+	}
 	// The program the installer moved aside is the last resort.
 	if d, line := m.find("npm", "wrap"); d.Path != "wrap/npm.original" || line != "" {
 		t.Errorf("%+v %s", d, line)
@@ -49,11 +58,11 @@ func TestTheDelegateIsTheFirstProgramThatIsNotAWrapper(t *testing.T) {
 
 func TestAFileThatCannotBeReadIsNeitherUsedNorPassedOver(t *testing.T) {
 	m := newMachine(t)
-	read := readHeader
-	t.Cleanup(func() { readHeader = read })
-	readHeader = func(path string) ([][]byte, error) {
+	read := readWrapper
+	t.Cleanup(func() { readWrapper = read })
+	readWrapper = func(path string) (wrapper.Header, error) {
 		if strings.Contains(path, "closed") || strings.HasSuffix(path, ".original") {
-			return nil, os.ErrInvalid
+			return wrapper.Header{}, os.ErrInvalid
 		}
 		return read(path)
 	}
@@ -149,5 +158,44 @@ func TestAProjectProgramIsFoundFromThePhysicalDirectory(t *testing.T) {
 	}
 	if !newGate(m.root).In(m.root+"/repo/pkg", nil).LocalBin("outside") {
 		t.Error("not found above:", outside)
+	}
+}
+
+// An empty entry of PATH is the current directory, wherever it is. A manager
+// found there is a file of the project, so it is refused and never started.
+func TestAManagerIsNeverTakenFromTheProject(t *testing.T) {
+	m := newMachine(t)
+	m.program("project/mise", realText)
+	m.program("project/npm", realText)
+	m.program("wrap/mise", shimText)
+	m.program("wrap/npm", shimText)
+	m.program("real/mise", realText)
+	os.Mkdir(m.root+"/none", 0o755)
+	t.Chdir(m.root + "/project")
+	const relative = "relative PATH entry"
+	for name, c := range map[string]struct{ path, refused, found string }{
+		"last":                 {"R/wrap:R/none:", relative, ""},
+		"last, after wrappers": {"R/wrap:", relative, ""},
+		"first":                {":R/wrap:R/real", relative, ""},
+		"between":              {"R/wrap:R/none::R/real", relative, ""},
+		"a dot":                {"R/wrap:.:R/real", relative, ""},
+		"after the real one":   {"R/wrap:R/real:", "", "/real/mise"},
+		"none":                 {"R/wrap:R/none:R/real", "", "/real/mise"},
+		"no manager":           {"R/wrap:R/none", "", ""},
+	} {
+		g := newGate(m.root, "PATH="+strings.ReplaceAll(c.path, "R", m.root))
+		path, found, refusal := g.FindManager()
+		if strings.TrimPrefix(path, m.root) != c.found || found != (c.found != "") {
+			t.Errorf("%s: %q %t", name, path, found)
+		}
+		if (refusal != nil) != (c.refused != "") || refusal != nil && !strings.Contains(refusal.Line("npm"), c.refused) {
+			t.Errorf("%s: %+v", name, refusal)
+		}
+	}
+	// Any other tool is not found through an empty last entry, nor without PATH.
+	for _, path := range []string{m.root + "/none:", ""} {
+		if d, refusal := newGate(m.root, "PATH="+path).FindDelegate("npm"); refusal == nil {
+			t.Errorf("%q: %+v", path, d)
+		}
 	}
 }

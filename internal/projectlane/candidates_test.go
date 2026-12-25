@@ -94,6 +94,21 @@ func TestOnlyVersionsTheDecisionWouldPassAreProposed(t *testing.T) {
 	}
 }
 
+func TestAnAdvisoryOfLowImpactKeepsNoVersionAwayFromADevelopmentDependency(t *testing.T) {
+	in, refused := shelf()
+	in.Evidence.Identities[3].Advisories[0].LowImpact = true
+	on := dates(map[string]string{"1.3.0": "2026-03-01T00:00:00Z"})
+	if passing, _ := InPlace(in, refused, "1.0.0", on); len(passing) != 0 {
+		t.Errorf("a shipped dependency: %+v", passing)
+	}
+	for _, graph := range []*Graph{&in.Baseline, &in.Target} {
+		graph.Occurrences[0].Dev = true
+	}
+	if passing, _ := InPlace(in, refused, "1.0.0", on); len(passing) != 1 || passing[0].BelowHigh != 1 {
+		t.Errorf("a development dependency: %+v", passing)
+	}
+}
+
 func TestWithoutAPassingVersionTheFirstOneByWaitingIsNamed(t *testing.T) {
 	in, refused := shelf()
 	passing, next := InPlace(in, refused, "1.0.0", dates(map[string]string{"1.2.0": "2026-12-18T12:00:00Z", "1.3.0": "2026-03-01T00:00:00Z", "2.0.0": "2026-12-19T00:00:00Z"}))

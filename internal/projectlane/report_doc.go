@@ -37,14 +37,14 @@ var (
 	bindOutcomes = map[string]int{"published": 0, "refused": 30, "install_failed": 31, "verification_failed": 32, "inputs_changed": 33, "interrupted": 34, "publication_failed": 35, "install_unsettled": 36}
 	promptEnded  = map[string]bool{"accepted": true, "declined": true, "unread": true}
 	severities   = map[string]bool{"critical": true, "high": true, "moderate": true, "low": true, "unknown": true}
-	advClasses   = map[string]bool{AdvisoryBlocking: true, AdvisoryAdverse: true, AdvisoryBelowHigh: true}
+	advClasses   = map[string]bool{AdvisoryBlocking: true, AdvisoryAdverse: true, AdvisoryBelowHigh: true, AdvisoryDevelopment: true}
 	maliceSignal = map[string]bool{"blocklist": true, "malware_record": true, "socket_block": true, MaliceSignalPrivateOrigin: true}
 	baselines    = map[string]bool{baselineGraph: true, baselineEmpty: true, baselineUnreadable: true}
 	outcomeState = map[string]bool{"clear": true, "stopped": true, "unbound": true}
-	classNames   = map[string]bool{ClassMalice: true, ClassBlockingAdvisory: true, ClassAdverseAdvisory: true, ClassPrivateReview: true, ClassMissingEvidence: true, "wait": true, ClassSocketRoot: true}
+	classNames   = map[string]bool{ClassMalice: true, ClassBlockingAdvisory: true, ClassAdverseAdvisory: true, ClassPrivateReview: true, ClassMissingEvidence: true, "wait": true, "socket_root": true}
 	unscoredWhy  = map[string]bool{"": true, UnscoredAge: true, UnscoredMode: true, UnscoredEcosystem: true}
 	socketOut    = map[string]bool{SocketClear: true, SocketAdverse: true, SocketUnavailable: true, SocketRateLimited: true, SocketConsentRequired: true, SocketPending: true, SocketBlocked: true}
-	gapCauses    = map[string]bool{GapAdvisoryReading: true, GapPublishTime: true, GapSocketUntied: true, GapSocketCache: true, GapBaselineUnreadable: true, GapBundle: true, GapUnattested: true}
+	gapCauses    = map[string]bool{GapAdvisoryReading: true, GapPublishTime: true, GapSocketUntied: true, "socket_cache": true, GapBaselineUnreadable: true, GapBlocklist: true, GapBundle: true, GapUnattested: true}
 	gapSides     = map[string]bool{"baseline": true, "target": true}
 	introReasons = map[string]bool{IntroducedNew: true, IntroducedOrigin: true, IntroducedIntegrity: true, IntroducedBoth: true, IntroducedCovering: true}
 	fixPolicies  = map[string]bool{SecurityFixExempt: true, SecurityFixEnforce: true, "": true}
@@ -1043,7 +1043,7 @@ func ValidateReportDocument(d ReportDocument) error {
 		!digestGrammar.MatchString(d.Lockfiles.BaselineSHA256) {
 		return bad("written_at, safe_version or a lockfile digest")
 	}
-	if !e.verbs[d.Command.Verb] || !reportEnds[d.End] || d.Status < 0 || d.Status > 255 {
+	if !e.validVerb(d.Command.Verb) || !reportEnds[d.End] || d.Status < 0 || d.Status > 255 {
 		return bad("verb, end or status")
 	}
 	if d.Passed != (doneEnds[d.End] && d.Status == 0) {

@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/superbiche/safe/internal/cvss"
+	"github.com/superbiche/safe/internal/kev"
+	"github.com/superbiche/safe/internal/pkgaudit"
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
@@ -29,7 +29,7 @@ var scannerFields = func() map[string]bool {
 	for _, name := range []string{"components", "type", "name", "version", "purl", "metadata", "tools", "note",
 		"error", "skipped", "partial", "skip_reason", "results", "packages", "package",
 		"ecosystem", "vulnerabilities", "id", "summary", "details", "aliases",
-		"database_specific", "severity", "matches", "artifact", "vulnerability",
+		"database_specific", "affected", "ecosystem_specific", "severity", "matches", "artifact", "vulnerability",
 		"description", "relatedVulnerabilities"} {
 		fields[strictjson.FoldName(name)] = true
 	}
@@ -102,6 +102,9 @@ func (s inventory) status() Status {
 			return status("ok", *t.Note)
 		}
 	}
+	if s.Components == nil {
+		return status("error", "syft output missing components array")
+	}
 	return status("ok", "")
 }
 
@@ -112,12 +115,7 @@ type osvDocument struct {
 		Packages []struct {
 			Package         struct{ Name, Version, Ecosystem string }
 			Name, Version   string
-			Vulnerabilities []struct {
-				ID, Summary, Details string
-				Aliases              []string
-				Database             struct{ Severity any } `json:"database_specific"`
-				Severity             any
-			}
+			Vulnerabilities []json.RawMessage
 		}
 	}
 }
@@ -155,6 +153,9 @@ func (g grypeDocument) status() Status {
 	if g.Skipped != "" {
 		return status("skipped", g.Skipped)
 	}
+	if g.Matches == nil {
+		return status("error", "grype output missing matches array")
+	}
 	return status("ok", "")
 }
 
@@ -190,13 +191,8 @@ func description(values ...string) *string {
 	return nil
 }
 
-// A whole CVSS base score, from 0 to 10. Text around the number, a sign or an
-// exponent is not a score, and neither is a number out of range.
-var cvssScore = regexp.MustCompile(`^(?:10(?:\.0+)?|[0-9](?:\.[0-9]+)?)$`)
-
-// osvBand reads a severity label, a CVSS base score or a CVSS v3 vector, from
-// a scanner artifact or a cached finding. The rest is unknown, v4 vectors
-// included. The package verdict engine has its own severity policy.
+// osvBand reads a severity label or a CVSS v3/v4 vector, from a scanner
+// artifact or a cached finding.
 func osvBand(raw any) string {
 	v := strings.TrimSpace(fmt.Sprint(raw))
 	label := strings.ToLower(v)
@@ -209,80 +205,35 @@ func osvBand(raw any) string {
 		return "medium"
 	case strings.HasPrefix(label, "low"):
 		return "low"
-	case strings.HasPrefix(v, "CVSS:"):
-		// A vector that is not valid has no band: a guess could be too low.
-		if score, ok := cvss.Score3(v); ok {
-			return cvss.Band(score)
-		}
-		return "unknown"
-	case !cvssScore.MatchString(v):
-		return "unknown"
 	}
-	score, err := strconv.ParseFloat(v, 64)
-	if err != nil {
-		return "unknown"
+	// A vector that is not valid has no band: a guess could be too low.
+	if score, ok := cvss.Score3(v); ok {
+		return cvss.Band(score)
 	}
-	return cvss.Band(score)
+	if score, ok := cvss.Score4(v); ok {
+		return cvss.Band(score)
+	}
+	return "unknown"
 }
 
-// An OSV severity nobody can read still counts, as medium.
-func countedBand(v any) string {
-	if band := osvBand(v); band != "unknown" {
-		return band
-	}
-	return "medium"
-}
-
-// scalar drops blank text and structured metadata: neither is a severity.
-// A numeric severity keeps its JSON type.
-func scalar(v any) any {
-	switch s := v.(type) {
-	case string:
-		if strings.TrimSpace(s) != "" {
-			return s
-		}
-	case json.Number:
-		return s
-	}
-	return nil
-}
-
-// osvSeverity picks the severity a finding shows, verbatim, and the band it
-// counts in. The band is always the one of the severity shown. The database's
-// label decides when it names a band, else the most severe score.
-func osvSeverity(label, raw any) (any, string) {
-	label = scalar(label)
-	if label != nil && osvBand(label) != "unknown" {
-		return label, osvBand(label)
-	}
-	rank := map[string]int{"low": 1, "medium": 2, "high": 3, "critical": 4}
-	var shown any
-	band := ""
-	consider := func(v any) {
-		if v != nil && rank[countedBand(v)] > rank[band] {
-			shown, band = v, countedBand(v)
-		}
-	}
-	if rows, ok := raw.([]any); ok {
-		for _, item := range rows {
-			row, _ := item.(map[string]any)
-			if score := scalar(row["score"]); score != nil {
-				consider(score)
-			} else {
-				consider(scalar(row["type"]))
-			}
-		}
-	} else {
-		consider(scalar(raw))
-	}
-	// No readable score either: keep what the database said.
-	if label != nil && (shown == nil || osvBand(shown) == "unknown") {
-		return label, "medium"
-	}
-	if shown == nil {
+// osvSeverity picks the severity a finding shows and the band it counts in.
+// The band is the package gate's. What is shown is the label or the vector
+// that agrees with it, else the band, so that a cached finding still reads as
+// it was counted. A severity nobody can read counts as medium.
+func osvSeverity(record map[string]any, eco, name string, catalog *kev.Catalog) (shown, band string) {
+	band, err := pkgaudit.OSVSeverity(record, eco, name, catalog)
+	if err != nil || band == "unknown" {
 		return "unknown", "medium"
 	}
-	return shown, band
+	if band == "moderate" {
+		band = "medium"
+	}
+	for _, source := range pkgaudit.OSVSeveritySources(record, eco, name) {
+		if osvBand(source) == band {
+			return source, band
+		}
+	}
+	return band, band
 }
 
 func addBand(b *Bands, band string) bool {
@@ -301,7 +252,7 @@ func addBand(b *Bands, band string) bool {
 	return true
 }
 
-func (r *Report) collect(o osvDocument, g grypeDocument) {
+func (r *Report) collect(o osvDocument, g grypeDocument, catalog *kev.Catalog) {
 	// Count every occurrence. Keep only the first description per report key,
 	// in the same lexical order as the original unique_by expression.
 	r.CVE.Findings = []Finding{}
@@ -321,13 +272,26 @@ func (r *Report) collect(o osvDocument, g grypeDocument) {
 	for _, result := range o.Results {
 		for _, p := range result.Packages {
 			eco := ecosystem(osvEcosystems, strings.ToLower(p.Package.Ecosystem))
-			for _, v := range p.Vulnerabilities {
+			pkgName := first(p.Package.Name, p.Name, "unknown")
+			pkgVer := first(p.Package.Version, p.Version, "unknown")
+			for _, rawVuln := range p.Vulnerabilities {
+				var v struct {
+					ID, Summary, Details string
+					Aliases              []string
+				}
+				var record map[string]any
+				dec := json.NewDecoder(bytes.NewReader(rawVuln))
+				dec.UseNumber()
+				_ = dec.Decode(&record)
+				decV := json.NewDecoder(bytes.NewReader(rawVuln))
+				decV.UseNumber()
+				_ = decV.Decode(&v)
 				id := v.ID
 				if id == "" && len(v.Aliases) > 0 {
 					id = v.Aliases[0]
 				}
-				sev, band := osvSeverity(v.Database.Severity, v.Severity)
-				add(Finding{"osv", first(id, "unknown"), sev, first(p.Package.Name, p.Name, "unknown"), first(p.Package.Version, p.Version, "unknown"), description(v.Summary, v.Details)}, eco, band)
+				sev, band := osvSeverity(record, p.Package.Ecosystem, first(p.Package.Name, p.Name), catalog)
+				add(Finding{"osv", first(id, "unknown"), sev, pkgName, pkgVer, description(v.Summary, v.Details)}, eco, band)
 			}
 		}
 	}

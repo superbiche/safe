@@ -248,7 +248,7 @@ func (a *Auditor) lockedPrivates(view *privtrust.View, file string, manifest any
 				p = crossRegistry("the lockfile resolves this private name (entry "+entry.path+") from "+sourceLabel(entry.resolved)+
 					", not from its private registry "+m.Origin, "regenerate the lockfile against the private registry")
 			default:
-				p = a.blocked(name, version)
+				p = a.blocked("npm", name, version)
 			}
 			if p != nil {
 				return nil, p.about(name, version)
@@ -349,7 +349,7 @@ func (a *Auditor) NpmProject(options map[string]string, argv []string) int {
 		if m.Lane != "private" || seen[m.Name] {
 			continue
 		}
-		if p := a.blocked(m.Name, "unknown"); p != nil {
+		if p := a.blocked("npm", m.Name, "unknown"); p != nil {
 			return finish(p)
 		}
 		line := auditLine(m, m.Name, "unknown", "", command)

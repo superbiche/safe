@@ -1,8 +1,8 @@
 package pkgaudit
 
 import (
+	"cmp"
 	"fmt"
-	"strings"
 
 	"github.com/superbiche/safe/internal/auditcli"
 )
@@ -19,6 +19,11 @@ type question struct {
 	gate      bool // an install gate asks: the answer is its exit status
 	json      bool
 	selection selection
+	// addressed: the spec holds an address, which no public service is asked
+	// about. name is then the whole spec.
+	addressed bool
+	// called is then the package's name beside the address, when there is one.
+	called string
 	// sources are the places the package can come from, empty for the public
 	// default of its ecosystem.
 	sources []string
@@ -39,10 +44,15 @@ func (a *Auditor) ask(p auditcli.PackageArgs) (*question, error) {
 	}
 	q.ecosystem = ecosystemName(p.Ecosystem)
 	q.name, q.version = splitSpec(p.Spec)
-	if name, version, ok := strings.Cut(p.Spec, "=="); ok && q.ecosystem == "python" {
-		// The way pip writes it. A name read with its version in it would be
-		// neither the private one nor the blocked one.
-		q.name, q.version = name, version
+	if q.ecosystem == "python" {
+		q.name, q.version = splitRequirement(p.Spec)
+	}
+	if name, ok := addressed(q.ecosystem, p.Spec); ok {
+		q.addressed, q.called = true, name
+		if q.ecosystem == "python" {
+			q.called = requirementName.FindString(name)
+		}
+		q.name, q.version = p.Spec, "latest"
 	}
 	if p.Installer == "" {
 		p.Installer = defaultInstaller(q.ecosystem)
@@ -58,3 +68,7 @@ func (a *Auditor) ask(p auditcli.PackageArgs) (*question, error) {
 }
 
 func (q *question) source() string { return sourceIdentity(q.sources) }
+
+// listed is what the lists of the operator name: the blocklist and the
+// private registrations.
+func (q *question) listed() string { return cmp.Or(q.called, q.name) }

@@ -27,8 +27,8 @@ version = "2.1.0+cu118"
 source = { registry = "https://download.pytorch.org/whl/cu118" }
 
 [[package]]
-name = "torch"
-version = "2.1.0"
+name="torch"
+  version = '2.1.0' # pinned
 
 [[package]]
 name = "numpy"
@@ -41,14 +41,72 @@ dependencies = [{ name = "x", version = "9" }]
 
 [package.metadata]
 version = "8"
-
-[[package]]
-name = "evil --index-url=https://collect.example"
-version = "1"
 `
 	want := [][]string{{"torch==2.1.0", "numpy==1.26.4"}, {"numpy==2.0.0"}}
-	if got := pinSets(lock); !reflect.DeepEqual(got, want) {
-		t.Errorf("%q", got)
+	got, err := pinSets([]byte(lock))
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%q, err=%v (want %q)", got, err, want)
+	}
+	for name, bad := range map[string]string{
+		"empty":           "",
+		"corrupt toml":    "[[package]]\nname = \"broken\n",
+		"no packages":     "version = 1\n",
+		"missing version": "version = 1\n\n[[package]]\nname = \"requests\"\n",
+		"hostile pin":     "version = 1\n\n[[package]]\nname = \"evil --index-url=https://collect.example\"\nversion = \"1\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if sets, err := pinSets([]byte(bad)); err == nil {
+				t.Errorf("accepted %s as %q", name, sets)
+			}
+		})
+	}
+}
+
+func TestPipAuditFailsOnMalformedLockfileAndReadsCompactToml(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lock        string
+		wantStatus  string
+		wantInvoked bool
+	}{
+		"compact toml": {
+			lock:        "version=1\n[[package]]\nname=\"vuln-pkg\"\nversion=\"1.0.0\"\n",
+			wantStatus:  "ok",
+			wantInvoked: true,
+		},
+		"indented with comment": {
+			lock:        "version = 1\n[[package]]\n  name = \"vuln-pkg\" # pinned\n  version = \"1.0.0\" # exact\n",
+			wantStatus:  "ok",
+			wantInvoked: true,
+		},
+		"corrupt toml": {
+			lock:        "[[package]]\nname = \"broken\n",
+			wantStatus:  "error",
+			wantInvoked: false,
+		},
+		"empty lockfile": {
+			lock:        "",
+			wantStatus:  "error",
+			wantInvoked: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMachine(t)
+			m.stub(t, "pip-audit", `for arg; do [ ! -f "$arg" ] || cat "$arg" >> "$seen.input"; done; printf '{"dependencies":[]}'`)
+			dir := t.TempDir()
+			write(t, dir+"/pyproject.toml", "[project]\nname = \"app\"\n")
+			write(t, dir+"/uv.lock", tc.lock)
+			row := m.collector(t, nil).pipAudit(dir, dir)
+			if row.Status != tc.wantStatus {
+				t.Fatalf("status=%s (note=%v), want %s", row.Status, row.Note, tc.wantStatus)
+			}
+			invoked := m.seen(t, "pip-audit.args") != ""
+			if invoked != tc.wantInvoked {
+				t.Fatalf("pip-audit invoked=%v, want %v", invoked, tc.wantInvoked)
+			}
+			if tc.wantInvoked {
+				hasAll(t, "pip-audit pins", m.seen(t, "pip-audit.input"), "vuln-pkg==1.0.0")
+			}
+		})
 	}
 }
 

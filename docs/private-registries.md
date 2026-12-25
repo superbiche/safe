@@ -42,7 +42,9 @@ The trust label holds only because three guardrails stay in force:
      install path, declared `name` or alias target (`npm:@scope/x@v`) is in a
      namespace must have its `resolved` URL under the origin, because npm
      fetches lockfile entries from `resolved`. This holds for v1, v2 and v3
-     lockfiles.
+     lockfiles. npm does not print a registry whose URL holds a credential.
+     Safe then asks npm's own configuration loader, and the credential never
+     leaves that process.
    - **Go.** One `go env` in the command's context (`go -C` followed, the go
      env file included) must route each registered namespace to its origin.
      Local `file://` GOPROXY entries may come first: they are local
@@ -111,14 +113,7 @@ operator's user or global npmrc. Safe discovers variable names through the
 selected npm's config loader and passes the set values in the lane's process
 environment. The pipe and process environment carry the bytes in memory.
 Safe keeps them out of launch arguments, environment files, and audit records.
-Npm expands the reference and decides when to send the credential. The older
-differential path (`npm dedupe`, `npm prune` on the one-shot route or with
-`install.project_lane` off) and the lockfile-only remediation route (with
-`install.project_lane` off) also accept environment-backed credential
-references in the operator's default user or global npmrc, auditing npm's
-loaded configuration through `@npmcli/config` instead of text-scanning `.npmrc`
-files (see [configuration](configuration.md)).
-
+Npm expands the reference and decides when to send the credential.
 Go uses `GOAUTH` (default `~/.netrc`). Pip and uv use `~/.netrc` or the inline
 credentials of the argv index URL. Under Python isolation, a credential kept
 in a pip or uv configuration file is unavailable to the manager, so use
@@ -132,7 +127,7 @@ credential-stripping canonical form.
 | Gate exit | Meaning | Unattended | Operator lane |
 | --- | --- | --- | --- |
 | 18 `ALLOWED_VIA_PRIVATE_REGISTRY` | the manager fetches the name from its registered origin | proceeds | n/a |
-| 19 | operator decision needed: the namespace is claimed by two origins, the spec is not one exact version, the manager or its configuration route is not modelled (bun, `uv run --with`, `uv tool`, `uv add`, mise `pipx:`, a requirements file, `uv --config-file`, pnpm/yarn/bun projects, npm workspace roots, lockfile-redirecting flags), a lockfile entry carries no `resolved` URL or is bundled, the client could not answer, or this host's blocklist could not be read | refuses 102 with the reason and its remedy | `[y/N]` install once at a terminal |
+| 19 | operator decision needed: the namespace is claimed by two origins, the spec is not one exact version (an address, as in `@own/x@https://…`, is none), the manager or its configuration route is not modelled (bun, `uv run --with`, `uv tool`, `uv add`, mise `pipx:`, a requirements file, `uv --config-file`, pnpm/yarn/bun projects, npm workspace roots, lockfile-redirecting flags), a lockfile entry carries no `resolved` URL or is bundled, the client could not answer, or this host's blocklist could not be read | refuses 102 with the reason and its remedy | `[y/N]` install once at a terminal |
 | 20, class `private` | the manager would fetch the name from somewhere other than its origin: scope mapped elsewhere or not at all, a lockfile entry resolved elsewhere, a Go route ahead of the origin, no argv index at the origin, another index or PyPI serving the name, argv find-links or `--no-index` | refuses 104 | typed `<name>@<version>` installs once; never recorded |
 
 A plain `safe audit package-audit` of a private name reports `VERDICT: PRIVATE`
@@ -174,9 +169,7 @@ Each allow or refusal also writes a `private_registry` event to the verdict log
 
 The lane runs before the package manager is delegated to:
 
-- **npm, explicit specs and `-g`.** The scope mapping check. With the older
-  differential path (the one-shot route of `dedupe` and `prune`), the projected lockfile entries of the name are
-  checked too.
+- **npm, explicit specs and `-g`.** The scope mapping check.
   On the project lane (the gate of npm project commands unless the operator switched it off with `install.project_lane`), trusted private
   origins are handled directly by the lane (ticket 1653). `safe-core` reads the
   private-registry stores (`private-registries.json`, `private-follow-state.json`,
@@ -188,7 +181,9 @@ The lane runs before the package manager is delegated to:
   registry. Before projection, the lane probes npm's effective registry mappings
   through npm's own `@npmcli/config` loader across the snapshot, projection,
   and frozen check, and rechecks them in staging. It strips inline credentials
-  inside Node before returning a registry mapping to the gate and enforces ruling a43: any registered scope not mapped to
+  inside Node before returning a registry mapping to the gate, gives npm a cache that ends with the
+  command when a registry address of the configuration holds credentials (npm writes the address into its
+  cache), and enforces ruling a43: any registered scope not mapped to
   its registered origin blocks 104 before projection runs. Registered private
   namespaces are appended to npm's `--min-release-age-exclude` filter and
   asserted back so private packages are not subjected to the public cooldown.
@@ -204,16 +199,16 @@ The lane runs before the package manager is delegated to:
   evidence is read, never recorded or exported); conflicting trusted origins or
   a private package bundled inside another package stop as
   `private_origin_review` (102 unattended, `[y/N]` once at an operator terminal,
-  never recorded). The post-publication scan passes `--filter-private-npm` to
-  `safe audit repo-audit . --deps-only --allow-missing-tools`, which queries
-  `safe-core` (strict store load) and, whenever at least one npm private
-  namespace is registered, filters registered private npm entries (and covered
-  bundled members) out of the npm inputs handed to `osv-scanner`, `npm audit`
-  (run in a fresh directory holding only the filtered lockfile and manifest,
-  with no `.npmrc`), and the staged `syft`/`grype` manifests while scanning
-  every other ecosystem in the project normally, recording the filter state and
-  omitted count in both the scan result and the lane report document, and
-  reporting other ecosystems' critical findings on stderr.
+  never recorded). The post-publication scan is
+  `safe audit repo-audit . --deps-only --allow-missing-tools --filter-private-npm`.
+  Like every scan, it keeps the registered private packages (and covered
+  bundled members) out of what `osv-scanner`, `npm audit`, `pip-audit` and the Go
+  tools read. The option records the filter state and the omitted npm count in
+  the scan result and the lane report document. Other ecosystems' critical
+  findings are reported on stderr.
+- **Project scans (`safe audit repo-audit`, `machine-audit`).** The registered names of npm,
+  Python and Go never reach a public service, and no option is needed
+  ([private packages in a scan](safe-audit.md#private-packages-in-a-scan)).
 - **npm projects (`install`, `ci`, `update`, `dedupe`, `prune`).** On a host
   with an npm private registry, two checks run:
   - **Scope mapping (ruling a43).** Every registered scope must map to its
@@ -298,8 +293,7 @@ The lane runs before the package manager is delegated to:
 
 ## Commands
 
-These commands also run through `safe-core run private-registry`. Both
-entry points use the recorded roots. Adding or removing a registry,
+These commands use the recorded roots. Adding or removing a registry,
 forgetting an origin and signing an export require terminal stdin and
 no recognized agent marker. A parent can capture stdout and stderr.
 An unattended edit exits 102 before reading options or initializing stores.
@@ -374,37 +368,34 @@ Private-registry trust uses the same signed channel as the host-allow grants:
 the `~/Sync/state/safe/` directory, the same `follow.signing_key`, the same
 `follow.signers` pins, and the same isolated-keyring verifier.
 
-- **Exporting.** `safe run private-registry export` and `safe-core run private-registry export`
-  print the same v2 JSON for the local policy. An absent policy exports an empty
-  set. Before printing an unsigned export, the installed runner checks the
-  complete reply, including the four v2 fields, hostname and timestamp.
-  Discard the output if the runner reports an unconfirmed export.
+- **Exporting.** `safe run private-registry export`
+  prints the v2 JSON of the local policy. An absent policy exports an empty
+  set.
   An existing file must contain the `safe-private-registries/2` schema and
   a `registries` object. To publish an intentional withdrawal of every registry,
   remove the final entry with `safe run private-registry remove <id>`. An empty
-  file, a broken link or a malformed policy stops export before signing.
+  file, a broken link or a malformed policy stops export before signing, and
+  every audit: a file without its `registries` (in the ledger of the followed
+  statements, its `origins`) is damaged, not empty.
 - **Publishing.** An origin, meaning a host that already publishes a signed
   export, republishes `private-registries.<host>.json` (schema
   `safe-private-registries-export/2`) and its `.asc` signature with every
-  confirmed local add or removal (`follow.auto_export`). Go checks for
-  either kind of existing export for this host. A lost refresh reply
-  leaves the edit in place. Check the statement, signature and audit log
-  before retrying. The statement carries the host's
+  local add or removal (`follow.auto_export`). Either kind of existing export
+  for this host makes it an origin. The statement carries the host's
   **own** registries and nothing followed from elsewhere. It never carries a
   credential. Publication shares the host export directory lock. Both
   destinations must be absent or regular files. Each rename is atomic,
   signature first, with mode `0600`. If the pair is incomplete, check both
   paths and rerun `safe run private-registry export --sign`.
-  Both entry points accept `--sign [--out <dir>]`. Signing requires an
+  `export` accepts `--sign [--out <dir>]`. Signing requires an
   operator terminal and uses `/usr/bin/gpg` with the recorded home's keyring.
   The runner checks both files before recording `PRIVATE_STATEMENT_PUBLISHED`.
   If logging fails, the files remain published and the command reports the
-  failure. If the shell cannot confirm the receipt it exits 100 without
-  retrying. Inspect both files before repeating the command.
+  failure.
 - **Following.** `safe run host-allow follow` also follows private statements,
   so the existing follow timer and path units need no change.
-  Run `safe run private-registry follow` or `safe-core run private-registry follow`
-  to process only private statements. Both support `--from <dir>` and `--dry-run`.
+  Run `safe run private-registry follow`
+  to process only private statements. It supports `--from <dir>` and `--dry-run`.
   The verifier checks the primary against the initial signer list and the
   current configuration, including after it acquires the private ledger lock.
   - Each verified statement **replaces** that origin's previous one in the

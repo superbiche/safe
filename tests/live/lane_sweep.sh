@@ -9,7 +9,7 @@
 #     SAFE_LIVE_NETWORK=1 bash tests/live/lane_sweep.sh --full vite     the installation too: `npm ci`, then one more dependency on that tree
 #     bash tests/live/lane_sweep.sh --plan                              the sets, no network
 #
-# SAFE_TEST_PORT=safe runs the compiled gate. --days <n>: the age of the pins (10). --npm <version>: that npm (the newest npm 12 of the machine).
+# --days <n>: the age of the pins (10). --npm <version>: that npm (the newest npm 12 of the machine).
 #
 # The sets are in tests/live/fixtures/lane-sweep.sets, names only. Each run pins a name to its highest stable version that is older than --days and not
 # deprecated, and prints the pins, so that a failure can be run again.
@@ -95,7 +95,7 @@ printf '{"install":{"project_lane":true}}\n' > "${ROOTS}/config/run/config.json"
 ln -s "${node}/bin/node" "${WORK}/bin/node"
 ln -s "${node}/lib/node_modules/npm/bin/npm-cli.js" "${WORK}/bin/npm"
 RUN_PATH="${WORK}/bin:/usr/bin:/bin"
-no_socket() { lane_no_socket_check "${RUN_PATH}" "${HOME_DIR}" "${ROOT}/bin/safe-audit"; }
+no_socket() { lane_no_socket_check "${RUN_PATH}" "${HOME_DIR}" "${LAYOUT}/safe-audit"; }
 no_socket || { printf 'lane_sweep: a Socket program is reachable; nothing was run\n' >&2; exit 2; }
 # the argument the lane gives its projection for this npm's remote sources
 . "${ROOT}/tests/lib/lane-npm-args.sh"
@@ -137,7 +137,7 @@ through() {
   [[ -z "${doc}" ]] || class="$(jq -r 'if .end == "refused" then .decision.outcome.class else "" end' "${doc}")"
   case "${class}" in
     malice|blocking_advisory|adverse_advisory|wait) row "${name}" "${step}" ruled "${class}: ${last}" ;;
-    missing_evidence|socket_root) row "${name}" "${step}" evidence "exit ${rc}: ${last}" ;;
+    missing_evidence) row "${name}" "${step}" evidence "exit ${rc}: ${last}" ;;
     *) row "${name}" "${step}" FAIL "exit ${rc}: ${last}"
        grep -vE '^safe: project lane: (advisories|evidence|cooldown|socket|baseline|project scan)' "${err}" | tail -n 25 | cut -c1-300 | sed 's/^/    /' ;;
   esac

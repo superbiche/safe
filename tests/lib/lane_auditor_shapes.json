@@ -1039,6 +1039,22 @@
       ".ecosystem_audits[].unknown": [
         "number"
       ],
+      ".lockfiles": [
+        "array"
+      ],
+      ".lockfiles[]": [
+        "object"
+      ],
+      ".lockfiles[].osv_scanner": [
+        "null",
+        "number"
+      ],
+      ".lockfiles[].path": [
+        "string"
+      ],
+      ".lockfiles[].syft": [
+        "null"
+      ],
       ".machine": [
         "string"
       ],
@@ -1374,6 +1390,11 @@
         "status",
         "total",
         "unknown"
+      ],
+      ".lockfiles[]": [
+        "osv_scanner",
+        "path",
+        "syft"
       ]
     },
     "values": {
@@ -1467,8 +1488,6 @@
       "adverse=10",
       "blocked=20",
       "clear=0",
-      "consent_required=13",
-      "pending=14",
       "rate_limited=12",
       "unavailable=11"
     ],
@@ -1546,8 +1565,6 @@
         "adverse",
         "blocked",
         "clear",
-        "consent_required",
-        "pending",
         "rate_limited",
         "unavailable"
       ]

@@ -1,6 +1,8 @@
 package pkgaudit
 
 import (
+	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +110,7 @@ func TestTheSourcesOfACommand(t *testing.T) {
 		{name: "the environment before it", ecosystem: "npm", spec: "left", environ: []string{"npm_config_registry=https://env.example"}, files: map[string]string{"home/.npmrc": "registry=https://npm.example"}, want: []string{"https://env.example"}},
 		{name: "a scope", ecosystem: "npm", spec: "@a/b", files: map[string]string{"home/.npmrc": "@a:registry=https://a.example\nregistry=https://npm.example"}, want: []string{"https://a.example"}},
 		{name: "pip.conf", ecosystem: "python", spec: "torch", files: map[string]string{"home/.config/pip/pip.conf": "[global]\nExtra_Index_URL :\n  https://a.example\n  https://b.example\n"}, want: []string{"https://a.example", "https://b.example"}},
+		{name: "a named index of uv, as it was written", ecosystem: "python", spec: "torch", environ: []string{"UV_INDEX=p=https://pypi.org/simple"}, want: []string{"p=https://pypi.org/simple"}},
 		{name: "no index", ecosystem: "python", spec: "torch", environ: []string{"PIP_NO_INDEX=yes"}, want: []string{noIndex}},
 		{name: "GOPROXY", ecosystem: "go", spec: "a.example/b", environ: []string{"GOPROXY=https://go.example|https://proxy.golang.org,direct"}, want: []string{"https://go.example"}},
 		{name: "cargo's default registry", ecosystem: "cargo", spec: "serde", environ: []string{"CARGO_REGISTRY_DEFAULT=my-own", "CARGO_REGISTRIES_MY_OWN_INDEX=https://cargo.example"}, want: []string{"https://cargo.example"}},
@@ -122,6 +125,152 @@ func TestTheSourcesOfACommand(t *testing.T) {
 		one.args.Spec, one.args.Ecosystem, one.args.ProjectDir = one.spec, one.ecosystem, d.path("none")
 		if q := d.question(t, one.args); !slices.Equal(q.sources, one.want) {
 			t.Errorf("%s: %q", one.name, q.sources)
+		}
+	}
+}
+
+func TestLongLinesDoNotHideConfiguredRegistries(t *testing.T) {
+	longComment := "# " + strings.Repeat("a", 70000) + "\n"
+
+	d := newDesk(t)
+	d.write("proj/.npmrc", longComment+"registry=https://evil.example/\n@scope:registry=https://scope.example/\n")
+	q := d.question(t, auditcli.PackageArgs{Spec: "left@1.0.0", Ecosystem: "npm", ProjectDir: d.path("proj")})
+	if !slices.Equal(q.sources, []string{"https://evil.example"}) || q.selection.npmRegistry("left") != "https://evil.example" {
+		t.Errorf("npmrc after long line: sources=%q registry=%q", q.sources, q.selection.npmRegistry("left"))
+	}
+	qs := d.question(t, auditcli.PackageArgs{Spec: "@scope/pkg@1.0.0", Ecosystem: "npm", ProjectDir: d.path("proj")})
+	if !slices.Equal(qs.sources, []string{"https://scope.example"}) {
+		t.Errorf("scoped npmrc after long line: sources=%q", qs.sources)
+	}
+	if code, _, errOut := d.run(d.Package, "left@1.0.0", "--ecosystem", "npm", "--project-dir", d.path("proj"), "--gate", "install"); code != exitWarn {
+		t.Errorf("gate with custom registry after long line: exit %d, want %d\n%s", code, exitWarn, errOut)
+	}
+
+	d2 := newDesk(t)
+	d2.write("home/.config/pip/pip.conf", "[global]\n"+longComment+"index-url = https://evil.example/simple\n")
+	qp := d2.question(t, auditcli.PackageArgs{Spec: "torch==2.4.1", Ecosystem: "python"})
+	if !slices.Equal(qp.sources, []string{"https://evil.example/simple"}) {
+		t.Errorf("pip.conf after long line: sources=%q", qp.sources)
+	}
+
+	s := npmSettings{scopes: map[string]bool{}}
+	if err := s.npmrc([]byte(longComment + "registry=https://evil.example/\n")); err != nil || s.public("left") {
+		t.Errorf("locked npmrc after long line: err=%v public=%v", err, s.public("left"))
+	}
+}
+
+func TestCustomGoProxyDoesNotAskPublicProxy(t *testing.T) {
+	d := newDesk(t, "GOPROXY=https://goproxy.corp.example")
+	d.answers["https://proxy.golang.org/corp.example/secret-mod/@latest"] = `{"Version":"v1.0.0"}`
+	r := d.resolve(d.question(t, auditcli.PackageArgs{Spec: "corp.example/secret-mod", Ecosystem: "go"}))
+	if r.ok || len(d.asked) != 0 {
+		t.Errorf("custom GOPROXY resolved %+v, asked %q", r, d.asked)
+	}
+	if code, _, errOut := d.run(d.Package, "corp.example/secret-mod", "--ecosystem", "go", "--gate", "install"); code != exitWarn {
+		t.Errorf("gate with custom GOPROXY: exit %d, want %d\n%s", code, exitWarn, errOut)
+	}
+}
+
+func TestCredentialsInRegistryURLsNeverLeakToOutputFilesOrCurlArgv(t *testing.T) {
+	const secret = "S3CR3T_P4SS_99"
+	for _, one := range []struct{ raw, want string }{
+		{"https://alice@corp.example:" + secret + "@npm.example/", "https://npm.example"},
+		{"https://user:p@" + secret + "@npm.example/?tok=" + secret + "#frag", "https://npm.example"},
+		{"@scope:registry=https://alice@corp.example:" + secret + "@npm.example/", "@scope:registry=https://npm.example"},
+		{"myidx=https://alice@corp.example:" + secret + "@pypi.example/simple?tok=" + secret, "myidx=https://pypi.example/simple"},
+		{"https://npm.example/@scope/pkg", "https://npm.example/@scope/pkg"},
+	} {
+		if got := canonicalSource(one.raw); got != one.want || strings.Contains(got, secret) {
+			t.Errorf("canonicalSource(%q) = %q, want %q", one.raw, got, one.want)
+		}
+	}
+
+	// effective-sources and package-audit must keep the secret out of stdout, stderr,
+	// logs, receipts, check files, and curl argv (both npm resolution and python namesake probes).
+	d := newDesk(t)
+	rawReg := "https://alice@corp.example:" + secret + "@npm.example/"
+	d.write("proj/.npmrc", "registry="+rawReg+"\n")
+	var curlArgv [][]string
+	origReq := d.request
+	d.request = func(stderr io.Writer, args ...string) ([]byte, error) {
+		curlArgv = append(curlArgv, slices.Clone(args))
+		return origReq(stderr, args...)
+	}
+	d.answers[strings.TrimRight(rawReg, "/")+"/left"] = leftPackument
+	code, out, errOut := d.run(d.Sources, "left@1.0.0", "--ecosystem", "npm", "--project-dir", d.path("proj"))
+	if code != exitGO || strings.Contains(out, secret) || strings.Contains(errOut, secret) || out != "explicit:https://npm.example\n" {
+		t.Errorf("effective-sources: exit %d out=%q err=%q", code, out, errOut)
+	}
+	d.lead.ResultOut = d.path("result.json")
+	code, out, errOut = d.run(d.Package, "left", "--ecosystem", "npm", "--project-dir", d.path("proj"), "--json")
+	if strings.Contains(out, secret) || strings.Contains(errOut, secret) {
+		t.Errorf("package-audit --json leaked secret:\nout=%s\nerr=%s", out, errOut)
+	}
+	if !strings.Contains(out, `"2.0.0"`) {
+		t.Errorf("resolveNpm through credentialed registry failed to resolve 2.0.0:\n%s", out)
+	}
+	for _, argv := range curlArgv {
+		if strings.Contains(strings.Join(argv, " "), secret) {
+			t.Errorf("curl argv leaked secret: %q", argv)
+		}
+	}
+	// A scoped package URL with no credentials in its authority stays a plain curl argument.
+	if urlMayCarryCredential("https://foo.example/@foo%2Fpkg") {
+		t.Error("scoped package path treated as credentialed URL")
+	}
+	if !urlMayCarryCredential("https://alice@corp.example:pw@foo.example/@foo%2Fpkg") || !urlMayCarryCredential("https://foo.example/left?token=x") {
+		t.Error("credentialed URL not detected")
+	}
+	// Check saved files, audit log, and result document.
+	for _, file := range []string{"result.json", "data/audit/audit-log.jsonl", "config/run/install-known.json"} {
+		if strings.Contains(d.read(file), secret) {
+			t.Errorf("secret leaked into %s", file)
+		}
+	}
+	entries, _ := os.ReadDir(d.path("data/audit/checks"))
+	for _, entry := range entries {
+		if strings.Contains(d.read("data/audit/checks/"+entry.Name()), secret) {
+			t.Errorf("secret leaked into check file %s", entry.Name())
+		}
+	}
+
+	// Python namesake probe against a credentialed extra index must also keep credentials out of curl argv.
+	dPy := newDesk(t)
+	dPy.private("python", "own-lib")
+	extraIdx := "https://alice@corp.example:" + secret + "@other.example/simple"
+	var pyCurlArgv [][]string
+	origPyReq := dPy.request
+	dPy.request = func(stderr io.Writer, args ...string) ([]byte, error) {
+		pyCurlArgv = append(pyCurlArgv, slices.Clone(args))
+		return origPyReq(stderr, args...)
+	}
+	dPy.answers[extraIdx+"/own-lib/"] = "404"
+	dPy.answers["https://pypi.org/simple/own-lib/"] = "404"
+	code, _, errOut = dPy.run(dPy.Package, "own-lib==1.0", "--ecosystem", "python", "--python-isolated",
+		"--registry", "https://npm.example/r/simple "+extraIdx, "--gate", "install")
+	if code != exitPrivate || strings.Contains(errOut, secret) {
+		t.Errorf("python namesake probe: exit %d, want %d\n%s", code, exitPrivate, errOut)
+	}
+	for _, argv := range pyCurlArgv {
+		if strings.Contains(strings.Join(argv, " "), secret) {
+			t.Errorf("python namesake curl argv leaked secret: %q", argv)
+		}
+	}
+	if len(pyCurlArgv) < 2 {
+		t.Errorf("expected namesake probes for extra index and PyPI, got %d calls", len(pyCurlArgv))
+	}
+
+	// A credentialed URL passed directly as the spec must not leak into JSON, report, check files, or audit log.
+	dSpec := newDesk(t)
+	specURL := "https://alice@corp.example:" + secret + "@evil.example/pkg.tgz"
+	_, out, errOut = dSpec.run(dSpec.Package, specURL, "--ecosystem", "npm", "--json")
+	if strings.Contains(out, secret) || strings.Contains(errOut, secret) || strings.Contains(dSpec.read("data/audit/audit-log.jsonl"), secret) {
+		t.Errorf("spec URL leaked secret:\nout=%s\nerr=%s\nlog=%s", out, errOut, dSpec.read("data/audit/audit-log.jsonl"))
+	}
+	specEntries, _ := os.ReadDir(dSpec.path("data/audit/checks"))
+	for _, entry := range specEntries {
+		if strings.Contains(entry.Name(), secret) || strings.Contains(dSpec.read("data/audit/checks/"+entry.Name()), secret) {
+			t.Errorf("spec URL leaked secret into check file %s", entry.Name())
 		}
 	}
 }

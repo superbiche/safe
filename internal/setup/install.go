@@ -21,7 +21,7 @@ import (
 )
 
 func (s *session) install() error {
-	features, err := s.checkTools("nothing was installed")
+	features, err := checkTools()
 	if err != nil {
 		return err
 	}
@@ -36,7 +36,7 @@ func (s *session) install() error {
 	// PATH must not decide what the gate is.
 	bash, err := host.Tool("bash")
 	if err != nil {
-		return fail("no bash in %s: the wrappers of safe start under it; nothing was installed", systemDirs())
+		return err
 	}
 	follow, err := s.followRecord()
 	if err != nil {
@@ -89,7 +89,11 @@ func (s *session) install() error {
 		return fail("gate wrappers could not be installed for: %s — these tools are NOT gated", strings.Join(ungated, " "))
 	}
 	s.info("installed safe %s", s.h.Version)
-	s.info("next: put %s first in PATH, review %s/audit/machines.json, run: safe audit setup, then verify with: safe status", r.Bin, r.Config)
+	link := ""
+	if !s.opt.wrappers {
+		link = "safe run link (this run linked no runners), then: "
+	}
+	s.info("next: put %s first in PATH, review %s/audit/machines.json, run: %ssafe audit setup, then verify with: safe status", r.Bin, r.Config, link)
 	return nil
 }
 

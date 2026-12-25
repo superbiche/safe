@@ -4,6 +4,7 @@ package composer
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -37,7 +38,6 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 	if stop := c.planShape(r); stop != nil {
 		return stop
 	}
-	c.watch(r, c.plan)
 	c.roots(r)
 	c.after(r)
 	return c.vouch(r)
@@ -48,7 +48,7 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 func (c *command) keep(r *lane.Run) *lane.Stop {
 	said, code := c.rt.start(c.frozen, nil, c.line.install("--dry-run")...)
 	if code != 0 {
-		return failed(r, "Composer's own check of composer.lock failed", said, code, "fix the cause Composer printed and retry")
+		return c.rt.failed(r, "Composer's own check of composer.lock failed", said, code, "fix the cause Composer printed and retry")
 	}
 	return nil
 }
@@ -112,7 +112,7 @@ func (c *command) project(r *lane.Run) *lane.Stop {
 	}
 	if code != 0 {
 		// The first answer is about the project as it is.
-		return failed(r, "the resolution failed", first, status, "fix the cause Composer printed and retry")
+		return c.rt.failed(r, "the resolution failed", first, status, "fix the cause Composer printed and retry")
 	}
 	if len(off) > 0 {
 		r.Say("Composer makes no plan with %s; it was made without, and is judged below", strings.Join(off, " and "))
@@ -139,6 +139,7 @@ func (c *command) restore() *lane.Stop {
 // refusal: a word cannot choose the weaker route.
 func (c *command) planShape(r *lane.Run) *lane.Stop {
 	odd := c.shape(r, c.plan)
+	maps.Copy(odd, c.watch(r, c.plan))
 	for _, root := range c.line.named() {
 		why, ok := odd[root.Name]
 		if c.line.verb != "require" || !ok {

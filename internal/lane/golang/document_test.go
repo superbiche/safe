@@ -52,6 +52,9 @@ replace a.test/w => b.test/w v1.2.0
 	if want := []string{"a.test/x@v1.0.0 direct", "a.test/y@v1.0.0", "b.test/w@v1.2.0 for a.test/w direct"}; !slices.Equal(names, want) {
 		t.Errorf("%q", names)
 	}
+	if len(read.unhashed) != 1 || read.unhashed[0].module != (module{"a.test/unhashed", "v1.0.0"}) {
+		t.Errorf("unhashed: %+v", read.unhashed)
+	}
 	if !slices.Equal(read.local, []string{"a.test/z"}) || !slices.Equal(read.unbuilt, []string{"a.test/old@v0.1.0"}) {
 		t.Errorf("%+v", read)
 	}
@@ -61,7 +64,7 @@ replace a.test/w => b.test/w v1.2.0
 	}
 	d.Whole, d.Vendor = false, "# a.test/x v1.0.0\n## explicit\na.test/x\n# a.test/new v1.0.0\na.test/new\n"
 	names, read = modulesOf(t, d)
-	if want := []string{"a.test/new@v1.0.0", "a.test/x@v1.0.0 direct"}; !slices.Equal(names, want) || read.modules[0].hash != "vendored" {
+	if want := []string{"a.test/new@v1.0.0", "a.test/x@v1.0.0 direct"}; !slices.Equal(names, want) || read.modules[0].hash != "vendored" || len(read.unhashed) != 0 {
 		t.Errorf("vendored: %q %+v", names, read)
 	}
 	d.Vendor, d.Work = "", "replace \"a.test/x\" => \"c.test/x\" v1.0.0\n"
@@ -122,6 +125,71 @@ func TestTheRecordOfAVersion(t *testing.T) {
 	}
 	if _, err := proxyRecords.Parse(strings.NewReader("not found"), nil); err == nil {
 		t.Error("an answer that is no record")
+	}
+}
+
+func TestForScanHidesPrivateModules(t *testing.T) {
+	c := &command{
+		operator: goEnv{GONOSUMDB: "corp.test"},
+		env:      goEnv{GONOSUMDB: "corp.test,legacy.test"},
+		accepted: map[string]bool{"legacy.test/old": true},
+	}
+	mod := `module corp.test/app
+
+go 1.24
+
+require (
+	acme.test/base v1.0.0
+	corp.test/secret v1.0.0
+	legacy.test/old v0.1.0
+	public.test/replaced v1.0.0
+)
+
+replace public.test/replaced => corp.test/fork v1.0.0
+tool corp.test/secret/cmd/gen
+exclude corp.test/secret v0.9.0
+`
+	got, hidden := c.ForScan(nil, "go.mod", []byte(mod))
+	if hidden == 0 || got == nil {
+		t.Fatalf("go.mod: hidden=%d got=%q", hidden, got)
+	}
+	text := string(got)
+	for _, leaked := range []string{"corp.test", "legacy.test", "public.test/replaced"} {
+		if strings.Contains(text, leaked) {
+			t.Errorf("go.mod still contains %q:\n%s", leaked, text)
+		}
+	}
+	if !strings.Contains(text, "acme.test/base v1.0.0") || !strings.Contains(text, "module safe-private-omitted") {
+		t.Errorf("go.mod lost public content:\n%s", text)
+	}
+	if _, err := readModfile(got); err != nil {
+		t.Errorf("filtered go.mod is invalid: %v\n%s", err, text)
+	}
+
+	sums := "acme.test/base v1.0.0 " + sum("a") + "\n" +
+		"corp.test/secret v1.0.0 " + sum("b") + "\n" +
+		"corp.test/secret v1.0.0/go.mod " + sum("c") + "\n" +
+		"legacy.test/old v0.1.0 " + sum("d") + "\n"
+	got, hidden = c.ForScan(nil, "go.sum", []byte(sums))
+	if hidden != 2 || got == nil {
+		t.Fatalf("go.sum: hidden=%d got=%q", hidden, got)
+	}
+	if strings.Contains(string(got), "corp.test") || strings.Contains(string(got), "legacy.test") || !strings.Contains(string(got), "acme.test/base") {
+		t.Errorf("go.sum: %s", got)
+	}
+
+	plain := []byte("module example.test/own\n\ngo 1.21\nrequire acme.test/base v1.0.0\n")
+	if got, hidden := c.ForScan(nil, "go.mod", plain); hidden != 0 || string(got) != string(plain) {
+		t.Errorf("plain go.mod: hidden=%d got=%q", hidden, got)
+	}
+	if got, hidden := c.ForScan(nil, "go.mod", []byte("unknown_directive foo\n")); hidden == 0 || got != nil {
+		t.Errorf("malformed go.mod: hidden=%d got=%q", hidden, got)
+	}
+	if got, hidden := c.ForScan(nil, "go.sum", []byte("bad line\n")); hidden == 0 || got != nil {
+		t.Errorf("malformed go.sum: hidden=%d got=%q", hidden, got)
+	}
+	if got, hidden := c.ForScan(nil, "package.json", []byte(`{"name":"corp.test"}`)); hidden != 0 || string(got) != `{"name":"corp.test"}` {
+		t.Errorf("other file: hidden=%d got=%q", hidden, got)
 	}
 }
 

@@ -7,12 +7,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
 	"reflect"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/superbiche/safe/internal/jsonfile"
@@ -248,7 +250,7 @@ func loadInstallIdentity(path string) (ed25519.PrivateKey, error) {
 }
 
 func installSync(args []string, out, stderr io.Writer) int {
-	if len(args) != 1 || (args[0] != "publish" && args[0] != "read" && args[0] != "identity") {
+	if len(args) != 1 || args[0] != "publish" && args[0] != "identity" {
 		return 2
 	}
 	r, err := loadRoots()
@@ -258,17 +260,13 @@ func installSync(args []string, out, stderr io.Writer) int {
 	if args[0] == "identity" {
 		return installIdentity(r, out)
 	}
-	if args[0] == "publish" {
-		if !refreshInstalls(r, stderr) {
-			return 1
-		}
-		return writeToolFields(out, []string{installSchema, "publish"})
+	if !refreshInstalls(r, stderr) {
+		return 1
 	}
-	host, err := shortHost()
-	if err != nil {
+	if _, err := io.WriteString(out, installSchema+"\x00publish\x00end\x00"); err != nil {
 		return 3
 	}
-	return readInstalls(r, host, out, stderr)
+	return 0
 }
 
 // A peerInstall is one decision from the current statement of a peer.
@@ -310,24 +308,17 @@ func peerInstalls(r roots.Roots, self string, stderr io.Writer) ([]peerInstall, 
 	return all, nil
 }
 
-func readInstalls(r roots.Roots, self string, out, stderr io.Writer) int {
-	decisions, err := peerInstalls(r, self, stderr)
+// readReportFile reads one finished regular file, never through a link and
+// never waiting on a pipe.
+func readReportFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return 3
+		return nil, err
 	}
-	fields := []string{installSchema, "read"}
-	for _, row := range decisions {
-		kind := "install"
-		if row.Closure {
-			kind = "closure"
-			if row.ClosureBlock {
-				kind = "closure-block"
-			} else if row.Wait {
-				kind = "closure-wait"
-			}
-		}
-		ids, _ := json.Marshal(append([]string{}, row.Advisories...))
-		fields = append(fields, row.Ecosystem, row.Name, row.Version, row.origin, fmt.Sprint(row.generation), row.signer, kind, string(ids), row.Source)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("expected a regular file")
 	}
-	return writeToolFields(out, fields)
+	return io.ReadAll(f)
 }

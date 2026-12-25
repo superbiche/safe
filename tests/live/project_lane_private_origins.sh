@@ -242,23 +242,14 @@ STUB
   )
 }
 
-# The configuration audit with one of its checks taken out (lane_config_oracle.py names them). It is in the gate library of the Bash lane; the compiled
-# lane reads it from the file that lane_probe names (internal/seam).
+# The configuration audit with one of its checks taken out (lane_config_oracle.py names them). The lane reads it from the file that lane_probe names
+# (internal/seam).
 mutate_audit() { # <mutation>
-  local text="${LAYOUT}/safe-gate-lib.sh"
-  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then
-    text="${CASE}/lane-probe.cjs"
-    cp -- "${ROOT}/internal/lane/npm/lane-probe.cjs" "${text}"
-    printf 'lane_probe=%s\n' "${text}" >> "${LAYOUT}/safe-test-seams"
-  else
-    cp -- "${text}" "${CASE}/original-gate-lib"
-  fi
-  python3 -I "${ROOT}/tests/live/lane_config_oracle.py" "$1" "${text}"
+  cp -- "${ROOT}/internal/lane/npm/lane-probe.cjs" "${CASE}/lane-probe.cjs"
+  printf 'lane_probe=%s\n' "${CASE}/lane-probe.cjs" >> "${LAYOUT}/safe-test-seams"
+  python3 -I "${ROOT}/tests/live/lane_config_oracle.py" "$1" "${CASE}/lane-probe.cjs"
 }
-restore_audit() {
-  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then sed -i '/^lane_probe=/d' "${LAYOUT}/safe-test-seams"
-  else mv -- "${CASE}/original-gate-lib" "${LAYOUT}/safe-gate-lib.sh"; fi
-}
+restore_audit() { sed -i '/^lane_probe=/d' "${LAYOUT}/safe-test-seams"; }
 
 commit_live() {
   (
@@ -277,6 +268,12 @@ run_live_gate() {
       ${LIVE_GATE_AGENT:+CLAUDECODE=1} "${LAYOUT}/safe" gate npm -- "$@"
   ) >"${CASE}/stdout" 2>"${CASE}/stderr" </dev/null || rc=$?
   LAST_RC="${rc}"
+  safe_test_scans_done "${ROOTS}/data"
+}
+
+# scan_omitted <count>: the scan that the last command left behind kept that many private entries from npm's scanners.
+scan_omitted() {
+  jq -e --argjson omitted "$1" '(.last // .failed).summary.private_npm_omitted == $omitted' "${ROOTS}"/data/project-lane/scans/*.json >/dev/null
 }
 
 # Inspect the running gate's descendants and transient files before cleanup.
@@ -457,8 +454,7 @@ for ver in 11.20.0 12.2.1; do
 
   # L1: Trusted private install + fresh-release cooldown exclusion + zero lifecycle scripts + audit log + filtered scan
   setup_live_case "${tag}_l1" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
   printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
   printf '{"name":"live-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
   commit_live
@@ -471,10 +467,11 @@ for ver in 11.20.0 12.2.1; do
     && grep -q "ALLOWED_VIA_PRIVATE_REGISTRY.*registry=corp origin=${ORIGIN1} name=@corp/fresh version=1.0.0" "${RUN_DATA}/audit.log" \
     && grep -q '"event":"private_registry"' "${AUDIT_DATA}/audit-log.jsonl" \
     && assert_no_public_name '@corp/lib' && assert_no_public_name '@corp/fresh' \
-    && ! grep -E '^(OSV_LOCK|SYFT_FILE)' "${LOG}" | grep -qE '@corp/lib|@corp/fresh|\.npmrc' \
+    && ! grep -E '^OSV_LOCK' "${LOG}" | grep -qE '@corp/lib|@corp/fresh|\.npmrc' \
+    && grep -q '^SYFT_FILE' "${LOG}" && ! grep -E '^SYFT_FILE' "${LOG}" | grep -q '\.npmrc' \
     && grep -q '"server": "primary"' "${REQ_LOG}" \
     && ! grep '"server": "second"' "${REQ_LOG}" | grep -qE '@corp/lib|@corp/fresh' \
-    && grep -q '2 private-registry lockfile entry(ies) omitted from npm scanners' "${CASE}/stderr"; then
+    && scan_omitted 2; then
     pass "${ver}: L1 trusted private install + fresh cooldown exclusion + zero scripts + audit log + filtered scan"
   else
     fail "${ver}: L1 rc=${LAST_RC} marks=$(cat "${MARKS}") stderr=$(cat "${CASE}/stderr") reqs=$(cat "${REQ_LOG}")"
@@ -483,8 +480,7 @@ for ver in 11.20.0 12.2.1; do
   # L1r (ticket 2830): the project's committed .npmrc names the canonical public registry WITHOUT its trailing slash. Real npm reads it, the
   # registries probe, the graph admission and the binding all take it as the canonical registry: the command stays on the lane (no one-shot line).
   setup_live_case "${tag}_l1r_bare_registry" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
   printf 'registry=https://registry.npmjs.org\n@corp:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
   printf '{"name":"live-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
   commit_live
@@ -501,8 +497,7 @@ for ver in 11.20.0 12.2.1; do
   # L1b: Mixed lockfile (public + private) through real safe-audit repo-audit --filter-private-npm + real npm audit
   # proves on the loopback registry's request log that real npm audit sends pub and NEVER sends @corp/lib!
   setup_live_case "${tag}_l1b_scan_wire" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
   printf '{"name":"wire-app","version":"1.0.0","dependencies":{"pub":"1.0.0","@corp/lib":"1.0.0"}}\n' > "${PROJ}/package.json"
   cat > "${PROJ}/package-lock.json" <<JSON
 {
@@ -535,8 +530,7 @@ JSON
 
   # L2: AC3 / Condition 5 — inline password + user _authToken -> works AND zero secret leakage anywhere!
   setup_live_case "${tag}_l2_creds" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
   SECRET_PW="SUPER_SECRET_INLINE_PW_1653"
   SECRET_TOK="SUPER_SECRET_AUTH_TOKEN_1653"
   cat > "${STUB_HOME}/.npmrc" <<NPMRC
@@ -546,34 +540,23 @@ NPMRC
   printf '{"name":"cred-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
   commit_live
   : > "${MARKS}"; : > "${REQ_LOG}"
-  # Verify the registries probe output directly on real Node + @npmcli/config first (a mode of the Bash lane's probe; the compiled
-  # lane reads the registries with the rest of the configuration, and the search below covers what it wrote)
   l2_probe_js="${CASE}/probe.cjs"
   lane_step write_probe_script "${l2_probe_js}"
   l2_npm_dir="$(realpath -- "${node_dir}/lib/node_modules/npm")"
-  l2_probe_out="$(cd "${PROJ}" && env -i HOME="${STUB_HOME}" PATH="${node_dir}/bin:/usr/bin:/bin" \
-    "${node_dir}/bin/node" "${l2_probe_js}" "${l2_npm_dir}" registries <<<'{"argv":["install","--package-lock-only"]}' 2>/dev/null)" || l2_probe_out=""
-  probe_ok=0
-  l2_cache=(--exclude-dir='npm-cache')
-  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then probe_ok=1 l2_cache=()
-  elif jq -e --arg o "${ORIGIN1}/" '.schema_version == 1 and .scoped["@corp:registry"] == $o' <<<"${l2_probe_out}" >/dev/null 2>&1 \
-    && ! grep -qE "${SECRET_PW}|${SECRET_TOK}" <<<"${l2_probe_out}"; then
-    probe_ok=1
-  fi
   run_live_gate "${l_bin}" install @corp/lib@1.0.0
   # Check every safe-owned file (state, reports, logs, scratch, streams, project, fixture log);
-  # exclude input home/.npmrc. The Bash lane keeps npm's own index (npm keys its HTTP cache by raw URL); the compiled lane keeps none here.
+  # exclude input home/.npmrc.
   leaked=0
   leaked_files=""
-  if leaked_files="$(grep -rnl --exclude-dir='home' ${l2_cache[@]+"${l2_cache[@]}"} -E "${SECRET_PW}|${SECRET_TOK}" "${CASE}" "${REQ_LOG}" 2>/dev/null)"; then
+  if leaked_files="$(grep -rnl --exclude-dir='home' -E "${SECRET_PW}|${SECRET_TOK}" "${CASE}" "${REQ_LOG}" 2>/dev/null)"; then
     leaked=1
   fi
-  if (( LAST_RC == 0 && probe_ok == 1 && leaked == 0 )) \
+  if (( LAST_RC == 0 && leaked == 0 )) \
     && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" ]] \
     && grep -q '"auth_present": true' "${REQ_LOG}"; then
     pass "${ver}: L2 inline password + user _authToken authenticates to private registry with zero secret leakage in probe/state/reports/logs/streams"
   else
-    fail "${ver}: L2 rc=${LAST_RC} probe_ok=${probe_ok} leaked=${leaked} leaked_files=${leaked_files} stderr=$(cat "${CASE}/stderr")"
+    fail "${ver}: L2 rc=${LAST_RC} leaked=${leaked} leaked_files=${leaked_files} stderr=$(cat "${CASE}/stderr")"
   fi
 
   # L2r (ticket 2757): a registered origin that redirects an authenticated request to another port of its own host. npm keeps the
@@ -581,8 +564,7 @@ NPMRC
   # docs/private-registries.md states it as a limit: this row holds that statement to each npm. When it fails because the second
   # port no longer gets the header, npm has changed and the statement goes.
   setup_live_case "${tag}_l2r_redirect" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
   printf '@corp:registry=%s/\n//127.0.0.1:%s/api/packages/org/npm/:_authToken=REDIRECT_TOKEN_2757\n' "${ORIGIN1}" "${PORT1}" > "${STUB_HOME}/.npmrc"
   printf '{"name":"live-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
   commit_live
@@ -599,8 +581,7 @@ NPMRC
 
   # L3: AC2 — Public namesake block 104 before write on real npm ci
   setup_live_case "${tag}_l3_namesake" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
   printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
   printf '{"name":"ns-app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0"}}\n' > "${PROJ}/package.json"
   cat > "${PROJ}/package-lock.json" <<JSON
@@ -627,8 +608,7 @@ JSON
   # L4: Conflict across two trusted origins -> unattended 102, PTY [y] -> verified publication!
   setup_live_case "${tag}_l4_conflict" || exit 1
   SIGNER="FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id conf1 --ecosystem npm --origin "${ORIGIN1}" --namespace '@conf/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" conf1 npm "${ORIGIN1}" '@conf/*' || exit 1
   cat > "${RUN_CFG}/private-follow-state.json" <<JSON
 {
   "origins": {
@@ -664,7 +644,7 @@ JSON
   run_live_pty "${l_bin}" $'y\n' ci
   if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@conf/lib/package.json" ]] \
     && grep -q 'PRIVATE_TTY_OVERRIDE.*cause=conflict' "${RUN_DATA}/audit.log" \
-    && [[ ! -e "${RUN_CFG}/install-known.json" ]] && assert_no_public_name '@conf/lib'; then
+    && jq -e '.packages == {}' "${RUN_CFG}/install-known.json" >/dev/null && assert_no_public_name '@conf/lib'; then
     pass "${ver}: L4 conflict confirmed at operator terminal ends in verified publication"
   else
     fail "${ver}: L4 PTY confirm rc=${LAST_RC} out=$(cat "${CASE}/pty.out")"
@@ -680,8 +660,7 @@ JSON
 
   # L5: real npm must get the exact header for both packument and tarball.
   setup_live_case "${tag}_l5_envvar" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
   cat > "${STUB_HOME}/.npmrc" <<NPMRC
 @corp:registry=${ORIGIN1}/
 //127.0.0.1:${PORT1}/api/packages/org/npm/:_authToken=\${CORP_TOKEN_VAR}
@@ -715,8 +694,7 @@ NPMRC
   fi
   for token_trial in "${token_trials[@]}"; do
     setup_live_case "${tag}_l5_${token_trial}" || exit 1
-    "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-      --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+    safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
     token_name="${token_trial}"
     mutation=""
     case "${token_trial}" in
@@ -770,8 +748,7 @@ NPMRC
   fi
 
   setup_live_case "${tag}_l5_empty" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
   cat > "${STUB_HOME}/.npmrc" <<NPMRC
 @corp:registry=${ORIGIN1}/
 //127.0.0.1:${PORT1}/api/packages/org/npm/:_authToken=\${CORP_TOKEN_VAR}
@@ -836,8 +813,7 @@ CONFIG
   fi
   for selector_trial in unmarked agent unchecked; do
     setup_live_case "${tag}_l5_global_selector_${selector_trial}" || exit 1
-    "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-      --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+    safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
     printf '{"name":"selected-global-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
     printf '@corp:registry=%s/\n//127.0.0.1:%s/api/packages/org/npm/:_authToken=${CORP_TOKEN_VAR}\n' \
       "${ORIGIN1}" "${PORT1}" > "${STUB_HOME}/selected-global.npmrc"
@@ -908,26 +884,13 @@ CONFIG
   # arguments and descriptors intact.
   for stage_trial in unmarked agent unchecked; do
     setup_live_case "${tag}_l5_stage_${stage_trial}" || exit 1
-    "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-      --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+    safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
     printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${STUB_HOME}/.npmrc"
     printf '{"name":"stage-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
     cp -- "${PROJ}/package.json" "${CASE}/original-manifest"
-    if [[ -n "${SAFE_TEST_PORT:-}" ]]; then
-      printf '#!/bin/bash\nprintf "fetch-retries=7\\n" >> "${0%%/*}/home/.npmrc"\n' > "${CASE}/edit-npmrc"
-      chmod +x "${CASE}/edit-npmrc"
-      printf 'lane_at.bind=run:%s\n' "${CASE}/edit-npmrc" >> "${LAYOUT}/safe-test-seams"
-    else
-      mv -- "${LAYOUT}/safe-core" "${LAYOUT}/safe-core.real"
-      cat > "${LAYOUT}/safe-core" <<'STUB'
-#!/bin/bash
-if [[ "$1" == project-bind ]]; then
-  printf 'fetch-retries=7\n' >> "${0%/*}/../home/.npmrc" || exit 98
-fi
-exec "${0}.real" "$@"
-STUB
-      chmod +x "${LAYOUT}/safe-core"
-    fi
+    printf '#!/bin/bash\nprintf "fetch-retries=7\\n" >> "${0%%/*}/home/.npmrc"\n' > "${CASE}/edit-npmrc"
+    chmod +x "${CASE}/edit-npmrc"
+    printf 'lane_at.bind=run:%s\n' "${CASE}/edit-npmrc" >> "${LAYOUT}/safe-test-seams"
     if [[ "${stage_trial}" == unchecked ]]; then
       mutate_audit --disable-stage || exit 1
     fi
@@ -956,8 +919,7 @@ STUB
   # L7 (where this lane meets workspaces, ticket 1654): a workspace one of whose members is itself named in the
   # registered namespace, and a private package added to another member, through the whole gate with the real npm.
   setup_live_case "${tag}_l7_workspace" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
   printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
   mkdir -p "${PROJ}/packages/ui" "${PROJ}/packages/web"
   printf '{"name":"ws-live","version":"1.0.0","workspaces":["packages/*"]}\n' > "${PROJ}/package.json"
@@ -977,7 +939,7 @@ STUB
     && assert_no_public_name '@corp/lib' && assert_no_public_name '@corp/ui' \
     && grep -q '^OSV_LOCK' "${LOG}" && ! grep -E '^OSV_LOCK' "${LOG}" | grep -q '@corp/' \
     && ! grep '"server": "second"' "${REQ_LOG}" | grep -q '@corp' \
-    && grep -q '3 private-registry lockfile entry(ies) omitted from npm scanners' "${CASE}/stderr"; then
+    && scan_omitted 3; then
     pass "${ver}: L7 a private package added to a member of a workspace that has a member in the registered namespace: served, the member is no private artifact, neither name reaches public evidence or osv-scanner"
   else
     fail "${ver}: L7 rc=${LAST_RC} marks=$(cat "${MARKS}") stderr=$(cat "${CASE}/stderr") log=$(cat "${LOG}") reqs=$(cat "${REQ_LOG}") audit=$(cat "${RUN_DATA}/audit.log" 2>/dev/null)"
@@ -985,10 +947,8 @@ STUB
 
   # L7b: the scan of such a workspace on the wire, with the real npm audit against the loopback registry. A member's
   # public dependency is asked about; the private package and the member named in the namespace are not. The control
-  # is the same project without the option: npm then names what the filter keeps in.
+  # is the same project before the registry is registered: npm then names what the filter keeps in.
   setup_live_case "${tag}_l7b_workspace_scan_wire" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
   mkdir -p "${PROJ}/packages/ui" "${PROJ}/packages/web"
   printf '{"name":"ws-wire","version":"1.0.0","workspaces":["packages/*"]}\n' > "${PROJ}/package.json"
   printf '{"name":"@corp/ui","version":"1.0.0"}\n' > "${PROJ}/packages/ui/package.json"
@@ -1009,7 +969,10 @@ STUB
 JSON
   for l7b_mode in control filtered; do
     l7b_flag=()
-    [[ "${l7b_mode}" == control ]] || l7b_flag=(--filter-private-npm)
+    if [[ "${l7b_mode}" == filtered ]]; then
+      l7b_flag=(--filter-private-npm)
+      safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
+    fi
     : > "${REQ_LOG}"; : > "${LOG}"
     scan_rc=0
     (
@@ -1032,26 +995,24 @@ JSON
     && ! grep -q '@corp' "${CASE}/reqs-filtered.jsonl" \
     && grep -E '^OSV_LOCK' "${CASE}/log-filtered" | grep -q '"pub"' \
     && ! grep -E '^OSV_LOCK' "${CASE}/log-filtered" | grep -q '@corp/'; then
-    pass "${ver}: L7b the scan of a workspace on the wire: the real npm audit still asks about a member's public dependency and names neither the private package nor the member of the namespace (without the option it names the private package)"
+    pass "${ver}: L7b the scan of a workspace on the wire: the real npm audit still asks about a member's public dependency and names neither the private package nor the member of the namespace (before the registry is registered it names the private package)"
   else
     fail "${ver}: L7b rc=$(cat "${CASE}/rc-control")/$(cat "${CASE}/rc-filtered") control=$(cat "${CASE}/reqs-control.jsonl") filtered=$(cat "${CASE}/reqs-filtered.jsonl") doc=$(jq -c '.private_npm_filter' "${CASE}/scan-filtered.json" 2>/dev/null) osv=$(grep -E '^OSV_LOCK' "${CASE}/log-filtered" | cut -c1-600)"
   fi
 
-  # L6: Condition 5 negative check — broken @npmcli/config exits non-zero (3), never empty scoped map
+  # L6: Condition 5 negative check — broken @npmcli/config exits non-zero, never empty scoped map
   broken_dir="${WORK}/${tag}_broken_npm"
   mkdir -p "${broken_dir}/node_modules/@npmcli/config/lib"
   printf 'throw new Error("boom")\n' > "${broken_dir}/node_modules/@npmcli/config/index.js"
   printf 'throw new Error("boom")\n' > "${broken_dir}/node_modules/@npmcli/config/lib/definitions.js"
   probe_js="${WORK}/${tag}_probe.cjs"
-  # the compiled lane reads the scopes with the rest of the configuration, and takes any status but 0 for a reading that failed
-  broken_mode=registries broken_rc=3
-  ! lane_compiled || broken_mode=config-discover broken_rc=1
+  # the lane reads the scopes with the rest of the configuration, and takes any status but 0 for a reading that failed
   lane_step write_probe_script "${probe_js}"
   probe_out=""
   probe_rc=0
-  probe_out="$(printf '{"argv":["ci"]}' | "${node_dir}/bin/node" "${probe_js}" "${broken_dir}" "${broken_mode}" 2>/dev/null)" || probe_rc=$?
-  if (( probe_rc == broken_rc )) && [[ -z "${probe_out}" ]]; then
-    pass "${ver}: L6 broken @npmcli/config exits ${broken_rc} with empty stdout (never 'no scope mapped')"
+  probe_out="$(printf '{"argv":["ci"]}' | "${node_dir}/bin/node" "${probe_js}" "${broken_dir}" config-discover 2>/dev/null)" || probe_rc=$?
+  if (( probe_rc != 0 )) && [[ -z "${probe_out}" ]]; then
+    pass "${ver}: L6 broken @npmcli/config exits ${probe_rc} with empty stdout (never 'no scope mapped')"
   else
     fail "${ver}: L6 probe_rc=${probe_rc} probe_out=${probe_out}"
   fi
@@ -1390,8 +1351,7 @@ MANAGER
 
   for rc_layer in user global pwd; do
     setup_live_case "launcher-${rc_layer}" || exit 1
-    "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-      --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+    safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
     printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${STUB_HOME}/.npmrc"
     printf '{"name":"launcher-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
     auth_rc="${STUB_HOME}/.npmrc"
@@ -1442,8 +1402,7 @@ MANAGER
   printf '%s/bin/npm\n' "${launcher_install}" > "${manager_bin}/launcher"
   : > "${launcher_install}/etc/npmrc"
   setup_live_case "launcher-activate" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
   printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${STUB_HOME}/.npmrc"
   printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${CORP_TOKEN_VAR}\n' "${PORT1}" >> "${STUB_HOME}/.npmrc"
   printf '{"name":"launcher-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
@@ -1509,8 +1468,7 @@ for ver in 11.20.0 12.2.1 12.2.3; do
   mkdir -p "${g_bin}" && ln -sf "${node_dir}/bin/node" "${g_bin}/node" && ln -sf "${node_dir}/lib/node_modules/npm/bin/npm-cli.js" "${g_bin}/npm" || exit 1
 
   setup_live_case "${tag}_g1" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
   printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
   printf '{"name":"bundled-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
   commit_live
@@ -1552,8 +1510,7 @@ for ver in 11.20.0 12.2.1 12.2.3; do
   # G4: a caller's value does not decide: `allow-remote=none` in the environment AND in the user's configuration, and the projection still opens the bundled package
   # (the lane's command-line value outranks both), the frozen installation, which has no value of the lane's, installs it under the caller's own `none` (npm exempts a registry tarball there).
   setup_live_case "${tag}_g4" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm "${ORIGIN1}" '@corp/*' || exit 1
   printf '@corp:registry=%s/\nallow-remote=none\n' "${ORIGIN1}" > "${STUB_HOME}/.npmrc"
   printf '{"name":"bundled-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
   printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
@@ -1572,8 +1529,7 @@ for ver in 11.20.0 12.2.1 12.2.3; do
     g_name="${g_case%%:*}"; g_pkg="${g_case#*:}"
     g_name_note=""; [[ "${g_name}" != g3 ]] || g_name_note=" whose package declares bundled dependencies"
     setup_live_case "${tag}_${g_name}" || exit 1
-    "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-      --id urlc --ecosystem npm --origin "${ORIGIN3}" --namespace '@urlc/*' >/dev/null || exit 1
+    safe_test_private_registry "${LAYOUT}/safe-run" urlc npm "${ORIGIN3}" '@urlc/*' || exit 1
     printf '@urlc:registry=%s/\n' "${ORIGIN3}" > "${PROJ}/.npmrc"
     printf '{"name":"url-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
     commit_live

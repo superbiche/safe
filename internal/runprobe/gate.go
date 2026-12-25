@@ -6,6 +6,7 @@ import (
 	"syscall"
 
 	"github.com/superbiche/safe/internal/runcli"
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 // GateTarget returns the original PATH spelling for exec and the audit
@@ -29,24 +30,14 @@ func GateTarget(tool, path, self string) (string, string) {
 		if runner != nil && os.SameFile(info, runner) {
 			return target, "GATE_TARGET_SELF"
 		}
-		lines, err := wrapperHeader(target)
+		header, err := wrapper.Read(target)
 		if err != nil {
 			return target, "GATE_TARGET_UNREADABLE"
 		}
-		if len(lines) != 2 || string(lines[1]) != "# safe-gate-wrapper v1 tool="+tool {
-			break
-		}
-		// A marker ending exactly at the read limit can be a prefix of
-		// a longer line. Only a complete tool name authorizes delegation.
-		if len(lines[0])+1+len(lines[1]) == wrapperHeaderLimit && info.Size() > wrapperHeaderLimit {
+		if !header.Of(tool) {
 			break
 		}
 		return target, "GATE_DELEGATION"
 	}
 	return "", "GATE_TARGET_NOT_BOUND"
 }
-
-// WrapperHeader is the first two lines of an executable, empty when it cannot
-// be a script. An error means that it could not be read, which is never "not
-// a wrapper".
-func WrapperHeader(path string) ([][]byte, error) { return wrapperHeader(path) }

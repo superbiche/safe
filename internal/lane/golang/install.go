@@ -26,6 +26,7 @@ import (
 // assumptions say what the check takes as given.
 var assumptions = []string{
 	"go_trusted: the go command is the operator's; it holds each module to go.sum before it compiles it",
+	"toolchain_held_to_sumdb: a Go toolchain that go downloads under GOTOOLCHAIN is held by go to the public checksum database",
 	"private_modules_rest_on_go_sum: a module the operator's Go configuration calls private is held to the hash that the first download had",
 	"publish_time_is_the_author's: the module proxy gives the date of the commit as its author wrote it",
 	"vendor_is_project_code: files in vendor are compared with nothing, by go or by the lane",
@@ -38,8 +39,8 @@ func (c *command) Install(r *lane.Run) (projectlane.TreeReport, *lane.Stop) {
 	report := projectlane.TreeReport{Limits: assumptions}
 	if r.Plan.Unchanged {
 		disk, err := c.Document(lane.FromDisk)
-		judged, readErr := lane.ReadFile(r.Plan.Lockfile)
-		if err != nil || readErr != nil || !disk.Found || string(disk.Raw) != string(judged) {
+		before, readErr := lane.ReadFile(r.Plan.Before)
+		if err != nil || readErr != nil || !disk.Found || string(disk.Raw) != string(before) {
 			return report, lane.Refuse(host.Policy, "go.mod or go.sum changed while the command was judged", "retry the command")
 		}
 	}
@@ -126,10 +127,5 @@ func (c *command) deliver(r *lane.Run, neutral, from string, specs []string) *la
 // writable reports whether the user's settings leave the module cache
 // writable.
 func (c *command) writable() bool {
-	for _, flag := range splitQuoted(c.env.GOFLAGS) {
-		if strings.TrimLeft(flag, "-") == "modcacherw" {
-			return true
-		}
-	}
-	return false
+	return c.line.modcacherw
 }

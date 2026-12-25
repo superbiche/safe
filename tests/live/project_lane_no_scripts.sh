@@ -9,7 +9,7 @@
 #
 # How the fixtures reach the lane. The lane takes registry artifacts from the canonical registry only, so a package served from
 # 127.0.0.1 cannot go through the gate. This suite therefore runs what the lane runs, with the flags and the environment the lane
-# gives them (lib/gate-lib.sh): the projection (`npm <verb> --package-lock-only --ignore-scripts ...`) in a scratch copy, then
+# gives them (internal/lane/npm/config.go): the projection (`npm <verb> --package-lock-only --ignore-scripts ...`) in a scratch copy, then
 # `safe-core project-bind` with the frozen `npm ci --ignore-scripts ...`, an `env -i` environment holding only PATH and HOME, and the
 # target selection. The registry is a static local one (tests/live/fixture_registry.py). What that leaves unproven is the gate's own
 # wiring around the binder (the hermetic suite pins the frozen command's flags and that the lane starts no other npm), and a
@@ -103,9 +103,9 @@ DEPS='"dep-install":"1.0.0","dep-all":"1.0.0","dep-bin":"1.0.0","dep-gyp":"1.0.0
 printf "const fs=require('fs'),e=process.env;fs.appendFileSync(%s,['root',e.npm_lifecycle_event].join(' ')+'\\\\n');\n" "'${MARKS}'" > "${WORK}/marks/root.js"
 ROOT_SCRIPTS="\"scripts\":{$(for e in preinstall install postinstall prepublish preprepare prepare postprepare; do printf '"%s":"node %s/marks/root.js",' "${e}" "${WORK}"; done | sed 's/,$//')}"
 
-# the lane's npm environment: PATH and HOME only (safe_gate_lane_build_env, with nothing of the caller's to carry)
+# the lane's npm environment: PATH and HOME only (runtime.environment, with nothing of the caller's to carry)
 lane_env_file() { printf 'PATH=%s:/usr/local/bin:/usr/bin:/bin\0HOME=%s\0' "$1/bin" "${WORK}/home" > "${WORK}/env"; }
-# the remote-source argument of a call is the gate's own (safe_gate_lane_remote_args): a projection carries it, no other call does
+# the remote-source argument of a call is the lane's own (tests/lib/lane-npm-args.sh asks it): a projection carries it, no other call does
 # shellcheck source=tests/lib/lane-npm-args.sh
 source "${ROOT}/tests/lib/lane-npm-args.sh"
 npm_in() { # <node dir> <cwd> <npm args…>

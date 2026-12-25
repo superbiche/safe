@@ -9,7 +9,6 @@ set -euo pipefail
 safe_test_setup_isolation status || exit 1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_RUN="$ROOT/bin/safe-run"
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
 
@@ -22,9 +21,6 @@ require() {
 
 require bash
 require jq
-
-bash -n "$SAFE_RUN"
-pass "bash syntax"
 
 tmp="$(mktemp -d)"
 safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail "cannot build safe-core"
@@ -77,49 +73,19 @@ esac
 SH
 chmod +x "$tmp/bin/safe-audit-stub"
 # safe-run finds its auditor beside itself and nowhere else (ticket 1682): a copy of safe-run laid out with the stub beside it
-LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --floor 1 --seam SAFE_RUN_NO_INIT --roots-under "$tmp/roots" --root "config=$tmp/config" --root "data=$tmp/data")"
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --floor 1 --roots-under "$tmp/roots" --root "config=$tmp/config" --root "data=$tmp/data")"
 install -m 0755 "$tmp/bin/safe-audit-stub" "$LAYOUT/safe-audit"
 SAFE_RUN="$LAYOUT/safe-run"
 
 # The digest path is derived from the configuration root of the layout's record (<config>/audit): that derivation is what these cases exercise.
 run_safe_run() {
   SAFE_HOST_ALLOW_REVIEW_TIMEOUT=1 \
-  SAFE_RUN_NO_INIT=1 \
     "$SAFE_RUN" "$@"
 }
 
 run_review() {
   run_safe_run host-allow review "$@"
 }
-
-# An unbuilt checkout can still show help and remove a grant. Reports
-# must stop before initialization and before starting any audit probes.
-(
-  missing=$(SAFE_TEST_CORE='' safe_test_layout "$ROOT" "$tmp/missing" --strict-env --roots-under "$tmp/empty")
-  SAFE_RUN="$missing/safe-run"
-  config=$(safe_test_root "$missing" config)
-  [[ ! -e $missing/safe-core ]] || fail "unexpected reporter"
-  install -m 0755 "$tmp/bin/safe-audit-stub" "$missing/safe-audit"
-  "$SAFE_RUN" --no-init --help >/dev/null
-  for command in status audit host-allow scripts-allow block; do
-    rc=0
-    "$SAFE_RUN" "$command" >"$tmp/body" 2>"$tmp/error" || rc=$?
-    [[ $rc == 100 && ! -s $tmp/body && ! -e $config/run/host-allow.json ]] || fail "initialized without reporter: $command"
-    grep -Fq 'go build -o bin/safe-core' "$tmp/error" || fail "missing build hint"
-  done
-  mkdir -p "$config/run" "$config/audit"
-  cp "$tmp/config/run/host-allow.json" "$config/run/"
-  printf '%s\n' '{"entries":[{"name":"clean-pkg"}]}' >"$config/audit/host-allow-digest.json"
-  cp "$config/audit/host-allow-digest.json" "$tmp/saved"
-  rc=0
-  run_review --digest >"$tmp/body" 2>"$tmp/error" || rc=$?
-  [[ $rc == 100 && ! -s $tmp/body && ! -s $missing/stub-calls.log ]] || fail "review started without reporter"
-  run_safe_run --no-init host-allow remove clean-pkg >/dev/null 2>"$tmp/error"
-  grep -q 'the digest is stale until' "$tmp/error" || fail "missing stale digest warning"
-  jq -e '.packages | has("clean-pkg") | not' "$config/run/host-allow.json" >/dev/null
-  cmp "$tmp/saved" "$config/audit/host-allow-digest.json"
-)
-pass "missing reporter stops before initialization or probes and preserves successful removals"
 
 # --- classification -------------------------------------------------------
 report=$(run_review --json)
@@ -384,12 +350,12 @@ pass "probes pass --no-init"
 
 # --- review must not seed run state (F1a) ---------------------------------
 fresh="$tmp/fresh"
-FRESH_LAYOUT="$(safe_test_layout "$ROOT" "$fresh/layout" --seam SAFE_RUN_NO_INIT --roots-under "$fresh/roots")"
+FRESH_LAYOUT="$(safe_test_layout "$ROOT" "$fresh/layout" --roots-under "$fresh/roots")"
 "$FRESH_LAYOUT/safe-run" host-allow review --no-audit >/dev/null 2>&1 || true
 [[ ! -e "$fresh/roots/config/run/host-allow.json" ]] || fail "review seeded host-allow.json on a fresh machine"
 [[ ! -e "$fresh/roots/data/run/audit.log" ]] || fail "review seeded audit.log on a fresh machine"
 [[ ! -e "$fresh/roots/config/audit" ]] || fail "review seeded the digest directory on a fresh machine"
-pass "review does not seed trust, audit, or digest state (no SAFE_RUN_NO_INIT)"
+pass "review does not seed trust, audit, or digest state"
 
 # --- chronological last_used across offsets (F3) --------------------------
 # Append order is chronological; the second line is the later instant
@@ -474,17 +440,7 @@ cmp "$tmp/strict.md" "$tmp/built.md"
 cmp <(jq 'del(.generated)' "$tmp/strict.json") <(jq 'del(.generated)' "$tmp/built.json")
 pass "Strict and test layout usage, human, JSON and Markdown agree"
 
-# The native entry reads the same pins and joins the same usage streams.
-# Omit only the wall clock on comparisons between successive invocations.
-native_review() { PATH=/missing "$strict/safe-core" run host-allow review "$@"; }
-native_review --no-audit >"$tmp/native.human"
-native_review --no-audit --digest --json >"$tmp/native.json" 2>"$tmp/native.err"
-cmp "$tmp/native.human" "$tmp/strict.human"
-cmp "$tmp/native.err" <(tail -n 1 "$tmp/strict.err")
-cmp "$tmp/native.json" "$digest_json"
-cmp <(jq 'del(.generated)' "$tmp/native.json") <(jq 'del(.generated)' "$tmp/strict.json")
-cmp <(tail -n +2 "$digest_md") "$tmp/strict.md"
-pass "Native review matches the shell and both digest formats"
+strict_review() { PATH=/missing "$strict/safe-run" --no-init host-allow review "$@"; }
 
 # A failed second preparation cannot replace the first file. A bad input
 # snapshot must not turn a previous report into a successful empty review.
@@ -503,35 +459,9 @@ if run_review --no-audit --digest >/dev/null 2>&1; then fail "accepted two store
 cmp "$tmp/previous" "$digest_json"
 pass "failed preparation and invalid store preserve the last digest"
 
-# A failed report command cannot prevent the native writer updating the digest.
-printf '{"packages":{"end":{"version":"1.0.0"}}}\n' >"$tmp/config/run/host-allow.json"
-mv "$LAYOUT/safe-core" "$LAYOUT/real-core"
-cat > "$LAYOUT/safe-core" <<'STUB'
-#!/usr/bin/env bash
-if [[ $1 != run-history && $1 != run-report ]]; then exec "${0%/*}/real-core" "$@"; fi
-cat >/dev/null
-case "$(cat "${0%/*}/fault")" in
-  silent) exit 0 ;;
-  short) printf 'review\0' ;;
-  late) "${0%/*}/real-core" "$@";exit 3 ;;
-  wrong) printf 'written:0\0ENTRY test\n\0end\0' ;;
-esac
-STUB
-chmod +x "$LAYOUT/safe-core"
-for fault in silent short late wrong; do
-  echo "$fault" >"$LAYOUT/fault"
-  rc=0
-  run_review --no-audit >"$tmp/body" 2>"$tmp/error" || rc=$?
-  [[ $rc == 100 && ! -s $tmp/body ]] || fail "accepted $fault reply"
-done
-run_safe_run host-allow remove end >/dev/null 2>"$tmp/error" || fail "failed reporter undid removal"
-grep -q 'digest: dropped end' "$tmp/error" || fail "removal still needs a second reporter process"
-jq -e '.summary.total == 2 and all(.entries[]; .name != "end")' "$digest_json" >/dev/null
-jq -e '.packages == {}' "$tmp/config/run/host-allow.json" >/dev/null
-pass "reporter failures stop reviews but never undo a removal"
-
 # Keep the real auditor out of reach, including with a caller PATH that
 # contains a different command under its name.
+rm -f -- "$strict/safe-audit"
 cat >"$strict/safe-audit" <<'SH'
 #!/bin/sh
 [ "$#" = 6 ] && [ "$1 $2 $4 $6" = '--no-init package-audit --ecosystem --json' ] || exit 99
@@ -548,18 +478,18 @@ SH
 chmod 700 "$strict/safe-audit"
 printf '%s\n' '{"packages":{"a":{"version":"1"},"b":{"version":"2","ecosystem":"python"},"c":{"version":"3"},"broken":null,"d":{"version":"4"},"e":{"version":"5"}}}' >"$tmp/config/run/host-allow.json"
 cp "$tmp/config/run/host-allow.json" "$tmp/untouched"
-native_review --json --digest >"$tmp/native.json" 2>"$tmp/native.err" <<<caller
+strict_review --json --digest >"$tmp/native.json" 2>"$tmp/native.err" <<<caller
 grep -q 'digest: 2 actionable' "$tmp/native.err"
 cmp "$tmp/native.json" "$digest_json"
 jq -e '[.entries[].status] == ["removable","unknown","keep","unknown","review-urgent","unknown"]' "$digest_json" >/dev/null
 printf '%s\n' 'a@1 npm' 'b@2 python' 'c@3 npm' 'd@4 npm' 'e@5 npm' | cmp - "$strict/calls"
 cmp "$tmp/untouched" "$tmp/config/run/host-allow.json"
 rm "$strict/safe-audit"
-native_review --json | jq -e '.summary.unknown == 6' >/dev/null
+strict_review --json | jq -e '.summary.unknown == 6' >/dev/null
 printf '%s\n' '{"packages":{"a":{"version":"1"},"a":{"version":"2"}}}' >"$tmp/config/run/host-allow.json"
-if native_review --digest >"$tmp/body" 2>"$tmp/error"; then fail "accepted duplicate package"; fi
+if strict_review --digest >"$tmp/body" 2>"$tmp/error"; then fail "accepted duplicate package"; fi
 [[ ! -s "$tmp/body" ]]
 cmp "$tmp/native.json" "$digest_json"
-pass "Native review uses only the sibling, distrusts ambiguous results and keeps the previous digest on invalid input"
+pass "the review uses only the sibling, distrusts ambiguous results and keeps the previous digest on invalid input"
 
 printf 'host-allow review: all cases passed\n'

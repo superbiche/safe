@@ -1,6 +1,7 @@
 package nodetree
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -416,6 +417,49 @@ func TestLinks(t *testing.T) {
 	)
 }
 
+// A ".." after a link leaves the directory the link leads to. The text of such a
+// link stays in the tree, and the link does not.
+func TestALinkThroughAnotherLink(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	lock := `{"lockfileVersion":3,"packages":{"":{},"node_modules/ws":{"resolved":"packages/ws","link":true},"node_modules/pkg":{"version":"1.0.0"}}}`
+	write(t, src, map[string]string{
+		"package-lock.json":             lock,
+		"packages/ws/package.json":      pkg("ws", "1.0.0"),
+		"packages/ws/dist/cli.js":       "",
+		"node_modules/ws":               "->../packages/ws",
+		"node_modules/pkg/ws":           "->../ws",
+		"node_modules/.bin/ws":          "->../ws/dist/cli.js", // built in the source only
+		"node_modules/pkg/a/b/c/ws":     "->../../../../ws",
+		"node_modules/pkg/package.json": pkg("pkg", "1.0.0"),
+	})
+	write(t, dst, map[string]string{"package-lock.json": lock, "packages/ws/package.json": pkg("ws", "1.0.0")})
+	opts := Options{Lockfile: filepath.Join(dst, "package-lock.json"), Source: src, Target: dst, Modules: []string{"node_modules"}}
+	r, err := Check(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProblems(t, r)
+	write(t, src, map[string]string{"node_modules/pkg/escape": "->a/b/c/ws/../../.."})
+	if r, err = Check(opts); err != nil {
+		t.Fatal(err)
+	}
+	wantProblems(t, r, "symlink node_modules/pkg/escape -> a/b/c/ws/../../.. leads outside the project through another link")
+	// packages/ws/dist is built in the source only, and the target can build it
+	// later. packages/ws/none is nowhere.
+	for text, why := range map[string]string{
+		"a/b/c/ws/dist/../../../..":            "leads outside the project through another link",
+		"a/b/c/ws/none/../../../node_modules/": "dangles in the installed tree",
+	} {
+		if err := errors.Join(os.Remove(src+"/node_modules/pkg/escape"), os.Symlink(text, src+"/node_modules/pkg/escape")); err != nil {
+			t.Fatal(err)
+		}
+		if r, err = Check(opts); err != nil {
+			t.Fatal(err)
+		}
+		wantProblems(t, r, "symlink node_modules/pkg/escape -> "+text+" "+why)
+	}
+}
+
 func TestSymlinkedModulesDirectory(t *testing.T) {
 	dir, other := t.TempDir(), t.TempDir()
 	write(t, dir, map[string]string{"package-lock.json": `{"lockfileVersion":3,"packages":{"":{}}}`, "node_modules": "->" + other})
@@ -686,6 +730,55 @@ func TestTheSourceALockfileStates(t *testing.T) {
 		slices.Sort(got)
 		if strings.Join(got, " ") != want {
 			t.Errorf("%s:\n got %s\nwant %s", file, strings.Join(got, " "), want)
+		}
+	}
+}
+
+// The right versions in each other's folder are another tree: each package
+// would load the copy the lockfile gives to the other.
+func TestNpmPlacement(t *testing.T) {
+	const lock = `{"lockfileVersion":3,"packages":{"":{"name":"app","dependencies":{"a":"1.0.0","foo":"2.0.0"}},"node_modules/a":{"version":"1.0.0","dependencies":{"foo":"1.0.0"}},"node_modules/foo":{"version":"2.0.0"},"node_modules/a/node_modules/foo":{"version":"1.0.0"}}}`
+	for name, c := range map[string]struct {
+		copies map[string]string
+		want   string
+	}{
+		"as locked":      {map[string]string{"node_modules/foo": "2.0.0", "node_modules/a/node_modules/foo": "1.0.0"}, ""},
+		"exchanged":      {map[string]string{"node_modules/foo": "1.0.0", "node_modules/a/node_modules/foo": "2.0.0"}, "node_modules/foo holds foo@1.0.0, and the lockfile puts foo@2.0.0 there"},
+		"a copy too far": {map[string]string{"node_modules/foo": "2.0.0", "node_modules/a/node_modules/foo": "1.0.0", "node_modules/foo/node_modules/foo": "1.0.0"}, "node_modules/foo/node_modules/foo holds foo@1.0.0, and the lockfile puts nothing there"},
+	} {
+		dir := t.TempDir()
+		files := map[string]string{
+			"package.json":                `{"name":"app","dependencies":{"a":"1.0.0","foo":"2.0.0"}}`,
+			"package-lock.json":           lock,
+			"node_modules/a/package.json": `{"name":"a","version":"1.0.0","dependencies":{"foo":"1.0.0"}}`,
+		}
+		for place, version := range c.copies {
+			files[place+"/package.json"] = pkg("foo", version)
+		}
+		write(t, dir, files)
+		problems := strings.Join(check(t, dir, "package-lock.json").Problems, "; ")
+		if (problems == "") != (c.want == "") || !strings.Contains(problems, c.want) {
+			t.Errorf("%s: %q", name, problems)
+		}
+	}
+}
+
+// An alias is a folder of another name than its package's.
+func TestNpmPlacementOfAliases(t *testing.T) {
+	for name, c := range map[string]struct{ left, right, want string }{
+		"as locked": {"foo", "bar", ""},
+		"exchanged": {"bar", "foo", "node_modules/left holds bar@1.0.0, and the lockfile puts foo@1.0.0 there"},
+	} {
+		dir := t.TempDir()
+		write(t, dir, map[string]string{
+			"package.json":                    `{"name":"app","dependencies":{"left":"npm:foo@1.0.0","right":"npm:bar@1.0.0"}}`,
+			"package-lock.json":               `{"lockfileVersion":3,"packages":{"":{"name":"app"},"node_modules/left":{"name":"foo","version":"1.0.0"},"node_modules/right":{"name":"bar","version":"1.0.0"}}}`,
+			"node_modules/left/package.json":  pkg(c.left, "1.0.0"),
+			"node_modules/right/package.json": pkg(c.right, "1.0.0"),
+		})
+		problems := strings.Join(check(t, dir, "package-lock.json").Problems, "; ")
+		if (problems == "") != (c.want == "") || !strings.Contains(problems, c.want) {
+			t.Errorf("%s: %q", name, problems)
 		}
 	}
 }

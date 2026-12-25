@@ -17,6 +17,7 @@
 package host
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 	"syscall"
 
 	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/roots"
 	"github.com/superbiche/safe/internal/seam"
 	"github.com/superbiche/safe/share"
@@ -150,9 +152,10 @@ func (h *Host) Refuse(code int, format string, args ...any) int {
 	return code
 }
 
-// Errorf prints one line on stderr.
+// Errorf prints one line on stderr. No credential of a value is shown: a
+// package can be named by an address that holds a password.
 func (h *Host) Errorf(format string, args ...any) {
-	fmt.Fprintf(h.Stderr, format+"\n", args...)
+	fmt.Fprintf(h.Stderr, format+"\n", laneredact.Args(args)...)
 }
 
 // SystemPath is where safe finds its own tools. It never holds a directory
@@ -252,12 +255,14 @@ func (h *Host) fixtureEnv(mode string, env []string) []string {
 type MissingTool struct{ Name string }
 
 func (m *MissingTool) Error() string {
-	pkg := Package(m.Name)
-	if pkg == "" {
-		pkg = "the package that provides it"
-	}
-	return fmt.Sprintf("safe: BLOCKED — %s is missing: safe looks for its tools only in %s; install %s, then retry; details: safe doctor",
-		m.Name, strings.ReplaceAll(SystemPath(), ":", " and "), pkg)
+	return "safe: BLOCKED — " + Remedy(m.Name) + ", then retry; details: safe doctor"
+}
+
+// Remedy says that a plain tool is missing and what to install, for a message
+// that is not this refusal.
+func Remedy(name string) string {
+	return fmt.Sprintf("%s is missing: safe looks for its tools only in %s; install %s",
+		name, strings.ReplaceAll(SystemPath(), ":", " and "), cmp.Or(Package(name), "the package that provides it"))
 }
 
 // Tool finds one of safe's own tools in the system directories. The error is
@@ -281,15 +286,14 @@ func Executable(path string) bool {
 // Package names what to install for a plain tool: the Fedora package, and
 // the Debian one where it differs.
 func Package(name string) string {
-	for line := range strings.Lines(share.Tools()) {
-		field := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
-		if len(field) < 7 || field[0] != name || field[1] != "plain" {
-			continue
+	for _, tool := range share.Tools() {
+		switch {
+		case tool.Name != name || tool.Class != "plain":
+		case tool.Package == tool.Debian:
+			return tool.Package
+		default:
+			return tool.Package + " (Debian: " + tool.Debian + ")"
 		}
-		if field[2] == field[3] {
-			return field[2]
-		}
-		return field[2] + " (Debian: " + field[3] + ")"
 	}
 	return ""
 }

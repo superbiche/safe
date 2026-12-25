@@ -402,9 +402,9 @@ func why(c projectlane.Candidate) string {
 	case c.BelowHigh == 0:
 		text += fmt.Sprintf(", keeps %d the project already has", c.Keeps)
 	case c.Keeps == 0:
-		text += fmt.Sprintf(", %d below high", c.BelowHigh)
+		text += fmt.Sprintf(", %d that refuse nothing", c.BelowHigh)
 	default:
-		text += fmt.Sprintf(", keeps %d and adds %d below high", c.Keeps, c.BelowHigh)
+		text += fmt.Sprintf(", keeps %d and adds %d that refuse nothing", c.Keeps, c.BelowHigh)
 	}
 	return text
 }

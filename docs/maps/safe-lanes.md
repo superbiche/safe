@@ -43,7 +43,7 @@ exists today, and what each lane builds on:
   and `install.cooldown_security_fix: exempt` waives it when the version is the
   fix of an advisory. Socket has its own 7-day fresh window that ends in a
   question for the operator.
-- The project gate (`safe_gate_scan_project`): a scan of the whole project
+- The project gate (`Gate.ScanProject`): a scan of the whole project
   that gates on its critical findings in the tool's ecosystem, whether the
   command introduced them or not. This is the legacy gate: it still runs for
   project installs outside the npm project lane. For an npm project command served by the
@@ -52,12 +52,8 @@ exists today, and what each lane builds on:
   except for `npm install -g` and mise's `npm:` tools, whose closure is planned
   and read for malice
   ([#752](https://superbiche.fibery.io/Superbiche/Tasks/752)).
-- One differential lane: `npm dedupe` and `npm prune` are projected to a
-  lockfile in a scratch directory, the two lockfiles are diffed by
-  `safe-core lockdiff`, and only the introduced set is audited (one audit process per
-  introduced artifact; an entry kept at its version with another location or integrity is introduced). The project lane (on by default since 1.78.0, ticket
-  1641; built behind `install.project_lane` from 1.76.0) carries both verbs; this
-  path is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind, or the lane switched off) and was not deleted.
+- The npm project lane (on by default since 1.78.0, ticket 1641) judges `install`, `update`, `ci`, `dedupe` and `prune` on what they
+  introduce. The older path that compared two lockfiles for `dedupe` and `prune` alone is gone: their one-shot route is the project gate.
 - Severity rules (updated at 1.80.0, [ticket 2331](https://superbiche.fibery.io/Superbiche/Tasks/2331)): the band is the advisory
   database's own label when the record has one, the ecosystem's label next,
   the most severe CVSS vector only when there is no label; a CVE in CISA's
@@ -130,7 +126,8 @@ finding.
    ([origin](https://superbiche.fibery.io/Superbiche/Tasks/1506),
    [host update path](https://superbiche.fibery.io/Superbiche/Tasks/1507)).
 6. Risk context: the development-scope preset and not-affected statements
-   ([risk context](https://superbiche.fibery.io/Superbiche/Tasks/1504)).
+   ([risk context](https://superbiche.fibery.io/Superbiche/Tasks/1504)). The
+   preset is in the project lanes of npm's managers, Composer and uv.
 7. Custody: the proxy, npm with release binaries first, then Composer, then
    Python ([custody](https://superbiche.fibery.io/Superbiche/Tasks/1508)).
 
@@ -139,10 +136,9 @@ Socket's simple form before the proxies, the proxies' order. The rest is the
 coordinator's order, from what each slice needs from the ones before it.
 
 **Shipped state at 1.80.0:** only slice 1's npm projection has shipped (the
-project lane, on by default since 1.78.0). Composer is next. The existing Composer audit and dependency reuse do not implement a differential project lane. Steps 2 to 7 describe the roadmap.
+project lane, on by default since 1.78.0). Composer's projection is written in Go and takes effect with the Go gate; projects with a plugin outside the closed list, or a plugin that moves packages or fetches patches, keep today's gate. Steps 2 to 7 describe the roadmap.
 
-The Yarn Berry lane (`internal/lane/yarn`) is in front of the compiled gate and
-serves no installed command yet. Its acceptance is
+The Yarn Berry lane (`internal/lane/yarn`) is in front of the yarn gate. Its acceptance is
 `tests/install/project_lane_yarn.sh`.
 
 So is the Bun lane (`internal/lane/bun`), for a text `bun.lock`. Its acceptance is `tests/install/project_lane_bun.sh`.
@@ -165,8 +161,7 @@ The npm configuration work does not change pnpm routing.
 
 The pnpm lane (`internal/lane/pnpm`) passes them in
 `tests/install/project_lane_pnpm.sh` (cases `repair`, `frozen`, `introduced`,
-`malware`, `gaps` and `private`). It is in front of the compiled pnpm gate,
-which no release installs yet.
+`malware`, `gaps` and `private`). It is in front of the pnpm gate.
 
 Use a synthetic registry fixture with complete evidence and no prior grants.
 Exercise the real wrapper without an operator terminal.

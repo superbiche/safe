@@ -150,19 +150,21 @@ func (c *command) readSettings(r *lane.Run) *lane.Stop {
 		}
 	}
 	env := r.Gate.Host.Caller
+	realHome := lane.Physical(r.Gate.Host.Roots.Home)
 	home, all := env.Get("HOME"), noSettings()
-	bunfigHome := home + "/.bunfig.toml"
+	homeOwn := realHome != "" && lane.Physical(home) == realHome
+	bunfigHome, bunfigOwn := home+"/.bunfig.toml", homeOwn
 	if at := env.Get("XDG_CONFIG_HOME"); at != "" && lane.Exists(at+"/.bunfig.toml") {
-		bunfigHome = at + "/.bunfig.toml"
+		bunfigHome, bunfigOwn = at+"/.bunfig.toml", lane.OperatorsOwn(r.Gate, at, r.Project)
 	}
 	operator := noSettings()
 	if raw, err := os.ReadFile(home + "/.npmrc"); err == nil {
-		operator = readNpmrc(raw, true)
+		operator = readNpmrc(raw, homeOwn)
 	}
 	npmrc := readNpmrc(c.read(".npmrc"), false)
 	all = npmrc.over(operator)
 	if raw, err := os.ReadFile(bunfigHome); err == nil {
-		own, err := readBunfig(raw, true)
+		own, err := readBunfig(raw, bunfigOwn)
 		if err != nil {
 			return lane.Refuse(host.Policy, "the .bunfig.toml of the home directory cannot be read ("+laneredact.Text(err.Error())+")", "repair that file and retry")
 		}
@@ -170,10 +172,10 @@ func (c *command) readSettings(r *lane.Run) *lane.Stop {
 		all = own.over(all)
 	}
 	if len(operator.doubts) > 0 {
+		if !homeOwn || !bunfigOwn {
+			return r.Unsupported(laneredact.Text(operator.doubts[0]) + ", in a home directory the caller chose")
+		}
 		return r.Unsupported(laneredact.Text(operator.doubts[0]) + ", in the home directory").As(lane.ManagerSetting)
-	}
-	if len(operator.carries) > 0 && lane.Physical(home) != lane.Physical(r.Gate.Host.Roots.Home) {
-		return r.Unsupported("a credential that comes from the environment, in a home directory the caller chose")
 	}
 	project, err := readBunfig(c.read(bunfig), false)
 	if err != nil {
@@ -288,8 +290,8 @@ func (c *command) manifest(r *lane.Run, dir string) *lane.Stop {
 	for _, catalog := range catalogs {
 		c.require(r, file, "catalog", catalog)
 	}
-	c.require(r, file, "overrides", replaced(m.Overrides))
-	c.require(r, file, "resolutions", replaced(m.Resolutions))
+	c.requireSpecs(r, file, replaced("overrides", m.Overrides))
+	c.requireSpecs(r, file, replaced("resolutions", m.Resolutions))
 	if dir != "" {
 		return nil
 	}
@@ -307,27 +309,31 @@ func (c *command) manifest(r *lane.Run, dir string) *lane.Stop {
 }
 
 // replaced are the packages that overrides or resolutions name, at any depth.
-func replaced(rules map[string]json.RawMessage) map[string]string {
-	all := map[string]string{}
-	for key, raw := range rules {
-		names := split(key)
-		name := names[len(names)-1]
-		if at := strings.LastIndexByte(name, '@'); at > 0 {
-			name = name[:at]
+func replaced(where string, rules map[string]json.RawMessage) []spec {
+	return replacedUnder(where, "", rules)
+}
+
+func replacedUnder(where, parent string, rules map[string]json.RawMessage) []spec {
+	var all []spec
+	for _, key := range sortedKeys(rules) {
+		raw := rules[key]
+		name := parent
+		if key != "." || parent == "" {
+			names := split(key)
+			name = names[len(names)-1]
+			if at := strings.LastIndexByte(name, '@'); at > 0 {
+				name = name[:at]
+			}
 		}
 		var text string
 		var below map[string]json.RawMessage
 		if json.Unmarshal(raw, &text) == nil {
 			// "$name" is the range the project has for a package.
-			if !strings.HasPrefix(text, "$") {
-				all[name] = text
+			if !strings.HasPrefix(text, "$") && name != "." {
+				all = append(all, spec{where, name, text})
 			}
 		} else if json.Unmarshal(raw, &below) == nil {
-			for name, text := range replaced(below) {
-				if name != "." {
-					all[name] = text
-				}
-			}
+			all = append(all, replacedUnder(where, name, below)...)
 		}
 	}
 	return all
@@ -335,10 +341,18 @@ func replaced(rules map[string]json.RawMessage) map[string]string {
 
 // require notes the packages that ranges name, and the sources that are none.
 func (c *command) require(r *lane.Run, file, where string, group map[string]string) {
+	specs := make([]spec, 0, len(group))
 	for _, name := range sortedKeys(group) {
-		names, ok := spec{where, name, group[name]}.registry()
+		specs = append(specs, spec{where, name, group[name]})
+	}
+	c.requireSpecs(r, file, specs)
+}
+
+func (c *command) requireSpecs(r *lane.Run, file string, specs []spec) {
+	for _, s := range specs {
+		names, ok := s.registry()
 		if !ok {
-			r.Collect(laneredact.Text(fmt.Sprintf("a source that is no registry package (%s %s: %s)", where, name, group[name])), file)
+			r.Collect(laneredact.Text(fmt.Sprintf("a source that is no registry package (%s %s: %s)", s.where, s.name, s.value)), file)
 			continue
 		}
 		c.names = append(c.names, names...)

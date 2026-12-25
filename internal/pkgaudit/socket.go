@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/strictjson"
 	"github.com/superbiche/safe/internal/verdict"
 )
 
@@ -41,6 +42,9 @@ type alert struct {
 // parseEnvelope accepts only an answer whose every alert can be classed. One
 // of a severity safe does not know must not count as clean.
 func parseEnvelope(raw []byte) (*envelope, error) {
+	if err := strictjson.ExactDocument(raw); err != nil {
+		return nil, err
+	}
 	document, err := decode(raw)
 	if err != nil {
 		return nil, err
@@ -201,7 +205,7 @@ func (a *Auditor) readSocket(ecosystem, name, version string, age int) socketRea
 	case a.lead.SocketConsent || p.socketMode == "always":
 		reading = a.askSocket(ecosystem, name+"@"+version, a.socketBudget())
 		if reading.Status == "ok" {
-			a.keepScore(ecosystem, name, version, reading.Result)
+			a.storeScore(ecosystem, name, version, reading.Result)
 			return reading
 		}
 		reading.staleScore, reading.staleDays = own.staleScore, own.staleDays
@@ -256,7 +260,7 @@ func (a *Auditor) retryFresh(ecosystem, name, version string, age int) socketRea
 	budget := a.freshBudget()
 	reading := a.askSocket(ecosystem, name+"@"+version, budget)
 	if reading.Status == "ok" {
-		a.keepScore(ecosystem, name, version, reading.Result)
+		a.storeScore(ecosystem, name, version, reading.Result)
 	}
 	if !reading.Timeout {
 		return reading
@@ -297,8 +301,7 @@ func (a *Auditor) runSocket(seconds int, args ...string) (out []byte, failed soc
 	mapping := a.host.Roots.Home + "/.config/setup-new-machines/bw-env.d/socket.env"
 	if isFile(mapping) {
 		helper := a.tools.Resolve("bw-env-run")
-		if a.readOnly {
-			// This reading asks nothing of the caller, its PATH included.
+		if a.ownHelper {
 			helper = ""
 			for _, dir := range a.tools.Dirs {
 				if path := dir + "/bw-env-run"; host.Executable(path) {

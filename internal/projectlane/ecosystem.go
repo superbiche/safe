@@ -38,6 +38,9 @@ type Ecosystem struct {
 	// verbs and events are the commands and the script events of the
 	// ecosystem's managers, for the report document.
 	verbs, events map[string]bool
+	// extra holds the commands that no list can have: the programs that
+	// extend the manager.
+	extra *regexp.Regexp
 }
 
 const npm = "npm"
@@ -55,7 +58,9 @@ var ecosystems = map[string]Ecosystem{
 	"go": {Name: "go", Receipts: "go", Registry: "proxy.golang.org", name: validModulePath, version: validModuleVersion, hash: validModuleHash,
 		verbs: setOf("get", "build", "test", "vet", "run", "install", "tool", "mod download", "mod tidy", "mod vendor")},
 	"cargo": {Name: "cargo", Receipts: "rust", Registry: "index.crates.io", name: validCrateName, version: validVersion, hash: validCrateHash,
-		verbs: setOf("add", "update", "remove", "fetch", "build", "check", "test", "run", "clippy", "bench", "doc", "rustc", "rustdoc", "fix", "vendor", "generate-lockfile")},
+		verbs: setOf("add", "update", "remove", "fetch", "build", "check", "test", "run", "clippy", "bench", "doc", "rustc", "rustdoc", "fix", "vendor", "generate-lockfile",
+			"package", "publish", "install"),
+		extra: regexp.MustCompile(`\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z`)},
 }
 
 // yarnChecksum is what a yarn.lock holds an archive to: the digest of the
@@ -87,6 +92,10 @@ func EcosystemOf(name string) (Ecosystem, bool) {
 	}
 	eco, ok := ecosystems[name]
 	return eco, ok
+}
+
+func (e Ecosystem) validVerb(verb string) bool {
+	return e.verbs[verb] || e.extra != nil && e.extra.MatchString(verb)
 }
 
 func (e Ecosystem) underOrigin(source, origin string) bool {

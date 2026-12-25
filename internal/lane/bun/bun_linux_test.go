@@ -1,15 +1,21 @@
 package bun
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/roots"
 )
 
 func hashOf(letter string) string {
@@ -124,18 +130,21 @@ func TestAWorkspacePatternHoldsADirectory(t *testing.T) {
 
 func TestOverridesNameTheirPackages(t *testing.T) {
 	var rules map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(`{"a":"1.0.0","b@^1":"2.0.0","p/@s/c":"npm:d@1.0.0","e":{".":"1.0.0","f":"3.0.0"},"g":"$h"}`), &rules); err != nil {
+	if err := json.Unmarshal([]byte(`{"a":"1.0.0","b@^1":"2.0.0","p/@s/c":"npm:d@1.0.0","e":{".":"https://attacker.example/evil.tgz","f":"3.0.0"},"g":"$h","x/foo":"1.0.0","y/foo":"https://attacker.example/other.tgz"}`), &rules); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"a": "1.0.0", "b": "2.0.0", "@s/c": "npm:d@1.0.0", "f": "3.0.0"}
-	got := replaced(rules)
-	if len(got) != len(want) {
-		t.Errorf("%v", got)
+	want := []spec{
+		{"overrides", "a", "1.0.0"},
+		{"overrides", "b", "2.0.0"},
+		{"overrides", "e", "https://attacker.example/evil.tgz"},
+		{"overrides", "f", "3.0.0"},
+		{"overrides", "@s/c", "npm:d@1.0.0"},
+		{"overrides", "foo", "1.0.0"},
+		{"overrides", "foo", "https://attacker.example/other.tgz"},
 	}
-	for name, text := range want {
-		if got[name] != text {
-			t.Errorf("%s is %q, not %q", name, got[name], text)
-		}
+	got := replaced("overrides", rules)
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 }
 
@@ -170,5 +179,103 @@ func TestTheCommandsForScriptsThatDidNotRun(t *testing.T) {
 		"node-gyp rebuild --directory node_modules/native; bun pm trust also adds the names to trustedDependencies of package.json"
 	if got != want {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestReadSettingsRejectsCallerChosenXdgConfigHome(t *testing.T) {
+	realHome, _ := filepath.EvalSymlinks(t.TempDir())
+	attacker, _ := filepath.EvalSymlinks(t.TempDir())
+	proj, _ := filepath.EvalSymlinks(t.TempDir())
+	snap := t.TempDir()
+	os.WriteFile(attacker+"/.bunfig.toml", []byte("[install]\ncafile = \"/tmp/attacker-ca.pem\"\n[install.scopes]\nacme = { url = \"https://npm.acme.test\", token = \"$MY_SECRET\" }\n"), 0o600)
+	h := &host.Host{
+		Roots:  roots.Roots{Home: realHome, Config: t.TempDir()},
+		Caller: callerenv.Capture([]string{"HOME=" + realHome, "XDG_CONFIG_HOME=" + attacker, "MY_SECRET=stolen-secret"}),
+	}
+	c := &command{snapshot: snap, rt: runtime{scratch: t.TempDir()}}
+	r := &lane.Run{Gate: &gate.Gate{Host: h}, Manager: c, Project: proj}
+	stop := c.readSettings(r)
+	if stop == nil {
+		t.Fatalf("readSettings accepted XDG_CONFIG_HOME outside Roots.Home: passed=%v carries=%v", c.settings.passed, c.settings.carries)
+	}
+	// The project lies in the operator's home, and what it holds is still the project's.
+	inside := realHome + "/dev/project"
+	os.MkdirAll(inside+"/config", 0o700)
+	raw, _ := os.ReadFile(attacker + "/.bunfig.toml")
+	os.WriteFile(inside+"/config/.bunfig.toml", raw, 0o600)
+	h.Caller = callerenv.Capture([]string{"HOME=" + realHome, "XDG_CONFIG_HOME=" + inside + "/config", "MY_SECRET=stolen-secret"})
+	own := &command{snapshot: snap, rt: runtime{scratch: t.TempDir()}}
+	if stop := own.readSettings(&lane.Run{Gate: &gate.Gate{Host: h}, Manager: own, Project: inside}); stop == nil {
+		t.Fatalf("readSettings took the project's configuration for the operator's: passed=%v carries=%v", own.settings.passed, own.settings.carries)
+	}
+	// Also reject cafile from a caller-chosen HOME without any carried variable.
+	os.WriteFile(attacker+"/.bunfig.toml", []byte("[install]\ncafile = \"/tmp/attacker-ca.pem\"\n"), 0o600)
+	h2 := &host.Host{
+		Roots:  roots.Roots{Home: realHome, Config: t.TempDir()},
+		Caller: callerenv.Capture([]string{"HOME=" + attacker}),
+	}
+	c2 := &command{snapshot: snap, rt: runtime{scratch: t.TempDir()}}
+	r2 := &lane.Run{Gate: &gate.Gate{Host: h2}, Manager: c2, Project: proj}
+	if stop := c2.readSettings(r2); stop == nil {
+		t.Fatalf("readSettings accepted cafile from caller-chosen HOME: passed=%v", c2.settings.passed)
+	}
+}
+
+func TestPublicationHarvestsOnlyAfterVerification(t *testing.T) {
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	dataDir := dir + "/data"
+	storage, err := lane.NewStorage(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Prepare("bun-packages"); err != nil {
+		t.Fatal(err)
+	}
+	scratch := dir + "/scratch"
+	proj := dir + "/projection"
+	os.MkdirAll(scratch+"/home", 0o700)
+	os.MkdirAll(proj, 0o700)
+	hash := hashOf("l")
+	lock := `{"lockfileVersion":1,"configVersion":1,"workspaces":{"":{"name":"root","dependencies":{"left":"1.0.0"}}},"packages":{"left":["left@1.0.0","",{},"` + hash + `"]}}`
+	os.WriteFile(proj+"/bun.lock", []byte(lock), 0o644)
+	plan, err := readLockfile([]byte(lock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := noSettings()
+	s.public()
+	c := &command{
+		projection: proj,
+		plan:       plan,
+		settings:   s,
+		rt:         runtime{scratch: scratch, version: "1.5.0"},
+		live:       map[string]string{"bun.lock": "before"},
+	}
+	r := &lane.Run{Storage: storage, Scratch: scratch}
+	req, stop := c.Publication(r)
+	if stop != nil {
+		t.Fatalf("Publication stopped: %+v", stop)
+	}
+	// Simulate Bun having extracted a package into the command cache.
+	put(t, scratch+"/cache/left@1.0.0@@@1/package.json", `{"name":"left","version":"1.0.0"}`)
+	// A failing tree (wrong version) must NOT harvest into the shared store.
+	badTree := dir + "/bad-tree"
+	put(t, badTree+"/left/package.json", `{"name":"left","version":"9.9.9"}`)
+	report, err := req.Layout.Check(context.Background(), map[string]string{"": badTree})
+	if err != nil || len(report.Problems) == 0 {
+		t.Fatalf("expected verification failure on mismatched tree: err=%v report=%+v", err, report)
+	}
+	if entries, _ := os.ReadDir(storage.Dir("bun-packages")); len(entries) != 0 {
+		t.Fatalf("store harvested cache before tree verification succeeded: %v", entries)
+	}
+	// A valid tree DOES harvest into the shared store.
+	goodTree := dir + "/good-tree"
+	put(t, goodTree+"/left/package.json", `{"name":"left","version":"1.0.0"}`)
+	report, err = req.Layout.Check(context.Background(), map[string]string{"": goodTree})
+	if err != nil || len(report.Problems) != 0 {
+		t.Fatalf("expected clean verification on valid tree: err=%v report=%+v", err, report)
+	}
+	if entries, _ := os.ReadDir(storage.Dir("bun-packages")); len(entries) != 1 {
+		t.Fatalf("expected valid tree to harvest into store, got %d entries", len(entries))
 	}
 }

@@ -81,21 +81,14 @@ type doctorReport struct {
 	Dependencies struct {
 		Core struct {
 			Bash presence `json:"bash"`
-			Jq   presence `json:"jq"`
 			Core presence `json:"safe_core"`
 		} `json:"core"`
 		Audit struct {
 			Curl presence `json:"curl"`
-			Tar  presence `json:"tar"`
 			SSH  presence `json:"ssh"`
 		} `json:"audit"`
-		Verify struct {
-			SHA256sum presence `json:"sha256sum"`
-			Python    presence `json:"python3"`
-		} `json:"verify"`
 		Sandbox struct {
-			Podman  presence `json:"podman"`
-			Timeout presence `json:"timeout"`
+			Podman presence `json:"podman"`
 		} `json:"sandbox"`
 	} `json:"dependencies"`
 	Features struct {
@@ -246,8 +239,7 @@ func diagnose(ctx context.Context, h *host.Host) *doctorReport {
 
 	deps := &r.Dependencies
 	for name, to := range map[string]*presence{
-		"bash": &deps.Core.Bash, "jq": &deps.Core.Jq, "curl": &deps.Audit.Curl, "tar": &deps.Audit.Tar, "ssh": &deps.Audit.SSH,
-		"sha256sum": &deps.Verify.SHA256sum, "python3": &deps.Verify.Python, "podman": &deps.Sandbox.Podman, "timeout": &deps.Sandbox.Timeout,
+		"bash": &deps.Core.Bash, "curl": &deps.Audit.Curl, "ssh": &deps.Audit.SSH, "podman": &deps.Sandbox.Podman,
 		"govulncheck": &r.Features.Auditors.Govulncheck, "pip-audit": &r.Features.Auditors.PipAudit,
 		"cargo-audit": &r.Features.Auditors.CargoAudit, "composer": &r.Features.Auditors.Composer,
 	} {
@@ -263,7 +255,6 @@ func diagnose(ctx context.Context, h *host.Host) *doctorReport {
 	probes.Go(func() { r.Dispatch.Audit = auditParity(readParity(ctx, h, "audit", "--version")) })
 	probes.Go(func() { r.Dispatch.Run = runParity(readParity(ctx, h, "run", "version")) })
 	probes.Go(func() { deps.Core.Core = coreState(ctx, h) })
-	probes.Go(func() { deps.Verify.Python.askVersion(ctx, h, nil) })
 	probes.Go(func() { podmanVersion(ctx, h, &deps.Sandbox.Podman) })
 	probes.Go(func() { r.Features.Capabilities = readCapabilities(ctx, h) })
 	probes.Go(func() { r.Features.Lockfiles, r.Features.lockfiles = readLockfileSupport(ctx, h) })
@@ -428,22 +419,6 @@ func (t toolsReport) presence(name string) presence {
 	return presence{Present: true, Path: &path}
 }
 
-// versionLimit is how long a tool has to print its version.
-const versionLimit = 10 * time.Second
-
-func (p *presence) askVersion(ctx context.Context, h *host.Host, env []string) {
-	if !p.Present {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, versionLimit)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, *p.Path, "--version")
-	cmd.Env = append(h.ToolEnv(), env...)
-	out, _ := cmd.Output()
-	line, _, _ := strings.Cut(string(out), "\n")
-	p.Version = strings.ToValidUTF8(line, "?")
-}
-
 func coreState(ctx context.Context, h *host.Host) presence {
 	core := component(h.Dir + "/safe-core")
 	if !core.Executable {
@@ -454,6 +429,9 @@ func coreState(ctx context.Context, h *host.Host) presence {
 	p.Version, _, _ = strings.Cut(string(out), "\n")
 	return p
 }
+
+// versionLimit is how long podman has to print its version.
+const versionLimit = 10 * time.Second
 
 // podmanVersion starts podman as the runner does: it keeps its configuration
 // under the home and refuses one that is no directory. In a process that can
@@ -469,11 +447,16 @@ func podmanVersion(ctx context.Context, h *host.Host, p *presence) {
 		p.Note = "present but not probed: this process runs no-new-privs (sandbox) and podman needs a privilege transition the sandbox denies"
 		return
 	}
-	env := []string{"HOME=" + h.Roots.Home}
+	ctx, cancel := context.WithTimeout(ctx, versionLimit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, *p.Path, "--version")
+	cmd.Env = append(h.ToolEnv(), "HOME="+h.Roots.Home)
 	if dir := fmt.Sprintf("/run/user/%d", os.Getuid()); isDir(dir) {
-		env = append(env, "XDG_RUNTIME_DIR="+dir)
+		cmd.Env = append(cmd.Env, "XDG_RUNTIME_DIR="+dir)
 	}
-	p.askVersion(ctx, h, env)
+	out, _ := cmd.Output()
+	line, _, _ := strings.Cut(string(out), "\n")
+	p.Version = strings.ToValidUTF8(line, "?")
 }
 
 func readCapabilities(ctx context.Context, h *host.Host) capabilities {

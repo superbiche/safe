@@ -3,9 +3,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"strings"
-
-	"github.com/superbiche/safe/internal/gpgstatus"
 )
 
 // The command names the denied action. Only the handoff needs the package,
@@ -29,36 +26,23 @@ func privateCommand(verb, id string) string {
 	return command
 }
 
-// The shell already refused. The pipe carries just the leading operand (empty
-// for signing), never the remaining options or a caller-provided command line.
-func reportOperatorRefusal(stderr io.Writer, kind, key string, operands []string) bool {
-	if kind != "npm" || len(operands) != 1 {
-		return false
+// gateReply reads one answer and leaves the next question's input alone. It
+// keeps one byte beyond "always", the longest answer there is, so that a longer
+// line is never taken for one.
+func gateReply(in io.Reader) (string, bool) {
+	var line [7]byte
+	var b [1]byte
+	n := 0
+	for {
+		if count, err := in.Read(b[:]); err != nil || count != 1 || b[0] == 0 {
+			return "", false
+		}
+		if b[0] == '\n' {
+			return string(line[:n]), true
+		}
+		if n < len(line) {
+			line[n] = b[0]
+			n++
+		}
 	}
-	arg := operands[0]
-	family, action, _ := strings.Cut(key, ":")
-	command := family + " " + action
-	switch key {
-	case "host-allow:add", "host-allow:update", "scripts-allow:add":
-		if arg == "" {
-			return false
-		}
-	case "host-allow:follow-signer add", "host-allow:follow-signer remove":
-		if !gpgstatus.ValidFingerprint(arg) {
-			return false
-		}
-		arg = strings.ToUpper(arg)
-	case "private-registry:add", "private-registry:remove", "private-registry:forget-origin":
-		if arg == "" || (action == "add" && strings.HasPrefix(arg, "-")) {
-			return false
-		}
-		command, arg = privateCommand(action, arg), ""
-	case "host-allow:export --sign", "private-registry:export --sign":
-		if arg != "" {
-			return false
-		}
-	default:
-		return false
-	}
-	return writeOperatorRefusal(stderr, command, arg) == nil
 }

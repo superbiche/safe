@@ -18,9 +18,9 @@ import (
 
 var errMiss = errors.New("scan cache miss")
 
-// Keep the tool order and byte format. Tool resolution stays with the
-// auditor, since delegates and probed scanners have different search paths.
-var tools = []string{"osv-scanner", "syft", "grype", "npm", "composer", "cargo", "cargo-audit", "govulncheck", "pip-audit"}
+// The order is part of the key. The auditor finds the tools: a package manager
+// and a scanner are looked up in different places.
+var tools = []string{"osv-scanner", "syft", "grype", "npm", "composer", "cargo-audit", "govulncheck", "pip-audit"}
 
 // Discovery alone misses symlinks, registry selection, per-project settings
 // and Python build metadata. Check each known root again after scanning.

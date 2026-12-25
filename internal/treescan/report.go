@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/auditfiles"
+	"github.com/superbiche/safe/internal/kev"
 	"github.com/superbiche/safe/internal/scanreport"
 )
 
@@ -29,9 +30,10 @@ func (r *run) publish(ev *evidence, j job) (report scanreport.Report, snapshot [
 		Machine: j.machine, Date: day, Timestamp: at.Format(isoSeconds),
 		Target: j.target, Project: j.project, Strategy: j.strategy, ScanMode: j.mode,
 	}
+	catalog, _ := kev.Store{Dir: r.data + "/ioc/catalogs"}.Read(at)
 	in := scanreport.Artifacts{
 		SBOM: ev.SBOM, OSV: ev.OSV, Grype: ev.Grype, Audits: ev.Audits, Source: ev.Source,
-		HasNPMLock: ev.NPMLock, Lockfiles: ev.Lockfiles, PrivateOmitted: j.private.omitted,
+		KEV: catalog, HasNPMLock: ev.NPMLock, Lockfiles: ev.Lockfiles, PrivateOmitted: j.private.omitted,
 	}
 	if omitted := j.private.omitted["npm"]; j.options.FilterPrivate || j.private.names["npm"] != nil {
 		in.Private = &scanreport.PrivateFilter{Filtered: omitted > 0, Omitted: omitted}

@@ -14,10 +14,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/laneredact"
+	"github.com/superbiche/safe/internal/linkpath"
 	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/projectlane"
 )
@@ -212,20 +214,75 @@ func inProject(address string) (first string, ok bool) {
 		!strings.ContainsAny(first, "*?[{")
 }
 
+var errOutsideProject = errors.New("leaves the project")
+
+func withinDir(target, root string) bool {
+	return strings.HasPrefix(target, strings.TrimSuffix(root, "/")+"/")
+}
+
+// followInside resolves target as the kernel does and returns its physical
+// path when it stays strictly inside root. A missing path that leaves root
+// through a link still returns errOutsideProject.
+func followInside(root, target string) (string, error) {
+	links := linkpath.New(nil)
+	realRoot, err := links.Follow(root)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := links.Follow(target)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if !withinDir(resolved, realRoot) {
+		return "", errOutsideProject
+	}
+	if err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
+// projectPath resolves rel below project as the kernel does and returns its
+// physical path when it stays strictly inside project.
+func projectPath(project, rel string) (string, error) {
+	links := linkpath.New(nil)
+	realRoot, err := links.Follow(project)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := links.Follow(realRoot + "/" + path.Clean(rel))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if !withinDir(resolved, realRoot) {
+		return "", errOutsideProject
+	}
+	if err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
 // show has the copies of the project, and the staging directory, give Composer
 // a directory of the project that path packages are in. from names what asks
 // for it.
-func (c *command) show(r *lane.Run, address, from string) {
+func (c *command) show(r *lane.Run, address string, from ...string) {
 	first, ok := inProject(address)
 	if !ok {
 		return // what asks for it says so itself
 	}
 	info, err := os.Lstat(r.Project + "/" + first)
 	switch {
-	case err != nil:
+	case errors.Is(err, fs.ErrNotExist):
 		return // Composer says that it is missing
+	case err != nil:
+		r.Collect("a path repository that cannot be read ("+laneredact.Text(address)+")", from...)
+		return
 	case !info.IsDir():
-		r.Collect("a path repository through a link ("+laneredact.Text(address)+")", from)
+		r.Collect("a path repository through a link ("+laneredact.Text(address)+")", from...)
+		return
+	}
+	if !c.checkPathAddress(r, address, path.Clean(address), from...) {
 		return
 	}
 	if !slices.Contains(c.links, first) {
@@ -238,18 +295,118 @@ func (c *command) show(r *lane.Run, address, from string) {
 	}
 }
 
+// checkPathAddress checks that a path repository address (literal or glob) and
+// any manifest inside it stay strictly inside the project when links are
+// followed as the kernel does.
+func (c *command) checkPathAddress(r *lane.Run, address, clean string, from ...string) bool {
+	fail := func(err error) bool {
+		if errors.Is(err, errOutsideProject) {
+			r.Collect("a path repository outside the project ("+laneredact.Text(address)+")", from...)
+		} else {
+			r.Collect("a path repository that cannot be read ("+laneredact.Text(address)+")", from...)
+		}
+		return false
+	}
+	checkDir := func(dir string) bool {
+		if _, err := followInside(r.Project, dir+"/composer.json"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fail(err)
+		}
+		return true
+	}
+	if !strings.ContainsAny(clean, "*?[{") {
+		dir, err := projectPath(r.Project, clean)
+		if errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+		if err != nil {
+			return fail(err)
+		}
+		return checkDir(dir)
+	}
+	parts := strings.Split(clean, "/")
+	split := slices.IndexFunc(parts, func(seg string) bool { return strings.ContainsAny(seg, "*?[{") })
+	prefixDir, err := projectPath(r.Project, strings.Join(parts[:split], "/"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		return fail(err)
+	}
+	dirs := []string{prefixDir}
+	for _, seg := range parts[split:] {
+		var next []string
+		for _, base := range dirs {
+			matches, err := filepath.Glob(base + "/" + seg)
+			if err != nil {
+				return fail(err)
+			}
+			for _, match := range matches {
+				resolved, err := followInside(r.Project, match)
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return fail(err)
+				}
+				next = append(next, resolved)
+			}
+		}
+		dirs = next
+	}
+	for _, dir := range dirs {
+		if info, err := os.Lstat(dir); err == nil && info.IsDir() {
+			if !checkDir(dir) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // watch adds the manifests of the path packages of a plan to the files the
-// command rests on.
-func (c *command) watch(r *lane.Run, lock *lockfile) {
+// command rests on. A path package whose directory or manifest leaves the
+// project or cannot be read is a cause, never a silence.
+func (c *command) watch(r *lane.Run, lock *lockfile) map[string]string {
+	odd := map[string]string{}
+	root, rootErr := linkpath.New(nil).Follow(r.Project)
+	collect := func(p pkg, why string) {
+		r.Collect(why, "composer.lock", "composer.json")
+		odd[p.name] = why
+	}
 	for _, p := range lock.packages {
 		if !p.local() || p.problem() != "" {
 			continue
 		}
-		rel := path.Join(p.url, "composer.json")
-		if raw, err := lane.ReadFile(r.Project + "/" + rel); err == nil {
-			c.live[rel] = lane.Digest(raw)
+		if rootErr != nil {
+			collect(p, "a path repository that cannot be read ("+laneredact.Text(p.url)+")")
+			continue
 		}
+		if _, err := projectPath(root, p.url); err != nil {
+			if errors.Is(err, errOutsideProject) {
+				collect(p, "a path repository outside the project ("+laneredact.Text(p.url)+")")
+			} else {
+				collect(p, "a path repository that cannot be read ("+laneredact.Text(p.url)+")")
+			}
+			continue
+		}
+		manifestPath, err := projectPath(root, path.Join(p.url, "composer.json"))
+		if err != nil {
+			if errors.Is(err, errOutsideProject) {
+				collect(p, "a path repository whose composer.json leaves the project ("+laneredact.Text(p.url)+")")
+			} else {
+				collect(p, "a path repository whose composer.json cannot be read ("+laneredact.Text(p.url)+")")
+			}
+			continue
+		}
+		raw, err := lane.ReadFile(manifestPath)
+		if err != nil {
+			collect(p, "a path repository whose composer.json cannot be read ("+laneredact.Text(p.url)+")")
+			continue
+		}
+		rel := strings.TrimPrefix(manifestPath, strings.TrimSuffix(root, "/")+"/")
+		c.live[rel] = lane.Digest(raw)
 	}
+	return odd
 }
 
 // checkLocal holds an installed path package to its directory. A link is
@@ -260,7 +417,29 @@ func checkLocal(project, vendor string, p pkg) *projectlane.TreeProblem {
 		t := trouble(p, kind, why)
 		return &t
 	}
-	at, source := vendor+"/"+p.name, project+"/"+path.Clean(p.url)
+	realVendor, err := filepath.EvalSymlinks(vendor)
+	if err != nil {
+		return wrong(projectlane.TreeUnreadable, err.Error())
+	}
+	links := linkpath.New(map[string]string{project + "/vendor": realVendor})
+	root, err := links.Follow(project)
+	if err != nil {
+		return wrong(projectlane.TreeUnreadable, err.Error())
+	}
+	wantDir, err := links.Follow(root + "/" + path.Clean(p.url))
+	if err != nil {
+		if !withinDir(wantDir, root) {
+			return wrong(projectlane.TreePathOutside, "its directory leaves the project")
+		}
+		return wrong(projectlane.TreeWrongOrigin, "its directory in the project cannot be read ("+err.Error()+")")
+	}
+	if !withinDir(wantDir, root) {
+		return wrong(projectlane.TreePathOutside, "its directory leaves the project")
+	}
+	if wantInfo, err := os.Lstat(wantDir); err != nil || !wantInfo.IsDir() {
+		return wrong(projectlane.TreeWrongOrigin, "its directory in the project is not a directory")
+	}
+	at := vendor + "/" + p.name
 	info, err := os.Lstat(at)
 	if err != nil {
 		return wrong(projectlane.TreeMissing, "")
@@ -269,7 +448,7 @@ func checkLocal(project, vendor string, p pkg) *projectlane.TreeProblem {
 		if !info.IsDir() {
 			return wrong(projectlane.TreeWrongOrigin, "it is not a directory")
 		}
-		if differs, err := copyOf(at, source); err != nil {
+		if differs, err := copyOf(at, wantDir, root, links, p.path()); err != nil {
 			return wrong(projectlane.TreeUnreadable, err.Error())
 		} else if differs != "" {
 			return wrong(projectlane.TreeWrongOrigin, differs)
@@ -280,17 +459,21 @@ func checkLocal(project, vendor string, p pkg) *projectlane.TreeProblem {
 	if err != nil {
 		return wrong(projectlane.TreeUnreadable, err.Error())
 	}
-	have, haveErr := os.Stat(at)
-	want, wantErr := os.Stat(source)
-	if haveErr != nil || wantErr != nil || !os.SameFile(have, want) {
-		return wrong(projectlane.TreeWrongOrigin, "it is a link to "+target+", not to its directory in the project")
-	}
 	if filepath.IsAbs(target) {
+		resolved, err := links.Follow(target)
+		if err != nil || !withinDir(resolved, root) || resolved != wantDir {
+			return wrong(projectlane.TreeWrongOrigin, "it is a link to "+target+", not to its directory in the project")
+		}
 		return nil
 	}
 	shorter, ok := strings.CutPrefix(target, "../../../")
 	if !ok {
 		return wrong(projectlane.TreeWrongOrigin, "it is a link to "+target+", which the lane cannot place")
+	}
+	// Resolve where the rewritten link will lead once vendor/ is in place.
+	resolved, err := links.Follow(root + "/vendor/" + path.Dir(p.name) + "/../../" + shorter)
+	if err != nil || !withinDir(resolved, root) || resolved != wantDir {
+		return wrong(projectlane.TreeWrongOrigin, "it is a link to "+target+", not to its directory in the project")
 	}
 	if err := errors.Join(os.Remove(at), os.Symlink("../../"+shorter, at)); err != nil {
 		return wrong(projectlane.TreeUnreadable, err.Error())
@@ -300,7 +483,7 @@ func checkLocal(project, vendor string, p pkg) *projectlane.TreeProblem {
 
 // copyOf names the first file of a mirrored directory that its source does not
 // have. Composer leaves out what the package excludes from its archives.
-func copyOf(dir, source string) (differs string, err error) {
+func copyOf(dir, source, root string, links *linkpath.Resolver, pkgPath string) (differs string, err error) {
 	err = filepath.WalkDir(dir, func(at string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
@@ -308,20 +491,65 @@ func copyOf(dir, source string) (differs string, err error) {
 		rel := strings.TrimPrefix(at, dir+"/")
 		if entry.Type()&os.ModeSymlink != 0 {
 			have, haveErr := os.Readlink(at)
-			if want, wantErr := os.Readlink(source + "/" + rel); haveErr != nil || wantErr != nil || have != want {
+			if haveErr != nil {
+				differs = rel + " cannot be read"
+				return filepath.SkipAll
+			}
+			dest, destErr := links.Follow(root + "/" + pkgPath + "/" + rel)
+			if (destErr != nil && !errors.Is(destErr, fs.ErrNotExist)) || !withinDir(dest, root) {
+				differs = rel + " leaves the project"
+				return filepath.SkipAll
+			}
+			parent, parentErr := followInside(root, filepath.Dir(source+"/"+rel))
+			if parentErr != nil {
+				differs = rel + " is not as in the project"
+				return filepath.SkipAll
+			}
+			want, wantErr := os.Readlink(parent + "/" + filepath.Base(rel))
+			if wantErr != nil || have != want {
 				differs = rel + " is not as in the project"
 				return filepath.SkipAll
 			}
 			return nil
 		}
-		have, haveErr := fileDigest(at)
-		if want, wantErr := fileDigest(source + "/" + rel); haveErr != nil || wantErr != nil || have != want {
+		if !entry.Type().IsRegular() {
+			differs = rel + " is not a regular file"
+			return filepath.SkipAll
+		}
+		srcFile, srcErr := followInside(root, source+"/"+rel)
+		if srcErr != nil {
+			if errors.Is(srcErr, errOutsideProject) {
+				differs = rel + " leaves the project"
+			} else {
+				differs = rel + " is not as in the project"
+			}
+			return filepath.SkipAll
+		}
+		have, haveErr := regularDigest(at)
+		want, wantErr := regularDigest(srcFile)
+		if haveErr != nil || wantErr != nil || have != want {
 			differs = rel + " is not as in the project"
 			return filepath.SkipAll
 		}
 		return nil
 	})
 	return differs, err
+}
+
+func regularDigest(path string) (string, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New(path + " is not a regular file")
+	}
+	return streamDigest(file)
 }
 
 // --- clones ---------------------------------------------------------------------

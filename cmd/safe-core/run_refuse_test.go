@@ -2,10 +2,9 @@ package main
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/superbiche/safe/internal/roots"
 )
 
 func TestRunRefusal(t *testing.T) {
@@ -32,13 +31,10 @@ func TestRunRefusal(t *testing.T) {
 		t.Run(c.reason, func(t *testing.T) {
 			useRoots(t, t.TempDir())
 			r, _ := loadRoots()
-			var out, diag strings.Builder
-			fields := append([]string{"non-tty"}, c.operands...)
-			input := strings.Join(append(fields, "end", ""), "\x00")
-			rc := run([]string{"run-refuse", "npm", c.reason}, strings.NewReader(input), &out, &diag)
-			want := strings.Join([]string{"run-refusal/1", "npm", c.reason, c.code, "end", ""}, "\x00")
-			if rc != 0 || out.String() != want || !strings.Contains(diag.String(), c.message) || strings.Contains(diag.String(), "private-marker") {
-				t.Fatal(rc, out.String(), diag.String())
+			var diag strings.Builder
+			rc := reportRefusal(r, "npm", c.reason, "non-tty", c.operands, &diag)
+			if strconv.Itoa(rc) != c.code || !strings.Contains(diag.String(), c.message) || strings.Contains(diag.String(), "private-marker") {
+				t.Fatal(rc, diag.String())
 			}
 			raw, err := os.ReadFile(r.Data + "/run/audit.log")
 			if c.record == "" {
@@ -58,80 +54,12 @@ func TestRunRefusal(t *testing.T) {
 func TestRefusalFailures(t *testing.T) {
 	useRoots(t, t.TempDir())
 	r, _ := loadRoots()
-	for _, c := range []struct{ kind, reason, input string }{
-		{"npm", "path", "non-tty\x00x\x00"},
-		{"npm", "unknown", "non-tty\x00a\x001\x00end\x00"},
-		{"bun", "path", "non-tty\x00x\x00extra\x00end\x00"},
-		{"npm", "path", "bad\x00x\x00end\x00"},
-		{"npm", "execute", "non-tty\x00end\x00"},
-		{"unknown", "path", "interactive\x00x\x00end\x00"},
-	} {
-		var out, diag strings.Builder
-		if runRefuse([]string{c.kind, c.reason}, strings.NewReader(c.input), &out, &diag) == 0 || out.Len() != 0 || diag.Len() != 0 {
-			t.Fatal(c)
-		}
-	}
-	if _, err := os.Stat(r.Data); !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
 	if err := os.MkdirAll(r.Data+"/run/audit.log", 0700); err != nil {
 		t.Fatal(err)
 	}
-	var out, diag strings.Builder
-	input := "interactive\x00a\x001\x00caller=private-marker\x00end\x00"
-	rc := runRefuse([]string{"uv", "unknown"}, strings.NewReader(input), &out, &diag)
-	if rc != 0 || out.String() != "run-refusal/1\x00uv\x00unknown\x00102\x00end\x00" || !strings.Contains(diag.String(), "cannot append") || strings.Contains(diag.String(), "private-marker") {
-		t.Fatal(rc, out.String(), diag.String())
-	}
-}
-
-func TestManagementRefusal(t *testing.T) {
-	old := loadRoots
-	t.Cleanup(func() { loadRoots = old })
-	loadRoots = func() (roots.Roots, error) {
-		t.Fatal("syntax reporter looked up roots")
-		return roots.Roots{}, nil
-	}
-	for _, tc := range []struct {
-		kind, reason, input, message string
-	}{
-		{"npm", "syntax-host-allow", "non-tty|host-allow|rm|end|", "usage: safe run host-allow remove <pkg>"},
-		{"npm", "syntax-scripts-allow", "interactive|scripts-allow|bad|private-marker|end|", "unknown scripts-allow subcommand: bad"},
-		{"npm", "syntax-private-registry", "non-tty|private-registry|forget-origin|end|", "usage: safe run private-registry forget-origin <host>"},
-		{"npm", "syntax-one-shot-project", "non-tty|one-shot-project|bad|end|", "unknown one-shot-project subcommand: bad"},
-		{"npm", "syntax-options:host-allow:export", "non-tty|host-allow:export|--out|private-marker|end|", "--out requires --sign"},
-		{"npm", "syntax-options:private-registry:add", "interactive|private-registry:add|--owner|private-marker|--origin|end|", "--origin requires a value"},
-		{"npm", "syntax-host-allow", "non-tty|host-allow|follow|--bad|end|", ""},
-		{"npm", "syntax-scripts-allow", "non-tty|host-allow|rm|end|", ""},
-		{"npm", "syntax-options:host-allow:export", "non-tty|private-registry:export|--out|end|", ""},
-		{"npm", "syntax-options:host-allow:export", "non-tty|host-allow:export|--sign|end|", ""},
-		{"npm", "syntax-options:bad", "non-tty|bad|--bad|end|", ""},
-		{"uv", "syntax-options:host-allow:import", "non-tty|host-allow:import|end|", ""},
-		{"npm", "syntax-block", "non-tty|block|add|private-marker|bad\xff\n|end|", "unknown flag: bad\xff\n"},
-		{"npm", "syntax-block", "interactive|block|rm||end|", "usage: safe run block remove <pkg>"},
-		{"npm", "syntax-audit", "non-tty|audit|--since|private-marker|--since|end|", "--since requires a value"},
-		{"npm", "syntax-link", "non-tty|link|--force|end|private-marker|end|", "unknown flag: end"},
-		{"npm", "syntax-block", "non-tty|block|add|end", ""},
-		{"npm", "syntax-block", "non-tty|block|add|valid|end|", ""},
-		{"npm", "syntax-block", "non-tty|audit|--since|end|", ""},
-		{"npm", "syntax-link", "interactive|link|--force|end|", ""},
-		{"npm", "syntax-audit", "non-tty|--no-init|audit|--since|end|", ""},
-		{"npm", "syntax-audit", "non-tty|audit|--since|1d|end|", ""},
-		{"bun", "syntax-link", "interactive|link|bad|end|", ""},
-		{"npm", "syntax-link", "non-tty|end|", ""},
-	} {
-		var out, diag strings.Builder
-		in := strings.NewReader(strings.ReplaceAll(tc.input, "|", "\x00"))
-		rc := runRefuse([]string{tc.kind, tc.reason}, in, &out, &diag)
-		if tc.message == "" {
-			if rc != 3 || out.Len() != 0 || diag.Len() != 0 {
-				t.Errorf("unexpected reply for %q: %d %q %q", tc.input, rc, out.String(), diag.String())
-			}
-			continue
-		}
-		want := "run-refusal/1\x00npm\x00" + tc.reason + "\x001\x00end\x00"
-		if rc != 0 || out.String() != want || diag.String() != runError+tc.message+"\n" {
-			t.Errorf("%q: %d %q %q", tc.input, rc, out.String(), diag.String())
-		}
+	var diag strings.Builder
+	rc := reportRefusal(r, "uv", "unknown", "interactive", []string{"a", "1", "caller=private-marker"}, &diag)
+	if rc != 102 || !strings.Contains(diag.String(), "cannot append") || strings.Contains(diag.String(), "private-marker") {
+		t.Fatal(rc, diag.String())
 	}
 }

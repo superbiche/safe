@@ -212,6 +212,9 @@ func (r *Run) readAdvisories(d *decision) (why, said string) {
 	for _, id := range d.asked {
 		d.evidence.Identities = append(d.evidence.Identities, projectlane.IdentityEvidence{Name: id.Name, Version: id.Version, Coverage: "missing", Gap: why})
 	}
+	if len(names) > 0 {
+		d.evidence.Unread = why
+	}
 	return why, said
 }
 
@@ -525,7 +528,7 @@ func whole(report projectlane.Report) error {
 		}
 	}
 	slices.Sort(have)
-	if !slices.Equal(have, []string{"adverse_advisory", "blocking_advisory", "malice", "missing_evidence", "socket_root", "wait"}) {
+	if !slices.Equal(have, []string{"adverse_advisory", "blocking_advisory", "malice", "missing_evidence", "wait"}) {
 		return fmt.Errorf("a clear decision did not judge every class")
 	}
 	return nil

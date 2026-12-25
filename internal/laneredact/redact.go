@@ -340,16 +340,19 @@ func redactURLUserinfo(s []byte) []byte {
 		}
 		pos := i + idx
 		after := pos + 3
-		j := after
-		for j < len(s) && s[j] != '/' && s[j] != '@' && !isASCIISpace(s[j]) {
+		j, at := after, -1
+		for j < len(s) && s[j] != '/' && !isASCIISpace(s[j]) {
+			if s[j] == '@' {
+				at = j // a password can hold one: the last ends the userinfo
+			}
 			j++
 		}
-		if j < len(s) && s[j] == '@' {
+		if at >= 0 {
 			out = append(out, s[copied:after]...)
 			out = append(out, "***@"...)
-			copied = j + 1
-			i = j + 1
-		} else if j < len(s) && s[j] == '/' && j > after && s[j-1] == ':' {
+			copied = at + 1
+		}
+		if j < len(s) && s[j] == '/' && j > after && s[j-1] == ':' {
 			// s[after:j] holds no '/'; only a trailing ':' right before '/' can start "://".
 			i = j - 1
 		} else if j < len(s) {

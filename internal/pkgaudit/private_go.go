@@ -132,7 +132,7 @@ func (a *Auditor) GoProject(options map[string]string, argv []string) int {
 			continue
 		}
 		version := cmp.Or(m.version, "unknown")
-		if p := a.blocked(m.path, version); p != nil {
+		if p := a.blocked("go", m.path, version); p != nil {
 			return finish(p)
 		}
 		routes[at].named = true

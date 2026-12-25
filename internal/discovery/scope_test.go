@@ -36,13 +36,15 @@ func relatives(t *testing.T, base string, paths []string) []string {
 	return out
 }
 
-const pnpmWorkspace = "# what pnpm installs\npackages:\n  - 'apps/*'\n  - evals\n  - \"infra/**\"\n  - '!infra/old'\n\nonlyBuiltDependencies:\n  - esbuild\n"
+const pnpmWorkspace = "# what pnpm installs\npackages:\n  - 'apps/*'\n  - evals\n  - \"infra/**\"\n  - 'sites/**/app'\n  - '!infra/old'\n\nonlyBuiltDependencies:\n  - esbuild\n"
 
 func TestAnInstallDoesNotReachAVendoredRepository(t *testing.T) {
 	files := map[string]string{
 		"pnpm-workspace.yaml": pnpmWorkspace, "package.json": "{}", "pnpm-lock.yaml": "",
 		"apps/web/package.json": "{}", "apps/web/package-lock.json": "{}",
 		"infra/a/b/package.json": "{}", "infra/a/b/yarn.lock": "",
+		"sites/fr/shop/app/yarn.lock":           "",
+		"sites/fr/old/yarn.lock":                "",
 		"tools/bare/package.json":               "{}",
 		".repos/effect/package.json":            "{}",
 		".repos/effect/pnpm-lock.yaml":          "",
@@ -56,13 +58,13 @@ func TestAnInstallDoesNotReachAVendoredRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := relatives(t, base, inv.OutsideWorkspace(base)), []string{".repos/effect", ".repos/mixed", "infra/old"}; !slices.Equal(got, want) {
+	if got, want := relatives(t, base, inv.OutsideWorkspace(base)), []string{".repos/effect", ".repos/mixed", "infra/old", "sites/fr/old"}; !slices.Equal(got, want) {
 		t.Errorf("outside = %q, want %q", got, want)
 	}
-	if got, want := relatives(t, base, inv.Lockfiles), []string{".repos/mixed/Cargo.lock", "apps/web/package-lock.json", "infra/a/b/yarn.lock", "pnpm-lock.yaml"}; !slices.Equal(got, want) {
+	if got, want := relatives(t, base, inv.Lockfiles), []string{".repos/mixed/Cargo.lock", "apps/web/package-lock.json", "infra/a/b/yarn.lock", "pnpm-lock.yaml", "sites/fr/shop/app/yarn.lock"}; !slices.Equal(got, want) {
 		t.Errorf("lockfiles = %q, want %q", got, want)
 	}
-	if got, want := relatives(t, base, inv.Roots), []string{".", ".repos/mixed", "apps/web", "infra/a/b", "tools/bare"}; !slices.Equal(got, want) {
+	if got, want := relatives(t, base, inv.Roots), []string{".", ".repos/mixed", "apps/web", "infra/a/b", "sites/fr/shop/app", "tools/bare"}; !slices.Equal(got, want) {
 		t.Errorf("roots = %q, want %q", got, want)
 	}
 	if !inv.Outside(filepath.Join(base, ".repos/mixed")) || inv.Outside(filepath.Join(base, "apps/web")) || inv.Outside(base) {

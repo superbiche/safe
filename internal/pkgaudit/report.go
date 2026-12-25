@@ -9,6 +9,7 @@ import (
 
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/jsonfile"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/verdict"
 )
 
@@ -88,7 +89,7 @@ func (t *audit) resolutionStatus() string {
 
 func (t *audit) document() document {
 	d := document{
-		Timestamp: t.stamp(), SourceIdentity: t.q.source(), Spec: t.q.spec, Package: t.q.name, Op: t.q.op,
+		Timestamp: t.stamp(), SourceIdentity: t.q.source(), Spec: redactCredentials(t.q.spec), Package: redactCredentials(t.q.name), Op: t.q.op,
 		Ecosystem: t.q.ecosystem, Installer: t.q.selection.installer, Verdict: t.Verdict,
 		ResolvedVersions: some(t.resolved.versions),
 		Resolution:       documentResolution{t.resolutionStatus(), t.resolved.method, t.resolved.source, t.resolved.asked},
@@ -123,8 +124,8 @@ func (t *audit) keep(data []byte) (string, error) {
 	if _, err := os.Stat(dir); err != nil && t.noInit {
 		return "", nil
 	}
-	name := strings.NewReplacer("@", "_at_", "/", "_", ":", "_", " ", "_").Replace(t.q.name)
-	path := dir + "/" + t.today() + "-" + name + "-" + notInAFileName.ReplaceAllString(t.version, "-") + ".json"
+	name := strings.NewReplacer("@", "_at_", "/", "_", ":", "_", " ", "_").Replace(redactCredentials(t.q.name))
+	path := dir + "/" + t.today() + "-" + name + "-" + notInAFileName.ReplaceAllString(redactCredentials(t.version), "-") + ".json"
 	return path, os.WriteFile(path, data, 0o600)
 }
 
@@ -156,8 +157,8 @@ func (t *audit) logAudit() {
 	type fields = map[string]any
 	t.log(fields{
 		"ts": t.stamp(), "event": "package_audit", "safe_version": t.host.Version,
-		"spec": t.q.spec, "op": t.q.op, "ecosystem": t.q.ecosystem, "installer": t.q.selection.installer, "gate": t.q.gate, "verdict": t.Verdict,
-		"resolution": fields{"status": t.resolutionStatus(), "method": t.resolved.method, "primary": t.version, "versions": some(t.resolved.versions)},
+		"spec": redactCredentials(t.q.spec), "op": t.q.op, "ecosystem": t.q.ecosystem, "installer": t.q.selection.installer, "gate": t.q.gate, "verdict": t.Verdict,
+		"resolution": fields{"status": t.resolutionStatus(), "method": t.resolved.method, "primary": redactCredentials(t.version), "versions": some(t.resolved.versions)},
 		"release": fields{
 			"version": given(t.ages.youngest), "primary_age_days": t.primaryAge(), "cooldown_days": t.cooldown, "waived": t.ReleaseExempt,
 		},
@@ -172,8 +173,8 @@ func (t *audit) logAudit() {
 // print writes the report for a person.
 func (t *audit) print() {
 	var b strings.Builder
-	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
-	line("[safe audit] checking %s (%s)\n", audittool.Clean(t.q.spec), audittool.Clean(t.q.ecosystem))
+	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", laneredact.Args(args)...) }
+	line("[safe audit] checking %s (%s)\n", audittool.Clean(redactCredentials(t.q.spec)), audittool.Clean(t.q.ecosystem))
 	if t.resolved.ok {
 		how := t.resolved.method
 		if t.resolved.source != "" {

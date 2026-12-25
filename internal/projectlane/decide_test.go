@@ -7,6 +7,9 @@ import (
 )
 
 func hit(id, severity string) AdvisoryHit { return AdvisoryHit{ID: id, Severity: severity} }
+func lowImpact(id, severity string) AdvisoryHit {
+	return AdvisoryHit{ID: id, Severity: severity, LowImpact: true}
+}
 func mal(id string) AdvisoryHit {
 	return AdvisoryHit{ID: id, Severity: SeverityCritical, Malware: true}
 }
@@ -130,6 +133,39 @@ func TestDecide(t *testing.T) {
 			evidence:   evidenceOf(read("p", "1.0.0", hit("GHSA-a", "unknown"))),
 			noBaseline: true,
 			want:       outcomeWant{"stopped", ClassAdverseAdvisory, ExitPolicy}},
+		{name: "low impact on a development dependency informs, whatever the severity",
+			target:     map[string]map[string]any{"node_modules/p": with(entry("p", "1.0.0"), map[string]any{"dev": true})},
+			evidence:   evidenceOf(read("p", "1.0.0", lowImpact("GHSA-a", "critical"), lowImpact("GHSA-b", "high"), hit("GHSA-c", "low"))),
+			noBaseline: true,
+			want:       outcomeWant{"clear", "", 0},
+			check: func(t *testing.T, r Report) {
+				var classes []string
+				for _, item := range r.Advisories.Introduced {
+					classes = append(classes, item.ID+" "+item.Class)
+				}
+				if !reflect.DeepEqual(classes, []string{"GHSA-a development", "GHSA-b development", "GHSA-c below_high"}) {
+					t.Fatalf("introduced = %v", classes)
+				}
+			}},
+		{name: "another weakness on a development dependency gates",
+			target:   map[string]map[string]any{"node_modules/p": with(entry("p", "1.0.0"), map[string]any{"dev": true})},
+			evidence: evidenceOf(read("p", "1.0.0", lowImpact("GHSA-a", "high"), hit("GHSA-b", "high"))), noBaseline: true,
+			want: outcomeWant{"stopped", ClassAdverseAdvisory, ExitPolicy}},
+		{name: "low impact on a dependency that ships gates",
+			target: pkgs("p", "1.0.0"), evidence: evidenceOf(read("p", "1.0.0", lowImpact("GHSA-a", "critical"))), noBaseline: true,
+			want: outcomeWant{"stopped", ClassBlockingAdvisory, ExitBlock}},
+		{name: "low impact on a version that ships elsewhere in the tree gates",
+			target: map[string]map[string]any{
+				"node_modules/q":                entry("q", "1.0.0"),
+				"node_modules/q/node_modules/p": entry("p", "1.0.0"),
+				"node_modules/p":                with(entry("p", "1.0.0"), map[string]any{"dev": true}),
+			},
+			evidence: evidenceOf(read("q", "1.0.0"), read("p", "1.0.0", lowImpact("GHSA-a", "high"))), noBaseline: true,
+			want: outcomeWant{"stopped", ClassAdverseAdvisory, ExitPolicy}},
+		{name: "a known-malware record on a development dependency blocks",
+			target:   map[string]map[string]any{"node_modules/p": with(entry("p", "1.0.0"), map[string]any{"dev": true})},
+			evidence: evidenceOf(read("p", "1.0.0", mal("MAL-1"))), noBaseline: true,
+			want: outcomeWant{"stopped", ClassMalice, ExitBlock}},
 		{name: "a new moderate informs and never gates",
 			target: pkgs("p", "1.0.0"), noBaseline: true,
 			evidence: evidenceOf(read("p", "1.0.0", hit("GHSA-a", "moderate"), hit("GHSA-b", "low"))),
@@ -515,27 +551,15 @@ func TestFollowedClosureAllowanceClearingRules(t *testing.T) {
 		t.Fatalf("(d) named root (Releases.Root) wait cleared by closure allowance: %+v", r.Outcome)
 	}
 
-	// (e) NEVER clears any Socket outcome (adverse, consent_required, pending).
-	for _, out := range []string{SocketAdverse, SocketConsentRequired, SocketPending} {
-		r = Decide(Input{
-			Target:   graphOf(t, pkgs("dep", "1.0.0")),
-			Evidence: evidenceOf(read("dep", "1.0.0")).accepting(Acceptance{Kind: AcceptFollowedClosure, Name: "dep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-1"}, Causes: []string{"release_too_new"}}),
-			Socket:   socketOf(sroot("dep", "1.0.0", out)),
-		})
-		if r.Outcome.Status != "stopped" || r.Outcome.Class != ClassSocketRoot {
-			t.Fatalf("(e) socket %s cleared by closure allowance: %+v", out, r.Outcome)
-		}
-	}
-
-	// (f) NEVER clears blocking advisory, malice, missing evidence, or non-default host.
+	// (e) NEVER clears blocking advisory, malice, missing evidence, or non-default host.
 	if r = Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: evidenceOf(read("dep", "1.0.0", hit("GHSA-c", SeverityCritical))).accepting(closureAdv("dep", "1.0.0", "GHSA-c")), Socket: socketOf()}); r.Outcome.Class != ClassBlockingAdvisory {
-		t.Fatalf("(f) blocking advisory cleared: %+v", r.Outcome)
+		t.Fatalf("(e) blocking advisory cleared: %+v", r.Outcome)
 	}
 	if r = Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: evidenceOf(read("dep", "1.0.0", mal("MAL-1"))).accepting(closureAdv("dep", "1.0.0", "GHSA-1")), Socket: socketOf()}); r.Outcome.Class != ClassMalice {
-		t.Fatalf("(f) malice cleared: %+v", r.Outcome)
+		t.Fatalf("(e) malice cleared: %+v", r.Outcome)
 	}
 	if r = Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: evidenceOf(gap("dep", "1.0.0")).accepting(closureAdv("dep", "1.0.0", "GHSA-1")), Socket: socketOf()}); r.Outcome.Class != ClassMissingEvidence {
-		t.Fatalf("(f) missing evidence cleared: %+v", r.Outcome)
+		t.Fatalf("(e) missing evidence cleared: %+v", r.Outcome)
 	}
 	mirrorTarget := map[string]map[string]any{"node_modules/dep": with(entry("dep", "1.0.0"), map[string]any{"resolved": "https://mirror.example/dep/-/dep-1.0.0.tgz"})}
 	if r = Decide(Input{
@@ -544,17 +568,17 @@ func TestFollowedClosureAllowanceClearingRules(t *testing.T) {
 		Evidence:      evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh))).accepting(Acceptance{Kind: AcceptFollowedClosure, Name: "dep", Version: "1.0.0", Host: "mirror.example", Advisories: []string{"GHSA-1"}, Causes: []string{}}),
 		Socket:        socketOf(),
 	}); r.Outcome.Class != ClassAdverseAdvisory {
-		t.Fatalf("(f) non-default host cleared: %+v", r.Outcome)
+		t.Fatalf("(e) non-default host cleared: %+v", r.Outcome)
 	}
 
-	// (g) Bundled member: cleared ONLY by closure allowance on covering artifact, never on bundled member name.
+	// (f) Bundled member: cleared ONLY by closure allowance on covering artifact, never on bundled member name.
 	bundled := bundledGraph("cover", "inner")
 	bundEv := evidenceOf(read("cover", "2.0.0"), read("inner", "2.0.0", hit("GHSA-b", SeverityHigh)))
 	if r = Decide(Input{Target: graphOf(t, bundled), Evidence: bundEv.accepting(closureAdv("inner", "2.0.0", "GHSA-b")), Socket: socketOf()}); r.Outcome.Status == "clear" {
-		t.Fatalf("(g) closure allowance on bundled member cleared covering bytes: %+v", r.Outcome)
+		t.Fatalf("(f) closure allowance on bundled member cleared covering bytes: %+v", r.Outcome)
 	}
 	if r = Decide(Input{Target: graphOf(t, bundled), Evidence: bundEv.accepting(closureAdv("cover", "2.0.0", "GHSA-b")), Socket: socketOf()}); r.Outcome.Status != "clear" {
-		t.Fatalf("(g) closure allowance on covering artifact did not clear: %+v", r.Outcome)
+		t.Fatalf("(f) closure allowance on covering artifact did not clear: %+v", r.Outcome)
 	}
 }
 
@@ -626,7 +650,7 @@ func TestFollowedClosureConfirmationClearsNothingWithoutTheSocketDocument(t *tes
 		ev := evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh))).accepting(accept(AcceptLocalExact, "dep", "1.0.0"))
 		ev.Answered = ans
 		return Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: ev, Socket: socket,
-			Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: ans}})
+			Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Answered: ans}})
 	}
 	if r := origin(socketOf()); r.Outcome.Status != "clear" || len(r.ConfirmedClosureRecords) != 1 {
 		t.Fatalf("with a Socket document that names nothing: outcome=%+v records=%+v", r.Outcome, r.ConfirmedClosureRecords)

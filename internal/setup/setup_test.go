@@ -28,6 +28,7 @@ func TestMain(m *testing.M) {
 	case name == "safe":
 		fmt.Println(`{"features":{"npm_project_lane":"on","npm_project_lane_readiness":{"state":"not_ready","causes":[1,2]}}}`)
 	case name == "safe-run":
+		os.WriteFile(filepath.Dir(os.Args[0])+"/../asked", []byte(strings.Join(os.Args[1:], " ")), 0o600)
 	default:
 		os.Exit(m.Run())
 	}
@@ -283,6 +284,9 @@ func TestFollowRecordKeepsTheSelection(t *testing.T) {
 	if got := m.read(m.config("release-follow.json")); !strings.Contains(got, `["--no-wrappers","--review-timer"]`) {
 		t.Errorf("the flags: %s", got)
 	}
+	if got := m.read(m.bin("safe-components")); got != "schema=1\ncomponents=audit,run\n" {
+		t.Errorf("the components: %q", got)
+	}
 	m.write(m.config("release-follow.json"), `{"install_flags":["--unknown"]}`)
 	m.refused(true, 1, "names an unsupported option")
 }
@@ -310,7 +314,11 @@ func TestDisplacedToolComesBack(t *testing.T) {
 	for _, name := range displaced {
 		m.write(m.bin(name), real)
 	}
+	m.link(m.bin("safe-run"), m.bin(wrapper.Runners[1]))
 	m.install()
+	if got, want := m.read(m.config("runner-links")), strings.Join(wrapper.Runners, "\n")+"\n"; got != want {
+		t.Errorf("the order of runner-links depends on how each link was made: %q", got)
+	}
 	for _, name := range displaced {
 		if m.read(m.bin(name)+".original") != real || m.read(m.bin(name)) == real {
 			t.Errorf("%s was not moved aside", name)
@@ -327,8 +335,90 @@ func TestDisplacedToolComesBack(t *testing.T) {
 	}
 }
 
-// An update of the tool wrote over the link: the uninstaller cannot tell which
-// of the two is the one to keep, and says that both are there.
+// Safe moves only files aside. Another thing of that name stays, and does not
+// keep the wrapper in place.
+func TestForeignOriginalStays(t *testing.T) {
+	m := newMachine(t)
+	m.install()
+	m.write(m.bin("npm.original")+"/file", "mine")
+	m.link("npm.original/file", m.bin("yarn.original"))
+	m.uninstall()
+	if exists(m.bin("npm")) || exists(m.bin("yarn")) {
+		t.Error("a wrapper is still there")
+	}
+	if m.read(m.bin("npm.original")+"/file") != "mine" || m.read(m.bin("yarn.original")) != "mine" {
+		t.Error("what is not safe's was moved")
+	}
+}
+
+// safe-run finds a runner that was moved aside only through its configuration.
+func TestUnrecordedRunnerGoesBack(t *testing.T) {
+	name := displaced[1]
+	for _, config := range []string{"not json", ""} {
+		m := newMachine(t)
+		m.write(m.bin(name), "real")
+		m.write(m.config("run/config.json"), config)
+		err := m.run(true)
+		if f, _ := errors.AsType[*failure](err); f == nil || f.code != 1 || !strings.Contains(f.text, "could not be installed for: "+name) {
+			t.Errorf("%q: got %v", config, err)
+		}
+		if m.read(m.bin(name)) != "real" || isLink(m.bin(name)) || exists(m.bin(name)+".original") {
+			t.Errorf("%q: %s is not back where it was", config, name)
+		}
+		linked := slices.DeleteFunc(slices.Clone(wrapper.Runners), func(runner string) bool { return runner == name })
+		if got := m.read(m.config("runner-links")); got != strings.Join(linked, "\n")+"\n" {
+			t.Errorf("%q: runner-links: %q", config, got)
+		}
+		if m.read(m.config("run/config.json")) != config {
+			t.Errorf("%q: the configuration changed", config)
+		}
+		if !strings.Contains(m.stderr, "could not record the real "+name+" in "+m.config("run/config.json")) || strings.Contains(m.stderr, "moved real runners aside") {
+			t.Errorf("%q: the report:\n%s", config, m.stderr)
+		}
+		m.write(m.config("run/config.json"), `{"kept":true}`)
+		m.install()
+		if got := m.read(m.config("run/config.json")); !isLink(m.bin(name)) || !strings.Contains(got, `"kept"`) || !strings.Contains(got, m.bin(name)+".original") {
+			t.Errorf("%q: the next run did not link %s: %s", config, name, got)
+		}
+	}
+}
+
+// The stores cannot be written: the run stops before it moves a tool.
+func TestUnwritableStoresMoveNothing(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	m := newMachine(t)
+	m.write(m.bin(displaced[1]), "real")
+	m.write(m.config("run/config.json"), "{}")
+	if err := os.Chmod(m.config("run"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(m.config("run"), 0o700) })
+	err := m.run(true)
+	if f, _ := errors.AsType[*failure](err); f == nil || f.code != 1 || !strings.Contains(f.text, m.config("run")) {
+		t.Errorf("got %v", err)
+	}
+	if m.read(m.bin(displaced[1])) != "real" || exists(m.bin(displaced[1])+".original") {
+		t.Error("the tool was moved")
+	}
+}
+
+func TestRunLinkIsNamedWhereItIsNeeded(t *testing.T) {
+	m := newMachine(t)
+	m.install()
+	if strings.Contains(m.stderr, "safe run link") {
+		t.Errorf("the runners are linked, and the next step is to link them:\n%s", m.stderr)
+	}
+	m = newMachine(t)
+	m.install("--run")
+	if !strings.Contains(m.stderr, "safe run link") {
+		t.Errorf("no runner is linked, and nothing says how:\n%s", m.stderr)
+	}
+}
+
+// What safe had put in the tool's place is gone. The uninstaller cannot tell
+// which file is the one to keep, and says where the other one is.
 func TestStrandedOriginalIsNamed(t *testing.T) {
 	m := newMachine(t)
 	for _, name := range displaced {
@@ -348,8 +438,26 @@ func TestStrandedOriginalIsNamed(t *testing.T) {
 		if m.read(m.bin(name)) != "new" || m.read(m.bin(name)+".original") != "old" {
 			t.Errorf("one of the two files of %s is gone", name)
 		}
-		if !strings.Contains(m.stderr, m.bin(name)+".original is beside it") {
+		if !strings.Contains(m.stderr, "left "+m.bin(name)+".original in place") {
 			t.Errorf("nothing names %s.original:\n%s", name, m.stderr)
+		}
+	}
+
+	runner := displaced[1]
+	for _, elsewhere := range []string{"", "/usr/bin/true"} {
+		m = newMachine(t)
+		m.write(m.bin(runner), "old")
+		m.install()
+		os.Remove(m.bin(runner))
+		if elsewhere != "" {
+			m.link(elsewhere, m.bin(runner))
+		}
+		m.uninstall()
+		if now, _ := os.Readlink(m.bin(runner)); now != elsewhere || exists(m.bin(runner)) != (elsewhere != "") {
+			t.Errorf("the operator's change of %s was undone: now %q", runner, now)
+		}
+		if m.read(m.bin(runner)+".original") != "old" || !strings.Contains(m.stderr, "left "+m.bin(runner)+".original in place") {
+			t.Errorf("the original is gone, or nothing names it:\n%s", m.stderr)
 		}
 	}
 }
@@ -415,19 +523,63 @@ func TestRefusals(t *testing.T) {
 	m.refused(true, host.Policy, "needs an absolute path", "--data-dir", "/a\nb")
 	m.refused(true, host.Policy, "is not a directory of safe's own", "--config-dir", m.home)
 	m.refused(true, host.Policy, "is not a directory of safe's own", "--config-dir", m.home+"/.local")
-	m.environ = []string{"SAFE_BIN_DIR=/elsewhere"}
-	m.refused(true, host.Policy, "SAFE_BIN_DIR=/elsewhere is set and differs")
-	m.environ = []string{"SAFE_AGENT_SKILL_DIRS=/elsewhere"}
-	m.refused(false, host.Policy, "SAFE_AGENT_SKILL_DIRS=/elsewhere is set and differs")
-	m.environ = []string{"SAFE_BIN_DIR=" + m.home + "/.local/bin/"}
+	m.write(m.bin("safe"), "#!/bin/sh\n")
+	m.refused(true, host.Operator, "a dispatcher with no record is installed in "+filepath.Dir(m.bin("safe")))
+	os.Remove(m.bin("safe"))
 	m.install()
-	m.environ = nil
 
 	m.refused(true, host.Operator, "the roots differ from this installation's", "--data-dir", m.home+"/data")
 	m.refused(false, host.Operator, "the roots differ from this installation's", "--purge", "--data-dir", m.home+"/data")
+	if err := m.run(true, "--print-record", "--data-dir", m.home+"/data"); err != nil || !strings.Contains(m.stderr, "would need the typed confirmation") {
+		t.Errorf("--print-record over other roots: %v\n%s", err, m.stderr)
+	}
+	record := roots.Defaults(m.home)
+	record.Config = m.home
+	m.write(m.bin("safe-roots"), record.Text())
+	m.refused(false, host.Policy, "is not a directory of safe's own", "--purge")
 	m.write(m.bin("safe-roots"), "schema=2\n")
 	m.refused(true, host.Operator, "cannot be read")
 	m.refused(false, host.Policy, "nothing is guessed")
+	usual := roots.Defaults(m.home)
+	m.uninstall("--bin-dir", usual.Bin, "--config-dir", usual.Config, "--data-dir", usual.Data,
+		"--completions-dir", usual.Completions, "--cache-dir", usual.Cache, "--zshrc", usual.Zshrc)
+	if exists(m.bin("safe")) || !isDir(usual.Config) {
+		t.Error("an uninstall that is told every root removes the programs and keeps the stores")
+	}
+}
+
+// The programs refuse a record that is too long, so none is written.
+func TestRecordThatNobodyWouldRead(t *testing.T) {
+	m := newMachine(t)
+	long := m.home + strings.Repeat("/"+strings.Repeat("d", 200), roots.MaxRecordBytes/200)
+	err := m.run(true, "--cache-dir", long)
+	if f, _ := errors.AsType[*failure](err); f == nil || f.code != host.Policy || !strings.Contains(f.text, "make a record of more than") {
+		t.Errorf("got %v", err)
+	}
+	if exists(m.bin("safe-roots")) || exists(m.bin("safe")) {
+		t.Error("something was installed")
+	}
+}
+
+// A variable that named a root once is refused when it names another place, and
+// does nothing when it agrees.
+func TestRootVariables(t *testing.T) {
+	m := newMachine(t)
+	usual := roots.Defaults(m.home)
+	agree := []string{"SAFE_AGENT_SKILL_DIRS=" + m.home + "/.claude/skills:" + m.home + "/.codex/skills", "XDG_CONFIG_HOME=/elsewhere", "XDG_DATA_HOME=/elsewhere"}
+	for _, v := range rootVariables {
+		want := usual.Get(v.key) + v.below
+		agree = append(agree, v.name+"="+want+"/")
+		m.environ = []string{v.name + "=/elsewhere"}
+		m.refused(true, host.Policy, v.name+"=/elsewhere is set and differs from the root chosen here ("+want+")")
+	}
+	m.environ = []string{"SAFE_AGENT_SKILL_DIRS=/elsewhere"}
+	m.refused(true, host.Policy, "SAFE_AGENT_SKILL_DIRS=/elsewhere is set and differs")
+	m.environ = agree
+	m.install()
+	if record, err := roots.Read(m.bin("safe-roots")); err != nil || describe(record) != describe(usual) {
+		t.Errorf("the record: %v %v", record, err)
+	}
 }
 
 // Stores that are not in the usual places are removed only on the operator's
@@ -439,6 +591,75 @@ func TestWipeOfOtherRootsIsConfirmed(t *testing.T) {
 	m.uninstall()
 	if !isDir(m.home + "/data") {
 		t.Error("the data is gone")
+	}
+}
+
+// The configuration can be a link, and a record written by hand can end its path
+// with a slash. What the link leads to is not safe's.
+func TestWipeRemovesTheLinkOnly(t *testing.T) {
+	m := newMachine(t)
+	m.install()
+	mine := m.home + "/dotfiles/safe"
+	m.write(mine+"/note", "mine")
+	os.RemoveAll(m.home + "/.config/safe")
+	m.link(mine, m.home+"/.config/safe")
+	record := roots.Defaults(m.home)
+	record.Config += "/"
+	m.write(m.bin("safe-roots"), record.Text())
+	m.uninstall("--purge")
+	if exists(m.home+"/.config/safe") || m.read(mine+"/note") != "mine" {
+		t.Error("--purge goes through a link")
+	}
+}
+
+// "safe ref" takes the right to write from the clones it keeps.
+func TestWipeRemovesReadOnlyClones(t *testing.T) {
+	m := newMachine(t)
+	m.install()
+	clone := m.home + "/.local/share/safe/references/x/repo"
+	m.write(clone+"/dir/file", "text")
+	for _, dir := range []string{clone + "/dir", clone} {
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.uninstall("--purge")
+	if exists(m.home + "/.local/share/safe") {
+		t.Error("the clones are still there")
+	}
+}
+
+// The first releases had aliases for the runners, and "safe run link" makes
+// links outside the directory of the programs, which only safe-run knows.
+func TestUninstallOfAnEarlierRelease(t *testing.T) {
+	m := newMachine(t)
+	m.install()
+	aliases := []string{"safe-install", "safe-npx", "safe-bunx", "safe-uvx", "safe-pipx-run"}
+	for _, name := range aliases {
+		m.write(m.bin(name), "old")
+	}
+	m.uninstall()
+	for _, name := range aliases {
+		if exists(m.bin(name)) {
+			t.Errorf("%s is still there", name)
+		}
+	}
+	if got := m.read(m.home + "/.local/asked"); got != "unlink" {
+		t.Errorf("safe-run was asked %q", got)
+	}
+}
+
+// A tool whose wrapper cannot be written keeps its name and is reported.
+func TestFailedWrapperGivesTheToolBack(t *testing.T) {
+	path := t.TempDir() + "/" + displaced[0]
+	if err := os.WriteFile(path, []byte("real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var o outcome
+	o.place(path, false, func() error { return errors.New("no space") })
+	raw, _ := os.ReadFile(path)
+	if string(raw) != "real" || exists(path+".original") || !slices.Equal(o.failed, displaced[:1]) || len(o.moved)+len(o.done) > 0 {
+		t.Errorf("the tool: %q, %+v", raw, o)
 	}
 }
 
@@ -485,6 +706,59 @@ func TestMiseShims(t *testing.T) {
 	leads(m.bin("mise"))
 	if !strings.Contains(m.stderr, "run 'mise reshim'") {
 		t.Errorf("nothing says how to repair the shims:\n%s", m.stderr)
+	}
+}
+
+// The shims are given to the first mise a shell would start, as long as a link
+// can name it.
+func TestRealMise(t *testing.T) {
+	dir := t.TempDir()
+	program := func(name, text string, mode os.FileMode) {
+		t.Helper()
+		path := dir + "/" + name + "/mise"
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o600), os.Chmod(path, mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const real = "#!/bin/sh\n"
+	program("real", real, 0o755)
+	program("other", real, 0o755)
+	program("line\n", real, 0o755)
+	program("unreadable", "\x7fELF", 0o111)
+	program("wrapper", real+wrapper.Marker("mise")+"\n", 0o755)
+	program("here", real, 0o755)
+	program("here/sub", real, 0o755)
+	program("here/\n", real, 0o755)
+	program("nothing", real, 0o644)
+	const relative, none = "a version manager found through a relative PATH entry", "no non-wrapper mise"
+	for _, c := range []struct{ cwd, path, want, why string }{
+		{"here", "@real", "@real", ""},
+		{"here", "@wrapper:@nothing:@real:@other", "@real", ""},
+		{"here", "@real/", "@real", ""},
+		{"here", "@real:", "@real", ""},
+		{"here", "@line\n", "@line\n", ""},
+		{"here", "@unreadable:@real", "@unreadable", ""}, // it can only be executed: no script, so no wrapper
+		{"here", ":@real", "", relative},
+		{"here", "@nothing::@real", "", relative},
+		{"here", "@wrapper:", "", relative},
+		{"here", "", "", relative},
+		{"here", ".:@real", "", relative},
+		{"here", "sub:@real", "", relative},
+		{"here", "@nothing:\n", "", relative},
+		{"nothing", "@nothing:\n", "", none},
+		{"nothing", "@nothing:\n:@real", "@real", ""},
+		{"nothing", "sub:@wrapper", "", none},
+	} {
+		t.Chdir(dir + "/" + c.cwd)
+		at := strings.NewReplacer("@", dir+"/")
+		s := &session{h: &host.Host{Caller: callerenv.Capture([]string{"PATH=" + at.Replace(c.path)})}}
+		want := at.Replace(c.want)
+		if want != "" {
+			want += "/mise"
+		}
+		if path, why := s.realMise(); path != want || !strings.Contains(why, c.why) || (why == "") != (c.why == "") {
+			t.Errorf("in %s, PATH=%q: got %q %q, want %q %q", c.cwd, c.path, path, why, want, c.why)
+		}
 	}
 }
 

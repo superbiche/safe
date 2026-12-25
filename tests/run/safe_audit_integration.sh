@@ -14,7 +14,6 @@ export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) a
 export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_RUN="$ROOT/bin/safe-run"
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
 
@@ -28,33 +27,12 @@ require() {
 require bash
 require jq
 
-bash -n "$SAFE_RUN"
-pass "bash syntax"
-
-# Regression: the sandboxed audit preflight fetched an unpinned npm package
-# named `safe-audit` (npx --yes) that this repo never published — a latent
-# typosquat vector. It was removed; guard against its return.
-! grep -qE 'npx .*package-audit' "$SAFE_RUN" || fail "container npx safe-audit fetch reintroduced"
-! grep -q 'safe_audit_check_spec\|safe_audit_check_unknown' "$SAFE_RUN" || fail "container audit preflight function reintroduced"
-pass "no unpinned npx safe-audit preflight in bin/safe-run"
-
 tmp="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail "cannot build safe-core"
 
 mockbin="$tmp/mockbin"
 mkdir -p "$mockbin"
-
-cat > "$mockbin/podman" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$SAFE_AUDIT_CALL_LOG"
-case "$1" in
-  image) exit 0 ;;
-  run) jq -cn --arg verdict "${SAFE_AUDIT_VERDICT:-GO}" '{verdict:$verdict}' ;;
-  *) exit 1 ;;
-esac
-SH
-chmod +x "$mockbin/podman"
 
 cat > "$mockbin/npx-real" <<'SH'
 #!/usr/bin/env bash
@@ -89,55 +67,15 @@ SAFE_RUN="$(safe_test_front "$LAYOUT")/safe-run"
 # the bare `bash -c` cases that do not set PATH themselves.
 export PATH="$mockbin:$PATH"
 
-run_fixture() {
-  local verdict="$1" script="$2"
-  SAFE_RUN_CONFIG_DIR="$tmp/config-$verdict" \
-  SAFE_RUN_DATA_DIR="$tmp/data-$verdict" \
-  SAFE_AUDIT_DATA_DIR="$tmp/audit-data-$verdict" \
-  SAFE_AUDIT_VERDICT="$verdict" \
-  SAFE_AUDIT_CALL_LOG="$tmp/audit-calls-$verdict.log" \
-  HOST_RUNNER_CALL_LOG="$tmp/host-runner-$verdict.log" \
-  SAFE_TEST_RUN="$SAFE_RUN" \
-  PATH="$mockbin:$PATH" \
-    bash -c "$script" safe-run
-}
-
-# A sandbox-known package runs straight in the sandbox. The host-side unknown
-# preflight (Fibery #86) fires ONLY on the unknown path, after the
-# sandbox-known early-return, so a sandbox-known package is never re-audited.
-# The sandbox's own sbom audit still lands.
-SAFE_TEST_AUDIT_PROBE_LOG="$tmp/probe-SANDBOXKNOWN.log" \
-run_fixture SANDBOXKNOWN '
-  set -- version
-  source "$SAFE_TEST_RUN" >/dev/null
-  ensure_dirs
-  RUNNER_KIND=npm
-  mark_sandbox_known knownpkg 1.0.0
-  # This case stubs the standalone Bash container call. The native post-run audit
-  # and bypass of unknown preflight are exercised in sandbox_exec.sh.
-  CORE_EXE="$CONFIG_DIR/missing-core"
-  run_sandbox() { SANDBOX_AUDIT_EXTRA="sbom_vulns=0"; return 0; }
-  dispatch_run knownpkg@1.0.0
-'
-[[ ! -s "$tmp/audit-calls-SANDBOXKNOWN.log" ]] || fail "a preflight invoked podman before the sandbox"
-[[ ! -s "$tmp/probe-SANDBOXKNOWN.log" ]] || fail "sandbox-known package was re-audited by the host-side preflight"
-grep -q 'SANDBOX.*OK.*sbom_vulns=0' "$tmp/data-SANDBOXKNOWN/audit.log" || fail "sandbox audit omitted sbom_vulns"
-pass "sandbox-known package runs in sandbox with sbom audit, no preflight"
-
-run_fixture GO '
-  set -- version
-  source "$SAFE_TEST_RUN" >/dev/null
-  ensure_dirs
-  RUNNER_KIND=npm
-  tmpfile=$(mktemp)
-  jq --arg p hostpkg --arg v 2.0.0 ".packages[\$p] = {version:\$v, reason:\"fixture\"}" "$HOST_ALLOW_FILE" > "$tmpfile"
-  mv "$tmpfile" "$HOST_ALLOW_FILE"
-  tmpfile=$(mktemp)
-  jq --arg p "'"$mockbin"'/npx-real" ".runners.npx_real = \$p" "$CONFIG_FILE" > "$tmpfile"
-  mv "$tmpfile" "$CONFIG_FILE"
-  dispatch_run hostpkg@2.0.0 --flag
-'
-[[ ! -s "$tmp/audit-calls-GO.log" ]] || fail "safe audit ran before host-allow"
+# A pinned package runs on the host, and its execution is recorded once.
+mkdir -p "$tmp/config-GO"
+printf '{"packages":{"hostpkg":{"version":"2.0.0"}}}\n' > "$tmp/config-GO/host-allow.json"
+printf '{"runners":{"npx_real":"%s"}}\n' "$mockbin/npx-real" > "$tmp/config-GO/config.json"
+SAFE_RUN_CONFIG_DIR="$tmp/config-GO" SAFE_RUN_DATA_DIR="$tmp/data-GO" SAFE_AUDIT_DATA_DIR="$tmp/audit-data-GO" \
+  HOST_RUNNER_CALL_LOG="$tmp/host-runner-GO.log" SAFE_TEST_AUDIT_PROBE_LOG="$tmp/probe-GO.log" \
+  "$SAFE_RUN" hostpkg@2.0.0 --flag </dev/null || fail "pinned package did not run on the host"
+[[ ! -e "$tmp/probe-GO.log" ]] || fail "safe audit ran before host-allow"
+grep -q -- '--package=hostpkg@2.0.0 -- hostpkg --flag' "$tmp/host-runner-GO.log" || fail "host runner arguments: $(cat "$tmp/host-runner-GO.log")"
 jq -e 'select(.package == "hostpkg" and .version == "2.0.0" and .runner == "npx")' "$tmp/audit-data-GO/host-allow-log.jsonl" >/dev/null || fail "host-allow JSONL log missing"
 [[ "$(wc -l < "$tmp/audit-data-GO/host-allow-log.jsonl")" -eq 1 ]] || fail "host-allow JSONL contains blank lines"
 pass "host-allow JSONL logging"
@@ -145,7 +83,7 @@ pass "host-allow JSONL logging"
 # Ticket 2888. With no real runner linked, a host run asks the version manager for it (`mise which <runner> --tool=node`). That
 # manager is the first `mise` on the caller's PATH that is not safe's wrapper, and it is safe that looks it up by name: found through
 # an empty, `.` or relative entry it is a file of the current directory. It is never started, and the real manager is not asked in
-# its place: the lookup returns 3 and the host run refuses with one line and exit 100. On absolute entries, or with the relative
+# its place: the host run refuses with one line and exit 100. On absolute entries, or with the relative
 # entry after the manager's directory, the real manager answers and the wrapper named mise is never run.
 mgr="$tmp/mgr-rel"
 runner_name="npx"
@@ -156,6 +94,10 @@ printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\n[[ "$1" == which ]] && 
   "$mgr/real.argv" "$mgr/installs/node/24/bin/$runner_name" > "$mgr/real/mise"
 chmod +x "$mgr/wrap/mise" "$mgr/real/mise" "$mgr/installs/node/24/bin/$runner_name"
 # trailing and sole-empty: an empty entry is the current directory wherever it stands, the last one included, and so is an empty PATH.
+mgr_layout="$(safe_test_layout "$ROOT" "$mgr/layout" --strict-env --roots-under "$mgr/roots")"
+mkdir -p "$mgr/roots/config/run"
+printf '{"packages":{"hostpkg":{"version":"2.0.0"}}}\n' > "$mgr/roots/config/run/host-allow.json"
+mgr_run() { ( cd "$mgr/proj" && env -i HOME="$mgr" PATH="$mgr_path" "$mgr_layout/safe-run" --no-init "$@" </dev/null 2>&1 ); }
 for placement in first dot empty relative trailing sole-empty absolute after; do
   rm -rf "$mgr/proj"
   mkdir -p "$mgr/proj"
@@ -176,33 +118,19 @@ for placement in first dot empty relative trailing sole-empty absolute after; do
     chmod +x "$mgr_file"
   fi
   st=0
-  out="$(MGR_REL_PROJ="$mgr/proj" MGR_REL_PATH="$mgr_path" MGR_REL_RUNNER="$runner_name" run_fixture "MGRREL-$placement" '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    cd "$MGR_REL_PROJ"
-    SAFE_CALLER_PATH="$MGR_REL_PATH"
-    lookup_rc=0
-    got="$(host_runner_binary "$MGR_REL_RUNNER")" || lookup_rc=$?
-    printf "lookup rc=%s got=%s\n" "$lookup_rc" "$got"
-    cmd_status 2>/dev/null | grep -F "] $MGR_REL_RUNNER " || true
-    RUNNER_KIND=npm
-    printf "%s\n" "{\"packages\":{\"hostpkg\":{\"version\":\"2.0.0\"}}}" > "$HOST_ALLOW_FILE"
-    dispatch_run hostpkg@2.0.0 --flag
-  ' 2>&1)" || st=$?
+  row="$(mgr_run status | grep -F "] $runner_name ")" || true
+  out="$(mgr_run hostpkg@2.0.0 --flag)" || st=$?
   [[ ! -e "$mgr/project-mise.ran" ]] || fail "manager through a relative entry ($placement): the directory's manager file ran: $(head -c 300 "$mgr/project-mise.ran")"
   [[ ! -e "$mgr/reentered" ]] || fail "manager lookup ($placement): the wrapper named mise was run"
   case "$placement" in
     absolute|after)
       [[ "$st" == 0 ]] || fail "manager on absolute entries ($placement): exit $st: $out"
-      grep -qxF "lookup rc=0 got=$mgr/installs/node/24/bin/$runner_name" <<<"$out" || fail "manager on absolute entries ($placement): the runner was not resolved: $out"
       grep -q "^which $runner_name --tool=node\$" "$mgr/real.argv" || fail "manager on absolute entries ($placement): the real manager was not asked"
       grep -q -- '--package=hostpkg@2.0.0' "$mgr/runner.argv" || fail "manager on absolute entries ($placement): the real runner did not run"
       ;;
     *)
       [[ "$st" == 100 ]] || fail "manager through a relative entry ($placement): expected exit 100, got $st: $out"
-      grep -qxF "lookup rc=3 got=" <<<"$out" || fail "manager through a relative entry ($placement): the lookup did not return 3: $out"
-      grep -q 'not asked of mise: a version manager found through a relative PATH entry' <<<"$out" || fail "manager through a relative entry ($placement): the status row does not say it: $out"
+      grep -q 'not asked of mise: a version manager found through a relative PATH entry' <<<"$row" || fail "manager through a relative entry ($placement): the status row does not say it: $row"
       [[ "$(grep -c 'BLOCKED' <<<"$out")" -eq 1 ]] || fail "manager through a relative entry ($placement): expected one BLOCKED line: $out"
       [[ "$(tail -n 1 <<<"$out")" == *"BLOCKED: $runner_name — a version manager found through a relative PATH entry (mise): "*'; details: safe explain' ]] \
         || fail "manager through a relative entry ($placement): not the expected final line: $out"
@@ -231,25 +159,13 @@ pass "host run with no linked runner: a version manager found through an empty o
 pass "host-allow update needs the operator before spec validation and store mutation"
 
 
-SAFE_RUN_CONFIG_DIR="$tmp/config-add-non-tty" \
-SAFE_RUN_DATA_DIR="$tmp/data-add-non-tty" \
-SAFE_AUDIT_VERDICT=GO \
-SAFE_AUDIT_CALL_LOG="$tmp/audit-calls-add-non-tty.log" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-ERR_FILE="$tmp/add-non-tty.err" \
-PATH="$mockbin:$PATH" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    set +e
-    ( cmd_host_allow_add hostpkg@2.0.0 ) >/dev/null 2>"$ERR_FILE"
-    rc=$?
-    set -e
-    [[ "$rc" -eq 102 ]]
-    grep -q "interactive operator terminal" "$ERR_FILE"
-    [[ "$(jq -r ".packages | length" "$HOST_ALLOW_FILE")" == "0" ]]
-  ' safe-run || fail "host-allow add non-TTY was not refused with exit 102"
+mkdir -p "$tmp/config-add-non-tty"
+printf '{"packages":{}}\n' > "$tmp/config-add-non-tty/host-allow.json"
+rc=0
+SAFE_RUN_CONFIG_DIR="$tmp/config-add-non-tty" SAFE_RUN_DATA_DIR="$tmp/data-add-non-tty" \
+  "$SAFE_RUN" host-allow add hostpkg@2.0.0 </dev/null >/dev/null 2>"$tmp/add-non-tty.err" || rc=$?
+[[ "$rc" -eq 102 ]] && grep -q "interactive operator terminal" "$tmp/add-non-tty.err" || fail "host-allow add non-TTY was not refused with exit 102"
+[[ "$(jq -r '.packages | length' "$tmp/config-add-non-tty/host-allow.json")" == 0 ]] || fail "host-allow add non-TTY wrote a grant"
 pass "host-allow add refuses non-TTY with legible exit 102"
 
 command_path_err="$tmp/command-path.err"
@@ -272,99 +188,6 @@ set -e
 grep -q "BLOCKED: invalid package name" "$invalid_name_err" || fail "invalid package name refusal not BLOCKED-formatted"
 grep -q "safe explain" "$invalid_name_err" || fail "invalid package name refusal missing safe explain pointer"
 pass "invalid package name refuses with BLOCKED contract and exit 103"
-
-podman_log="$tmp/podman.log"
-cat > "$mockbin/podman" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$PODMAN_CALL_LOG"
-case "$1" in
-  image) exit 0 ;;
-  create) printf 'container1234567890\n' ;;
-  start) exit 0 ;;
-  rm) exit 0 ;;
-esac
-SH
-chmod +x "$mockbin/podman"
-
-PATH="$mockbin:$PATH" \
-SAFE_RUN_CONFIG_DIR="$tmp/config-podman-nontty" \
-SAFE_RUN_DATA_DIR="$tmp/data-podman-nontty" \
-PODMAN_CALL_LOG="$podman_log" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    RUNNER_KIND=npm
-    PKG_NAME=podpkg
-    PKG_VERSION=1.0.0
-    run_sandbox podpkg 1.0.0
-  ' safe-run
-grep -q '^start -a container1234567890$' "$podman_log" || fail "non-tty podman start flags changed"
-grep -q -- '--network=none' "$podman_log" || fail "default sandbox did not disable network"
-grep -q -- '/work:Z,ro' "$podman_log" || fail "default sandbox did not mount project read-only"
-
-rm -f "$podman_log"
-PATH="$mockbin:$PATH" \
-SAFE_RUN_CONFIG_DIR="$tmp/config-podman-relaxed" \
-SAFE_RUN_DATA_DIR="$tmp/data-podman-relaxed" \
-PODMAN_CALL_LOG="$podman_log" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    RUNNER_KIND=npm
-    ALLOW_WRITE=1
-    ALLOW_NETWORK=1
-    run_sandbox podpkg 1.0.0
-  ' safe-run
-! grep -q -- '--network=none' "$podman_log" || fail "network opt-in still disabled network"
-grep -q -- '/work:Z,rw' "$podman_log" || fail "write opt-in did not mount project read-write"
-pass "write and network opt-ins relax package sandbox"
-
-rm -f "$podman_log"
-PATH="$mockbin:$PATH" \
-SAFE_RUN_CONFIG_DIR="$tmp/config-podman-tty" \
-SAFE_RUN_DATA_DIR="$tmp/data-podman-tty" \
-PODMAN_CALL_LOG="$podman_log" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    is_tty() { return 0; }
-    ensure_dirs
-    RUNNER_KIND=npm
-    PKG_NAME=podpkg
-    PKG_VERSION=1.0.0
-    run_sandbox podpkg 1.0.0
-  ' safe-run
-grep -q '^start -ai container1234567890$' "$podman_log" || fail "tty podman start did not attach stdin"
-pass "podman start preserves interactive stdin"
-
-rm -f "$podman_log"
-secret_dir="$tmp/secret-project"
-mkdir -p "$secret_dir"
-: > "$secret_dir/.env"
-set +e
-PATH="$mockbin:$PATH" \
-SAFE_RUN_CONFIG_DIR="$tmp/config-secret-nontty" \
-SAFE_RUN_DATA_DIR="$tmp/data-secret-nontty" \
-PODMAN_CALL_LOG="$podman_log" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-  bash -c '
-    cd "'"$secret_dir"'"
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    RUNNER_KIND=npm
-    run_sandbox secretpkg 1.0.0
-  ' safe-run
-rc=$?
-set -e
-[[ "$rc" -ne 0 ]] || fail "secret-like files did not block non-tty sandbox"
-[[ ! -s "$podman_log" ]] || fail "secret-like files blocked after podman execution started"
-pass "secret-like files block non-tty sandbox unless allowed"
 
 help_output="$("$SAFE_RUN" --help)"
 grep -q 'sandbox-known' <<<"$help_output" || fail "help omits the sandbox decision tiers"
@@ -755,173 +578,15 @@ set -e
 [[ "$rc" -eq 42 ]] || fail "a64 local bin non-zero exit expected rc=42, got $rc: $(cat "$tmp/a64-rc.err")"
 pass "local bin (npx and bunx) restores caller env with node_modules/.bin prepended to PATH (ruling a64)"
 
-# ---------------------------------------------------------------------------
-# Host-side unknown-package audit preflight (Fibery #86)
-#
-# The preflight re-audits an unknown package host-side (installed safe-audit,
-# no container) on the proceed path, before it is sandboxed. safe-audit is
-# mocked (see $mockbin/safe-audit) so the suite stays hermetic. The BLOCK->104
-# case is the falsifier: without the preflight an unknown package sandboxes
-# (rc 0), never 104.
-# ---------------------------------------------------------------------------
-
-# Exercise standalone preflight after the terminal check. The installed Go
-# review path uses the same cases in TestSandboxReview. The launcher is
-# stubbed to record that execution was reached. FORCE=1 sets --force.
-preflight_fixture='
-  set -- version
-  source "$SAFE_TEST_RUN" >/dev/null
-  ensure_dirs
-  is_tty() { return 0; }
-  RUNNER_KIND=npm
-  PKG_NAME=freshpkg
-  PKG_VERSION=9.9.9
-  PKG_VERSION_USER_SPECIFIED=1
-  SKIP_PROMPT=1
-  [[ "${FORCE:-0}" == "1" ]] && FORCE_AUDIT_OVERRIDE=1
-  mark_sandbox_known() { :; }
-  shell_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
-  shell_package_sandbox unknown npx "$PKG_NAME" "$PKG_VERSION"
-'
-
-# A: BLOCK verdict refuses with exit 104 before the sandbox (the falsifier).
-set +e
-SAFE_RUN_CONFIG_DIR="$tmp/config-pf-block" SAFE_RUN_DATA_DIR="$tmp/data-pf-block" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_TEST_AUDIT_PROBE_RC=20 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
-SAFE_TEST_AUDIT_PROBE_LOG="$tmp/pf-block-probe.log" \
-PREFLIGHT_RAN_LOG="$tmp/pf-block-ran.log" \
-  bash -c "$preflight_fixture" safe-run >"$tmp/pf-block.err" 2>&1
-rc=$?
-set -e
-[[ "$rc" -eq 104 ]] || fail "unknown BLOCK preflight expected exit 104, got $rc"
-[[ ! -e "$tmp/pf-block-ran.log" ]] || fail "BLOCK preflight reached the sandbox"
-[[ -s "$tmp/pf-block-probe.log" ]] || fail "BLOCK preflight did not invoke safe-audit"
-grep -q 'to override' "$tmp/pf-block.err" || fail "BLOCK refusal omits the --force override hint"
-pass "unknown-package BLOCK verdict refuses with exit 104 before sandboxing"
-
-# A2 (ticket 1682): the auditor of the preflight is the sibling of safe-run, whatever the environment names. With SAFE_AUDIT_BIN and SAFE_AUDIT_PATH
-# naming an auditor that answers GO, the preflight still asks the sibling (BLOCK, 104) and the named one never runs. On the release before the
-# ticket an explicit SAFE_AUDIT_BIN won: the package went on to the sandbox.
-cat > "$tmp/env-named-audit" <<SH
-#!/usr/bin/env bash
-printf 'env-named auditor: %s\n' "\$*" >> "$tmp/pf-env-named-ran.log"
-printf '%s' '{"verdict":"GO","warn_causes":[]}'
-exit 0
-SH
-chmod +x "$tmp/env-named-audit"
-set +e
-SAFE_RUN_CONFIG_DIR="$tmp/config-pf-env" SAFE_RUN_DATA_DIR="$tmp/data-pf-env" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_AUDIT_BIN="$tmp/env-named-audit" SAFE_AUDIT_PATH="$tmp/env-named-audit" \
-SAFE_TEST_AUDIT_PROBE_RC=20 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
-SAFE_TEST_AUDIT_PROBE_LOG="$tmp/pf-env-probe.log" \
-PREFLIGHT_RAN_LOG="$tmp/pf-env-ran.log" \
-  bash -c "$preflight_fixture" safe-run >"$tmp/pf-env.err" 2>&1
-rc=$?
-set -e
-[[ "$rc" -eq 104 ]] || fail "preflight with an auditor named by the environment expected exit 104 from the sibling, got $rc"
-[[ ! -e "$tmp/pf-env-named-ran.log" ]] || fail "the auditor the environment names ran: $(cat "$tmp/pf-env-named-ran.log")"
-[[ -s "$tmp/pf-env-probe.log" ]] || fail "the sibling auditor was not asked"
-[[ ! -e "$tmp/pf-env-ran.log" ]] || fail "a package the sibling auditor blocks reached the sandbox"
-pass "the preflight asks the auditor beside safe-run, never the one SAFE_AUDIT_BIN or SAFE_AUDIT_PATH names"
-
-# B: --force (operator TTY) overrides the BLOCK into the sandbox, logged.
-set +e
-SAFE_RUN_CONFIG_DIR="$tmp/config-pf-force" SAFE_RUN_DATA_DIR="$tmp/data-pf-force" \
-SAFE_TEST_RUN="$SAFE_RUN" FORCE=1 \
-SAFE_TEST_AUDIT_PROBE_RC=20 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
-SAFE_TEST_AUDIT_PROBE_LOG="$tmp/pf-force-probe.log" \
-PREFLIGHT_RAN_LOG="$tmp/pf-force-ran.log" \
-  bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
-rc=$?
-set -e
-[[ "$rc" -eq 0 ]] || fail "--force override expected exit 0, got $rc"
-[[ -s "$tmp/pf-force-ran.log" ]] || fail "--force did not reach the sandbox"
-grep -q 'PREFLIGHT | interactive | BLOCK_FORCED' "$tmp/data-pf-force/audit.log" || fail "--force override not logged as BLOCK_FORCED"
-pass "--force overrides a BLOCK verdict into the sandbox (TTY, logged)"
-
-# C: WARN with a real package finding warns and continues into the sandbox.
-set +e
-SAFE_RUN_CONFIG_DIR="$tmp/config-pf-warn" SAFE_RUN_DATA_DIR="$tmp/data-pf-warn" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_TEST_AUDIT_PROBE_RC=10 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"WARN","warn_causes":["malware"]}' \
-PREFLIGHT_RAN_LOG="$tmp/pf-warn-ran.log" \
-  bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
-rc=$?
-set -e
-[[ "$rc" -eq 0 ]] || fail "WARN preflight expected exit 0, got $rc"
-[[ -s "$tmp/pf-warn-ran.log" ]] || fail "WARN preflight did not continue into the sandbox"
-grep -q 'PREFLIGHT | interactive | WARN' "$tmp/data-pf-warn/audit.log" || fail "WARN preflight not logged"
-pass "unknown-package WARN warns and continues into the sandbox"
-
-# D: infra-only WARN is audit breakage, not a package finding -> inconclusive.
-set +e
-SAFE_RUN_CONFIG_DIR="$tmp/config-pf-infra" SAFE_RUN_DATA_DIR="$tmp/data-pf-infra" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_TEST_AUDIT_PROBE_RC=10 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"WARN","warn_causes":["socket_unavailable"]}' \
-PREFLIGHT_RAN_LOG="$tmp/pf-infra-ran.log" \
-  bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
-rc=$?
-set -e
-[[ "$rc" -eq 0 ]] || fail "infra-only WARN expected exit 0, got $rc"
-[[ -s "$tmp/pf-infra-ran.log" ]] || fail "infra-only WARN did not continue into the sandbox"
-grep -q 'PREFLIGHT | interactive | INCONCLUSIVE' "$tmp/data-pf-infra/audit.log" || fail "infra-only WARN not logged as INCONCLUSIVE"
-pass "unknown-package infra-only WARN degrades to inconclusive, never blocks"
-
-# E: clean GO continues and is logged as GO.
-set +e
-SAFE_RUN_CONFIG_DIR="$tmp/config-pf-go" SAFE_RUN_DATA_DIR="$tmp/data-pf-go" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-PREFLIGHT_RAN_LOG="$tmp/pf-go-ran.log" \
-  bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
-rc=$?
-set -e
-[[ "$rc" -eq 0 ]] || fail "GO preflight expected exit 0, got $rc"
-[[ -s "$tmp/pf-go-ran.log" ]] || fail "GO preflight did not continue into the sandbox"
-grep -q 'PREFLIGHT | interactive | GO' "$tmp/data-pf-go/audit.log" || fail "GO preflight not logged"
-pass "unknown-package clean GO continues into the sandbox"
-
-# F: no installed safe-audit -> degrade honestly (warn + continue), no verdict. A safe-run with NO auditor beside it (and the mock one on PATH).
-mkdir -p "$tmp/lonely"; install -m 0755 "$ROOT/bin/safe-run" "$tmp/lonely/safe-run"
-safe_test_write_roots "$tmp/lonely" "$tmp/lonely-roots" || fail "record for the lonely runner"
-set +e
-SAFE_RUN_CONFIG_DIR="$tmp/config-pf-missing" SAFE_RUN_DATA_DIR="$tmp/data-pf-missing" \
-SAFE_TEST_RUN="$(safe_test_front "$tmp/lonely")/safe-run" \
-SAFE_TEST_AUDIT_PROBE_LOG="$tmp/pf-missing-probe.log" \
-PREFLIGHT_RAN_LOG="$tmp/pf-missing-ran.log" \
-  bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
-rc=$?
-set -e
-[[ "$rc" -eq 0 ]] || fail "missing safe-audit expected exit 0, got $rc"
-[[ -s "$tmp/pf-missing-ran.log" ]] || fail "missing safe-audit did not continue into the sandbox"
-[[ ! -e "$tmp/pf-missing-probe.log" ]] || fail "missing safe-audit somehow probed"
-grep -q 'PREFLIGHT | interactive | UNAVAILABLE' "$tmp/data-pf-missing/audit.log" || fail "missing safe-audit not logged as UNAVAILABLE"
-pass "no installed safe-audit degrades honestly (no verdict, continue)"
-
-# G (placement discriminator): a NON-TTY unknown still refuses early with exit
-# 102 and runs NO audit — the hottest refusal lane pays no preflight cost.
-set +e
-SAFE_RUN_CONFIG_DIR="$tmp/config-pf-nontty" SAFE_RUN_DATA_DIR="$tmp/data-pf-nontty" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_TEST_AUDIT_PROBE_LOG="$tmp/pf-nontty-probe.log" \
-PREFLIGHT_RAN_LOG="$tmp/pf-nontty-ran.log" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    RUNNER_KIND=npm
-    shell_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
-    dispatch_run freshpkg@9.9.9
-  ' safe-run >/dev/null 2>&1
-rc=$?
-set -e
+# An unknown package without a terminal refuses early: the hottest refusal pays no audit. The review at a terminal is TestSandboxReview.
+rc=0
+SAFE_RUN_CONFIG_DIR="$tmp/config-pf-nontty" SAFE_RUN_DATA_DIR="$tmp/data-pf-nontty" SAFE_TEST_AUDIT_PROBE_LOG="$tmp/pf-nontty-probe.log" \
+  "$SAFE_RUN" freshpkg@9.9.9 </dev/null >/dev/null 2>&1 || rc=$?
 [[ "$rc" -eq 102 ]] || fail "non-TTY unknown expected exit 102, got $rc"
 [[ ! -e "$tmp/pf-nontty-probe.log" ]] || fail "non-TTY unknown invoked the preflight (should not)"
-[[ ! -e "$tmp/pf-nontty-ran.log" ]] || fail "non-TTY unknown reached the sandbox"
 pass "non-TTY unknown refuses with exit 102 and runs no audit preflight"
 
-# Exercise the real Go grant writer in the existing operator fixture.
+# Exercise the grant writer in the operator fixture.
 # The auditor reads only fixture files, since it receives a clean environment.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/curl" <<'CURL'
@@ -991,52 +656,6 @@ grep -q 'nothing to accept' "$tmp/ab-go.out" || fail "the no-BLOCK refusal is no
 if accept_block_run range 20 "$(jq -c '.resolved_versions = ["1.0.1"]' <<<"$AB_JSON")" 'blkpkg@1.0.0' blkpkg@1.0.0; then fail "accept-block recorded a different resolved version"; fi
 pass "host-allow add --accept-block records only a typed, advisory-only, exact-version BLOCK"
 
-# --- Round-1 fix regressions (F1–F4) ---
-
-# F1: a forced BLOCK runs ONCE in the sandbox but is NEVER persisted as
-# sandbox-known — else a later non-TTY/no-force run would sandbox the blocked
-# package with no fresh audit. Uses the REAL mark_sandbox_known (the no-op stub
-# is exactly what masked this).
-CFG_FP="$tmp/config-force-persist"; DATA_FP="$tmp/data-force-persist"
-set +e
-SAFE_RUN_CONFIG_DIR="$CFG_FP" SAFE_RUN_DATA_DIR="$DATA_FP" SAFE_TEST_RUN="$SAFE_RUN" \
-FORCE=1 \
-SAFE_TEST_AUDIT_PROBE_RC=20 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
-PREFLIGHT_RAN_LOG="$tmp/fp1-ran.log" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    is_tty() { return 0; }
-    RUNNER_KIND=npm; PKG_NAME=freshpkg; PKG_VERSION=9.9.9; PKG_VERSION_USER_SPECIFIED=1
-    SKIP_PROMPT=1; FORCE_AUDIT_OVERRIDE=1
-    shell_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
-    shell_package_sandbox unknown npx "$PKG_NAME" "$PKG_VERSION"
-  ' safe-run >/dev/null 2>&1
-rc1=$?
-set -e
-[[ "$rc1" -eq 0 ]] || fail "forced-BLOCK run expected exit 0, got $rc1"
-[[ -s "$tmp/fp1-ran.log" ]] || fail "forced-BLOCK did not run once in the sandbox"
-[[ "$(jq -r '.packages.freshpkg // "absent"' "$CFG_FP/sandbox-known.json")" == "absent" ]] \
-  || fail "forced BLOCK persisted the blocked package as sandbox-known (F1)"
-# Second dispatch: non-TTY, no force -> the package is still unknown -> refuse 102.
-set +e
-SAFE_RUN_CONFIG_DIR="$CFG_FP" SAFE_RUN_DATA_DIR="$DATA_FP" SAFE_TEST_RUN="$SAFE_RUN" \
-PREFLIGHT_RAN_LOG="$tmp/fp2-ran.log" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    RUNNER_KIND=npm
-    shell_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
-    dispatch_run freshpkg@9.9.9
-  ' safe-run >/dev/null 2>&1
-rc2=$?
-set -e
-[[ "$rc2" -eq 102 ]] || fail "post-force non-TTY dispatch expected 102, got $rc2 (blocked pkg was persisted?)"
-[[ ! -e "$tmp/fp2-ran.log" ]] || fail "post-force run reached the sandbox — the blocked pkg persisted (F1)"
-pass "forced BLOCK runs once but is never persisted as sandbox-known (F1)"
-
 # F2: an EXECUTED safe-run binds its preflight to the safe-audit installed
 # beside it, never a PATH-shadowed decoy. Driven via `host-allow review` (a
 # read-only, non-TTY-OK path that runs the same host-side probe), so no pty is
@@ -1044,7 +663,7 @@ pass "forced BLOCK runs once but is never persisted as sandbox-known (F1)"
 # PATH.
 fake="$tmp/fake-install"; decoy="$tmp/decoy-bin"
 mkdir -p "$fake" "$decoy"
-command cp "$LAYOUT/safe-run" "$LAYOUT/safe-core" "$fake/"
+safe_test_program "$ROOT" "$fake" safe-run && safe_test_program "$ROOT" "$fake" safe-core || fail "the programs of the fake install"
 safe_test_write_roots "$fake" "$tmp/fake-roots" || fail "record for the fake install"
 cat > "$fake/safe-audit" <<'SH'
 #!/usr/bin/env bash
@@ -1072,24 +691,3 @@ set -e
 [[ -s "$fake/sibling.log" ]] || fail "executed safe-run did not bind to its sibling safe-audit (F2)"
 [[ ! -s "$decoy/decoy.log" ]] || fail "executed safe-run used a PATH-shadowed decoy safe-audit (F2)"
 pass "executed safe-run binds its preflight probe to the sibling safe-audit, not a PATH decoy (F2)"
-
-# F4: a bun (bunx) preflight passes --installer bun so safe-audit models bun's
-# resolution, not npm's. Bun still maps to the npm ECOSYSTEM.
-set +e
-SAFE_RUN_CONFIG_DIR="$tmp/config-f4" SAFE_RUN_DATA_DIR="$tmp/data-f4" SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_TEST_AUDIT_PROBE_LOG="$tmp/f4-probe.log" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    is_tty() { return 0; }
-    RUNNER_KIND=bun; PKG_NAME=bunpkg; PKG_VERSION=1.0.0; PKG_VERSION_USER_SPECIFIED=1
-    SKIP_PROMPT=1
-    mark_sandbox_known() { :; }
-    shell_sandbox_with_audit_log() { return 0; }
-    shell_package_sandbox unknown bunx "$PKG_NAME" "$PKG_VERSION"
-  ' safe-run >/dev/null 2>&1
-set -e
-grep -q -- '--installer bun' "$tmp/f4-probe.log" || fail "bun preflight did not pass --installer bun (F4)"
-grep -q -- '--ecosystem npm' "$tmp/f4-probe.log" || fail "bun preflight did not use the npm ecosystem (F4)"
-pass "bunx preflight passes --installer bun on the npm ecosystem (F4)"

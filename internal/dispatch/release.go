@@ -3,7 +3,6 @@ package dispatch
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -33,7 +32,8 @@ const followUsage = "usage: safe release follow [--dry-run] [--checkout <dir>]"
 // The checkout and its remote are not trusted. What is installed is the
 // archive of the commit the signed tag names, compared with that commit's
 // tree, and each git command runs without the configuration of the system and
-// of the user, without replacement objects and without hooks.
+// of the user, without replacement objects, and without the programs that the
+// configuration of the checkout can name (see quiet).
 type follower struct {
 	h         *host.Host
 	ctx       context.Context
@@ -42,6 +42,7 @@ type follower struct {
 	flags     []string // of the last install, which the next one repeats
 	candidate string   // the tag, as soon as there is one
 	staging   string
+	programs  []string // configuration that turns off what the checkout's own names
 }
 
 // Follow is "safe release follow".
@@ -85,7 +86,7 @@ func (f *follower) pass(explicit string) (string, error) {
 	}
 	for _, name := range []string{"git", "gpg", "tar", "bash"} {
 		if _, err := host.Tool(name); err != nil {
-			return "", fmt.Errorf("trusted %s is unavailable", name)
+			return "", errors.New(host.Remedy(name))
 		}
 	}
 	if err := f.readRecord(explicit); err != nil {
@@ -208,6 +209,9 @@ func (f *follower) checkCheckout() (origin string, err error) {
 			return "", errors.New("checkout is shallow and can change ancestry answers; repair it with a full clone")
 		}
 	}
+	if f.programs, err = f.quiet(); err != nil {
+		return "", errors.New("checkout configuration cannot be read")
+	}
 	origin, err = f.read("config", "--local", "--no-includes", "--get", "remote.origin.url")
 	if err != nil {
 		return "", errors.New("checkout has no existing origin remote")
@@ -221,7 +225,7 @@ func (f *follower) checkCheckout() (origin string, err error) {
 func (f *follower) fetch(origin string) error {
 	ctx, cancel := context.WithTimeout(f.ctx, 30*time.Second)
 	defer cancel()
-	cmd := f.gitIn(ctx, f.checkout, "fetch", "--tags", "--no-write-fetch-head", origin, "refs/tags/*:refs/tags/*")
+	cmd := f.gitIn(ctx, f.checkout, "fetch", "--tags", "--no-write-fetch-head", "--no-recurse-submodules", "--upload-pack=git-upload-pack", "--", origin, "refs/tags/*:refs/tags/*")
 	// The transport is a child of git and can outlive it with the pipe open.
 	cmd.WaitDelay = 2 * time.Second
 	var output bytes.Buffer
@@ -339,23 +343,12 @@ func (f *follower) install(r release) error {
 	if err := f.checkArchive(r.commit, dir, version); err != nil {
 		return err
 	}
-	var caches []string
-	for _, name := range []string{"GOCACHE", "GOMODCACHE", "GOPATH"} {
-		path := f.staging + "/" + strings.ToLower(name)
-		if os.Mkdir(path, 0o700) != nil {
-			return errors.New("cannot allocate private release staging")
-		}
-		caches = append(caches, name+"="+path)
-	}
-	flags, err := json.Marshal(f.flags)
-	if err != nil {
-		return err
-	}
+	// Nothing the operator's own builds left behind goes into this one.
 	args := append([]string{"--norc", "--noprofile", "-p", "install.sh"}, rootArguments(h.Roots)...)
+	args = append(args, "--checkout", f.checkout, "--go-cache-dir", f.staging+"/go")
 	cmd := h.Command(f.ctx, "bash", append(args, f.flags...)...)
 	cmd.Dir = dir
-	cmd.Env = append([]string{"HOME=" + h.Roots.Home, "PATH=" + host.SystemPath(), "TMPDIR=/tmp",
-		"SAFE_RELEASE_FOLLOW_CHECKOUT=" + f.checkout, "SAFE_RELEASE_FOLLOW_FLAGS_JSON=" + string(flags)}, caches...)
+	cmd.Env = []string{"HOME=" + h.Roots.Home, "PATH=" + host.SystemPath(), "TMPDIR=/tmp"}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = h.Stdin, h.Stdout, h.Stderr
 	// The installer cleans up when it is asked to stop.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -444,7 +437,7 @@ func (f *follower) checkArchive(commit, dir, version string) error {
 // a reason not to is a warning: the release is installed.
 func (f *follower) advance(commit string) {
 	warn := func(text string) { f.h.Errorf("safe: release follow: WARN %s", text) }
-	if changes, err := f.read("status", "--porcelain", "--untracked-files=all"); err != nil || changes != "" {
+	if changes, err := f.read("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"); err != nil || changes != "" {
 		warn("checkout is dirty; default branch was not advanced")
 		return
 	}
@@ -535,8 +528,43 @@ func (f *follower) git(dir string, args ...string) *exec.Cmd { return f.gitIn(f.
 func (f *follower) gitIn(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	cmd := f.h.Command(ctx, "git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = append(f.toolEnv(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0")
+		"GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=",
+		"GIT_SSH_COMMAND=ssh", "GIT_ALLOW_PROTOCOL=file:http:https:ssh")
+	settings := append(slices.Clone(noPrograms), f.programs...)
+	for i, setting := range settings {
+		key, value, _ := strings.Cut(setting, "\x00")
+		cmd.Env = append(cmd.Env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, value))
+	}
+	cmd.Env = append(cmd.Env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(settings)))
 	return cmd
+}
+
+// noPrograms are the settings with a fixed name that make git start a program,
+// each with the value that starts none, separated by a NUL.
+var noPrograms = []string{
+	"core.hooksPath\x00/dev/null", "core.fsmonitor\x00false", "core.alternateRefsCommand\x00true", "credential.helper\x00",
+	"gc.auto\x000", "maintenance.auto\x00false", "submodule.recurse\x00false",
+}
+
+// quiet finds the settings of the checkout that name a program under a name of
+// its own choice, a filter or a hook, and gives what turns each of them off.
+func (f *follower) quiet() ([]string, error) {
+	raw, err := f.git(f.checkout, "config", "--null", "--name-only", "--list").Output()
+	if err != nil {
+		return nil, err
+	}
+	var off []string
+	for key := range strings.SplitSeq(string(raw), "\x00") {
+		end := strings.LastIndexByte(key, '.')
+		switch {
+		case strings.HasPrefix(key, "filter.") && end > len("filter"):
+			off = append(off, key[:end]+".clean\x00", key[:end]+".smudge\x00", key[:end]+".process\x00", key[:end]+".required\x00false")
+		case strings.HasPrefix(key, "hook.") && end > len("hook"):
+			off = append(off, key[:end]+".enabled\x00false")
+		}
+	}
+	slices.Sort(off)
+	return slices.Compact(off), nil
 }
 
 // read is one line git prints of the checkout.

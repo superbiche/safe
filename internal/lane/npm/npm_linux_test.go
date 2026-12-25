@@ -323,14 +323,23 @@ func TestAnInputOfNpmsStartUpIsNeverAnsweredAway(t *testing.T) {
 func TestTheQuestionBeforeTheLaneNeverChecksForAnUpdate(t *testing.T) {
 	const off = "--update-notifier=false"
 	for line, want := range map[string]string{
-		"root a":                              "root a",
-		"root --update-notifier a":            "root --update-notifier " + off + " a",
-		"root --update-notifier true a":       "root --update-notifier true " + off + " a",
-		"root --update-n=true a":              "root --update-n=true " + off + " a",
-		"root --no-no-update-notifier":        "root --no-no-update-notifier " + off,
-		"root --NO-up a":                      "root --NO-up " + off + " a",
-		"root --userconfig a --unknown value": "root --userconfig a --unknown value",
-		"root --no- a":                        "root --no- a",
+		"root a":                                                          "root a",
+		"root --update-notifier a":                                        "root --update-notifier " + off + " a",
+		"root --update-notifier true a":                                   "root --update-notifier true " + off + " a",
+		"root --update-n=true a":                                          "root --update-n=true " + off + " a",
+		"root --no-no-update-notifier":                                    "root --no-no-update-notifier " + off,
+		"root --NO-up a":                                                  "root --NO-up " + off + " a",
+		"root --userconfig a --unknown value":                             "root --userconfig a --unknown value",
+		"root --no- a":                                                    "root --no- a",
+		"root -update-notifier true a":                                    "root -update-notifier true " + off + " a",
+		"root --NO-no-update-notifier true a":                             "root --NO-no-update-notifier true " + off + " a",
+		"root --no-update-notifier false false":                           "root --no-update-notifier false " + off + " false",
+		"root --update-notifier=true true":                                "root --update-notifier=true " + off + " true",
+		"root --update-notifier null":                                     "root --update-notifier " + off + " null",
+		"root --update-notifier -- true":                                  "root --update-notifier " + off + " -- true",
+		"root --browser --- a --update-notifier":                          "root --browser --- a --update-notifier " + off,
+		"root --userconfig --update-notifier true":                        "root --userconfig --update-notifier true " + off,
+		"root update-notifier --update-notifier-x=true --user-agent=a -g": "root update-notifier --update-notifier-x=true --user-agent=a -g",
 	} {
 		if got := strings.Join(withoutUpdateCheck(strings.Fields(line)), " "); got != want {
 			t.Errorf("%s: %s", line, got)

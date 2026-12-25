@@ -68,43 +68,6 @@ func TestInstallPreflight(t *testing.T) {
 	}
 }
 
-func TestProjectedScan(t *testing.T) {
-	doc := `{"audit_totals":{"critical":4,"by_ecosystem":{"composer":{"critical":3},"other":{"critical":1}}},` + fullCoverage + `}`
-	for _, tc := range []struct {
-		from, to string
-		count    int
-		covered  bool
-		broken   string
-	}{
-		{"", "", 1, true, ""},
-		{"audit_totals", "cve_scan", 4, false, ""},
-		{`"root":"."`, `"root":"sub"`, 1, false, ""},
-		{"osv-scanner", "syft", 1, false, ""},
-		{"null", `"no lockfiles"`, 1, false, ""},
-		{`"ok"`, `"covered"`, 1, false, "osv-scanner"},
-		{`"critical":4`, `"critical":1000000000`, -1, true, ""},
-	} {
-		s := readInstall(t, strings.Replace(doc, tc.from, tc.to, 1), false)
-		p, err := s.Projected()
-		if err != nil || p.Critical != tc.count || p.NpmCovered != tc.covered || p.NpmCritical != 3 || strings.Join(p.Broken, ", ") != tc.broken {
-			t.Errorf("%+v: %+v %v", tc, p, err)
-		}
-	}
-	for _, bad := range []string{
-		`"tool_status":{}`, `"tool_status":{"x":{}},"ecosystem_audits":[]`,
-		`"tool_status":{},"ecosystem_audits":[{"status":"ok"}]`,
-		strings.Replace(fullCoverage, "null", "false", 1),
-		strings.Replace(fullCoverage, `"ok"`, `"error","status":"ok"`, 1),
-		strings.Replace(fullCoverage, `"critical":2`, `"critical":-1`, 1),
-		strings.Replace(fullCoverage, `"critical":2`, `"critical":999999999`, 1),
-	} {
-		s := readInstall(t, `{"audit_totals":{"critical":0},`+bad+`}`, false)
-		if _, err := s.Projected(); err == nil {
-			t.Errorf("accepted %s", bad)
-		}
-	}
-}
-
 func TestProjectAuditSummary(t *testing.T) {
 	doc := `{"verdict":"WARN","summary":{"packages_total":6},"audit_totals":{"critical":3,"high":4,"ecosystem":[{"scanner":"composer-audit","total":3,"critical":2,"medium":1}]},"cve_scan":{"critical":1,"high":4,"findings":[{"severity":"HIGH","id":"second"},{"severity":"critical","id":"first"}]},"tool_status":{"syft":{"status":"partial","note":"could not read\none file"}},"ecosystem_audits":[{"scanner":"npm-audit","status":"covered"}]}`
 	a, err := readInstall(t, doc, true).Audit()

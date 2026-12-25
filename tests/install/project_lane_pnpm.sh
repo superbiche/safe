@@ -2,9 +2,9 @@
 # Hermetic suite: the project lane for pnpm, with the real pnpm 11 and 12 of this machine.
 #
 # pnpm runs for real, against the registry of tests/lib/js_registry.py behind the HTTPS proxy of tests/lib/https_front.py: it keeps its public
-# registry, and no request leaves the machine. The auditor is a stand-in that answers what a case gives it. A command starts at the real
-# wrapper (`safe gate pnpm`); the Bash gate of the layout hands it to the compiled lane (cmd/safe-core/pnpm_lane_safetest.go), and what the lane
-# hands over ends in a status of the suite's own (LEFT). No case has an operator's terminal.
+# registry, and no request leaves the machine. The auditor is a stand-in that answers what a case gives it. A command starts at the lane
+# alone (cmd/safe-core/pnpm_lane_safetest.go), where what the lane hands over ends in a status of the suite's own (LEFT); the case `compiled` starts
+# at the gate. No case has an operator's terminal.
 #
 # Nothing is installed: a major version that is not on the machine is not tested, and the suite says so.
 # Arguments name the cases to run; none runs them all. SAFE_TEST_PNPM names other binaries of pnpm to use, with spaces.
@@ -72,7 +72,7 @@ fi
 
 await() { local tries; for (( tries = 0; tries < 200; tries++ )); do [[ -s "$1" ]] && return 0; sleep 0.05; done; return 1; }
 
-# setup <case>: a layout, a registry and an empty project. Sets CASE, LAYOUT, PROJ, USER_HOME, CONFIG and AUDIT.
+# setup <case>: a layout, a registry and an empty project. Sets CASE, LAYOUT, PROJ, USER_HOME, CONFIG, AUDIT and START.
 setup() {
   CASE="${WORK}/$1" PROJ="${WORK}/$1/project" USER_HOME="${WORK}/$1/home" CONFIG="${WORK}/$1/roots/config/run/config.json" AUDIT="${WORK}/$1/audit.json"
   MORE_ENV=()
@@ -80,22 +80,12 @@ setup() {
   printf '{"install":{"cooldown_days":3}}\n' > "${CONFIG}"
   ln -s "${PNPM}" "${CASE}/bin/pnpm"
   LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
-  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-pnpm-lane"
-  : > "${LAYOUT}/safe-pnpm-lane.bash"
-  rm -f "${LAYOUT}/safe-gate-lib.sh"
-  install -m 0644 "${ROOT}/lib/gate-lib.sh" "${LAYOUT}/safe-gate-lib.sh"
-  cat >> "${LAYOUT}/safe-gate-lib.sh" <<'LANE'
-safe_gate_npm_like() {
-  shift
-  local status=0
-  safe_exec_delegate "${SAFE_DIR}/safe-pnpm-lane" "$@" || status=$?
-  exit "${status}"
-}
-LANE
+  safe_test_program "${ROOT}" "${LAYOUT}" safe-pnpm-lane
+  START=("${LAYOUT}/safe-pnpm-lane")
   printf '{}' > "${CASE}/packages.json"
   printf '{"advisories":{},"blocklist":[],"socket":{},"gaps":[]}' > "${AUDIT}"
   # The writer of the operator's stores is the real one.
-  mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
+  safe_test_set_aside "${LAYOUT}" safe-audit || return 1
   {
     printf '#!/usr/bin/bash\nknown=%q\nlog=%q\ngiven=("$@")\n' "${AUDIT}" "${CASE}/audit.log"
     cat <<'STUB'
@@ -121,7 +111,7 @@ case "$1" in
     if [[ "$*" == *" --gate install"* ]]; then [[ "$2" != *:* && "$2" != *//* && "$2" != [./]* ]] || exit 10; exit 0; fi
     /usr/bin/jq -c --slurpfile known "${known}" '$known[0].socket as $s | {schema_version: 1,
       roots: [.roots[] | {name, version, outcome: "clear", gate_exit: 0, line: "PASS (score=95)", causes: [], cached: false}],
-      cached_blocks: [.cached[]? | select($s[.name + "@" + .version]) | {name, version, line: "BLOCK (critical supply-chain-risk alert)"}], cache_gap: ""}' ;;
+      cached_blocks: [.cached[]? | select($s[.name + "@" + .version]) | {name, version, line: "BLOCK (known malware)"}], cache_gap: ""}' ;;
   record-installed | lane-acceptances | lane-revoke) exec "${0%/*}/safe-audit.real" "$@" ;;
 esac
 STUB
@@ -149,12 +139,12 @@ caller() {
     HTTPS_PROXY="http://127.0.0.1:$(cat "${CASE}/front.port")" NODE_EXTRA_CA_CERTS="${TLS}/ca.pem" ${MORE_ENV[@]+"${MORE_ENV[@]}"} "$@"
 }
 # lane <pnpm words>: through the wrapper, in the project. Sets RC and OUT.
-lane() { OUT="$(cd "${PROJ}/${IN:-}" && caller "${LAYOUT}/safe" gate pnpm -- "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- pnpm $*: ${RC}" "${OUT}"; safe_test_scans_done "${CASE}/roots/data"; }
+lane() { OUT="$(cd "${PROJ}/${IN:-}" && caller "${START[@]}" "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- pnpm $*: ${RC}" "${OUT}"; safe_test_scans_done "${CASE}/roots/data"; }
 # at_terminal <answers> <pnpm words>: the same at an operator's terminal, a pty that is fed the answers. Its output is in OUT too.
 at_terminal() {
   printf '%s' "$1" > "${CASE}/answers"
   shift
-  OUT="$(cd "${PROJ}" && caller bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${CASE}/answers"'"' bash "${LAYOUT}/safe" gate pnpm -- "$@" 2>&1)"
+  OUT="$(cd "${PROJ}" && caller bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${CASE}/answers"'"' bash "${START[@]}" "$@" 2>&1)"
   RC=$?
   safe_test_scans_done "${CASE}/roots/data"
 }
@@ -217,8 +207,15 @@ case_frozen() {
   same "the lockfile is still unchanged" "$(sha256sum "${PROJ}/pnpm-lock.yaml")" "${before}"
   cp -a "${PROJ}/node_modules" "${CASE}/before"
   lane install
-  expect "a second install has nothing to put down" 0 "nothing was installed"
+  expect "a second install keeps the lane tree" 0 "it was kept"
   holds "the tree was not touched" diff -r --no-dereference "${CASE}/before" "${PROJ}/node_modules"
+  rm -rf "${PROJ}/node_modules"
+  plain install --frozen-lockfile >/dev/null || fail "an outside install"
+  lane install
+  expect "a tree not written by the lane is replaced silently" 0
+  fails "it is not kept" grep -q "was kept" <<<"${OUT}"
+  lane install
+  expect "the next install keeps the replaced tree" 0 "it was kept"
   local kept; kept="$(cat "${PROJ}/package.json")"
   jq '.dependencies |= del(.stays)' <<<"${kept}" > "${PROJ}/package.json"
   lane install --frozen-lockfile
@@ -230,16 +227,16 @@ case_frozen() {
   same "with the package" "$(version_of node_modules/stays)" 2.0.0
   lane install --prod --force
   expect "--force installs" 0
-  fails "it is not skipped" grep -q "nothing was installed" <<<"${OUT}"
+  fails "it is not skipped" grep -q "was kept" <<<"${OUT}"
   printf 'publicHoistPattern:\n  - "*"\n' > "${PROJ}/pnpm-workspace.yaml"
   lane install
   expect "another setting installs again" 0
-  fails "it is not skipped either" grep -q "nothing was installed" <<<"${OUT}"
+  fails "it is not skipped either" grep -q "was kept" <<<"${OUT}"
   printf 'minimumReleaseAge: 60\n' > "${PROJ}/pnpm-workspace.yaml"
   lane install
   expect "a project with a release-age window" 0
   lane install
-  expect "its tree is up to date for pnpm as well" 0 "nothing was installed"
+  expect "its tree is up to date for pnpm as well" 0 "it was kept"
   audit '.advisories["stays@2.0.0"] = '"${MALWARE}"
   lane install
   expect "malice blocks where there is nothing to install too" 104 "stays"
@@ -428,7 +425,7 @@ case_interactive() {
   lane update -i --latest
   # pnpm 12 refuses to ask without a terminal; pnpm 11 takes it as nothing chosen.
   same "without a terminal nothing changes" "$(cat "${PROJ}/package.json" "${PROJ}/pnpm-lock.yaml")" "${before}"
-  OUT="$(cd "${PROJ}" && caller TERM=xterm python3 -I - "${LAYOUT}/safe" gate pnpm -- update -i --latest <<'PTY' 2>&1
+  OUT="$(cd "${PROJ}" && caller TERM=xterm python3 -I - "${START[@]}" update -i --latest <<'PTY' 2>&1
 import os, pty, select, sys, time
 pid, terminal = pty.fork()
 if pid == 0:
@@ -459,9 +456,10 @@ PTY
   same "it is installed" "$(version_of node_modules/a) $(version_of node_modules/c)" "1.1.0 1.2.0"
 }
 
-# The compiled safe, as a release will have it: the gate of pnpm has the lane in front of it.
+# The gate of pnpm has the lane in front of it.
 case_compiled() {
-  SAFE_TEST_PORT="safe" setup compiled && repair_project
+  setup compiled && repair_project
+  START=("${LAYOUT}/safe" gate pnpm --)
   lane install --frozen-lockfile
   expect "safe gate pnpm goes through the lane" 0 "project lane: pnpm install" "2 already present (highest: critical)"
   same "the tree is installed" "$(version_of node_modules/stays)" 2.0.0
@@ -655,10 +653,11 @@ form() {
 case_forms() {
   local side number=0 words
   for side in gate lane; do
-    SAFE_TEST_PORT="safe" setup "forms/${side}"
+    setup "forms/${side}"
+    START=("${LAYOUT}/safe" gate pnpm --)
     packages '{"a":{"1.0.0":{},"1.1.0":{}},"b":{"1.0.0":{"manifest":{"dependencies":{"a":"^1.0.0"}}},"2.0.0":{}},"c":{"1.0.0":{}}}'
     [[ "${side}" == lane ]] || printf '{"install":{"cooldown_days":3,"project_lane":false}}\n' > "${CONFIG}"
-    declare -p CASE LAYOUT USER_HOME CONFIG AUDIT > "${WORK}/forms.${side}"
+    declare -p CASE LAYOUT START USER_HOME CONFIG AUDIT > "${WORK}/forms.${side}"
   done
   workspace_project
   mkdir -p "${PROJ}/packages/one/src" "${PROJ}/docs"
@@ -956,7 +955,7 @@ case_shapes() {
 }
 
 private_project() {
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${CONFIG%/*}/private-registries.json" --id acme --ecosystem npm --origin https://npm.acme.test/npm --namespace '@acme/*' >/dev/null || fail "the private registry"
+  safe_test_private_registry "${LAYOUT}/safe-run" acme npm https://npm.acme.test/npm '@acme/*' || fail "the private registry"
   packages '{"a":{"1.0.0":{}},"@acme/lib":{"auth":"tok-very-secret","1.0.0":{}},"@acme/other":{"auth":"tok-very-secret","1.0.0":{}}}'
   manifest '{"name":"app","version":"1.0.0","dependencies":{"a":"1.0.0"}}'
   printf '@acme:registry=https://npm.acme.test/npm/\n' > "${PROJ}/.npmrc"

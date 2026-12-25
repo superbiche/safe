@@ -66,7 +66,7 @@ func (p *Plan) trustUsage(key string) string {
 	case "host-allow:update":
 		p.Problem = "usage: safe run host-allow update <pkg>@<new-version>"
 	case "private-registry:add":
-		p.Problem = "usage: safe run private-registry add <id> --ecosystem npm|go|python --origin <https-url> --namespace <ns> [--namespace <ns>]... [--owner <owner>]"
+		p.Problem = "usage: safe run private-registry add <id> --ecosystem npm|go|python|composer --origin <https-url> --namespace <ns> [--namespace <ns>]... [--owner <owner>]"
 	case "private-registry:forget-origin":
 		p.Problem = "usage: safe run private-registry forget-origin <host>"
 	case "private-registry:remove":

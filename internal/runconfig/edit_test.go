@@ -124,38 +124,3 @@ func TestEditSignersRejectsInvalid(t *testing.T) {
 		}
 	}
 }
-
-func TestVerifyRunnerEdit(t *testing.T) {
-	const original = `{"runners":{"npx_real":"old","extra":"keep"},"n":9007199254740993}`
-	const saved = `{"n":9007199254740993,"runners":{"extra":"keep","npx_real":"a\nb.original"}}`
-	const cleared = `{"n":9007199254740993,"runners":{"extra":"keep","npx_real":null}}`
-	for _, tc := range []struct {
-		before, proposal, op, runner, value string
-		valid                               bool
-	}{
-		{original, saved, "save", "npx", "a\nb.original", true},
-		{original, cleared, "clear", "npx", "", true},
-		{cleared, cleared, "clear", "npx", "", true},
-		{original, original, "retire", "npx-volta", "", false},
-		{`{}`, `{"runners":{"bunx_real":"b.original"}}`, "save", "bunx", "b.original", true},
-		{`{"runners":null}`, `{"runners":{"bunx_real":null}}`, "clear", "bunx", "", true},
-		{`{}`, `{"runners":{}}`, "clear", "npx", "", false},
-		{original, saved, "save", "npx", "other.original", false},
-		{original, saved, "save", "pipx", "a\nb.original", false},
-		{original, cleared, "clear", "npx", "x", false},
-		{original, original, "bogus", "npx", "", false},
-		{original, original, "retire", "npx", "", false},
-		{original, strings.Replace(cleared, "keep", "drop", 1), "clear", "npx", "", false},
-		{original, strings.Replace(cleared, "0993", "0992", 1), "clear", "npx", "", false},
-		{original, strings.Replace(cleared, `"n":`, `"n":0,"n":`, 1), "clear", "npx", "", false},
-	} {
-		if err := VerifyRunnerEdit([]byte(tc.before), []byte(tc.proposal), tc.op, tc.runner, tc.value); (err == nil) != tc.valid {
-			t.Errorf("%+v: %v", tc, err)
-		}
-	}
-	for _, bad := range []string{"", "null", "[]", "{} {}", `{"runners":false}`, `{"a":1,"a":1}`, "{\"k\":\"\xff\"}"} {
-		if VerifyRunnerEdit([]byte(bad), []byte(bad), "clear", "npx", "") == nil {
-			t.Errorf("accepted %q", bad)
-		}
-	}
-}

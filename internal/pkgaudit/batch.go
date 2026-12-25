@@ -36,6 +36,7 @@ type batchPackage struct {
 	auditcli.BatchPackage
 	advisories []string // sorted, each once
 	bands      map[string]string
+	lowImpact  []string // the advisories of low impact (see lowImpact)
 	gaps       []string
 }
 
@@ -297,7 +298,7 @@ func (b *batch) classify(state string) {
 		b.host.Errorf("safe audit: scanner-batch: %s; advisory severities are the most severe of every source", note)
 	}
 	cache, classifier := projectlane.AdvisoryCache{StateDir: state}, b.classifier()
-	stored := map[projectlane.AdvisoryKey]string{}
+	stored := map[projectlane.AdvisoryKey]projectlane.AdvisoryReading{}
 	if state != "" {
 		var keys []projectlane.AdvisoryKey
 		for _, id := range sortedKeys(carriers) {
@@ -308,18 +309,18 @@ func (b *batch) classify(state string) {
 			}
 		}
 		for _, reading := range cache.Get(classifier, keys, b.now()) {
-			stored[reading.AdvisoryKey] = reading.Severity
 			if reading.Withdrawn {
-				stored[reading.AdvisoryKey] = withdrawnBand
+				reading.Severity = withdrawnBand
 			}
+			stored[reading.AdvisoryKey] = reading
 		}
 	}
-	read, wanted := map[string]map[string]string{}, []string{}
+	read, low, wanted := map[string]map[string]string{}, map[string]bool{}, []string{}
 	for _, id := range sortedKeys(carriers) {
 		bands, stamp := map[string]string{}, b.stamp(id)
 		for _, name := range names(carriers[id]) {
-			if band, ok := stored[projectlane.AdvisoryKey{ID: id, Modified: stamp, Package: name}]; ok {
-				bands[name] = band
+			if reading, ok := stored[projectlane.AdvisoryKey{ID: id, Modified: stamp, Package: name}]; ok {
+				bands[name], low[id] = reading.Severity, reading.LowImpact
 			}
 		}
 		if read[id] = bands; len(bands) < len(names(carriers[id])) {
@@ -339,10 +340,10 @@ func (b *batch) classify(state string) {
 				b.lose(id+": "+record.gap, carriers[id]...)
 				continue
 			}
-			bands = record.bands
+			bands, low[id] = record.bands, record.lowImpact
 			for name, band := range bands {
 				reading := projectlane.AdvisoryReading{
-					AdvisoryKey: projectlane.AdvisoryKey{ID: id, Modified: b.stamp(id), Package: name}, Severity: band, Fetched: record.at,
+					AdvisoryKey: projectlane.AdvisoryKey{ID: id, Modified: b.stamp(id), Package: name}, Severity: band, LowImpact: record.lowImpact, Fetched: record.at,
 				}
 				if band == withdrawnBand {
 					reading.Severity, reading.Withdrawn = "", true
@@ -353,6 +354,9 @@ func (b *batch) classify(state string) {
 		for _, p := range carriers[id] {
 			if band := bands[p.Name]; band != withdrawnBand {
 				p.bands[id] = band
+				if low[id] {
+					p.lowImpact = append(p.lowImpact, id)
+				}
 			}
 		}
 	}
@@ -378,10 +382,11 @@ const recordNotFetched = "OSV advisory fetch failed"
 
 // advisoryRecord is what one fetch gave.
 type advisoryRecord struct {
-	bands map[string]string
-	gap   string
-	said  bytes.Buffer // by curl, on stderr
-	at    int64
+	bands     map[string]string
+	lowImpact bool
+	gap       string
+	said      bytes.Buffer // by curl, on stderr
+	at        int64
 }
 
 // fetchRecords fetches the records of these advisories, a few at a time, in
@@ -406,7 +411,7 @@ func (b *batch) fetchRecords(ids []string, names func(id string) []string) map[s
 				}
 				record := records[i]
 				record.at = b.now().Unix()
-				record.bands, record.gap = b.fetchBands(&record.said, ids[i], names(ids[i]))
+				record.bands, record.lowImpact, record.gap = b.fetchBands(&record.said, ids[i], names(ids[i]))
 				if record.gap != "" && !b.evidence {
 					failed.Store(true)
 				}
@@ -423,24 +428,23 @@ func (b *batch) fetchRecords(ids []string, names func(id string) []string) map[s
 
 // fetchBands reads the record of an advisory, and gives its band for each
 // package. A record that is not the one asked for says nothing.
-func (b *batch) fetchBands(stderr io.Writer, id string, names []string) (map[string]string, string) {
+func (b *batch) fetchBands(stderr io.Writer, id string, names []string) (bands map[string]string, low bool, gap string) {
 	raw, err := b.getSaying(stderr, osvAPI+"vulns/"+url.PathEscape(id), 8)
 	if err != nil {
-		return nil, recordNotFetched
+		return nil, false, recordNotFetched
 	}
-	value, err := decode(raw)
-	record, isObject := value.(map[string]any)
-	if err != nil || strictjson.ExactDocument(raw) != nil || !isObject || record["id"] != id {
-		return nil, "OSV advisory record malformed"
+	record := osvRecord(raw, id)
+	if record == nil {
+		return nil, false, "OSV advisory record malformed"
 	}
 	withdrawn := false
 	if at, given := record["withdrawn"]; given && b.evidence {
 		if withdrawn = existed(text(at)); !withdrawn {
-			return nil, "OSV advisory record malformed"
+			return nil, false, "OSV advisory record malformed"
 		}
 	}
 	catalog, _ := b.kev()
-	bands := map[string]string{}
+	bands, alias := map[string]string{}, ""
 	for _, name := range names {
 		if withdrawn {
 			bands[name] = withdrawnBand
@@ -451,10 +455,16 @@ func (b *batch) fetchBands(stderr io.Writer, id string, names []string) (map[str
 			bands[name], err = severity(record, affected, catalog)
 		}
 		if err != nil {
-			return nil, "OSV advisory severity unreadable"
+			return nil, false, "OSV advisory severity unreadable"
+		}
+		if bands[name] == "unknown" && catalog != nil {
+			if alias == "" {
+				alias = b.aliasBand(stderr, record, catalog)
+			}
+			bands[name] = alias
 		}
 	}
-	return bands, ""
+	return bands, !withdrawn && slices.Contains(presetEcosystems, b.ecosystem) && lowImpact(record, catalog), ""
 }
 
 var utcTime = regexp.MustCompile(`\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z\z`)
@@ -477,7 +487,7 @@ func (b *batch) giveAdvisories(blocks *blocklist) int {
 	notices := []advisoryNotice{}
 	blocking := b.install().blocking
 	for _, name := range names(b.packages) {
-		if reason := blocks.reason(name); reason != "" {
+		if reason := blocks.reason(b.ecosystem, name); reason != "" {
 			notices = append(notices, advisoryNotice{Level: "fatal", Package: name, Description: "blocklisted on this host: " + reason})
 		}
 	}
@@ -522,6 +532,9 @@ type evidenceAdvisory struct {
 	ID       string `json:"id"`
 	Severity string `json:"severity"`
 	Malware  bool   `json:"malware"`
+	// LowImpact: every weakness is on GitHub's list for development
+	// dependencies (see lowImpact). The lane decides where that counts.
+	LowImpact bool `json:"low_impact,omitempty"`
 }
 
 type blockedName struct {
@@ -542,13 +555,13 @@ func (b *batch) giveEvidence(blocks *blocklist, more []string) int {
 		}
 		for _, id := range p.advisories {
 			if band := p.bands[id]; band != "" {
-				row.Advisories = append(row.Advisories, evidenceAdvisory{id, band, malwareID(id)})
+				row.Advisories = append(row.Advisories, evidenceAdvisory{id, band, malwareID(id), slices.Contains(p.lowImpact, id)})
 			}
 		}
 		d.Identities = append(d.Identities, row)
 	}
 	for _, name := range union(names(b.packages), more) {
-		if reason := blocks.reason(name); reason != "" {
+		if reason := blocks.reason(b.ecosystem, name); reason != "" {
 			d.Blocklist = append(d.Blocklist, blockedName{name, reason})
 		}
 	}

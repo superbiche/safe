@@ -11,6 +11,9 @@ safe install --manager npm|pnpm|yarn|bun|composer -g [--yes] [--trust-host] <pkg
 safe install --sandbox [--allow-scripts] <pkg> [...]
 safe install --reuse [--reuse-from <checkout>] [--dry-run]
 safe vendor update --name NAME --path PATH --reason TEXT -- COMMAND...
+safe ref add <https url> --for PROJECT --why TEXT [--at BRANCH|TAG|COMMIT] [--name NAME]
+safe ref list [--for PROJECT]
+safe ref remove PROJECT/NAME
 safe release follow [--dry-run] [--checkout <dir>]
 safe setup [<machine> | --all | --machine <csv>]
 safe status
@@ -27,8 +30,8 @@ Unknown top-level commands are treated like `safe run <args...>`.
 format, policy exit codes, version resolution, when to escalate, and the
 operator-only allow flows. `--json` emits the same contract as data.
 
-`safe report-fp <spec>` and `safe-core report-fp <spec>` re-run the sibling
-`safe-audit` check. They require a single readable JSON result and render
+`safe report-fp <spec>` re-runs the sibling
+`safe-audit` check. It requires a single readable JSON result and renders
 the complete note before delivery. No checkout is needed. The report
 changes no verdict, allowlist or trust state.
 
@@ -49,12 +52,12 @@ returns 1 without submitting or printing a note.
 `safe status` prints a `tools:` line (the plain tools present in `/usr/bin:/bin`, what is looked up on the caller's PATH, and a scanner on the
 caller's PATH that a scan does not find); `safe doctor` prints the path each tool resolved to, and `safe doctor --json` carries a `tools` object
 (`system_path`, `tools[]` with `name`, `class`, `path`, `package` (Fedora), `package_debian`, `when` (`start` or `use`), `needed_by`, `present`, `looked_up_on_caller_path`, `unrecorded_on_caller_path`, `manager_on_relative_path`: the tools behind a version manager's shim that were not looked up, because the manager was found through an empty or relative `PATH` entry and is never started, ticket 2888, and `unclassified_on_caller_path`: tools whose candidate on `PATH` could not be read to check for safe's wrapper marker and was neither returned nor started, ticket 2938);
-the reports (`status`, `doctor`, `doctor --json`, `audit tools-report`, `--version`) work with a plain tool missing and print one line on stderr naming it and its packages; a missing `jq`, `mkdir`, `basename`, `touch`, `cat` (the rows the list marks `needs`: the reports cannot be made without them) and `readlink` (which locates the program's own siblings) is the missing-tool refusal, one line, and no output before it;
+the reports (`status`, `doctor`, `doctor --json`, `audit tools-report`, `--version`) need no plain tool, and print one line on stderr naming those that are missing and their packages;
 `safe status` has a `=== roots ===` section, `safe doctor` a `roots:` block, and `safe doctor --json` two additional members (nothing it had is removed): `ignored_variables` (the old root variables set in the environment, which are not read) and
 `roots` (`source` `record|dev-record|dev-checkout`, `record`, `home`, `config`, `data`, `bin`, `completions`, `cache`, `zshrc`, `socket_cache` `{dir, origin}`, `passwd_home`, `defaults_of_passwd_home`, `differing`).
 `defaults_of_passwd_home` is `true` when every root is the passwd home's default, `false` when some are not (`differing` names them), and `null` when the passwd home could not be read
 (`passwd_home` is `""` and `differing` is `[]`: nothing is said of the defaults, and the text says so). The passwd home is read as the installer reads it, `/etc/passwd` and then the name service.
-`safe doctor --json` also gains, inside its `environment` member (additions only), `list` (the names of `share/env.list`), `set` (which of them the session sets) and `unheld` (`loader`: the `LD_*` and `GLIBC_TUNABLES` names the session sets, `exported_functions`: the exported shell functions it holds; neither can be closed from inside safe), and the text report prints the same under `environment:`.
+`safe doctor --json` also gains, inside its `environment` member (additions only), `list` (the names of `share/env.list`), `set` (which of them the session sets) and `unheld` (`loader`: the `LD_*` and `GLIBC_TUNABLES` names the session sets, `exported_functions`: the exported shell functions it holds; the static programs of safe take neither, the bash of a PATH wrapper takes the first, and the package manager gets both back with your environment), and the text report prints the same under `environment:`.
 Under `features`, `safe doctor --json` reports `npm_project_lane` (`"on"` or `"off"`) and `npm_project_lane_readiness` (`state`, `ready`, `npm_version`, `causes`, never carrying any configuration or environment value); see [npm project lane machine readiness](configuration.md#the-npm-project-lane-machine-readiness-safe-doctor).
 `.environment.socket.mode` is the Socket policy in force (`always`, `auto` or `never`, from `install.socket.mode`); the text report prints it under `socket wiring`.
 `safe audit tools-report [--json]` is the same report. See [configuration](configuration.md#what-the-gate-looks-up-and-where).
@@ -83,7 +86,7 @@ safe run host-allow list
 safe run host-allow review [--json] [--digest] [--no-audit]
 safe run host-allow export [--json]
 safe run host-allow import <file> [--dry-run]
-safe run private-registry add <id> --ecosystem npm|go|python --origin <url> --namespace <ns>...
+safe run private-registry add <id> --ecosystem npm|go|python|composer --origin <url> --namespace <ns>...
 safe run private-registry remove <id>
 safe run private-registry list [--json]
 safe run private-registry export [--sign [--out <dir>]]
@@ -130,12 +133,15 @@ safe audit private-npm-project --tool <npm|pnpm|yarn|bun> --class <class> --proj
 safe audit private-python-project [--gate install] -- <requirement files>
 safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm] [--grype-local-db]
 safe audit tools-scan [--publish [--out <file>]] [--host <name>]
+safe audit socket-prefetch [<project>...]
 safe audit ioc <identifier> [--all | --machine <csv>]
 safe audit ioc --list <ioc.json> [--all | --machine <csv>]
 safe audit ioc --update [--since <duration>] [--all | --machine <csv>]
 safe audit setup [<machine> | --all | --machine <csv>] [--bundle <scanners.tar.gz|latest>] [--validate-path <path>]
 safe audit setup --create-bundle [<scanners.tar.gz>]
 safe audit diff [--all | --machine <csv>] [--since <duration-or-date>] [--project <path>]
+safe audit approvals
+safe audit approvals remove <ecosystem>:<package>@<version> [--source <source>]
 safe audit lockfile-support [--json]
 safe audit tools-report [--json]
 safe audit status
@@ -156,6 +162,12 @@ and scanner inputs.
 High and Critical advisories; `--publish` writes the report to
 `~/Sync/state/tool-vulns/<host>.json` and prints nothing. See
 [tools-scan](tools-scan.md).
+
+`safe audit socket-prefetch` scores with Socket, up to 1,024 packages in one
+call, the public packages that the lockfiles of this machine (or of the named
+projects) hold and that have no score in the cache. It exits 20 when Socket
+knows one of them as malware, and 0 otherwise. See
+[safe-audit](safe-audit.md#scores-ahead-of-the-installs).
 
 Missing required scanners or audit tools for discovered project ecosystems stop
 the scan by default. If an interactive user explicitly continues, the missing
@@ -201,6 +213,31 @@ them.
 This command does not automatically block in-app auto-updaters. If a tool can
 update itself while running, disable that tool's auto-update setting when
 possible and run deliberate updates through `safe vendor update`.
+
+## Reference Clones
+
+`safe ref` keeps the source of another project on disk, to read how it does
+something for a named question. It replaces a `git clone` by hand:
+
+```bash
+safe ref add https://github.com/postalsys/imapflow.git --for mail-triage \
+  --at v2.11.0 --why "how IDLE survives a dropped connection"
+safe ref list --for mail-triage
+safe ref remove mail-triage/imapflow
+```
+
+`add` fetches one commit without its history into
+`~/.local/share/safe/references/PROJECT/NAME`, and writes one line in the
+`MANIFEST.md` of the project directory: the URL, the commit, the licence and
+the reason. `references.dir` in the run configuration names another directory.
+
+- Only an `https` URL without credentials is accepted, and no credential of yours is used: the repository is a public one.
+- git runs without your configuration, without hooks and without submodules.
+- A symbolic link of the source is written as a text file, so that no link leads out of the clone.
+- The files lose their write and execute permissions. That prevents an accident. It does not stop you, or an agent that runs as you, from giving them back or from passing a file to an interpreter.
+
+Nothing in a clone is to be built, run or obeyed, its agent files included. Cite
+it as `repo@commit:path:line`.
 
 ## Install Wrapper Coverage
 
@@ -290,7 +327,10 @@ projects (`package.json` with `package-lock.json`, `npm-shrinkwrap.json`,
 installed the tree: npm, Yarn classic, Yarn Berry with `nodeLinker:
 node-modules`, pnpm or bun. A project with both is reused in one run, one
 ecosystem after the other; each reports and records its own outcome. An
-ecosystem whose tree already exists in the target is left as it is.
+ecosystem whose tree already exists in the target is left as it is. One with
+nothing to copy from (no checkout holds that tree for the same lockfile, or the
+one named with `--reuse-from` does not) is named in a `not reused:` line, and
+the command still ends 0 when the other tree was reused.
 
 ```bash
 cd <worktree>/<project>
@@ -309,7 +349,6 @@ normal install, with its own operator overrides at the terminal:
 | Lockfile | `composer.lock`, or every Node lockfile the project carries, is not byte-identical (SHA-256) in both checkouts |
 | Target | `vendor/` (or `node_modules/`) already exists and is not empty in a project with no other ecosystem to reuse — reuse never overwrites, even if it appears during the copy |
 | Layout | the source is a Yarn Plug'n'Play install (`.pnp.cjs`): its loader encodes checkout-relative paths and there is no tree to copy; run the gated install |
-| safe-core | the `safe-core` of this release is not installed beside `safe`, so a Node tree cannot be checked (rerun `install.sh`) |
 
 The tree itself must be complete and self-contained. A gap here is an operator
 decision: unattended shells and dry runs refuse with exit 102; at the
@@ -324,7 +363,7 @@ the receipt records as `operator_override`:
 | Links | a symlink in the copied tree is absolute or leaves the project (also through another link in the target), or reaches a path repository that is absent in the target or holds another package there |
 | Integrity | the tree changed since its baseline (below), its baseline record is unreadable, or a file cannot be read and hashed |
 
-For a Node project `safe-core node-tree` checks the tree against the lockfile.
+For a Node project it checks the tree against the lockfile.
 It reads every `package.json` under the copied `node_modules` directories, so
 it does not depend on a manager's own state file, and compares the installed
 `name@version` set with the lockfile's:
@@ -386,8 +425,10 @@ Every successful reuse ends as `reused-existing-vendor` or
 `reuse:node`, `REUSED_EXISTING`, or `REUSED_EXISTING_OPERATOR_OVERRIDE` after an
 accepted gap). The receipt names the source checkout, the lockfile and its
 hash, the package count (and for Node the lockfile format and the trees), the
-integrity state and `audit: not run`. When a later ecosystem is refused, the
-refusal says which tree was already reused; it stays in place. The copied dependencies keep
+integrity state and `audit: not run`. When one ecosystem is refused for another
+reason than a missing source (a gap in its tree, its provenance), the other one
+is reused all the same and the command ends with that refusal, which says which
+tree was reused and stays in place. The copied dependencies keep
 whatever advisories they had; audit them with `safe audit repo-audit .`.
 Platform compatibility is not checked: the project's runtime (for example its
 container image) decides it.

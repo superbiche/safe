@@ -682,9 +682,7 @@ else
 fi
 
 # ---- 4. a cooldown wait on an unnamed dependency, alone and with an advisory ------------------------------------------------------
-# The release times come from the registry the core reads; the stand-in answers them from a knob (a young release is 10 hours old),
-# for the exact names the case lists, and every other version is old. Nothing leaves the machine.
-# The compiled lane asks a registry itself: a loopback one, whose packuments say the same of the same names.
+# The release times come from a loopback registry: young and combo are 10 hours old, every other version is old. Nothing leaves the machine.
 YOUNG_REGISTRY=""
 young_registry() { # sets YOUNG_REGISTRY, once for the suite
   local dir="${WORK}/registry" name at="2000-01-01T00:00:00.000Z"
@@ -700,28 +698,12 @@ young_registry() { # sets YOUNG_REGISTRY, once for the suite
   [[ -s "${dir}/port" ]] || return 1
   YOUNG_REGISTRY="http://127.0.0.1:$(cat "${dir}/port")"
 }
-young_core() { # <layout>: safe-core with a stand-in release reader
-  if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
-    young_registry && printf 'releases_base=%s\n' "${YOUNG_REGISTRY}" >> "$1/safe-test-seams"
-    return
-  fi
-  mv "$1/safe-core" "$1/safe-core.real"
-  cat > "$1/safe-core" <<'WRAP'
-#!/usr/bin/env bash
-[[ "${1:-}" == "project-releases" ]] || exec "${0}.real" "$@"
-req=""; prev=""
-for a in "$@"; do [[ "${prev}" != "--request" ]] || req="${a}"; prev="${a}"; done
-[[ -r "${HOME:-}/.stub-knobs" ]] && source "${HOME}/.stub-knobs"
-/usr/bin/jq -c --arg y " ${STUB_YOUNG:-} " '. as $r | {schema_version: 1, now: (now | todate), policy: $r.policy,
-  identities: [$r.identities[] | . as $i | {name, version, host, root: ([$r.roots[] | select(.name == $i.name and .version == $i.version)] | length > 0), status: "read",
-    published: (if ($y | contains(" " + $i.name + " ")) then ((now - 36000) | todate) else "1900-01-01T00:00:00Z" end), gap: ""}]}' "${req}"
-WRAP
-  chmod +x "$1/safe-core"
-  [[ "$("$1/safe-core.real" --version 2>/dev/null | head -n 1)" == "$("$1/safe-core" --version 2>/dev/null | head -n 1)" ]] || return 1
+young_core() { # <layout>: the lane reads the release times from the loopback registry
+  young_registry && printf 'releases_base=%s\n' "${YOUNG_REGISTRY}" >> "$1/safe-test-seams"
 }
 setup_wait_project() { # <name>
   setup_project "$1" || return 1
-  young_core "${LAYOUT}" || { fail "$1: the release reader stand-in did not wrap the core"; return 1; }
+  young_core "${LAYOUT}" || { fail "$1: the loopback registry did not start"; return 1; }
   printf '{"install":{"cooldown_days":3}}\n' > "${RUN_CFG}/config.json"
   write_lock "${CASE}/projected-lock.json" '{"kept":"1.0.0","inherited":"1.0.0","parent":"1.0.0"}' \
     "$(lock_entry node_modules/kept kept 1.0.0)" "$(lock_entry node_modules/inherited inherited 1.0.0)" \
@@ -804,19 +786,19 @@ else
 fi
 
 # ---- 7. G5: the installer's rewrite of the stores leaves the closure members as they are ------------------------------------------------
-# install.sh rewrites existing stores at each installation (it strips the legacy `reason` of grants). It runs here as its copy under a
-# case home (safe_test_installer_copy, every root an argument of the case, the roots record checked after), with a store of each kind:
+# The installer rewrites existing stores at each installation (it strips the legacy `reason` of grants). It runs here under a case home
+# (safe_test_installer, the roots record checked after), with a store of each kind:
 # the installer must leave `closure_confirmed` (install-known.json) and `closure_allowances` (follow-state.json) as they were.
 g5_dir="${WORK}/g5"; g5_home="${g5_dir}/home"
 rm -rf -- "${g5_dir}"; mkdir -p "${g5_home}/.config/safe/run" "${g5_dir}/tmp"
-if safe_test_installer_copy "${ROOT}" "${g5_dir}/installer" "${g5_home}"; then
+if safe_test_installer "${ROOT}" "${g5_dir}/installer" "${g5_home}"; then
   jq -n '{packages: {}, closure_confirmed: {"npm:hdep@1.0.0": {ecosystem: "npm", name: "hdep", version: "1.0.0", source: "implicit-default", advisories: ["GHSA-h1"], wait: false, first_allowed: "2026-12-01T00:00:00+00:00", last_used: "2026-12-01"}}}' > "${g5_home}/.config/safe/run/install-known.json"
   jq -n '{origins: {originfix: {applied: [], granted: [], installed: [], accepted: "gen1", signer: "0123456789ABCDEF0123456789ABCDEF01234567", block_overrides: {}, closure_allowances: {"npm:hdep@1.0.0": {advisories: ["GHSA-h1"], wait: false}}}}}' > "${g5_home}/.config/safe/run/follow-state.json"
   jq -n '{packages: {"legacy": {version: "1.0.0", reason: "legacy text", ecosystem: "npm"}}}' > "${g5_home}/.config/safe/run/host-allow.json"
   g5_before="$(jq -S -c '[.closure_confirmed]' "${g5_home}/.config/safe/run/install-known.json") $(jq -S -c '[.origins.originfix.closure_allowances]' "${g5_home}/.config/safe/run/follow-state.json")"
   g5_rc=0
-  env -i HOME="${g5_home}" PATH=/usr/bin:/bin TMPDIR="${g5_dir}/tmp" GOCACHE="${g5_dir}/gocache" GOPROXY=off GOFLAGS=-mod=mod \
-    bash "${g5_dir}/installer/install.sh" --home-dir "${g5_home}" --bin-dir "${g5_home}/.local/bin" --config-dir "${g5_home}/.config/safe" \
+  env -i HOME="${g5_home}" PATH=/usr/bin:/bin TMPDIR="${g5_dir}/tmp" \
+    "${g5_dir}/installer/install.sh" --home-dir "${g5_home}" --bin-dir "${g5_home}/.local/bin" --config-dir "${g5_home}/.config/safe" \
       --data-dir "${g5_home}/.local/share/safe" --run > "${g5_dir}/install.log" 2>&1 || g5_rc=$?
   g5_outside=""
   if [[ -r "${g5_home}/.local/bin/safe-roots" ]]; then
@@ -835,7 +817,7 @@ if safe_test_installer_copy "${ROOT}" "${g5_dir}/installer" "${g5_home}"; then
     fail "g5_installer: rc=${g5_rc} outside=${g5_outside} before=${g5_before} after=${g5_after} log=$(tail -n 5 "${g5_dir}/install.log")"
   fi
 else
-  fail "g5_installer: the installer copy could not be made"
+  fail "g5_installer: the installer could not be laid out"
 fi
 
 # ---- 8. THE CHAIN, end to end: origin lane -> signed statement -> follow -> follower lane, with no hand-written store, statement or ledger -----------

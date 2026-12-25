@@ -45,6 +45,7 @@ func TestTheClassOfAScore(t *testing.T) {
 		"a severity nobody knows": score("90", alertOf("urgent", "x")), "no category": score("90", alertOf("low", "")),
 		"a score that is text": score(`"90"`), "not ok": strings.Replace(score("90"), "true", "false", 1), "no alerts": `{"ok":true,"data":{"self":{"score":{"overall":90}}}}`,
 		"two documents": score("90") + score("90"), "nothing": "",
+		"repeated alerts": `{"ok":true,"data":{"self":{"score":{"overall":90},"alerts":[` + alertOf("critical", "supplyChainRisk") + `],"alerts":[]}}}`,
 	} {
 		if result, err := parseEnvelope([]byte(document)); err == nil {
 			t.Errorf("%s: %s", name, result.class())
@@ -110,6 +111,7 @@ func TestOnlyAValidEntryOfTheRightAgeAnswers(t *testing.T) {
 		"another identity": strings.Replace(stored, "fine", "other", 1), "another schema": strings.Replace(stored, `"schema": 1`, `"schema": 2`, 1),
 		"cut short": stored[:len(stored)/2], "an unknown severity": strings.Replace(stored, `"alerts": []`, `"alerts": [`+alertOf("urgent", "x")+`]`, 1),
 		"from the future": strings.Replace(stored, "1798113600", "1798200000", 1), "too old": strings.Replace(stored, "1798113600", "1797000000", 1),
+		"repeated alerts": strings.Replace(stored, `"alerts": []`, `"alerts": [`+alertOf("critical", "supplyChainRisk")+`], "alerts": []`, 1),
 	} {
 		if entry == stored {
 			t.Fatalf("%s: the entry did not change: %s", name, stored)
@@ -198,5 +200,13 @@ func TestAFailureOfSocketIsOneOfOurOwnWords(t *testing.T) {
 	d.socket(score("90"), "printf 'not json '")
 	if reading := d.askSocket("npm", "fine@1.0.0", 30); reading.Reason != "malformed" {
 		t.Errorf("text before the answer: %+v", reading)
+	}
+}
+
+func TestSocketNamesAnEcosystemAsAPackageURLDoes(t *testing.T) {
+	for ecosystem, want := range map[string]string{"npm": "npm", "pip": "pypi", "cargo": "cargo", "go": "golang", "composer": "composer"} {
+		if got := purlType(ecosystemName(ecosystem)); got != want {
+			t.Errorf("%s: %s, want %s", ecosystem, got, want)
+		}
 	}
 }

@@ -197,7 +197,10 @@ type TreeLayout struct {
 	// manager writes in Root at each install. With both, a tree that an earlier
 	// transaction installed is kept when it has the same key (keptree.go), and
 	// is what the installation starts from when it has another (seed.go).
-	Key, Mark string
+	// Fresh bypasses both keeping and seeding (while still recording the new
+	// tree); NoSeed skips seeding only.
+	Key, Mark     string
+	Fresh, NoSeed bool
 	// Files gives, once the tree is checked, the files of the project that
 	// together know the tree, for a manager that writes no Mark.
 	Files func() []string

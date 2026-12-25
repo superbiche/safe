@@ -16,7 +16,7 @@ func TestNativeAudit(t *testing.T) {
 		t.Helper()
 		var out, diag bytes.Buffer
 		in := strings.NewReader("caller")
-		rc := run(append([]string{"run"}, args...), in, &out, &diag)
+		rc := startRunner("safe-run", nil, args, in, &out, &diag)
 		if rc != want || in.Len() != 6 || out.String() != text || diag.String() != diagnostic {
 			t.Fatalf("%q: rc=%d stdout=%d bytes stderr=%q stdin left=%d", args, rc, out.Len(), diag.String(), in.Len())
 		}

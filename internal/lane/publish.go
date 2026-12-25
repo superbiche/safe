@@ -173,11 +173,19 @@ func (r *Run) bindOutcome(request projectlane.BindRequest, report projectlane.Bi
 				problems = append(problems, text)
 			}
 		}
+		why := strings.Join(problems, "; ")
+		if why == "" && report.Detail != "" {
+			why = laneredact.Text(report.Detail)
+		}
+		reason := ""
+		if why != "" {
+			reason = " (" + why + ")"
+		}
 		if !r.npm() {
-			return Refuse(host.Policy, "the installed tree differs from the judged plan ("+strings.Join(problems, "; ")+"); nothing was published: the project is as it was",
+			return Refuse(host.Policy, "the installed tree differs from the judged plan"+reason+"; nothing was published: the project is as it was",
 				"look at the difference it names; retry, and report it with safe doctor if it repeats")
 		}
-		return Refuse(host.Policy, "the installed tree differs from the judged lockfile ("+strings.Join(problems, "; ")+"); nothing was published: the project is as it was",
+		return Refuse(host.Policy, "the installed tree differs from the judged lockfile"+reason+"; nothing was published: the project is as it was",
 			"if the lockfile lists entries that no dependency of the manifest needs (a stale or hand-edited one), run "+r.Manager.Tool()+" install first to refresh it and retry; otherwise retry, and report it with safe doctor if it repeats")
 	case "inputs_changed":
 		var paths []string

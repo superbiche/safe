@@ -1,8 +1,8 @@
-// Package dispatch selects a fixed Safe handler and the suffix of the
-// original argument vector that belongs to it. It never names an executable.
+// Package dispatch is the program safe: it selects what a command line asks
+// for, and holds the commands that are not another program's.
 package dispatch
 
-import "strings"
+import "slices"
 
 type Route struct {
 	Handler string
@@ -10,21 +10,20 @@ type Route struct {
 }
 
 // Reports is true for the commands that describe the installation: they run on
-// a machine that lacks a tool, and say so.
-func (r Route) Reports() bool {
+// a machine that lacks a tool, and say so. second is the word after the first.
+func (r Route) Reports(second string) bool {
 	switch r.Handler {
 	case "doctor", "status", "version", "explain", "help", "audit-help":
 		return true
+	case "audit":
+		return slices.Contains([]string{"", "tools-report", "-h", "--help", "-v", "-V", "--version", "version"}, second)
 	}
 	return false
 }
 
-// Select takes the basename and the first two arguments (empty if absent).
-// Only audit help and release follow inspect the second argument.
-func Select(name, first, second string) Route {
-	if strings.HasPrefix(name, "safe-") && name != "safe-run" && name != "safe-audit" {
-		return Route{"alias", 0}
-	}
+// Select takes the first two arguments (empty if absent). Only audit help and
+// release follow inspect the second argument.
+func Select(first, second string) Route {
 	switch first {
 	case "run", "gate", "install", "vendor", "status", "setup", "doctor", "explain", "report-fp", "ref":
 		return Route{first, 1}

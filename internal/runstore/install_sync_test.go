@@ -21,7 +21,9 @@ func TestInstallDecisions(t *testing.T) {
 		"npm:copy":{"version":"1","source":"implicit-default","verdict":"ALLOWED_VIA_FOLLOWED_GRANT"},
 		"npm:legacy":{"version":"1","verdict":"GO"},
 		"npm:alt":{"version":"1","source":"explicit:other","verdict":"GO"},
-		"npm:range":{"version":"1.x","source":"implicit-default","verdict":"GO"}
+		"npm:range":{"version":"1.x","source":"implicit-default","verdict":"GO"},
+		"rust:serde":{"version":"1.0.200","source":"implicit-default","verdict":"GO"},
+		"php:a/b":{"version":"3.1.0","source":"implicit-default","verdict":"GO"}
 	},"approvals":{"npm:rulesync":[
 		{"version":"52.0.0","source":"implicit-default","decision":"GO_SOCKET_CONFIRMED"},
 		{"version":"53.0.0","source":"implicit-default","decision":"WARN_TTY_OVERRIDE"},
@@ -36,6 +38,8 @@ func TestInstallDecisions(t *testing.T) {
 	got, err := InstallDecisions(host, known, true, public)
 	source := fmt.Sprintf("%x", sha256.Sum256([]byte("explicit:other")))
 	want := []InstallDecision{
+		{identity: identity{"cargo", "serde", "1.0.200"}},
+		{identity: identity{"composer", "a/b", "3.1.0"}},
 		{identity: identity{"npm", "alt", "1"}, Source: source},
 		{identity: identity{"npm", "pin", "1.0.0"}, Advisories: []string{"GHSA-01"}},
 		{identity: identity{"npm", "rulesync", "52.0.0"}},

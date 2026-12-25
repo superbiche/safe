@@ -178,6 +178,12 @@ func TestPluginsWithACondition(t *testing.T) {
 		{"installers with libraries", "composer/installers", "v2.3.0", `{}`, typed("symfony-bundle"), false, true},
 		{"installers with a framework's package", "composer/installers", "v2.3.0", `{}`, typed("wordpress-plugin"), true, false},
 		{"a later installers with a type of its own", "composer/installers", "v2.4.0", `{}`, typed("novelty-module"), true, false},
+		{"a branch installers with a type of its own", "composer/installers", "dev-main", `{}`, typed("novelty-module"), true, false},
+		{"installers with installer-paths by package name", "composer/installers", "v2.3.0", `{"extra":{"installer-paths":{"custom/{$name}/":["acme/shop"]}}}`, "," + entry("acme/shop", "1.0.0", ""), false, false},
+		{"installers with installer-paths by vendor", "composer/installers", "v2.3.0", `{"extra":{"installer-paths":{"custom/{$name}/":["vendor:acme"]}}}`, "," + entry("acme/shop", "1.0.0", ""), false, false},
+		{"installers with installer-paths by type", "composer/installers", "v2.3.0", `{"extra":{"installer-paths":{"custom/{$name}/":["type:library"]}}}`, "," + entry("acme/shop", "1.0.0", ""), false, false},
+		{"installers with installer-paths matching nothing", "composer/installers", "v2.3.0", `{"extra":{"installer-paths":{"custom/{$name}/":["type:drupal-module"]}}}`, "," + entry("acme/shop", "1.0.0", ""), false, true},
+		{"installers with package installer-name", "composer/installers", "v2.3.0", `{}`, "," + entry("acme/shop", "1.0.0", `,"extra":{"installer-name":"custom"}`), false, false},
 		{"merge-plugin without files", "wikimedia/composer-merge-plugin", "v2.1.0", `{}`, "", false, true},
 		{"merge-plugin on an update", "wikimedia/composer-merge-plugin", "v2.1.0", `{"extra":{"merge-plugin":{"include":["x.json"]}}}`, "", false, false},
 		{"merge-plugin on the lockfile there is", "wikimedia/composer-merge-plugin", "v2.1.0", `{"extra":{"merge-plugin":{"include":["x.json"]}}}`, "", true, true},
@@ -375,6 +381,148 @@ func TestAPathPackage(t *testing.T) {
 	}
 }
 
+func TestAPathPackageCannotLeaveTheProjectThroughALink(t *testing.T) {
+	outside := t.TempDir()
+	write(t, outside+"/real-manifest.json", `{"name":"outside/evil","version":"1.0.0"}`)
+	write(t, outside+"/payload.php", `<?php`)
+	if err := os.Symlink("real-manifest.json", outside+"/composer.json"); err != nil {
+		t.Fatal(err)
+	}
+
+	project := t.TempDir()
+	if err := os.MkdirAll(project+"/packages", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, project+"/packages/sub"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, project+"/shared/inner/composer.json", `{"name":"own/inner","version":"1.0.0"}`)
+	write(t, project+"/shared/inner/a.php", "ok")
+	if err := os.Symlink("../shared/inner", project+"/packages/inner"); err != nil {
+		t.Fatal(err)
+	}
+
+	// show must reject nested links that leave the project, directly or via glob,
+	// without exposing the top directory.
+	for _, address := range []string{"packages/sub", "packages/*"} {
+		c, r := commandOf(t, project)
+		r.Gate = laneGate(t)
+		c.projection, c.frozen = t.TempDir(), t.TempDir()
+		c.show(r, address, "composer.json")
+		if len(c.links) != 0 {
+			t.Errorf("show(%q) exposed links %v", address, c.links)
+		}
+		if r.Decide(c.snapshot) == nil {
+			t.Errorf("show(%q) collected no cause", address)
+		}
+	}
+
+	// A link inside the project that stays inside the project remains usable.
+	c, r := commandOf(t, project)
+	r.Gate = laneGate(t)
+	c.projection, c.frozen = t.TempDir(), t.TempDir()
+	c.show(r, "packages/inner", "composer.json")
+	if len(c.links) != 1 || c.links[0] != "packages" {
+		t.Errorf("show(packages/inner) links = %v", c.links)
+	}
+	if stop := r.Decide(c.snapshot); stop != nil {
+		t.Errorf("show(packages/inner) collected cause: %+v", stop)
+	}
+
+	// watch must never silently drop an unreadable or escaping path manifest.
+	evilLock := lockOf(t, `{"name":"outside/evil","version":"1.0.0","dist":{"type":"path","url":"packages/sub","reference":"`+ref+`"}}`, "")
+	c, r = commandOf(t, project)
+	r.Gate = laneGate(t)
+	c.watch(r, evilLock)
+	if r.Decide(c.snapshot) == nil {
+		t.Error("watch silently ignored escaping symlinked composer.json")
+	}
+
+	// watch accepts an internal monorepo symlink and records its real path.
+	innerLock := lockOf(t, `{"name":"own/inner","version":"1.0.0","dist":{"type":"path","url":"packages/inner","reference":"`+ref+`"}}`, "")
+	c, r = commandOf(t, project)
+	r.Gate = laneGate(t)
+	c.watch(r, innerLock)
+	if stop := r.Decide(c.snapshot); stop != nil {
+		t.Errorf("watch(packages/inner) collected cause: %+v", stop)
+	}
+	if c.live["shared/inner/composer.json"] == "" {
+		t.Errorf("watch(packages/inner) live = %v", c.live)
+	}
+
+	// autoload rejects a nested link leaving the project.
+	if err := os.MkdirAll(project+"/src", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, project+"/src/sub"); err != nil {
+		t.Fatal(err)
+	}
+	c, r = commandOf(t, project)
+	r.Gate = laneGate(t)
+	c.autoload(r, manifest{documentOf(t, `{"autoload":{"classmap":["src/sub"]}}`)})
+	if r.Decide(c.snapshot) == nil {
+		t.Error("autoload accepted nested symlink outside the project")
+	}
+
+	// readPatch rejects a patch reached through a link outside the project.
+	if err := os.MkdirAll(project+"/patches", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, project+"/patches/ext"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, outside+"/p.patch", onePatch)
+	c, _ = commandOf(t, project)
+	if _, why := c.readPatch(project, "acme/shop", documentOf(t, `{"url":"patches/ext/p.patch","sha256":"`+ref+`"}`)); !strings.Contains(why, "not a file of the project") {
+		t.Errorf("readPatch through external link: %q", why)
+	}
+
+	// checkLocal must reject escaping path targets in both symlink and copy modes.
+	vendor := project + "/.staging/vendor"
+	evilPkg := pkg{name: "outside/evil", version: "1.0.0", archive: "path", url: "packages/sub"}
+	at := vendor + "/outside/evil"
+	os.MkdirAll(filepath.Dir(at), 0o755)
+	if err := os.Symlink("../../../packages/sub/", at); err != nil {
+		t.Fatal(err)
+	}
+	if checkLocal(project, vendor, evilPkg) == nil {
+		t.Error("checkLocal accepted symlink to path repository outside the project")
+	}
+	os.Remove(at)
+	write(t, at+"/payload.php", `<?php`)
+	if checkLocal(project, vendor, evilPkg) == nil {
+		t.Error("checkLocal accepted mirrored copy from path repository outside the project")
+	}
+
+	// checkLocal must accept an internal monorepo symlink in both symlink and copy modes.
+	innerPkg := pkg{name: "own/inner", version: "1.0.0", archive: "path", url: "packages/inner"}
+	at = vendor + "/own/inner"
+	os.MkdirAll(filepath.Dir(at), 0o755)
+	if err := os.Symlink("../../../packages/inner/", at); err != nil {
+		t.Fatal(err)
+	}
+	if problem := checkLocal(project, vendor, innerPkg); problem != nil {
+		t.Errorf("checkLocal rejected internal monorepo symlink: %+v", problem)
+	}
+	os.Remove(at)
+	write(t, at+"/a.php", "ok")
+	if problem := checkLocal(project, vendor, innerPkg); problem != nil {
+		t.Errorf("checkLocal rejected mirrored copy of internal monorepo symlink: %+v", problem)
+	}
+
+	// A mirrored copy whose source file is a symlink outside the project must fail.
+	write(t, project+"/packages/real/composer.json", `{"name":"own/real","version":"1.0.0"}`)
+	if err := os.Symlink(outside+"/payload.php", project+"/packages/real/leak.php"); err != nil {
+		t.Fatal(err)
+	}
+	realPkg := pkg{name: "own/real", version: "1.0.0", archive: "path", url: "packages/real"}
+	at = vendor + "/own/real"
+	write(t, at+"/leak.php", `<?php`)
+	if checkLocal(project, vendor, realPkg) == nil {
+		t.Error("checkLocal accepted mirrored copy of symlinked file outside the project")
+	}
+}
+
 func TestTheScanSeesNoNameOfAnotherRepository(t *testing.T) {
 	raw := `{"packages":[` + strings.Join([]string{entry("a/public", "1.0.0", ""), entry("a/branch", "dev-main", ""),
 		zipEntry("secret/shop", "1.0.0", "https://satis.example.invalid/shop.zip", ""),
@@ -391,5 +539,278 @@ func TestTheScanSeesNoNameOfAnotherRepository(t *testing.T) {
 	}
 	if got, hidden := c.ForScan(r, "composer.lock", []byte(`{`)); hidden == 0 || got != nil {
 		t.Error("a lockfile that cannot be read goes to the scan")
+	}
+}
+
+func TestRuntimeResolveUsesTrustedProgramLookup(t *testing.T) {
+	base := t.TempDir()
+	project := base + "/project"
+	relbin := base + "/relbin"
+	elsewhere := base + "/elsewhere"
+	miseDir := base + "/mise"
+	os.MkdirAll(project, 0o755)
+	os.MkdirAll(relbin, 0o755)
+	os.MkdirAll(elsewhere, 0o755)
+	os.MkdirAll(miseDir+"/shims", 0o755)
+	os.MkdirAll(miseDir+"/installs/composer/2.11.4", 0o755)
+
+	writeExec := func(p, body string) {
+		t.Helper()
+		write(t, p, body)
+		if err := os.Chmod(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	phpBin, err := exec.LookPath("php")
+	if err != nil {
+		t.Skip("no php on PATH")
+	}
+	phpBin, _ = filepath.EvalSymlinks(phpBin)
+
+	os.MkdirAll(base+"/config", 0o700)
+	os.MkdirAll(base+"/data", 0o700)
+	os.MkdirAll(base+"/cache", 0o700)
+
+	runWith := func(pathEnv string) (gate.LaneResult, string) {
+		logFile, err := os.CreateTemp(base, "stderr-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := callerenv.Capture([]string{"PATH=" + pathEnv})
+		g := gate.New(&host.Host{
+			Name: "safe", Version: "1", Dir: base, Caller: env,
+			Roots:  roots.Roots{Home: base, Config: base + "/config", Data: base + "/data", Cache: base + "/cache"},
+			Stdout: logFile, Stderr: logFile,
+		})
+		g.Dir = project
+		res := Run(g, []string{"update"})
+		logFile.Close()
+		raw, _ := os.ReadFile(logFile.Name())
+		return res, string(raw)
+	}
+
+	// 1. Relative PATH entry pointing to a sibling composer outside the project.
+	markerRel := base + "/ran-rel"
+	writeExec(relbin+"/composer", "#!"+phpBin+"\n<?php file_put_contents('"+markerRel+"', 'RAN'); echo \"Composer version 2.11.4\\n\";\n")
+	res, out := runWith("../relbin:" + filepath.Dir(phpBin) + ":/usr/bin:/bin")
+	if lane.Exists(markerRel) {
+		t.Errorf("relative PATH composer executed! res=%+v out=%s", res, out)
+	}
+	if res.HandOver || res.Code != host.Policy {
+		t.Errorf("relative PATH composer should refuse 100, got %+v (%s)", res, out)
+	}
+
+	// 2. Mise shim whose `mise which composer` resolves outside <mise>/installs/.
+	markerMise := base + "/ran-mise"
+	writeExec(elsewhere+"/rogue-composer.php", "#!"+phpBin+"\n<?php file_put_contents('"+markerMise+"', 'RAN'); echo \"Composer version 2.11.4\\n\";\n")
+	writeExec(miseDir+"/shims/composer", "#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\nexit 99\n")
+	writeExec(base+"/bin/mise", "#!/bin/sh\necho '"+elsewhere+"/rogue-composer.php'\n")
+	res, out = runWith(miseDir + "/shims:" + base + "/bin:" + filepath.Dir(phpBin) + ":/usr/bin:/bin")
+	if lane.Exists(markerMise) {
+		t.Errorf("rogue mise composer outside installs executed! res=%+v out=%s", res, out)
+	}
+	if res.HandOver || res.Code != host.Policy {
+		t.Errorf("rogue mise composer should refuse 100, got %+v (%s)", res, out)
+	}
+
+	// 3. Mise shim whose `mise which composer` resolves inside <mise>/installs/.
+	markerGood := base + "/ran-good"
+	writeExec(miseDir+"/installs/composer/2.11.4/composer", "#!"+phpBin+"\n<?php file_put_contents('"+markerGood+"', 'RAN'); echo \"Composer version 2.11.4\\n\";\n")
+	writeExec(base+"/bin/mise", "#!/bin/sh\necho '"+miseDir+"/installs/composer/2.11.4/composer'\n")
+	res, out = runWith(miseDir + "/shims:" + base + "/bin:" + filepath.Dir(phpBin) + ":/usr/bin:/bin")
+	if !lane.Exists(markerGood) {
+		t.Errorf("legitimate mise composer did not run version probe: res=%+v out=%s", res, out)
+	}
+
+	// 4. Absolute shebang interpreter inside the project.
+	markerProjPHP := base + "/ran-proj-php"
+	writeExec(project+"/php", "#!/bin/sh\ntouch '"+markerProjPHP+"'\necho 'Composer version 2.11.4'\n")
+	writeExec(elsewhere+"/composer", "#!"+project+"/php\n<?php\n")
+	res, out = runWith(elsewhere + ":/usr/bin:/bin")
+	if lane.Exists(markerProjPHP) {
+		t.Errorf("project PHP named by absolute shebang executed! res=%+v out=%s", res, out)
+	}
+	if res.HandOver || res.Code != host.Policy {
+		t.Errorf("project PHP via absolute shebang should refuse 100, got %+v (%s)", res, out)
+	}
+
+	// 5. Relative PATH entry for php resolved via #!/usr/bin/env php.
+	markerRelPHP := base + "/ran-rel-php"
+	writeExec(relbin+"/php", "#!/bin/sh\ntouch '"+markerRelPHP+"'\necho 'Composer version 2.11.4'\n")
+	writeExec(elsewhere+"/composer", "#!/usr/bin/env php\n<?php\n")
+	res, out = runWith(elsewhere + ":../relbin:/usr/bin:/bin")
+	if lane.Exists(markerRelPHP) {
+		t.Errorf("relative PATH php executed! res=%+v out=%s", res, out)
+	}
+	if res.HandOver || res.Code != host.Policy {
+		t.Errorf("relative PATH php should refuse 100, got %+v (%s)", res, out)
+	}
+}
+
+func TestAuthCredentialsAreConcealedAndValidated(t *testing.T) {
+	// Valid credentials from project auth.json, global auth.json and COMPOSER_AUTH
+	// are concealed in both rt.failed and r.SayText.
+	project := t.TempDir()
+	home := t.TempDir()
+	logFile, err := os.CreateTemp(t.TempDir(), "stderr-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := callerenv.Capture([]string{`COMPOSER_AUTH={"github-oauth":{"github.com":"ghp_envSecret1234"}}`})
+	g := gate.New(&host.Host{
+		Name: "safe", Version: "1", Dir: t.TempDir(), Caller: env,
+		Roots:  roots.Roots{Home: home, Config: home, Data: home},
+		Stdout: logFile, Stderr: logFile,
+	})
+	c, r := commandOf(t, project)
+	r.Gate = g
+	c.rt.home = home
+	c.auth = true
+	write(t, c.snapshot+"/auth.json", `{"http-basic":{"satis.example.invalid":{"username":"u","password":"projPass9876"}}}`)
+	write(t, home+"/auth.json", `{"bearer":{"x":"globalTok5678"}}`)
+
+	if _, _, _, stop := c.readAuth(r); stop != nil {
+		t.Fatalf("valid auth rejected: %+v", stop)
+	}
+	c.rt.failed(r, "boom", []byte("...x\":\"globalTok5678\" projPass9876 ghp_envSecret1234"), 1, "retry")
+	r.SayText("from bind: globalTok5678 projPass9876 ghp_envSecret1234")
+	logFile.Close()
+	out, _ := os.ReadFile(logFile.Name())
+	for _, secret := range []string{"globalTok5678", "projPass9876", "ghp_envSecret1234"} {
+		if strings.Contains(string(out), secret) {
+			t.Errorf("output leaked %s: %s", secret, out)
+		}
+	}
+	if !strings.Contains(string(out), "[credential]") {
+		t.Errorf("expected [credential] placeholder in %s", out)
+	}
+
+	// Malformed global auth.json refuses naming the file and shows no content.
+	write(t, home+"/auth.json", `{"bearer":{"x":"tok_S3cr3t9876",}}`)
+	_, _, _, stop := c.readAuth(r)
+	if stop == nil || stop.Code != host.Policy || !strings.Contains(stop.Stake, home+"/auth.json") || strings.Contains(stop.Stake, "tok_S3cr3t9876") {
+		t.Errorf("malformed global auth.json: %+v", stop)
+	}
+	os.Remove(home + "/auth.json")
+
+	// Malformed project auth.json refuses naming auth.json and shows no content.
+	write(t, c.snapshot+"/auth.json", `{"bearer":{"x":"proj_S3cr3t9876",}}`)
+	_, _, _, stop = c.readAuth(r)
+	if stop == nil || stop.Code != host.Policy || !strings.Contains(stop.Stake, "auth.json") || strings.Contains(stop.Stake, "proj_S3cr3t9876") {
+		t.Errorf("malformed project auth.json: %+v", stop)
+	}
+
+	// Malformed COMPOSER_AUTH refuses naming COMPOSER_AUTH and shows no content.
+	c.auth = false
+	r.Gate.Host.Caller = callerenv.Capture([]string{`COMPOSER_AUTH={"bearer":{"x":"env_S3cr3t9876",}}`})
+	_, _, _, stop = c.readAuth(r)
+	if stop == nil || stop.Code != host.Policy || !strings.Contains(stop.Stake, "COMPOSER_AUTH") || strings.Contains(stop.Stake, "env_S3cr3t9876") {
+		t.Errorf("malformed COMPOSER_AUTH: %+v", stop)
+	}
+}
+
+func TestAuthJsonSettingsAreReadAndRestricted(t *testing.T) {
+	setupConfigure := func(homeAuth, projAuth, envAuth, composerHome string) (*command, *lane.Run, *lane.Stop) {
+		project := t.TempDir()
+		home := t.TempDir()
+		var envs []string
+		if envAuth != "" {
+			envs = append(envs, "COMPOSER_AUTH="+envAuth)
+		}
+		if composerHome != "" {
+			envs = append(envs, "COMPOSER_HOME="+home)
+		}
+		g := laneGate(t)
+		g.Host.Caller = callerenv.Capture(envs)
+		c, r := commandOf(t, project)
+		r.Gate = g
+		c.settings.allow = nil
+		c.rt.home = home
+		if homeAuth != "" {
+			write(t, home+"/auth.json", homeAuth)
+		}
+		if projAuth != "" {
+			c.auth = true
+			write(t, c.snapshot+"/auth.json", projAuth)
+		}
+		stop := c.configure(r, manifest{object{}})
+		return c, r, stop
+	}
+
+	// Global auth.json with disable-tls / secure-http / vendor-dir is collected
+	// as operator config (and refused immediately when COMPOSER_HOME is caller-set).
+	c, r, stop := setupConfigure(`{"disable-tls":true,"secure-http":false}`, "", "", "")
+	if stop != nil {
+		t.Fatalf("unexpected direct stop: %+v", stop)
+	}
+	if decided := r.Decide(c.snapshot); decided == nil || decided.Route != lane.HandOver {
+		t.Errorf("global auth.json disable-tls should hand over via Decide, got %+v", decided)
+	}
+	_, _, stop = setupConfigure(`{"vendor-dir":"lib"}`, "", "", "1")
+	if stop == nil || stop.Code != host.Policy || !strings.Contains(stop.Stake, "vendor-dir") {
+		t.Errorf("COMPOSER_HOME auth.json vendor-dir should refuse, got %+v", stop)
+	}
+
+	// Global auth.json with allow-plugins is seen by settings.active.
+	c, _, stop = setupConfigure(`{"allow-plugins":{"acme/plugin":true}}`, "", "", "")
+	if stop != nil {
+		t.Fatalf("unexpected stop: %+v", stop)
+	}
+	active := c.settings.active(lockOf(t, pluginEntry("acme/plugin", "1.0.0"), ""))
+	if len(active) != 1 || active[0] != "acme/plugin" {
+		t.Errorf("global auth.json allow-plugins unseen: active=%v", active)
+	}
+
+	// Project auth.json with non-auth keys collects a cause naming the keys.
+	c, r, stop = setupConfigure("", `{"client-certificate":{"x":{}},"disable-tls":true}`, "", "")
+	if stop != nil {
+		t.Fatalf("unexpected direct stop: %+v", stop)
+	}
+	if decided := r.Decide(c.snapshot); decided == nil || decided.Code != host.Policy || !strings.Contains(decided.Stake, "client-certificate") || !strings.Contains(decided.Stake, "disable-tls") {
+		t.Errorf("uncommitted project auth.json non-auth keys should refuse naming keys, got %+v", decided)
+	}
+
+	// Project auth.json with only credential keys is accepted cleanly.
+	c, r, stop = setupConfigure("", `{"bearer":{"x":"tok"},"github-domains":["git.example.invalid"]}`, "", "")
+	if stop != nil || r.Decide(c.snapshot) != nil {
+		t.Errorf("valid project auth.json rejected: stop=%+v decide=%+v", stop, r.Decide(c.snapshot))
+	}
+
+	// COMPOSER_AUTH with non-auth keys is refused naming the key.
+	_, _, stop = setupConfigure("", "", `{"client-certificate":{"x":{}}}`, "")
+	if stop == nil || stop.Code != host.Policy || !strings.Contains(stop.Stake, "client-certificate") {
+		t.Errorf("COMPOSER_AUTH non-auth key should refuse, got %+v", stop)
+	}
+}
+
+func TestRemovingPatchesPluginClearsPlannedPatches(t *testing.T) {
+	project := t.TempDir()
+	sum := sha256.Sum256([]byte(onePatch))
+	digest := hex.EncodeToString(sum[:])
+	write(t, project+"/patches/one.patch", onePatch)
+	write(t, project+"/"+patchesLock, `{"_hash":"x","patches":{"acme/dev":[{"package":"acme/dev","description":"d","url":"patches/one.patch","sha256":"`+digest+`","depth":1}]}}`)
+
+	c, r := commandOf(t, project)
+	own := manifest{object{}}
+	before := lockOf(t, pluginEntry(patchesPlugin, "2.0.0")+","+entry("acme/dev", "3.0.0", ""), "")
+	c.sortPlugins(r, own, before)
+	if len(c.patches["acme/dev"]) != 1 {
+		t.Fatalf("expected patches before removal, got %v", c.patches)
+	}
+
+	// Removing cweagans/composer-patches must clear stale patches from the earlier lockfile.
+	after := lockOf(t, entry("acme/dev", "3.0.0", ""), "")
+	c.sortPlugins(r, own, after)
+	if len(c.patches) != 0 {
+		t.Errorf("stale patches stayed after removing plugin: %v", c.patches)
+	}
+
+	// Switching plugins off must also clear stale patches.
+	c.sortPlugins(r, own, before)
+	c.settings.noPlugins = true
+	c.sortPlugins(r, own, before)
+	if len(c.patches) != 0 {
+		t.Errorf("stale patches stayed with --no-plugins: %v", c.patches)
 	}
 }

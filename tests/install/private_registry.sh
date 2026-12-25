@@ -34,7 +34,7 @@ fi
 
 export HOME="$tmp/home"
 export SAFE_RUN_CONFIG_DIR="$HOME/.config/safe/run" SAFE_RUN_DATA_DIR="$tmp/data"
-export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0 SAFE_RUN_NO_INIT=0
+export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0
 export SAFE_AUDIT_AUDIT_LOG="$tmp/audit/audit-log.jsonl"
 mkdir -p "$SAFE_RUN_CONFIG_DIR" "$tmp/bin" "$tmp/fix"
 export PATH="$tmp/bin:$PATH"
@@ -43,7 +43,6 @@ LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")"; expor
 FRONT="$(safe_test_front "$LAYOUT")"; export FRONT   # the case names its stores per command (test parameters): the front binds them into the layout's record
 AUDIT="$FRONT/safe-audit"
 RUN="$FRONT/safe-run"
-CORE="$LAYOUT/safe-core"
 
 NPM_ORIGIN="https://git.example.test:8443/api/packages/owner/npm"
 GO_ORIGIN="https://git.example.test:8443/api/packages/owner/go"
@@ -118,8 +117,7 @@ printf '@p:registry=%s/\n//git.example.test:8443/api/packages/owner/npm/:_authTo
 
 policy="$SAFE_RUN_CONFIG_DIR/private-registries.json"
 add_registry() { # id eco origin namespace
-  "$CORE" private-trust registry-add --policy "$policy" --id "$1" --ecosystem "$2" --origin "$3" \
-    --namespace "$4" >/dev/null || fail "registry-add $1"
+  safe_test_private_registry "$RUN" "$1" "$2" "$3" "$4" || fail "registry-add $1"
 }
 reset_state() { rm -f "$policy" "$tmp/npm.argv" "$tmp/go.argv" "$tmp/curl.urls" "$SAFE_AUDIT_AUDIT_LOG"; }
 # audit <spec> <eco> [env...] [-- package-audit flags...]: gate-mode audit
@@ -340,35 +338,58 @@ proj install -- install --prefix /elsewhere @p/x@1.0.0
 [[ "$rc" == 19 ]] || fail "--prefix with a private name: rc=$rc"
 pass "npm project lane: registered scopes must map to their origin (mapped elsewhere or, ruling a43, not at all BLOCKs every npm install/ci); pnpm/yarn/bun and lockfile-redirecting flags ask on a private name"
 
-# the shipped npm ci route reaches the project lane before delegation
-cat > "$tmp/route.sh" <<'ROUTE'
+# The gate's own routes, on the stores of this suite and in a data directory of their own ($tmp/rdata). $AUDITED holds the auditor of the
+# checkout; the gate of $GATED starts it through a stand-in that notes each scan and each named package, and decides those itself unless
+# ROUTE_REAL_CHECK=1. A manager notes what reached it. The project lane is off: it has its own suite of private origins.
+AUDITED="$(safe_test_layout "$ROOT" "$tmp/audited" --tools-dir "$tmp/bin" --root "home=$HOME" --root "config=${SAFE_RUN_CONFIG_DIR%/run}" --root "data=$tmp/rdata")" || fail "the auditor's layout"
+GATED="$(safe_test_layout "$ROOT" "$tmp/gated" --tools-dir "$tmp/bin" --root "home=$HOME" --root "config=${SAFE_RUN_CONFIG_DIR%/run}" --root "data=$tmp/rdata")" || fail "the gate's layout"
+export AUDITED GATED
+printf '{"install":{"project_lane":false}}\n' > "$SAFE_RUN_CONFIG_DIR/config.json"
+rm -f -- "$GATED/safe-audit"
+cat > "$GATED/safe-audit" <<'AUDIT'
 #!/usr/bin/env bash
-set -uo pipefail
-export SAFE_RUN_DATA_DIR="$tmp/rdata" TMPDIR="$tmp/tmpdir"
-mkdir -p "$SAFE_RUN_DATA_DIR" "$TMPDIR"
-source "$ROOT/tests/lib/gate-lib-under-test.sh"
-SAFE_DIR="$LAYOUT"
-SAFE_GATE_AUDIT_EXE="$FRONT/safe-audit"
-safe_gate_audit_available() { return 0; }
-safe_gate_operator_terminal() { return 1; }
-# this route holds today's gate (the private-origin check of the command's own closure); the project lane has its own suite of private origins
-safe_gate_project_lane_switched_off() { return 0; }
-safe_gate_project_lane_oneshot_line() { return 0; }
-safe_gate_scan_project() { printf 'SCAN\n' >> "$tmp/scanned"; return 0; }
-[[ "${ROUTE_REAL_CHECK:-0}" == 1 ]] || safe_gate_check_many() { printf 'SPEC %s\n' "$*" > "$tmp/spec"; return 0; }
-safe_gate_exec_real() { printf 'DELEGATED %s PIP_CONFIG_FILE=%s PIP_INDEX_URL=%s UV_NO_CONFIG=%s UV_INDEX=%s UV_INDEX_P_PASSWORD=%s\n' "$*" "${PIP_CONFIG_FILE:-}" "${PIP_INDEX_URL:-}" "${UV_NO_CONFIG:-}" "${UV_INDEX:-}" "${UV_INDEX_P_PASSWORD:+set}" > "$tmp/delegated"; exit 0; }
-cd "${ROUTE_DIR:-$tmp/fix/npmproj}"
-"$@"
-ROUTE
-chmod +x "$tmp/route.sh"
+out="" command=""
+for ((i = 1; i <= $#; i++)); do
+  case "${!i}" in --result-out) j=$((i + 1)); out="${!j}" ;; repo-audit|package-audit|private-*) command="${command:-${!i}}" ;; esac
+done
+if [[ -n "${FAKE_CODE:-}" && ( "$command" == package-audit || "$command" == private-go ) ]]; then
+  [[ -z "$out" || -z "${FAKE_RESULT:-}" ]] || printf '%s\n' "$FAKE_RESULT" > "$out"
+  exit "$FAKE_CODE"
+fi
+case "$command" in
+  repo-audit)
+    printf 'SCAN\n' >> "$tmp/scanned"
+    printf '{"audit_totals":{"critical":0,"high":0,"moderate":0,"low":0,"total":0},"tools":[]}\n' > "$out"
+    exit 0
+    ;;
+  package-audit) [[ "${ROUTE_REAL_CHECK:-0}" == 1 ]] || { printf 'SPEC %s\n' "$*" > "$tmp/spec"; exit 0; } ;;
+esac
+exec "$AUDITED/safe-audit" "$@"
+AUDIT
+mkdir -p "$tmp/managers"
+cat > "$tmp/managers/npm" <<'MANAGER'
+#!/usr/bin/env bash
+name="${0##*/}"
+case "$name $*" in
+  "npm config "*|"go env "*|"go mod edit "*|"go work edit "*) exec "$tmp/bin/$name" "$@" ;;
+  *" --version"|"go version") echo 12.2.3; exit 0 ;;
+esac
+printf 'DELEGATED %s %s PIP_CONFIG_FILE=%s PIP_INDEX_URL=%s UV_NO_CONFIG=%s UV_INDEX=%s UV_INDEX_P_PASSWORD=%s\n' "$name" "$*" "${PIP_CONFIG_FILE:-}" "${PIP_INDEX_URL:-}" "${UV_NO_CONFIG:-}" "${UV_INDEX:-}" "${UV_INDEX_P_PASSWORD:+set}" > "$tmp/delegated"
+MANAGER
+chmod +x "$tmp/managers/npm" "$GATED/safe-audit"
+for name in go pip uv; do cp "$tmp/managers/npm" "$tmp/managers/$name"; done
+route() { # <tool> <argument...>: the gate of the tool, in ROUTE_DIR, with no terminal; sets rc, writes $tmp/out
+  local tool="$1"; shift
+  rm -f "$tmp/delegated"
+  rc=0; ( cd "${ROUTE_DIR:-$tmp/fix/npmproj}" && PATH="$tmp/managers:$PATH" "$GATED/safe" gate "$tool" -- "$@" </dev/null ) > "$tmp/out" 2>&1 || rc=$?
+}
 manifest '{"name":"app","version":"1.0.0","dependencies":{"@p/x":"1.0.0"}}'
 lock "$(jq '.packages["node_modules/@p/x"].resolved = "https://registry.npmjs.org/@p/x/-/x-1.0.0.tgz"' "$tmp/fix/lock.json")"
-rm -f "$tmp/delegated"
-rc=0; bash "$tmp/route.sh" safe_gate_npm_like npm ci > "$tmp/out" 2>&1 || rc=$?
+route npm ci
 [[ "$rc" == 104 && ! -e "$tmp/delegated" ]] || fail "npm ci route delegated a substituted private entry: rc=$rc $(cat "$tmp/out")"
 cp "$tmp/fix/lock.json" "$tmp/fix/npmproj/package-lock.json"
-rc=0; bash "$tmp/route.sh" safe_gate_npm_like npm ci > "$tmp/out" 2>&1 || rc=$?
-[[ "$rc" == 0 && -e "$tmp/delegated" ]] && grep -q 'ALLOWED_VIA_PRIVATE_REGISTRY.*name=@p/x version=1.0.0' "$tmp/rdata/audit.log" \
+route npm ci
+[[ "$rc" == 0 && -e "$tmp/delegated" ]] && grep -q 'ALLOWED_VIA_PRIVATE_REGISTRY.*name=@p/x version=1.0.0' "$tmp/rdata/run/audit.log" \
   || fail "npm ci route with entries at the origin: rc=$rc $(cat "$tmp/out")"
 pass "the shipped npm ci route decides private lockfile entries before delegating (104 substituted, 0 + audit line otherwise)"
 
@@ -424,40 +445,23 @@ rc=0; "$AUDIT" --result-out "$tmp/result.json" private-python-project --gate ins
 rc=0; "$AUDIT" private-python-project --gate install -- "$tmp/fix/req-public.txt" > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" == 0 ]] || fail "a public requirements file: rc=$rc"
 pass "python: a requirements file naming a private package asks (19)"
-( source "$ROOT/tests/lib/gate-lib-under-test.sh"
-  export PIP_INDEX_URL=x PIP_EXTRA_INDEX_URL=y UV_INDEX=z UV_CONFIG_FILE=c
-  SAFE_GATE_PRIVATE_PY_ALLOWED=0; safe_gate_python_isolate pip
-  [[ "$PIP_INDEX_URL" == x && -z "${PIP_CONFIG_FILE:-}" ]] || exit 1
-  SAFE_GATE_PRIVATE_PY_ALLOWED=1; safe_gate_python_isolate pip
-  [[ "$PIP_CONFIG_FILE" == /dev/null && -z "${PIP_INDEX_URL:-}" && -z "${PIP_EXTRA_INDEX_URL:-}" ]] || exit 2
-  safe_gate_python_isolate uv
-  [[ "$UV_NO_CONFIG" == 1 && -z "${UV_INDEX:-}" && -z "${UV_CONFIG_FILE:-}" ]] || exit 3
-  safe_gate_python_parse pip "pip install" -r a.txt --constraint=b.txt -rc.txt x==1 || exit 4
-  [[ "${SAFE_GATE_PY_FILES[*]}" == "a.txt b.txt c.txt" && "${SAFE_GATE_PY_PACKAGES[*]}" == "x@1" ]] || exit 4
-) || fail "python delegate isolation helpers: $?"
 mkdir -p "$tmp/fix/pyproj"
-rm -f "$tmp/delegated"
-rc=0; ROUTE_REAL_CHECK=1 ROUTE_DIR="$tmp/fix/pyproj" PIP_INDEX_URL="$EVIL/simple" bash "$tmp/route.sh" safe_gate_pip_like pip install --index-url "$PY_ORIGIN/simple" caviar-redact==0.2.0 > "$tmp/out" 2>&1 || rc=$?
+ROUTE_REAL_CHECK=1 ROUTE_DIR="$tmp/fix/pyproj" PIP_INDEX_URL="$EVIL/simple" route pip install --index-url "$PY_ORIGIN/simple" caviar-redact==0.2.0
 [[ "$rc" == 0 ]] && grep -q 'PIP_CONFIG_FILE=/dev/null PIP_INDEX_URL= ' "$tmp/delegated" \
   || fail "the shipped pip route did not isolate the delegate: rc=$rc $(cat "$tmp/out") $(cat "$tmp/delegated" 2>/dev/null)"
 pass "the shipped pip route delegates a private allow with its configuration switched off and the source env dropped"
 # uv names an index as <name>=<url>: the URL is the source, and the name
 # selects its UV_INDEX_<NAME>_* credentials, which the delegate keeps.
 for flag in --index --default-index; do
-  rm -f "$tmp/delegated"
-  rc=0; ROUTE_REAL_CHECK=1 ROUTE_DIR="$tmp/fix/pyproj" UV_INDEX_P_PASSWORD=fixture UV_INDEX="q=$EVIL/simple" bash "$tmp/route.sh" safe_gate_uv pip install "$flag" "p=$PY_ORIGIN/simple" caviar-redact==0.2.0 > "$tmp/out" 2>&1 || rc=$?
+  ROUTE_REAL_CHECK=1 ROUTE_DIR="$tmp/fix/pyproj" UV_INDEX_P_PASSWORD=fixture UV_INDEX="q=$EVIL/simple" route uv pip install "$flag" "p=$PY_ORIGIN/simple" caviar-redact==0.2.0
   [[ "$rc" == 0 ]] && grep -q 'UV_NO_CONFIG=1 UV_INDEX= UV_INDEX_P_PASSWORD=set' "$tmp/delegated" \
     || fail "uv pip install $flag <name>=<origin>: rc=$rc $(cat "$tmp/out") $(cat "$tmp/delegated" 2>/dev/null)"
-  rm -f "$tmp/delegated"
-  rc=0; ROUTE_REAL_CHECK=1 ROUTE_DIR="$tmp/fix/pyproj" bash "$tmp/route.sh" safe_gate_uv pip install "$flag=p=$EVIL/simple" caviar-redact==0.2.0 > "$tmp/out" 2>&1 || rc=$?
+  ROUTE_REAL_CHECK=1 ROUTE_DIR="$tmp/fix/pyproj" route uv pip install "$flag=p=$EVIL/simple" caviar-redact==0.2.0
   [[ "$rc" == 104 && ! -e "$tmp/delegated" ]] || fail "uv pip install $flag=<name>=<elsewhere>: rc=$rc $(cat "$tmp/out")"
 done
 pass "uv named indexes: --index/--default-index <name>=<origin> install unattended with the index credentials kept; a named index elsewhere BLOCKs (104)"
-( source "$ROOT/tests/lib/gate-lib-under-test.sh"
-  SAFE_GATE_REGISTRY=""; safe_gate_scan_target_flags python pip install --index p=https://pypi.org/simple requests==2.32.0
-  [[ "$SAFE_GATE_REGISTRY" == "p=https://pypi.org/simple" ]] ) || fail "the general source set rewrote a uv named index"
-[[ "$(UV_INDEX=p=https://pypi.org/simple bash -c 'source <(sed -n "/^python_env_sources() {/,/^}/p" "$ROOT/bin/safe-audit"); python_bool_truthy() { return 1; }; safe_caller_val() { printf %s "${!1-}"; }; safe_caller_home() { printf %s "$HOME"; }; python_env_sources' 2>/dev/null | head -n 1)" == p=https://pypi.org/simple* ]] \
-  || fail "the environment source set rewrote a uv named index"
+ROUTE_DIR="$tmp/fix/pyproj" route uv pip install --index p=https://pypi.org/simple requests==2.32.0
+[[ "$rc" == 0 ]] && grep -q -- '--registry p=https://pypi.org/simple' "$tmp/spec" || fail "the general source set rewrote a uv named index: rc=$rc $(cat "$tmp/spec")"
 pass "public audits keep a uv named index selector verbatim; only the private lane reads its URL"
 
 # --- go -----------------------------------------------------------------------
@@ -510,27 +514,25 @@ pass "go lane: every module command checks the namespace routing in its own cont
 cp "$tmp/fix/gomod/go.mod.fakejson" "$tmp/fix/gomod/go.mod.public"
 jq -n '{Module: {Path: "example.com/app"}, Go: "1.22", Require: [{Path: "superbiche.me/caviar", Version: "v0.2.0"}]}' > "$tmp/fix/gomod/go.mod.fakejson"
 for cmd in "run ." "install" "install ./cmd/app" "vet ./..." "list -m all" "mod vendor" "mod tidy" "build ./..."; do
-  rm -f "$tmp/delegated"
-  rc=0; ROUTE_DIR="$tmp/fix/gomod" FAKE_GOPROXY="https://proxy.golang.org,direct" bash "$tmp/route.sh" safe_gate_go $cmd > "$tmp/out" 2>&1 || rc=$?
+  ROUTE_DIR="$tmp/fix/gomod" FAKE_GOPROXY="https://proxy.golang.org,direct" route go $cmd
   [[ "$rc" == 104 && ! -e "$tmp/delegated" ]] || fail "go $cmd delegated with the namespace misrouted: rc=$rc $(cat "$tmp/out")"
 done
-rm -f "$tmp/delegated"
-rc=0; ROUTE_DIR="$tmp/fix/gomod" bash "$tmp/route.sh" safe_gate_go run . > "$tmp/out" 2>&1 || rc=$?
-[[ "$rc" == 0 && -e "$tmp/delegated" ]] && grep -q 'ALLOWED_VIA_PRIVATE_REGISTRY.*name=superbiche.me/caviar version=v0.2.0' "$tmp/rdata/audit.log" \
+ROUTE_DIR="$tmp/fix/gomod" route go run .
+[[ "$rc" == 0 && -e "$tmp/delegated" ]] && grep -q 'ALLOWED_VIA_PRIVATE_REGISTRY.*name=superbiche.me/caviar version=v0.2.0' "$tmp/rdata/run/audit.log" \
   || fail "go run with the namespace routed: rc=$rc $(cat "$tmp/out")"
-rm -f "$tmp/delegated" "$tmp/spec"
-rc=0; ROUTE_DIR="$tmp/fix/gomod" bash "$tmp/route.sh" safe_gate_go install superbiche.me/tool@v1.0.0 > "$tmp/out" 2>&1 || rc=$?
+rm -f "$tmp/spec"
+ROUTE_DIR="$tmp/fix/gomod" route go install superbiche.me/tool@v1.0.0
 [[ "$rc" == 0 && -e "$tmp/spec" ]] || fail "go install <mod>@<ver> stays on the spec lane: rc=$rc"
 pass "the shipped go routes (run, install, vet, list, go mod *, build) check the routing before delegating"
 # The repo-audit scanner's Go cataloger runs `go list` through the gate: a
 # project scan on list or vet re-entered the gate without end (1.69.0, live).
 for cmd in "vet ./..." "list -e -f {{context.ReleaseTags}} -- unsafe" "list -m all"; do
-  rm -f "$tmp/delegated" "$tmp/scanned"
-  rc=0; ROUTE_DIR="$tmp/fix/gomod" bash "$tmp/route.sh" safe_gate_go $cmd > "$tmp/out" 2>&1 || rc=$?
+  rm -f "$tmp/scanned"
+  ROUTE_DIR="$tmp/fix/gomod" route go $cmd
   [[ "$rc" == 0 && -e "$tmp/delegated" && ! -e "$tmp/scanned" ]] || fail "go $cmd ran the project scan or did not delegate: rc=$rc $(cat "$tmp/out")"
 done
-rm -f "$tmp/delegated" "$tmp/scanned"
-rc=0; ROUTE_DIR="$tmp/fix/gomod" bash "$tmp/route.sh" safe_gate_go build ./... > "$tmp/out" 2>&1 || rc=$?
+rm -f "$tmp/scanned"
+ROUTE_DIR="$tmp/fix/gomod" route go build ./...
 [[ "$rc" == 0 && -e "$tmp/scanned" ]] || fail "go build no longer scans the project: rc=$rc"
 pass "go list and go vet check the private routing without a project scan (the scanner runs go list itself); go build still scans"
 
@@ -604,17 +606,9 @@ mkdir -p "$tmp/fix/npmnew"; printf '{"name":"app","version":"1.0.0","dependencie
 rc=0; "$AUDIT" --result-out "$tmp/result.json" private-npm-project --tool npm --class install --project-dir "$tmp/fix/npmnew" --gate install -- install > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" == 18 ]] && jq -e '.private_registry_lines[0].package == "@p/x@npm-install" and (.private_registry_lines[0].extra | contains("command=npm-install"))' "$tmp/result.json" >/dev/null \
   || fail "P12: an npm first install logs its private name: rc=$rc $(cat "$tmp/out")"
-cat > "$tmp/fake-audit" <<'FA'
-#!/usr/bin/env bash
-SAFE_AUDIT_RESULT_OUT=""
-for ((i = 1; i < $#; i++)); do [[ "${!i}" == --result-out ]] && { j=$((i + 1)); SAFE_AUDIT_RESULT_OUT="${!j}"; }; done   # the argument --result-out (ticket 1682, B3)
-[[ -z "${SAFE_AUDIT_RESULT_OUT:-}" ]] || printf '%s\n' "${FAKE_RESULT:-{\"gate_exit\":18}}" > "$SAFE_AUDIT_RESULT_OUT"
-exit 18
-FA
-chmod +x "$tmp/fake-audit"
 for result in '{"gate_exit":18}' '{"gate_exit":18,"private_registry_lines":[{"package":"x@1"}]}' 'not json'; do
-  rc=0; FAKE_RESULT="$result" bash -c 'source "$ROOT/tests/lib/gate-lib-under-test.sh"; SAFE_GATE_AUDIT_EXE="$tmp/fake-audit"; safe_gate_audit_available() { return 0; }; export SAFE_RUN_DATA_DIR="$tmp/fdata"; safe_gate_private_project go go "go build" -- build' > "$tmp/out" 2>&1 || rc=$?
-  [[ "$rc" == 100 ]] || fail "P12: the project helper accepted an allow without a complete audit line ($result): rc=$rc"
+  FAKE_CODE=18 FAKE_RESULT="$result" ROUTE_DIR="$tmp/fix/gomod" route go build ./...
+  [[ "$rc" == 100 && ! -e "$tmp/delegated" ]] || fail "P12: the gate accepted an allow without a complete audit line ($result): rc=$rc $(cat "$tmp/out")"
 done
 pass "round-4 P12: Go bypasses log the selected context's requirements (go.work members, GOFLAGS -modfile) or the namespace fallback line; npm first installs log theirs; an allow without a complete line refuses"
 
@@ -641,9 +635,8 @@ for i in $(seq 0 70); do printf -- '-r f%s.txt\n' "$((i + 1))" > "$tmp/fix/req/f
 printf 'idna==3.7\n' > "$tmp/fix/req/f71.txt"
 pyproj "$tmp/fix/req/f0.txt"
 [[ "$rc" == 19 ]] || fail "P13: an include chain past the bounds asks: rc=$rc"
-for tool_cmd in "safe_gate_pip_like pip install -r parent.txt" "safe_gate_uv pip install -r parent.txt"; do
-  rm -f "$tmp/delegated"
-  rc=0; ROUTE_DIR="$tmp/fix/req" bash "$tmp/route.sh" $tool_cmd > "$tmp/out" 2>&1 || rc=$?
+for tool_cmd in "pip install -r parent.txt" "uv pip install -r parent.txt"; do
+  ROUTE_DIR="$tmp/fix/req" route $tool_cmd
   [[ "$rc" == 102 && ! -e "$tmp/delegated" ]] || fail "P13: $tool_cmd delegated a nested private requirement: rc=$rc $(cat "$tmp/out")"
 done
 pass "round-4 P13: pip and uv requirement files are walked through their -r/-c includes (bounded, cycle-safe); a private name, an unreadable or remote include, or a set past the bounds asks"
@@ -735,32 +728,14 @@ audit superbiche.me/caviar@v0.2.0 go FAKE_GOPROXY="$GO_ORIGIN/../other"
 pass "round-5 P15: observed sources with dot segments (literal or percent-encoded) never compare as under the origin (npm lockfile and scope, Python index, Go proxy)"
 
 # --- gate termini ---------------------------------------------------------------
-cat > "$tmp/scenario.sh" <<'SCENARIO'
-#!/usr/bin/env bash
-set -uo pipefail
-export SAFE_RUN_DATA_DIR="$tmp/gdata" TMPDIR="$tmp/tmpdir"
-mkdir -p "$SAFE_RUN_DATA_DIR" "$TMPDIR"
-source "$ROOT/tests/lib/gate-lib-under-test.sh"
-safe_gate_audit_available() { return 0; }
-safe_gate_audit_op() { printf 'install'; }
-safe_gate_operator_terminal() { [[ "$TEST_TERMINAL" == 1 ]]; }
-safe_gate_run_audit() {
-  [[ -z "${SAFE_GATE_AUDIT_RESULT_OUT:-}" || -z "${TEST_RESULT:-}" ]] || printf '%s\n' "$TEST_RESULT" > "$SAFE_GATE_AUDIT_RESULT_OUT"
-  return "$TEST_AUDIT_RC"
+gate_case() { # <the auditor's status> <1 at a terminal> <its result> <the answer>: prints the gate's status, writes $tmp/gout
+  local -a at=(env)
+  rm -f "$tmp/rdata/run/audit.log" "$tmp/delegated"
+  [[ "$2" == 0 ]] || at=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE python3 -c 'import pty,sys,os; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))')
+  ( cd "$tmp/fix/npmproj" && printf '%s\n' "$4" | FAKE_CODE="$1" FAKE_RESULT="$3" PATH="$tmp/managers:$PATH" "${at[@]}" "$GATED/safe" gate npm -- install -g @p/x@1.0.0 ) > "$tmp/gout" 2>&1
+  printf '%s' "$?"
 }
-rc=0
-safe_gate_check "@p/x@1.0.0" npm || rc=$?
-printf '%s' "$rc" > "$tmp/grc"
-SCENARIO
-chmod +x "$tmp/scenario.sh"
-gate_case() { # audit-rc terminal result answer
-  rm -f "$tmp/grc" "$tmp/gdata/audit.log"
-  printf '%s\n' "$4" | TEST_AUDIT_RC="$1" TEST_TERMINAL="$2" TEST_RESULT="$3" \
-    env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE python3 -c 'import pty,sys,os; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
-    bash "$tmp/scenario.sh" > "$tmp/gout" 2>&1
-  cat "$tmp/grc" 2>/dev/null || printf none
-}
-last_line() { tail -n 1 "$tmp/gdata/audit.log" 2>/dev/null; }
+last_line() { grep '@p/x' "$tmp/rdata/run/audit.log" 2>/dev/null | tail -n 1; }
 ALLOW='{"package":"@p/x","resolved_versions":["1.0.0"],"private_registry":{"decision":"ALLOWED_VIA_PRIVATE_REGISTRY","audit_extra":"registry=p-npm origin=https://o name=@p/x version=1.0.0"},"gate_exit":18}'
 ASK='{"package":"@p/x","resolved_versions":["1.0.0"],"private_registry":{"decision":"private_route_unmodelled","detail":"this install route reads package sources safe does not control","hint":"install it with npm"},"gate_exit":19}'
 BLOCK='{"package":"@p/x","resolved_versions":["1.0.0"],"block":{"class":"private","detail":"npm would fetch it elsewhere"},"private_registry":{"decision":"private_cross_registry"},"gate_exit":20}'
@@ -817,7 +792,7 @@ rc=0; pty_run "$RUN" host-allow add @p/x@2.0.0 > "$tmp/out" 2>&1 || rc=$?
 pass "host-allow add of a private name is refused (its origin is trusted already) and never takes public integrity"
 
 pty_run "$RUN" private-registry remove p-npm > "$tmp/out" 2>&1 || fail "remove"
-[[ "$("$CORE" private-trust match --policy "$policy" --ecosystem npm --name @p/x | jq -r .lane)" == none ]] || fail "removed registry still private"
+"$RUN" private-registry list --json 2>/dev/null | jq -e '.registries == []' >/dev/null || fail "removed registry still private"
 pass "removing the registry withdraws the private lane"
 
 printf 'all private-registry tests passed\n'

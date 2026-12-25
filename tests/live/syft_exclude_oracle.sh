@@ -42,7 +42,6 @@ fi
 
 [[ "$SYFT_BIN" == /* && -f "$SYFT_BIN" && -x "$SYFT_BIN" ]] || fail 'expected an absolute executable SYFT_BIN'
 if real_tool_is_wrapper "$SYFT_BIN" || [[ $? != 1 ]]; then fail 'SYFT_BIN must name a real syft'; fi
-bash -n "$ROOT/bin/safe-audit"
 
 scratch="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$scratch\""
@@ -112,13 +111,20 @@ printf '[core]\n\tworktree = ../../../sub\n' > "$fix/.git/modules/sub/config"
 source "$ROOT/tests/lib/safe-core.sh"
 PATH="${live_go_dir:+$live_go_dir:}$PATH" GOTOOLCHAIN=local GOPROXY=off \
   safe_core_test_prepare "$ROOT" "$scratch/discovery-core"
-layout="$(safe_test_default_layout "$ROOT")"
-mapfile -d '' -t exclude_args < <(
-  SAFE_TEST_AUDIT="$layout/safe-audit" FIXTURE="$fix" \
-    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
-      gather_projects_from_source "$FIXTURE" 1 2>/dev/null
-      syft_exclude_args_for_current_scan'
-)
+# The auditor scans the fixture in place (--full) with a syft that only writes down its arguments; the real one gets the same exclusions below.
+mkdir -p "$scratch/probe"
+printf '#!/usr/bin/bash\n[[ "$1" != dir:* ]] || printf "%%s\\0" "$@" > %q\nprintf %%s %q\n' "$scratch/syft.argv" '{"artifacts":[]}' > "$scratch/probe/syft"
+printf '#!/usr/bin/bash\nprintf %%s %q\n' '{"matches":[],"results":[]}' | tee "$scratch/probe/grype" > "$scratch/probe/osv-scanner"
+chmod +x "$scratch/probe/"*
+layout="$(safe_test_layout "$ROOT" "$scratch/layout" --roots-under "$scratch/roots" --probe-dir "$scratch/probe")"
+safe_test_deny_network "$layout" "$scratch/deny"
+"$layout/safe-audit" machine-audit --machine local --project "$fix" --full --allow-missing-tools > "$scratch/scan.out" 2>&1 </dev/null || true
+[[ -s "$scratch/syft.argv" ]] || fail "the auditor did not start syft on the fixture: $(cat "$scratch/scan.out")"
+mapfile -d '' -t syft_args < "$scratch/syft.argv"
+exclude_args=()
+for ((i = 0; i < ${#syft_args[@]}; i++)); do
+  [[ "${syft_args[i]}" != --exclude ]] || exclude_args+=(--exclude "${syft_args[++i]}")
+done
 (( ${#exclude_args[@]} % 2 == 0 )) || fail "exclude args are not --exclude/value pairs"
 (( ${#exclude_args[@]} > 0 )) || fail "no exclude args were composed for the fixture"
 

@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // Socket takes up to batchSize packages in one call, for the price of one. A
@@ -48,6 +50,9 @@ func (a *Auditor) askBatch(ids []cacheIdentity, seconds int) (read map[cacheIden
 	out, failed := a.runSocket(seconds, append(words, "--json")...)
 	if failed.Status != "" {
 		return nil, failed
+	}
+	if err := strictjson.ExactDocument(out); err != nil {
+		return nil, failedReading("malformed", "socket returned an unrecognized result shape")
 	}
 	document, err := decode(out)
 	rows, isList := member(document, "data").([]any)
@@ -163,7 +168,9 @@ func (a *Auditor) batchFacts(ecosystem string, wanted []exactPackage) []socketFa
 	if err != nil {
 		return all("unavailable", exitInfra, "the private registries cannot be read, so no name was sent")
 	}
-	private := func(one exactPackage) bool { return view != nil && isPrivate(view.Match(ecosystem, one.Name)) }
+	private := func(one exactPackage) bool {
+		return view != nil && isPrivate(view.Match(registeredAs(ecosystem), one.Name))
+	}
 
 	var ask []cacheIdentity
 	foreign := map[cacheIdentity]socketReading{}

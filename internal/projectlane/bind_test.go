@@ -185,3 +185,17 @@ func TestCheckBindableEmptyGraphIsBound(t *testing.T) {
 		t.Fatalf("CheckBindable(empty) = %+v, want bound with an empty (non-nil) list", got)
 	}
 }
+
+// The whole string is read: a range, an alias, a prefix or a second line is not one version.
+func TestExactVersionReadsTheWholeString(t *testing.T) {
+	for _, version := range []string{"1.2.3", "1.0.0-rc.1+x"} {
+		if !ExactVersion(version) {
+			t.Errorf("%q is an exact version", version)
+		}
+	}
+	for _, version := range []string{"npm:@p/x@1.0.0", "1.2.3\n1.2.3", "1.2.3\n", "^1.0.0", "", "1.2", "v1.2.3", " 1.2.3"} {
+		if ExactVersion(version) {
+			t.Errorf("%q was read as an exact version", version)
+		}
+	}
+}

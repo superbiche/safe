@@ -22,9 +22,6 @@ var completion string
 //go:embed agent/skills
 var skills embed.FS
 
-// Tools is share/tools.list: safe's tools, their class and their packages.
-func Tools() string { return tools }
-
 // Env is share/env.list: what safe takes from its caller's environment.
 func Env() string { return env }
 

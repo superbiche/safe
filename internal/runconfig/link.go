@@ -13,8 +13,8 @@ import (
 	"github.com/superbiche/safe/internal/jsonfile"
 )
 
-// ErrSystemDir is a preflight result only. The public command can still
-// use its existing sudo path. Never hand off after starting any moves.
+// ErrSystemDir is a result of the preflight only: nothing has moved yet, and
+// SystemLinks can do the whole change.
 var ErrSystemDir = errors.New("runner directory requires privileges")
 
 var linkNames = []string{"npx", "bunx", "uvx"}
@@ -96,49 +96,6 @@ func readLinkConfig(file string) ([]byte, Config, error) {
 		return nil, nil, fmt.Errorf("cannot read runner configuration %s", file)
 	}
 	return raw, cfg, nil
-}
-
-// NeedsSystemDir repeats only the read-only part of the writer's preflight.
-// The writer has released its lock. A stale handoff must not start a second
-// transaction if the selected runners no longer require privileges.
-func NeedsSystemDir(file, bin, path, verb string) bool {
-	_, err := planLinks(file, bin, path, verb, io.Discard, checkDir)
-	return errors.Is(err, ErrSystemDir)
-}
-
-// SystemLinkPlan runs under the shell's configuration lock after handoff.
-// Check every destination, including those after the first system directory.
-// Only the shell performs moves or requests privileges.
-func SystemLinkPlan(file, bin, path, verb string, notes io.Writer) ([]LinkTarget, error) {
-	return planLinks(file, bin, path, verb, notes, func(p string) error {
-		err := checkDir(p)
-		if errors.Is(err, ErrSystemDir) {
-			return nil
-		}
-		return err
-	})
-}
-
-func planLinks(file, bin, path, verb string, notes io.Writer, directory func(string) error) ([]LinkTarget, error) {
-	if !filepath.IsAbs(bin) || !filepath.IsAbs(file) {
-		return nil, os.ErrInvalid
-	}
-	_, cfg, err := readLinkConfig(file)
-	if err != nil {
-		return nil, err
-	}
-	target := bin + "/safe-run"
-	switch verb {
-	case "unlink":
-		return cfg.prepareRestores(target, notes, directory)
-	case "link", "link-force":
-		if !executable(target) {
-			return nil, os.ErrNotExist
-		}
-		return cfg.prepareLinks(path, target, verb == "link-force", notes, directory)
-	default:
-		return nil, os.ErrInvalid
-	}
 }
 
 // ChangeLinks holds the same lock as follow-signer and legacy runners.

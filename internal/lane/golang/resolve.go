@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +36,9 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 		if c.workFile != "" && c.vendor == "" {
 			stop = c.lead(r)
 		}
+		if stop == nil && c.vendor == "" {
+			stop = c.resolveUnhashed(r)
+		}
 	}
 	if stop != nil {
 		return stop
@@ -51,9 +55,149 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 	if err != nil {
 		return lane.Refuse(host.Policy, "the go.mod or go.sum of the plan cannot be read ("+err.Error()+")", "retry, and report it with safe doctor if it repeats")
 	}
+	if !c.line.changes() && len(plan.unhashed) > 0 {
+		var missing []string
+		for _, f := range plan.unhashed {
+			missing = append(missing, f.path+"@"+f.version)
+		}
+		return lane.Refuse(host.Policy, "go could not establish a content hash for "+c.names(missing), "run go mod tidy or go mod download to populate go.sum and retry")
+	}
 	plan.modules = append(plan.modules, c.led...)
 	c.roots(r, plan)
 	return c.outside(r, plan)
+}
+
+// resolveUnhashed works out content hashes in a scratch copy for required
+// modules that go.sum omits and for named "go mod download" targets absent
+// from go.sum. The project's own files stay untouched.
+func (c *command) resolveUnhashed(r *lane.Run) *lane.Stop {
+	raw, err := lane.ReadFile(r.Plan.Lockfile)
+	if err != nil {
+		return lane.Broken("the plan cannot be read back", "fix temporary storage and retry")
+	}
+	d, err := readDocument(raw)
+	if err != nil {
+		return lane.Broken("the plan cannot be read back", "fix temporary storage and retry")
+	}
+	before, err := d.read()
+	if err != nil {
+		return lane.Refuse(host.Policy, "the go.mod or go.sum of the plan cannot be read ("+err.Error()+")", "retry, and report it with safe doctor if it repeats")
+	}
+	if len(before.unhashed) == 0 && !c.unhashedDownload(before) {
+		return nil
+	}
+	sums := map[module]string{}
+	for _, m := range d.Mods {
+		if err := readSums([]byte(m.Sum), sums); err != nil {
+			return lane.Refuse(host.Policy, "go.sum cannot be read ("+err.Error()+")", "fix go.sum and retry")
+		}
+	}
+	var added strings.Builder
+	record := func(m module, h string) {
+		if h == "" || sums[m] != "" {
+			return
+		}
+		sums[m] = h
+		added.WriteString(m.path + " " + m.version + " " + h + "\n")
+	}
+	if c.workFile == "" {
+		planDir := r.Scratch + "/plan/"
+		for _, pair := range [][2]string{{c.modules[0].mod, "go.mod"}, {c.modules[0].sum, "go.sum"}} {
+			if !lane.Exists(pair[0]) {
+				continue
+			}
+			if lane.Copy(pair[0], planDir+pair[1]) != nil {
+				return lane.Broken("cannot copy "+pair[1], "verify the project files and retry")
+			}
+		}
+		args := []string{"mod", "download", "-json", "-modfile=" + planDir + "go.mod"}
+		if c.line.verb == "mod download" && len(c.line.named) > 0 {
+			args = append(args, c.line.named...)
+		}
+		out, said, code := c.run(r, c.dir, c.environment(r.Storage.Dir("go-modules"), []string{proxyOf(c.env.GOMODCACHE)}), args...)
+		entries, entryErrs := decodeDownloads(out)
+		said = append(said, entryErrs...)
+		if code != 0 {
+			if c.env.GOTOOLCHAIN != "local" && bytes.Contains(said, []byte("GOTOOLCHAIN=local")) {
+				return c.unread(r, "it needs another version of Go than the one installed, which go would fetch", c.modules[0].mod)
+			}
+			return failed(r, "go could not work out the modules", said, code, "fix the cause go printed and retry")
+		}
+		for m, h := range entries {
+			record(m, h)
+		}
+	} else {
+		// Move any unhashed modules that c.lead already hashed into the plan
+		// document so they are judged as introduced rather than baseline.
+		remaining := make([]found, 0, len(before.unhashed))
+		kept := make([]found, 0, len(c.led))
+		ledSum := map[module]string{}
+		for _, f := range c.led {
+			if f.hash != "" && slices.ContainsFunc(before.unhashed, func(u found) bool { return u.module == f.module }) {
+				ledSum[f.module] = f.hash
+				continue
+			}
+			kept = append(kept, f)
+		}
+		c.led = kept
+		for _, f := range before.unhashed {
+			if h := ledSum[f.module]; h != "" {
+				record(f.module, h)
+				continue
+			}
+			remaining = append(remaining, f)
+		}
+		if len(remaining) > 0 {
+			neutral := r.Scratch + "/neutral"
+			if os.MkdirAll(neutral, 0o700) != nil {
+				return lane.Broken("cannot prepare the download", "fix temporary storage and retry")
+			}
+			args := []string{"mod", "download", "-json"}
+			for _, f := range remaining {
+				args = append(args, f.path+"@"+f.version)
+			}
+			out, said, code := c.run(r, neutral, c.environment(r.Storage.Dir("go-modules"), []string{proxyOf(c.env.GOMODCACHE)}), args...)
+			entries, entryErrs := decodeDownloads(out)
+			said = append(said, entryErrs...)
+			if code != 0 {
+				return failed(r, "go could not work out the modules", said, code, "fix the cause go printed and retry")
+			}
+			for m, h := range entries {
+				record(m, h)
+			}
+		}
+	}
+	if added.Len() == 0 {
+		return nil
+	}
+	if d.Mods[0].Sum != "" && !strings.HasSuffix(d.Mods[0].Sum, "\n") {
+		d.Mods[0].Sum += "\n"
+	}
+	d.Mods[0].Sum += added.String()
+	updated, err := json.Marshal(d)
+	if err != nil || lane.WriteFile(r.Plan.Lockfile, updated) != nil {
+		return lane.Broken("cannot write the plan", "fix temporary storage and retry")
+	}
+	return nil
+}
+
+func decodeDownloads(out []byte) (fetched map[module]string, errs []byte) {
+	fetched = map[module]string{}
+	for decoder := json.NewDecoder(strings.NewReader(string(out))); decoder.More(); {
+		var entry struct{ Path, Version, Sum, Error string }
+		if decoder.Decode(&entry) != nil {
+			break
+		}
+		if entry.Error != "" {
+			errs = append(errs, entry.Error...)
+			errs = append(errs, '\n')
+			continue
+		}
+		if entry.Path != "" && entry.Version != "" && entry.Sum != "" {
+			fetched[module{entry.Path, entry.Version}] = entry.Sum
+		}
+	}
+	return fetched, errs
 }
 
 // project runs the command with other files in place of go.mod and go.sum.
@@ -136,9 +280,14 @@ func goFiles(named []string) (files []string) {
 // withoutFiles leaves out the flags the lane sets itself.
 func withoutFiles(args []string) (rest []string) {
 	for i := 0; i < len(args); i++ {
-		name, _, attached := strings.Cut("-"+strings.TrimLeft(args[i], "-"), "=")
-		if args[i] == "--" || len(args[i]) < 2 || args[i][0] != '-' {
+		word := args[i]
+		if word == "--" || len(word) < 2 || word[0] != '-' {
 			return append(rest, args[i:]...)
+		}
+		name, _, attached, ok := flagParts(word)
+		if !ok {
+			rest = append(rest, word)
+			continue
 		}
 		if name == "-modfile" || name == "-modcacherw" || name == "-mod" {
 			if !attached && name != "-modcacherw" {
@@ -146,7 +295,11 @@ func withoutFiles(args []string) (rest []string) {
 			}
 			continue
 		}
-		rest = append(rest, args[i])
+		rest = append(rest, word)
+		if !attached && slices.Contains(valueFlags, name) && i+1 < len(args) {
+			i++
+			rest = append(rest, args[i])
+		}
 	}
 	return rest
 }

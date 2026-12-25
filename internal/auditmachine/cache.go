@@ -21,36 +21,6 @@ type Entry map[string]*string
 
 var probeTools = append(CoreTools(), "govulncheck", "cargo-audit", "pip-audit", "socket")
 
-// ParseProbe consumes the existing local/remote command's tab-separated
-// records. Ignore login banners but never turn a truncated reply into misses.
-func ParseProbe(data []byte) (Entry, error) {
-	entry := make(Entry)
-	for _, line := range strings.Split(string(data), "\n") {
-		name, path, ok := strings.Cut(line, "\t")
-		if !ok {
-			continue
-		}
-		for _, tool := range probeTools {
-			if name != tool {
-				continue
-			}
-			if _, exists := entry[name]; exists || !utf8.ValidString(path) || strings.ContainsRune(path, 0) {
-				return nil, os.ErrInvalid
-			}
-			if path == "" {
-				entry[name] = nil
-			} else {
-				entry[name] = &path
-			}
-			break
-		}
-	}
-	if len(entry) != len(probeTools) {
-		return nil, os.ErrInvalid
-	}
-	return entry, nil
-}
-
 func parseEntry(raw json.RawMessage) (Entry, error) {
 	var e Entry
 	if !utf8.Valid(raw) || strictjson.ExactDocument(raw) != nil || json.Unmarshal(raw, &e) != nil || e == nil {

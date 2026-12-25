@@ -228,13 +228,13 @@ if [[ "$RC" == 100 && "$RC2" == 3 && "$(tail -n 1 "$W/err")" == *"safe audit fai
   pass "scratch: the blocklisted fixture with the scratch of safe's own unwritable is not a WARN (100, \"failed with exit 3 (fail closed)\", no host-allow hint); the auditor says audit-infrastructure breakage and exits 3"
 else fail "scratch unwritable: rc=$RC rc2=$RC2 $(tail -n 2 "$W/err" | head -c 300)"; fi
 
-# --- 12. the core's tools scan looks nothing up on the PATH it was started with ----------------------------------------------------------------------------------------------------
+# --- 12. the tools scan looks nothing up on the PATH it was started with ----------------------------------------------------------------------------------------------------
 : > "$RAN"
 for t in mise syft grype; do printf '#!/usr/bin/bash\nprintf "%%s %%s\\n" "%s" "$*" >> %q\nexit 22\n' "$t" "$RAN" > "$X/bin/$t"; chmod +x "$X/bin/$t"; done
 X0="$(digest "$X")"; listing "$X" > "$W/x0.list"
-( cd "$W" && env -i PATH="$X/bin:/usr/bin:/bin" HOME="$RH" "$L/safe-core" tools-scan --cache-dir "$W/toolcache" --dir "$RH" ) >"$W/out" 2>"$W/err"; RC=$?
-if [[ ! -s "$RAN" && "$RC" != 0 ]] && grep -q 'syft missing, grype missing' "$W/err"; then pass "core: tools-scan started directly with a mise, a syft and a grype first on its PATH runs none of them (a tool that is not handed is reported missing)"
-else fail "core tools-scan lookup: rc=$RC ran=[$(cat "$RAN")] $(head -c 200 "$W/err")"; fi
+( cd "$W" && env -i PATH="$X/bin:/usr/bin:/bin" HOME="$RH" "$L/safe-audit" tools-scan --dir "$RH" ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ ! -s "$RAN" && "$RC" != 0 ]] && grep -q 'syft missing, grype missing' "$W/err"; then pass "tools-scan started with a mise, a syft and a grype first on its PATH runs none of them (they are reported missing)"
+else fail "tools-scan lookup: rc=$RC ran=[$(cat "$RAN")] $(head -c 200 "$W/err")"; fi
 rm -f "$X/bin/mise" "$X/bin/syft" "$X/bin/grype"
 
 # --- 13. a caller can lengthen a deadline, never shorten it -------------------------------------------------------------------------------------------------------------------------------
@@ -260,18 +260,10 @@ grep -q 'SAFE_RUN_PREFLIGHT_TIMEOUT=30 is below the 90 seconds' "$W/err" && pass
 rm -f "$RH/.local/bin/socket"
 
 # --- 14. the strict layout starts its programs as an installation does ----------------------------------------------------------------------------------------------------------------
-want="$(safe_test_installed_interpreter_line "$ROOT")"
-entry_ok() { # a compiled program (SAFE_TEST_PORT) has no interpreter that could read a startup file
-  local program="$L/$1"; [[ ! -f "$program.bash" ]] || program="$program.bash"
-  [[ "$(LC_ALL=C head -n 1 "$program" | tr -d '\0')" == "$want" ]]
-}
-if entry_ok safe && entry_ok safe-run && entry_ok safe-audit && grep -qF "printf '#!%s -p\\n' \"\$SAFE_BASH\"" "$ROOT/install.sh"; then
-  pass "strict layout: the three programs start with the interpreter line the installer writes ($want), read out of install.sh"
-else fail "strict layout interpreter line: $(head -c 60 "$L/safe" | tr -cd '[:print:]')"; fi
 printf 'printf "BASH_ENV-RAN\\n" > %q\nexit 0\n' "$W/bashenv-ran" > "$W/bashenv"
 rm -f "$W/bashenv-ran"
 ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" BASH_ENV="$W/bashenv" "$L/safe" gate npm install malice-pkg@1.0.0 ) >"$W/out" 2>"$W/err"; RC=$?
-if [[ "$RC" == 104 && ! -e "$W/bashenv-ran" ]]; then pass "strict layout: a BASH_ENV file never runs and the blocklisted fixture is 104 (the entry runs under bash -p, as installed)"
+if [[ "$RC" == 104 && ! -e "$W/bashenv-ran" ]]; then pass "strict layout: a BASH_ENV file never runs and the blocklisted fixture is 104 (no program of safe is a script)"
 else fail "BASH_ENV under the strict layout: rc=$RC ran=$([[ -e "$W/bashenv-ran" ]] && echo yes || echo no)"; fi
 
 # --- 15. a scanner (the probed class) runs under the operator's own home, never the home that holds nothing ----------------------------------------------------------------------
@@ -286,12 +278,12 @@ printf '{"name":"p","lockfileVersion":3,"packages":{"":{"name":"p","version":"1.
 seen_n="$(grep -c 'HOME='"$RH"'$' "$SC")"; bad_n="$(grep -vc 'HOME='"$RH"'$' "$SC")"
 if (( seen_n >= 1 )) && (( bad_n == 0 )) && ! grep -q 'HOME=/dev/null' "$SC"; then pass "project scan (repo-audit): the scanners it started ($seen_n runs) ran under the operator's home (the record's), none under the home that holds nothing"
 else fail "scanner home, project scan: rc=$RC runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
-# the tools scan (the core under the auditor): mise, syft and grype handed by absolute path, under the record's home as well
+# the tools scan: mise, syft and grype started by absolute path, under the record's home as well
 printf '#!/usr/bin/bash\nprintf "mise HOME=%%s\\n" "$HOME" >> %q\n[[ -d "$HOME" ]] || exit 9\nprintf "{}\\n"\nexit 0\n' "$SC" > "$RH/.local/bin/mise"; chmod +x "$RH/.local/bin/mise"
 : > "$SC"
 ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe-audit" tools-scan ) >"$W/out" 2>"$W/err"; RC=$?
 seen_n="$(grep -c 'HOME='"$RH"'$' "$SC")"; bad_n="$(grep -vc 'HOME='"$RH"'$' "$SC")"
-if grep -q "^syft HOME=$RH\$" "$SC" && grep -q "^grype HOME=$RH\$" "$SC" && (( bad_n == 0 )); then pass "tools scan (the core): the scanners it started (syft, grype; $seen_n runs) ran under the operator's home, none under the home that holds nothing"
+if grep -q "^syft HOME=$RH\$" "$SC" && grep -q "^grype HOME=$RH\$" "$SC" && (( bad_n == 0 )); then pass "tools scan: the scanners it started (syft, grype; $seen_n runs) ran under the operator's home, none under the home that holds nothing"
 else fail "scanner home, tools scan: rc=$RC runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
 # the mise that says which tools are installed is the operator's, never one placed first on the caller's PATH (review round 2: resolved as the delegate it is elsewhere, a fake one answered
 # "nothing installed" and the published report came out empty)
@@ -302,7 +294,7 @@ printf '#!/usr/bin/bash\nprintf "caller-mise %%s\\n" "$*" >> %q\nprintf "{}\\n"\
 if [[ ! -s "$CMSEEN" ]] && grep -q "^mise HOME=$RH\$" "$SC"; then pass "tools scan: a mise placed first on the caller's PATH is not started; the operator's own (the probe directories) says which tools are installed"
 else fail "tools scan mise: rc=$RC caller-mise=[$(tr '\n' ';' < "$CMSEEN")] runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
 
-# --- 16. a delegate started as a tool (npm audit, composer audit, cargo audit) gets the caller's environment as it came, never the home that holds nothing and never the tools' home -----------------
+# --- 16. a delegate started as a tool (npm audit, composer audit) gets the caller's environment as it came, never the home that holds nothing and never the tools' home -----------------
 DN="$W/dtool-bin"; mkdir -p "$DN" "$W/caller-home"; DSEEN2="$W/dtool.seen"; : > "$DSEEN2"
 printf '#!/usr/bin/bash\nprintf "%%s HOME=%%s REG=%%s TMPDIR=%%s PATH0=%%s\\n" "$1" "$HOME" "$NPM_CONFIG_REGISTRY" "$TMPDIR" "${PATH%%%%:*}" >> %q\nprintf "{}\\n"\nexit 0\n' "$DSEEN2" > "$DN/npm"; chmod +x "$DN/npm"
 : > "$SC"
@@ -342,7 +334,9 @@ dash_refused "a configured machine's host, machine-audit --machine" "its host" m
 dash_refused "a configured machine's host, machine-audit --all" "its host" machine-audit --deps-only --all
 dash_refused "a configured machine's host, setup <machine>" "its host" setup remote1
 dash_refused "a configured machine's host, ioc --machine" "its host" ioc some-identifier --machine remote1
-dash_refused "an unconfigured machine name taken as the host" "machine -oProxyCommand" machine-audit --deps-only --machine "-oProxyCommand=$W/proxy-program"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$W/caller-home" "$L/safe-audit" machine-audit --deps-only --machine "-oProxyCommand=$W/proxy-program" ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ "$RC" == 1 && ! -s "$SSHSEEN" && ! -e "$PROXYRAN" ]] && grep -q 'unknown machine: "-oProxyCommand' "$W/err"; then pass "a name the register does not hold is never taken as a host word (no ssh started)"
+else fail "unknown machine name: rc=$RC ssh=[$(tr "\n" ";" < "$SSHSEEN")] err=[$(head -c 600 "$W/err" | tr "\n" "|")]"; fi
 rm -f "$TOOLS/ssh" "$MACHINES"
 
 # --- 18. doctor --json: the probes of the report run as the tools run (podman under the record's home), and the components record is shown -------------------------------------------------
@@ -499,10 +493,8 @@ for rel in empty relative; do
   else fail "doctor, version manager trust: ${rel} entry started: project=[$(cat "$MT_PROJ/project-mise.log" 2>/dev/null)] fake=[$(cat "$D/bin/started.log" 2>/dev/null)]"; fi
 done
 
-# the wrapper-marker check (safe_gate_is_wrapper, ticket 2938) uses pure bash builtins, so a missing plain tool (head, tr, sed, grep) never turns safe's own wrapper into "not a wrapper".
-# With every tool there, and with tr, sed or grep missing, safe's wrapper is skipped and the manager behind it is asked. With head missing, safe's wrapper is still skipped (never started),
-# the real manager is found, and safe_gate_manager_trust_ask reports NOT READ because head is unavailable to bound the manager's stdout.
-MT_FARM="$MT/sys-farm"; mkdir -p "$MT_FARM"; for b in /usr/bin/*; do ln -s "$b" "$MT_FARM/${b##*/}" 2>/dev/null || true; done; rm -f "$MT_FARM/mise"
+# safe's own wrapper is skipped, never started, and the manager behind it is asked, on a machine that has not one of the system's tools too.
+MT_FARM="$MT/sys-farm"; mkdir -p "$MT_FARM"
 cat > "$MT/wrapper-mise" <<'WRAPPER'
 #!/usr/bin/bash
 # safe-gate-wrapper v1 tool=mise
@@ -513,37 +505,15 @@ chmod +x "$MT/wrapper-mise"
 LW="$(safe_test_layout "$ROOT" "$W/layout-farm" --strict-env --system-path "$MT_FARM" --roots-under "$W/roots-farm" --operator-home "$RH")" || { fail "layout-farm"; LW=""; }
 if [[ -n "$LW" ]]; then
   D="$(mt_row_dir wrapper_first)"; mkdir -p "$D/wrap"; cp "$MT/wrapper-mise" "$D/wrap/mise"; mt_doctor "$LW" "$D" "$D/wrap:$D/bin"
-  mt_check "safe's wrapper first on PATH, every plain tool there: it is skipped and the manager behind it is asked" '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
+  mt_check "safe's wrapper first on PATH, no plain tool: it is skipped and the manager behind it is asked" '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
   [[ ! -e "$D/wrap/wrapper.log" ]] && mt_started_ok "$D" 8 && pass "doctor, version manager trust: the wrapper was not started, the manager behind it was asked" || fail "doctor, version manager trust: wrapper first: wrapper=[$(cat "$D/wrap/wrapper.log" 2>/dev/null)] starts=[$(head -c 300 "$D/bin/started.log" 2>/dev/null)]"
-  for tool in head tr sed grep; do
-    # The compiled dispatcher bounds what it reads itself, without head.
-    [[ "$tool" != head || "$(head -c 2 "$LW/safe")" == '#!' ]] || continue
-    rm -f "$MT_FARM/$tool"
-    D="$(mt_row_dir "wrapper_no_${tool}")"; mkdir -p "$D/wrap"; cp "$MT/wrapper-mise" "$D/wrap/mise"; mt_doctor "$LW" "$D" "$D/wrap:$D/bin"
-    if [[ "$tool" == head ]]; then
-      mt_check "safe's wrapper first on PATH and head missing: the wrapper is skipped, the manager behind it is found and not asked, the reason names head" \
-        '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == false and .yes == null and .trusted_config_paths == null and .reason == "the plain tool head is missing from safe'"'"'s system PATH, so it was not asked"' \
-        "$MT_UNREAD\"$D/bin/mise\"): the plain tool head is missing from safe's system PATH, so it was not asked; safe cannot say whether it runs a project's configuration nobody decided to trust"
-    else
-      mt_check "safe's wrapper first on PATH and ${tool} missing: wrapper skipped and the manager behind it is asked" \
-        '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
-    fi
-    if [[ ! -e "$D/wrap/wrapper.log" ]] && { if [[ "$tool" == head ]]; then mt_started_ok "$D" 0; else mt_started_ok "$D" 8; fi; }; then
-      pass "doctor, version manager trust: ${tool} missing: safe's wrapper was never started$([[ "$tool" != head ]] || printf ', and the manager was not asked')"
-    else
-      fail "doctor, version manager trust: ${tool} missing: wrapper=[$(cat "$D/wrap/wrapper.log" 2>/dev/null)] starts=[$(head -c 300 "$D/bin/started.log" 2>/dev/null)]"
-    fi
-    ln -s "/usr/bin/$tool" "$MT_FARM/$tool"
-  done
 fi
 
-# --- 20. wrapper-marker classification with missing plain tools, gated refusal, execute-only and unreadable files (ticket 2938) ------------------------------------
+# --- 20. wrapper-marker classification without the system's tools, gated refusal, execute-only and unreadable files (ticket 2938) ------------------------------------
 WC="$W/wrap-class"; mkdir -p "$WC/farm" "$WC/real" "$WC/shims" "$WC/badmise" "$WC/execonly" "$WC/logs"
-for b in /usr/bin/*; do ln -s "$b" "$WC/farm/${b##*/}" 2>/dev/null || true; done
-rm -f "$WC/farm/mise" "$WC/farm/npm" "$WC/farm/go"
 LC="$(safe_test_layout "$ROOT" "$W/layout-wc" --strict-env --system-path "$WC/farm" --roots-under "$W/roots-wc" --operator-home "$RH")" || { fail "layout-wc"; LC=""; }
 if [[ -n "$LC" ]]; then
-  for wt in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer; do
+  for wt in npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer; do
     cat > "$LC/$wt" <<'WRAP'
 #!/usr/bin/bash -p
 # safe-gate-wrapper v1 tool=__TOOL__
@@ -557,7 +527,7 @@ WRAP
 #!/usr/bin/bash -p
 # safe-gate-wrapper v1 tool=mise
 __safe_dispatcher="__DISP__"
-__safe_gated_argv0s=(npm pnpm pnpx yarn bun pip pip3 uv cargo go composer)
+__safe_gated_argv0s=(npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer)
 __safe_runner_argv0s=(npx bunx uvx)
 printf 'WRAPPER-RAN mise %s\n' "$*" >> "${BASH_SOURCE[0]%/*}/wrapper-ran.log"
 exit 99
@@ -599,71 +569,67 @@ BADMISE
   chmod 0755 "$WC/badmise/mise"
 
   WC_PATH="$LC:$WC/real:/usr/bin:/bin"
-  for tool in head tr sed grep; do
-    rm -f "$WC/farm/$tool"
-    for cc in "" 1; do
-      rm -f "$LC/wrapper-ran.log" "$WC/real/real-npm.log" "$WC/real/real-mise.log"
-      cc_tag="${cc:-unset}"
-      # 20a. safe doctor & safe doctor --json
-      drc_j=0 drc_h=0
-      dj="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" doctor --json </dev/null 2>"$WC/err")" || drc_j=$?
-      dh="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" doctor </dev/null 2>"$WC/err")" || drc_h=$?
-      if [[ "$drc_j" == 0 && "$drc_h" == 0 && ! -e "$LC/wrapper-ran.log" ]] \
-        && jq -e --arg rnpm "$WC/real/npm" --arg rmise "$WC/real/mise" '
-          .environment.install_wrappers.gate_wrappers_healthy == true
-          and .environment.install_wrappers.gate_wrappers.npm == "installed"
-          and .environment.install_wrappers.runner_links.npx.state == "gated-via-mise"
-          and ([.tools.tools[] | select(.name == "npm")][0].path == $rnpm)
-          and ([.tools.tools[] | select(.name == "mise")][0].path == $rmise)
-        ' <<<"$dj" >/dev/null 2>&1 \
-        && grep -qF "$WC/real/npm" <<<"$dh" \
-        && ! grep -qE "npm[[:space:]]+delegate[[:space:]]+${LC}/npm" <<<"$dh"; then
-        pass "ticket 2938: safe doctor / --json with ${tool} missing (CLAUDECODE=${cc_tag}): wrappers installed, npx gated-via-mise, real tools reported, wrapper never started"
-      else
-        fail "ticket 2938: safe doctor with ${tool} missing (CLAUDECODE=${cc_tag}): rc=${drc_j}/${drc_h} wrap_ran=[$(cat "$LC/wrapper-ran.log" 2>/dev/null)] json=$(jq -c '{w:.environment.install_wrappers.gate_wrappers_healthy,npx:.environment.install_wrappers.runner_links.npx.state,npm:([.tools.tools[]|select(.name=="npm")][0].path)}' <<<"$dj" 2>/dev/null)"
-      fi
+  for cc in "" 1; do
+    rm -f "$LC/wrapper-ran.log" "$WC/real/real-npm.log" "$WC/real/real-mise.log"
+    cc_tag="${cc:-unset}"
+    # 20a. safe doctor & safe doctor --json
+    drc_j=0 drc_h=0
+    dj="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" doctor --json </dev/null 2>"$WC/err")" || drc_j=$?
+    dh="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" doctor </dev/null 2>"$WC/err")" || drc_h=$?
+    if [[ "$drc_j" == 0 && "$drc_h" == 0 && ! -e "$LC/wrapper-ran.log" ]] \
+      && jq -e --arg rnpm "$WC/real/npm" --arg rmise "$WC/real/mise" '
+        .environment.install_wrappers.gate_wrappers_healthy == true
+        and .environment.install_wrappers.gate_wrappers.npm == "installed"
+        and .environment.install_wrappers.runner_links.npx.state == "gated-via-mise"
+        and ([.tools.tools[] | select(.name == "npm")][0].path == $rnpm)
+        and ([.tools.tools[] | select(.name == "mise")][0].path == $rmise)
+      ' <<<"$dj" >/dev/null 2>&1 \
+      && grep -qF "$WC/real/npm" <<<"$dh" \
+      && ! grep -qE "npm[[:space:]]+delegate[[:space:]]+${LC}/npm" <<<"$dh"; then
+      pass "ticket 2938: safe doctor / --json without any plain tool (CLAUDECODE=${cc_tag}): wrappers installed, npx gated-via-mise, real tools reported, wrapper never started"
+    else
+      fail "ticket 2938: safe doctor without any plain tool (CLAUDECODE=${cc_tag}): rc=${drc_j}/${drc_h} wrap_ran=[$(cat "$LC/wrapper-ran.log" 2>/dev/null)] json=$(jq -c '{w:.environment.install_wrappers.gate_wrappers_healthy,npx:.environment.install_wrappers.runner_links.npx.state,npm:([.tools.tools[]|select(.name=="npm")][0].path)}' <<<"$dj" 2>/dev/null)"
+    fi
 
-      # 20b. safe status (includes safe-run status -> host_runner_binary -> safe_run_real_manager)
-      rm -f "$LC/wrapper-ran.log"
-      src=0
-      st="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" status </dev/null 2>"$WC/err")" || src=$?
-      if [[ "$src" == 0 && ! -e "$LC/wrapper-ran.log" ]] \
-        && grep -qE '^wrappers: +ok \(12/12 installed in ' <<<"$st" \
-        && grep -qE '^runners: +ok \(3/3 resolve to the gate' <<<"$st"; then
-        pass "ticket 2938: safe status with ${tool} missing (CLAUDECODE=${cc_tag}): 12/12 wrappers ok, 3/3 runners ok, safe-run status never started mise wrapper"
-      else
-        fail "ticket 2938: safe status with ${tool} missing (CLAUDECODE=${cc_tag}): rc=${src} wrap_ran=[$(cat "$LC/wrapper-ran.log" 2>/dev/null)] lines=[$(grep -E '^(wrappers:|runners:)' <<<"$st" | tr '\n' ';')]"
-      fi
+    # 20b. safe status (includes safe-run status -> host_runner_binary -> safe_run_real_manager)
+    rm -f "$LC/wrapper-ran.log"
+    src=0
+    st="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" status </dev/null 2>"$WC/err")" || src=$?
+    if [[ "$src" == 0 && ! -e "$LC/wrapper-ran.log" ]] \
+      && grep -qE '^wrappers: +ok \(18/18 installed in ' <<<"$st" \
+      && grep -qE '^runners: +ok \(3/3 resolve to the gate' <<<"$st"; then
+      pass "ticket 2938: safe status without any plain tool (CLAUDECODE=${cc_tag}): 18/18 wrappers ok, 3/3 runners ok, safe-run status never started mise wrapper"
+    else
+      fail "ticket 2938: safe status without any plain tool (CLAUDECODE=${cc_tag}): rc=${src} wrap_ran=[$(cat "$LC/wrapper-ran.log" 2>/dev/null)] lines=[$(grep -E '^(wrappers:|runners:)' <<<"$st" | tr '\n' ';')]"
+    fi
 
-      # 20c. safe audit tools-report & --json (direct wrapper first AND shim whose mise which returns a wrapper)
-      rm -f "$LC/wrapper-ran.log" "$WC/shims/shim.log"
-      trc_j=0 trc_h=0
-      trj="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" audit tools-report --json </dev/null 2>"$WC/err")" || trc_j=$?
-      trh="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" audit tools-report </dev/null 2>"$WC/err")" || trc_h=$?
-      tr_shim="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC/shims:$WC/badmise:/usr/bin:/bin" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" audit tools-report --json </dev/null 2>"$WC/err")" || true
-      if [[ "$trc_j" == 0 && "$trc_h" == 0 && ! -e "$LC/wrapper-ran.log" && ! -e "$WC/shims/shim.log" ]] \
-        && jq -e --arg rnpm "$WC/real/npm" --arg rmise "$WC/real/mise" '
-          ([.tools[] | select(.name == "npm")][0].path == $rnpm)
-          and ([.tools[] | select(.name == "mise")][0].path == $rmise)
-        ' <<<"$trj" >/dev/null 2>&1 \
-        && grep -qF "$WC/real/npm" <<<"$trh" \
-        && jq -e '([.tools[] | select(.name == "npm")][0] | .present == false and .path == null)' <<<"$tr_shim" >/dev/null 2>&1; then
-        pass "ticket 2938: safe audit tools-report with ${tool} missing (CLAUDECODE=${cc_tag}): real tools reported, wrapper never returned (direct or behind shim)"
-      else
-        fail "ticket 2938: tools-report with ${tool} missing (CLAUDECODE=${cc_tag}): rc=${trc_j}/${trc_h} npm=$(jq -r '[.tools[]|select(.name=="npm")][0].path' <<<"$trj" 2>/dev/null) shim=$(jq -r '[.tools[]|select(.name=="npm")][0].path' <<<"$tr_shim" 2>/dev/null)"
-      fi
+    # 20c. safe audit tools-report & --json (direct wrapper first AND shim whose mise which returns a wrapper)
+    rm -f "$LC/wrapper-ran.log" "$WC/shims/shim.log"
+    trc_j=0 trc_h=0
+    trj="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" audit tools-report --json </dev/null 2>"$WC/err")" || trc_j=$?
+    trh="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" audit tools-report </dev/null 2>"$WC/err")" || trc_h=$?
+    tr_shim="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC/shims:$WC/badmise:/usr/bin:/bin" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" audit tools-report --json </dev/null 2>"$WC/err")" || true
+    if [[ "$trc_j" == 0 && "$trc_h" == 0 && ! -e "$LC/wrapper-ran.log" && ! -e "$WC/shims/shim.log" ]] \
+      && jq -e --arg rnpm "$WC/real/npm" --arg rmise "$WC/real/mise" '
+        ([.tools[] | select(.name == "npm")][0].path == $rnpm)
+        and ([.tools[] | select(.name == "mise")][0].path == $rmise)
+      ' <<<"$trj" >/dev/null 2>&1 \
+      && grep -qF "$WC/real/npm" <<<"$trh" \
+      && jq -e '([.tools[] | select(.name == "npm")][0] | .present == false and .path == null)' <<<"$tr_shim" >/dev/null 2>&1; then
+      pass "ticket 2938: safe audit tools-report without any plain tool (CLAUDECODE=${cc_tag}): real tools reported, wrapper never returned (direct or behind shim)"
+    else
+      fail "ticket 2938: tools-report without any plain tool (CLAUDECODE=${cc_tag}): rc=${trc_j}/${trc_h} npm=$(jq -r '[.tools[]|select(.name=="npm")][0].path' <<<"$trj" 2>/dev/null) shim=$(jq -r '[.tools[]|select(.name=="npm")][0].path' <<<"$tr_shim" 2>/dev/null)"
+    fi
 
-      # 20d. A gated command with a plain start tool missing refuses 100 before any lookup (neither wrapper nor real tool runs)
-      rm -f "$LC/wrapper-ran.log" "$WC/real/real-npm.log"
-      grc=0
-      gerr="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" gate npm -- install -g somepkg@1.0.0 </dev/null 2>&1 >/dev/null)" || grc=$?
-      if [[ "$grc" == 100 && "$gerr" == "safe: BLOCKED — ${tool} is missing:"* && ! -e "$LC/wrapper-ran.log" && ! -e "$WC/real/real-npm.log" ]]; then
-        pass "ticket 2938: gated command with ${tool} missing (CLAUDECODE=${cc_tag}) refuses 100 before any lookup (neither wrapper nor real tool ran)"
-      else
-        fail "ticket 2938: gated command with ${tool} missing (CLAUDECODE=${cc_tag}): rc=${grc} err=[${gerr}] wrap=[$(cat "$LC/wrapper-ran.log" 2>/dev/null)] real=[$(cat "$WC/real/real-npm.log" 2>/dev/null)]"
-      fi
-    done
-    ln -s "/usr/bin/$tool" "$WC/farm/$tool"
+    # 20d. A gated command ends as it does without a network, and says that curl is what is missing, and the wrapper is not started
+    rm -f "$LC/wrapper-ran.log" "$WC/real/real-npm.log"
+    grc=0
+    gerr="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" gate npm -- install -g somepkg@1.0.0 </dev/null 2>&1 >/dev/null)" || grc=$?
+    if [[ "$grc" == 102 && "$gerr" == *"safe: BLOCKED npm install of somepkg@1.0.0"* && "$gerr" == *"no advisory was read: curl is missing"* && ! -e "$LC/wrapper-ran.log" && ! -e "$WC/real/real-npm.log" ]]; then
+      pass "ticket 2938: gated command without any plain tool (CLAUDECODE=${cc_tag}): the refusal of an audit without an answer, neither the wrapper nor the real tool ran"
+    else
+      fail "ticket 2938: gated command without any plain tool (CLAUDECODE=${cc_tag}): rc=${grc} err=[${gerr}] wrap=[$(cat "$LC/wrapper-ran.log" 2>/dev/null)] real=[$(cat "$WC/real/real-npm.log" 2>/dev/null)]"
+    fi
   done
 
   # 20e. Execute-only real binary (chmod 111): still classified as a real tool (not a wrapper), never refused (Objective 4)
@@ -865,11 +831,7 @@ EOF
     N29_DATA="$(safe_test_root "$L29" data)"
     N29_CACHE="$(safe_test_root "$L29" cache)"
     mkdir -p "$N29_CFG/run" "$N29_DATA/run"
-    "$L29/safe-core" private-trust registry-add \
-      --policy "$N29_CFG/run/private-registries.json" \
-      --id corp-npm --ecosystem npm \
-      --origin https://npm.private.example \
-      --namespace '@priv/*' >/dev/null || fail "ticket 2906: registry-add"
+    safe_test_private_registry "${L29}/safe-run" corp-npm npm https://npm.private.example '@priv/*' || fail "ticket 2906: registry-add"
 
     cat > "$N29/proj/package.json" <<'JSON'
 {"name":"p","version":"1.0.0","dependencies":{"@priv/pkg":"1.0.0"}}
@@ -1009,24 +971,20 @@ JSON
         fail "ticket 2906: pinned project hand-over (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] calls=$(jq -sc '.' "$N29_CLOG" 2>/dev/null)"
       fi
 
-      # The compiled gate has no lockfile-only route: with the lane off, these commands take the project scan like any other, and the npm of the caller gets the caller's own options.
-      N29_PORT=0; [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]] || N29_PORT=1
-      # 21g. Lockfile-only route (lane off, crit -> lock-only route): 0 preload hits in initial scan/private-registry, then refuses 100 (ticket 2881)
+      # 21g. A lockfile-only command with the lane off takes the project scan like any other, and the npm of the caller gets the caller's own options.
       n29_cfg false
       : > "$N29/audit-crit"; n29_reset; rc1=0
       ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} NODE_OPTIONS="$N29_REQ" "$L29/safe" gate npm install --package-lock-only ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc1=$?
       rm -f "$N29/audit-crit"
       hits="$(n29_gate_preload_hits)"
-      if [[ "$rc1" == 100 && -z "$hits" ]] && grep -q 'NODE_OPTIONS has an option that cannot be carried' "$N29/run.err"; then
-        pass "ticket 2906: lockfile-only route (CLAUDECODE=${cc_tag}): 0 preload hits in pre-route scan/private-registry, route still refuses 100"
-      elif (( N29_PORT )) && [[ "$rc1" == 102 && -z "$hits" ]] && [[ "$(tail -n 1 "$N29/run.err")" == "safe: BLOCKED install — safe audit repo-audit found critical findings"* ]]; then
+      if [[ "$rc1" == 102 && -z "$hits" ]] && [[ "$(tail -n 1 "$N29/run.err")" == "safe: BLOCKED install — safe audit repo-audit found critical findings"* ]]; then
         pass "ticket 2906: lockfile-only command (CLAUDECODE=${cc_tag}): 0 preload hits in the scan and the private-registry check, and the critical scan refuses 102"
       else
-        fail "ticket 2906: lockfile-only route (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] err=$(tail -n 2 "$N29/run.err")"
+        fail "ticket 2906: lockfile-only command (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] err=$(tail -n 2 "$N29/run.err")"
       fi
 
-      # 21h. Polyglot non-npm ecosystems (pip, composer) and pnpm/yarn/bun reaching npm audit inside repo-audit, on the ordinary gate: the compiled lanes of these managers scan after
-      # an install they made, in a process of their own
+      # 21h. Polyglot non-npm ecosystems (pip, composer) and pnpm/yarn/bun reaching npm audit inside repo-audit, on the ordinary gate: the lanes of these managers scan after an
+      # install they made, in a process of their own
       n29_cfg false
       local_bad=""
       for eco_cmd in "pip|install|-r|requirements.txt" "composer|install" "pnpm|install"; do
@@ -1077,12 +1035,9 @@ JSON
     jq -se 'any(.[]; .step == "npm-audit" and .node_options == "--max-old-space-size=512")' "$N29_CLOG" >/dev/null 2>&1 && nl_ok=1
     n29_reset; rc_ef=0
     ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" NODE_OPTIONS="--env-file=$N29/proj/.env" "$L29/safe" gate pip install -r requirements.txt ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc_ef=$?
-    glob_ok=0
-    if (( N29_PORT )); then [[ "$rc_glob" != 0 ]] || glob_ok=1
-    elif [[ "$rc_glob" == 100 ]] && grep -q 'NODE_OPTIONS has an option that cannot be carried' "$N29/glob.err"; then glob_ok=1; fi
-    if [[ "$glob_ok" == 1 && "$rc_nl" == 0 && -z "$hits_nl" && "$nl_ok" == 1 && "$rc_ef" == 0 ]] \
+    if [[ "$rc_glob" == 0 && "$rc_nl" == 0 && -z "$hits_nl" && "$nl_ok" == 1 && "$rc_ef" == 0 ]] \
       && jq -se 'any(.[]; .step == "npm-audit" and .node_options == null)' "$N29_CLOG" >/dev/null 2>&1; then
-      pass "ticket 2906: adversarial NODE_OPTIONS (glob * with sole --no-warnings file refuses 100 on dedupe; embedded newline keeps admitted token and drops preload; --env-file dropped)"
+      pass "ticket 2906: adversarial NODE_OPTIONS (a glob * is never expanded; embedded newline keeps admitted token and drops preload; --env-file dropped)"
     else
       fail "ticket 2906: adversarial NODE_OPTIONS: rc_glob=${rc_glob} rc_nl=${rc_nl} nl_ok=${nl_ok} hits_nl=[$hits_nl] rc_ef=${rc_ef}"
     fi

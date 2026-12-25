@@ -1,13 +1,22 @@
 # Sites of the programs that read the caller's environment under a name that is not a literal (tests/contract/env_lint.py, rule `computed`).
 # file<TAB>fragment of the line<TAB>reason. A site is allowed when its line contains the fragment; a reason is required.
-bin/safe	[[ "$name" == SOCKET_* &&	every name of the Socket tool the caller set, matched by the SOCKET_ prefix: it is named on the ignored-variable line and read for nothing else
-bin/safe	for name in ${names[@]+"${names[@]}"}; do [[ -z "$(safe_caller_val	the names of share/env.list, the list safe itself holds: doctor shows which of them the caller set
-bin/safe-audit	safe_caller_val "npm_config_${scope}:registry"	npm's own scoped-registry variable of the package being audited: the audit resolves the registry the delegate will use
-bin/safe-audit	safe_caller_val "NPM_CONFIG_${scope}:registry"	the upper-case spelling of the same npm variable
-lib/gate-lib.sh	if [[ "${!i}" == -- ]]	the positional argument i of the command line safe is gating, not an environment name
-lib/gate-lib.sh	value="$(safe_caller_val "${key}")"	the loop over the caller's names that match npm_config_userconfig/npm_config_globalconfig (read to refuse a relative config path)
-lib/gate-lib.sh	value="$(safe_caller_val "${name}")"	the caller's names that match npm_config_cache/logs_dir/prefix/userconfig/globalconfig, read to find the destination npm will write
-lib/gate-lib.sh	safe_caller_val "${want}"	the effective value of one selector variable (mise overlay first); every caller passes a literal name
-lib/gate-lib.sh	safe_caller_val "${sel}"	the npm config-file environment selectors from safe_gate_npm_config_env_selectors (single source shared with safe_gate_npm_operator_ignore_scripts)
-lib/gate-lib.sh	if [[ -n "$(safe_caller_val "${name}")" ]]; then	the caller's names that match npm_config_workspace/workspaces/include_workspace_root (any case), read to refuse workspace selection from the environment
-lib/gate-lib.sh	value="$(safe_caller_var "${name}" && printf .)" || return 1	the lane's fixed allow-list, the caller's LC_* and npm_config_* names, and eligible identifier names discovered in the operator's npm configuration, read only for pipe transport to the selected runtime
+internal/dispatch/doctor.go	h.Caller.Get(name) != ""	the names of share/env.list and the fixed list of Socket token names: doctor says which of them the caller set and reads no value
+internal/dispatch/doctor.go	fmt.Sscan(h.Caller.Get(name), &seconds)	a deadline of doctor that a suite shortens: test builds only (seam)
+internal/dispatch/start.go	value := h.Caller.Get(name)	every name the caller set, to say on one line which of them safe ignores; no value is used
+internal/gate/corepack.go	c.gate.Host.Caller.Lookup(name)	the COREPACK_* setting the delegate itself will read
+internal/gate/pnpm.go	g.Host.Caller.Get(name)	the spellings pnpm accepts for one npm_config/pnpm_config setting the delegate itself will read
+internal/gate/misegate/query.go	r.g.Caller().Get(name)	a package-source name the delegate itself will read, when the configuration of mise does not set it
+internal/gate/npmgate/scripts.go	c.Host.Caller.Get(ignoreScripts)	a constant: the npm_config spelling of ignore-scripts, read to hold scripts back and never to allow them
+internal/host/host.go	value := h.Caller.Get(name); value != ""	the proxy and certificate names for a program that has no installation beside it
+internal/host/host.go	h.Caller.Get(name)	a suite hands its stubs their parameters: test builds only (seam)
+internal/lane/npm/runtime.go	rt.gate.Host.Caller.Lookup(name)	the names the lane carries to npm: its fixed list, LC_*, npm_config_* and the variables the operator's own npm configuration expands (docs/configuration.md)
+internal/lane/npm/trust.go	g.Host.Caller.Get(variable)	the npm_config selectors of the two npmrc files, to say where the trust statement read them
+internal/lane/pnpm/runtime.go	rt.gate.Host.Caller.Lookup(name)	the names the lane carries to pnpm: its fixed list and the variables the operator's own configuration expands
+internal/lane/pnpm/runtime.go	rt.gate.Host.Caller.Get(found[1])	the registry credential of the operator's own configuration, kept to take it out of every message
+internal/lane/pnpm/tree.go	r.Gate.Host.Caller.Get(name)	the spellings of store_dir, which pnpm itself reads
+internal/setup/roots.go	s.h.Caller.Get(v.name)	the retired root variables: a run that sets one is told that the arguments replace it
+internal/setup/roots.go	s.h.Caller.Get(skills)	a constant: the retired name of the skill directories, compared and refused the same way
+internal/gate/misegate/tool.go	c.gate.Host.Caller.Get(toolsFirst)	a constant: the setting of mise itself that puts its tools first, left alone when the caller chose it
+internal/gate/misegate/tool.go	value := c.gate.Host.Caller.Get(name)	the agent markers, given again to the gate mise starts
+internal/lane/uv/build.go	r.Gate.Host.Caller.Get(name)	the caller's own proxy, for a download that is held to a digest
+internal/lane/cargo/alias.go	g.Host.Caller.Get("CARGO_ALIAS_"	the alias cargo itself will read for the word of the command, to judge the command it stands for

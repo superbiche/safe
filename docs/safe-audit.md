@@ -93,9 +93,9 @@ nonstandard bundles with `safe audit setup --create-bundle`.
 
 Local setup stages all three programs under the destination directory
 and replaces each executable by rename. The three renames are separate.
-Remote setup repacks the checked files in private scratch and sends that
-copy. The receiving host still uses tar. Allow space for the extracted
-files and, for remote installs, the upload copy.
+Remote setup sends the bundle and safe's own program to a private
+directory of the other machine, which checks and installs the files there
+in the same way. Allow space for the bundle beside the extracted files.
 
 ### How a scanner is resolved
 
@@ -114,12 +114,14 @@ through two steps in this order:
    `~/go/bin`, `~/.cargo/bin`, `~/.local/share/mise/shims` — for a scanner
    installed since the last detection. They are the OPERATOR's own (the passwd entry of the user the program runs as, never `HOME`).
 
-A scanner is started with the probe directories first, the system directories next and the caller's PATH last (it may need the project's own toolchain, which may be nowhere else); a package manager the audit runs
-keeps the caller's PATH first.
+A scanner that starts another program by its name (`govulncheck` starts `go`, a scanner written for Node starts `node`)
+finds it in the same install directories, the system directories, `/usr/local/bin` and `/usr/local/go/bin`, in that order. The caller's PATH is not
+searched: a `go` that a project puts first on PATH would otherwise answer for the check. `safe audit tools-report` and `safe doctor`
+name a program that a scanner needs and that only the caller's PATH holds: install it, or link it, into `~/.local/bin`.
+A package manager the audit runs keeps the caller's PATH first.
 
 No directory comes from the environment: `SAFE_AUDIT_SCANNER_DIR`, which used to be looked in first (and put on the PATH of a command, and handed to the remote copy of a
-scan), is not read by any program: a directory a caller names selected the scanner of a scan. The remote copy is handed its scanner directory as an argument of its
-invocation. A test names its own directory in the layout it owns.
+scan), is not read by any program: a directory a caller names selected the scanner of a scan. A test names its own directory in the layout it owns.
 
 What records a scanner in the cache is detection: `safe audit setup`, and the
 refresh every scan makes. It runs in a plain shell (no profile, no rc file: `$HOME` names no code that runs
@@ -137,7 +139,7 @@ operator directories. The remote login shell searches its own PATH
 and the installation directories under its own home.
 The tools that are the caller's own — the package managers a gate fronts, and
 `node` beside `npm` — are still taken from the caller's PATH; every other program
-safe runs (`jq`, `timeout`, `curl`, …) comes from `/usr/bin` and `/bin` only (see
+safe runs (`curl`, `git`, `podman`, …) comes from `/usr/bin` and `/bin` only (see
 [configuration](configuration.md#what-the-gate-looks-up-and-where)). `safe audit
 tools-report [--json]` prints, per tool, its class, what it resolved to and
 whether it is present.
@@ -146,19 +148,19 @@ A local refresh keeps a previously detected executable if the probe misses
 it and the file still works. A remote refresh uses only the remote probe.
 A failed or incomplete probe stops the operation and leaves the entry intact.
 
-`safe-core audit-tools` serializes writers on `tools.json.lock`. Each writer
+Writers of the tool cache take turns on `tools.json.lock`. Each writer
 rereads the cache under the lock so concurrent updates for different machines
 survive. A changed entry is written beside the cache and renamed into place.
 Readers see a complete file and an unchanged refresh leaves the inode alone.
 Writers wait up to ten seconds for the lock.
 
-On first use, `safe-core audit-stores` creates private audit directories
+On first use, `safe audit` creates private audit directories
 and publishes the default `machines.json` and empty `host-allow-log.jsonl`
 only where missing. Each seed is complete before its name becomes visible.
 Concurrent starts preserve an existing file, including its modification
 time. A symlink to a regular file works for these two files. A dangling
 link or a non-regular file stops initialization. Repair the path and retry.
-Help, capabilities, evidence-only package queries and commands with the
+Help, capabilities, the evidence reading and commands with the
 leading `--no-init` option skip this step.
 
 During initialization, safe recreates a missing, empty or malformed cache
@@ -218,8 +220,8 @@ default deadline. A missing or expired database still produces a scanner error.
 Run `grype db update` outside the lane or enable the [daily tools scan](tools-scan.md).
 Ordinary repo scans retain Grype's automatic refresh.
 
-Both commands use `safe-core audit-command` to parse options and select
-targets before starting work. Supply at most one mode flag, even if the
+Both commands parse their options and select their targets before they
+start work. Supply at most one mode flag, even if the
 two flags are identical. Each option that takes a value consumes the next
 argument literally. Use a separate `--pip-requirement` for each file.
 `--result-out` requires a single target.
@@ -290,30 +292,26 @@ Dependency-only scan:
 safe audit repo-audit . --deps-only
 ```
 
-Passing `--filter-private-npm` to `repo-audit` first asks `safe-core` (strict store load)
-whether any npm private namespace is registered (an unreadable store, a malformed
-`follow.signers`, or an answer that is not the document `safe-core` writes aborts `repo-audit`). When no npm private namespace is registered, no
-lockfile is left out and the result records `private_npm_filter: {"filtered": false, "omitted": 0}`.
-When at least one npm private namespace is registered, `repo-audit` runs
-`safe-core project-filter-lockfile --private-origins` over every `package-lock.json` and
-`npm-shrinkwrap.json` a scanner can read, before invoking any scanner: the ones discovery lists,
-and the one `npm audit` reads in each project root even when discovery does not list it (a
-symbolic link, or a file the project's `.safe-audit` ignores). For each lockfile the filter omitted an
-entry from, `osv-scanner` receives the filtered lockfile, `npm audit` runs in a fresh directory
-holding only the filtered lockfile and manifest (no `.npmrc`), and the staged `syft`/`grype`
-manifests are replaced with the filtered copies; a lockfile with no private entry is scanned
-where it lies, as without the option. Every other ecosystem's manifests and lockfiles are
-scanned normally. A filter failure
-aborts `repo-audit` immediately rather than scanning unfiltered npm files, unfilterable
-npm-ecosystem lockfiles (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`) are omitted
-from `osv-scanner` and marked `partial` rather than sent out, and the result document records
-`private_npm_filter: {"filtered": <bool>, "omitted": <int>}` under a cache key distinct from
-unfiltered scans. Without `--filter-private-npm`, `repo-audit` behaves unchanged.
+### Private packages in a scan
+
+The names of a [private registry](private-registries.md) you registered never reach a public service, in any scan, with no option
+to pass. `osv-scanner`, `npm audit`, `pip-audit` and the Go tools get a copy of each lockfile or
+manifest without the private packages. When safe cannot write such a copy with certainty (a Yarn or Bun
+lockfile that names a private package, for example), the file is not handed over and its coverage is
+reported as `partial`. Syft and Grype ask nobody: the SBOM on this machine holds the private packages, and Grype
+matches the inventory without them, because the advisories of a public package of that name say nothing
+about yours.
+
+The result document counts what was left out, per ecosystem, in `private_omitted` (absent when nothing was).
+A private-registry store that cannot be read, or a malformed `follow.signers`, stops the scan before any
+scanner starts.
+
+`repo-audit --filter-private-npm`, which the npm project lane passes, adds one thing: the result records
+`private_npm_filter: {"filtered": <bool>, "omitted": <int>}` for npm.
 
 ### Project discovery
 
-`safe-core scan-discover` walks the local target once, including when that
-target is a tree staged from another machine. It lists regular files and
+A scan walks its target once, on the machine that holds it. It lists regular files and
 does not descend through directory symlinks. Each manifest belongs to the
 nearest enclosing `.safe-audit` directory within the target, or to its own
 directory if there is no configuration. A root appears once even when it
@@ -330,16 +328,20 @@ The source-risk checks of a tunneled remote scan take a wider list from the
 same walk (`first-party`): every regular file it reaches, without the rules on
 file names and project roots, so a script with no extension is still read.
 
-The auditor accepts the inventory only after the core finishes successfully
-and sends its final record. An incomplete inventory stops the scan before
-cache lookup or report publication. Standalone SSH helpers still perform
-their own discovery on the remote host. The direct SSH helper derives its
-roots from lockfiles, so lockless workspace members have no separate row
-on that path.
+An incomplete walk stops the scan before the cache lookup or the
+publication of a report. A remote scan uses the same rules: the walk is done
+by the copy of the program that runs on the other machine.
+
+With `--deps-only`, when the scanned project declares a workspace
+(`workspaces` in `package.json`, or `pnpm-workspace.yaml`), a JavaScript project below it that has a
+lockfile of its own and that no workspace pattern names is left out: an install
+here does not read that lockfile. A vendored copy of another repository is the usual case. One line
+names what was left out. Its other ecosystems are still audited, and the
+other modes scan it.
 
 ### Project configuration and ecosystem selection
 
-For local and locally staged trees, discovery and `safe-core audit-project`
+For local and locally staged trees, discovery and the choice of the adapters
 share the line parser for `.safe-audit`. Each root uses its own settings.
 For example, a project can request the Python adapter even when its
 requirements file has a custom name.
@@ -377,19 +379,15 @@ order. The tool check lists each command once, at its first occurrence.
 Adapter names accept ASCII letters, digits, dots, underscores and hyphens.
 An unknown adapter produces a configuration error row if collection runs.
 Project settings cannot add executable commands. An incomplete selection
-stops the operation. Standalone SSH helpers retain their own Bash parser.
+stops the operation.
 
 ### Selecting local inputs
 
-After discovery, `safe-core scan-inputs` selects files for each consumer.
-The inventory used for the cache keeps its original paths. A missing or
-incomplete selection stops the scan before the affected tool starts.
+After discovery, the scan selects files for each consumer. The
+inventory used for the cache keeps its original paths.
 
-- With private npm filtering enabled and a namespace registered, selection
-  includes discovered npm lockfiles and both npm lockfile names at every
-  project root. This includes ignored files and links that npm can read
-  directly. The auditor prepares the filtered copies before it selects
-  the lockfiles to hand off. Omitted formats stay out of that handoff.
+- A scanner that asks a public service gets a file without the registered
+  private packages, or no file (see [Private packages](#private-packages-in-a-scan)).
 - Python targets start with `requirements.txt` and `requirements-dev.txt`
   when present. Explicit `--pip-requirement` files follow in command-line
   order, skipping paths that resolve to an earlier file. `repo-audit`
@@ -399,9 +397,8 @@ incomplete selection stops the scan before the affected tool starts.
 
 ### Staging project files
 
-For local dependency and source scans, `safe-core scan-stage local`
-copies selected regular files into a fresh private directory. It uses
-the filtered npm copies directly wherever the filter supplied a replacement.
+For dependency and source scans, the selected regular files are copied
+into a fresh private directory, which Syft reads.
 A missing file, a changed file during copying, a symlink in a selected path
 or a write failure stops staging. An empty selection still produces an empty
 tree and a warning. Local full mode uses the original tree and the Syft
@@ -411,10 +408,10 @@ During discovery, remote dependency and source scans skip inaccessible
 or disappearing subdirectories just as local discovery does. A failure to
 copy a file already selected still stops staging.
 
-When a remote strategy needs project files, the standalone Bash helper
-sends a gzip-compressed tar archive. Allow local temporary space for both
-the archive and its extracted files. `safe-core audit-remote` checks the
-sender's exit status before extracting the transfer. It accepts
+When a remote strategy needs project files, the program on the other
+machine sends a gzip-compressed tar archive. Allow local temporary space for
+both the archive and its extracted files. The sender's exit status is
+checked before the transfer is extracted. The receiver accepts
 regular files and hard links to earlier files in the tree. It checks paths,
 the tar end marker and the gzip checksum before publishing the directory.
 A failed transfer no longer triggers a retry with just the manifests.
@@ -515,16 +512,10 @@ not constrained by the operating system's per-argument size limit. If the scanne
 cache entry supplies no summary, the report says so and still shows the ID;
 `--no-cache` refreshes old results with any descriptions supplied by the scanners.
 
-An OSV finding counts in the band of the severity it shows. The advisory
-database's label decides when it names a band. With an empty or unreadable
-label, the most severe entry of `severity[].score` decides: a plain CVSS score
-(9.0 and above is critical, 7.0 high, 4.0 medium, above 0 low) or a CVSS v3
-vector, which safe scores. The vector must be a valid one of version 3.0 or 3.1:
-all eight base metrics, no unknown value and no metric twice. Any other text, a
-number outside 0 to 10, a score of 0 and a CVSS v4 vector have no readable band
-here and count as medium. This is
-the project report's rule. Package verdicts use the
-advisory severity ladder, which also scores CVSS v4.
+An OSV finding counts in the band that the package gate's severity ladder gives
+it (see below), and shows the label or the CVSS vector that agrees with that
+band. One whose severity cannot be read is shown as `unknown` and counts as
+medium: this is the project report's rule.
 
 Notes taken from a scanner's stderr, the directories beside them and the lines
 of the source scan are printed on one line, without control characters and
@@ -563,10 +554,10 @@ does not capture.
 
 An entry is replayed only for the request that produced it. The stored envelope
 records the schema, key, machine, target, and mode, and every field is checked
-before replay. Schema 5 includes every ecosystem marker at each discovered
-root, including `requirements.lock`. Earlier entries cannot establish whether
-that file was present, so the first lookup after upgrading runs a fresh
-scan. No manual cache cleanup is needed. The reader checks the report's
+before replay. The key includes every ecosystem marker at each discovered
+root and the registered private namespaces, which decide what a scanner
+is shown. An entry of an earlier schema is not read, so the first lookup
+after an upgrade may run a fresh scan. No manual cache cleanup is needed. The reader checks the report's
 identity, counts and scanner coverage as well as the
 envelope. A malformed entry triggers a fresh scan. On a hit, the summary
 and `--result-out` come from the same bytes even during a concurrent refresh.
@@ -604,8 +595,8 @@ represented by the key. Nothing is cached when:
   facing a pnpm lockfile — and a `covered` record — an npm workspace member
   covered by an enclosing workspace root's `ok` lockfile audit — *are*
   cacheable: both are decided by files that are in the key, including each
-  file's regular-versus-symlink kind and, under `--filter-private-npm`, the
-  on-disk root lockfile alongside its filtered copy. This also applies
+  file's regular-versus-symlink kind and the on-disk root lockfile
+  alongside the copy without private packages. This also applies
   when the lockfile is a symlink.)
 
 Beyond the manifests and lockfiles discovery finds, the key also hashes the
@@ -639,32 +630,40 @@ invocation, documented in [Install Wrappers](install-wrappers.md).
 
 Evidence paths enter the key relative to the scan root rather than by absolute
 path, so a target staged into a fresh temporary directory on every run derives
-a stable key. Remote scans do not benefit from this yet: a staged remote scan
-cannot select the core scanners through the remote machine identity, so its
-core tool status is not `ok` and the result is never stored. Remote
-`--deps-only` scans therefore re-scan every time; the cache is a local-target
-feature today.
+a stable key.
 
 ### Ecosystem audits and `audit_totals`
 
 Beside osv-scanner and grype, a scan runs each ecosystem's own auditor in the
-project root: `npm audit`, `composer audit`, `cargo audit`, `govulncheck`,
+project root: `npm audit`, `composer audit`, `cargo-audit`, `govulncheck`,
 `pip-audit`. Each reports in its own shape, and safe normalizes them to one
 record with per-severity counts.
 
-When the scanners run locally, `safe-core` reads their finished outputs
-and exit statuses. Each project root gets its own scratch directory.
-The collector requires one result per scheduled auditor and one array
-per root, including an empty array when no auditor applies. A missing
-result stops assembly before publication. The standalone SSH helper
-uses Bash and jq so the remote host can run without `safe-core`.
+Every scheduled auditor has one result in the report. A missing result
+stops assembly before publication.
+
+`npm audit` never runs in the project. It runs in a private directory that
+holds the lockfile and the manifest only, under the operator's npm
+configuration. The project's `.npmrc` is read for one thing, the registry it
+names. When that is a registry of its own, `npm audit` is recorded as
+`unsupported` and asks nobody: npm would expand a `${VARIABLE}` in that address and
+send it there. osv-scanner still covers the lockfile. A scope that is registered as
+private as a whole (`@scope/*`) may have its registry named there: none of its
+packages is in the lockfile that `npm audit` reads. The audit always covers
+development, optional and peer dependencies, whatever the project's
+or the operator's configuration omits from an install.
+
+A Python project with a `uv.lock` or a `poetry.lock` is audited from the exact
+versions of that lockfile. Its `pyproject.toml` is not resolved again: that
+could choose other versions, needs a Python the project supports, and may
+build the project.
 
 - A scanner's **exit status is not trusted alone** — npm audit and pip-audit
   exit nonzero when they *find* something. Output that parses as a result is a
   result; anything else (empty, HTML from a proxy, an unknown shape) is
   `status: "error"`. "Ran, failed, found nothing" is never reported, because it
   is indistinguishable from a clean project.
-- The local npm reader sums the severity counters directly. A negative,
+- The npm reader sums the severity counters directly. A negative,
   fractional, repeated or overflowing count produces a scanner error.
 - Counts are **advisories, not dependencies**. pip-audit lists every dependency
   with its own `vulns`, and composer keys advisories by package.
@@ -712,15 +711,13 @@ uses Bash and jq so the remote host can run without `safe-core`.
   records are not walked (a lockfile that omits a transitive record is audited as
   written, for a member as for the root), and it does not test that the resolved
   version satisfies the declared spec. `covered` says the member's dependencies
-  are among what the root's `npm audit` was asked to read; apart from the three
-  workspace settings above, what that audit reads is decided by the project's own
-  npm configuration for a member exactly as for the root's own dependencies (a
-  project `.npmrc` that omits development dependencies, or that names another
-  registry, narrows both the same way). Scanning a member alone never
+  are among what the root's `npm audit` was asked to read. Scanning a member alone never
   reads above the scan target; pnpm, yarn and bun workspaces keep their
   `unsupported` rows. `covered` rows are not counted in `audit_totals` (the
-  root's `ok` row already carries the counts) and are not coverage gaps. Under `--filter-private-npm` the member is compared with the on-disk lockfile while the root's `npm audit` reads the filtered one: `covered`, like the root's `ok`, then speaks of the public dependencies only, the private packages being withheld from that audit by design.
-- `cargo audit` receives `--file Cargo.lock` and never generates a lockfile.
+  root's `ok` row already carries the counts) and are not coverage gaps. The member is compared with the on-disk lockfile while the root's `npm audit` reads the one without the registered private packages: `covered`, like the root's `ok`, then speaks of the public dependencies only, the private packages being withheld from that audit by design.
+- `cargo-audit` is started by its own path, since `cargo audit` would run the
+  first one of the caller's PATH. It receives `--file Cargo.lock` and never
+  generates a lockfile.
   A Rust root without its own `Cargo.lock` is reported as skipped with a missing
   coverage warning, including a workspace member whose lock lives at another
   root. Existing lockfiles at other discovered roots are still audited. Provide
@@ -840,25 +837,27 @@ pin-an-exact-version hint rather than a silent pass.
 For a single target, use a new path or a writable regular file in a
 writable directory. The final path cannot be a symlink. A caller that
 makes a decision from the result (including `safe install --project`)
-needs its own path. The shared report at
-`~/.local/share/safe/audit/results/<machine>/<date>-scan.json` can be
-replaced by another project's scan that day.
+needs its own path. The report then goes to that file and nowhere else.
+Without the option, a scan replaces the report of the day at
+`~/.local/share/safe/audit/results/<machine>/<date>-scan.json` and the SBOM
+beside it, which `diff` and `status` read. A gate that scans a project
+therefore no longer replaces your own scan of the day.
 
-`safe-core audit-files` prepares the daily SBOM, daily report and optional
-caller copy in their respective destination directories with mode `0600`.
-A preparation error leaves all existing files intact. Fresh scans serialize
-the final replacements per machine, waiting up to ten seconds for the lock.
+The files are prepared in their destination directory with mode `0600`.
+A preparation error leaves all existing files intact. Scans of one machine
+replace the files of the day one after the other, waiting up to ten seconds for the lock.
 Each rename is atomic. Readers opening several files can span generations,
 and a later rename failure cannot roll back an earlier replacement.
-Cache hits deliver only the caller's copy.
 
-The local process gives each scan a private workspace. A Go helper owns
-these directories until the Bash request pipe closes, including when the
-shell exits without running its traps. The helper never accepts a path to
-delete. Keep persistent outputs outside these workspaces.
+`lockfiles` in the report gives, for each lockfile, how many packages
+`osv-scanner` and `syft` read in it (`null` when one did not read it), so a lockfile that a scanner
+read as empty is visible.
 
-The installed `safe-core scan-report` builds the JSON and text summary from
-the same scanner artifacts. Totals count each scanner observation. The list
+Each command works in one private directory of its own and removes it when
+it ends, also on an interruption. Keep persistent outputs outside it.
+
+The JSON report and the text summary are built from the same scanner
+results. Totals count each scanner observation. The list
 of findings keeps one entry per source, advisory ID, package and version.
 Per-root audit evidence remains available in `ecosystem_audits`.
 
@@ -875,7 +874,7 @@ safe audit repo-audit . --full
 
 ### Machine selection and execution
 
-The scan commands and `safe-core audit-machines` use the same reader for
+The scan commands, `setup` and `status` select machines from
 `~/.config/safe/audit/machines.json`.
 For example, this configuration selects `desk` by default and visits both
 machines in file order with `--all`.
@@ -890,7 +889,9 @@ machines in file order with `--all`.
 ```
 
 The first local entry is the default name, falling back to `local`.
-An unconfigured name is an SSH destination. A comma-separated list keeps
+`local` is this machine even when no entry has that name. Any other name that
+the file does not have is refused, with the names it has: a mistyped name must
+not pass for a machine that is down. A comma-separated list keeps
 its order and repetitions. The last `--machine` list wins. With `--all`,
 the configured list takes precedence over any explicit list.
 The command checks all selected hosts before
@@ -915,35 +916,31 @@ Results are written under:
 ~/.local/share/safe/audit/sbom/<machine>/
 ```
 
-`safe-core audit-strategy` chooses the next action after each step.
 Local targets run directly. Remote `deps` and `source` runs stage files
-for local processing. A remote `full` run first checks whether it can run
-directly. If that path is unavailable or fails, safe checks whether the
-local tools support remote SBOM generation with local processing. Staging
-is the last fallback. An interruption stops the sequence.
+for local processing, with the scanners of this machine. A remote `full` run
+first checks whether it can run with the scanners of the other machine. If
+that path is unavailable or fails, a copy of this machine's Syft catalogs the
+tree there and the other scanners run here. Staging is the last fallback.
+An interruption stops the sequence.
 
 ### Remote commands and transfers
 
-`safe-core audit-remote` runs the system OpenSSH clients. Batch requests
-use a single connection attempt with the configured connect timeout.
-Only the interactive path requests a terminal. The operator home and
-optional agent socket travel on a separate pipe to the core, which sets
-them in the OpenSSH child environment. The remote host still runs the
-standalone Bash helpers without a local installation of safe.
+A remote command copies safe's own program to the other machine with `scp`,
+into a private directory (mode `0700`) under its temporary root, runs it there over `ssh`, reads its
+answers on that connection and removes the directory at the end, also when the command fails or
+is interrupted. Safe itself does not have to be installed there, and no shell script or `jq` is needed. The
+scanners do: when `osv-scanner`, `grype` or `syft` is missing there, one line says so and names the
+`safe audit setup <machine> --bundle` that installs them, before anything is copied. The two
+machines must have the same operating system and architecture. Otherwise the scan is refused with
+both names; run `safe audit` on that machine instead.
 
-The receiver waits for SSH to succeed before extracting any transfer.
-Direct results must contain the four expected JSON files. The remote SBOM
-step must return just `sbom.json`. Both transfers use the same private
-archive and atomic extraction as project staging. Allow temporary space
-for the compressed and extracted results together.
-
-For an upload, the remote host creates a private directory under its
-temporary root. Use an absolute temporary root with letters, digits,
-slashes, dots, underscores or hyphens. The client checks the returned
-path before using it as a copy destination or removing it. After obtaining
-a valid path it attempts cleanup even if the transfer fails or is interrupted.
-Cleanup has a separate 15-second deadline. A cleanup warning preserves
-the original command status.
+The system OpenSSH clients are used, with a single connection attempt and the
+configured connect timeout. The SSH agent of the caller is used when there is one.
+Set `TMPDIR` in the remote account to an absolute path if the default temporary directory
+is mounted `noexec`; a refusal says so. Use letters, digits, slashes, dots,
+underscores and hyphens only. The returned path is checked before it is used
+as a copy destination or removed. Cleanup has a separate 15-second deadline, and
+a cleanup warning preserves the status of the command.
 
 Before trusting a remote Grype scan, `safe audit` checks `grype db status -o json -q`. The stale threshold is a constant, 7 days: a larger one would accept staler evidence, so no variable and no key changes it.
 
@@ -966,7 +963,17 @@ that exact version's affected ranges.
   project's `package.json` and lockfile ranges (what `npm update` would
   install, not the dist-tag).
 - pip/uv, cargo, composer, and go unpinned specs resolve to the registry's
-  latest release.
+  latest release. A go spec does so only where `GOPROXY` starts with the public
+  proxy, as it does by default: with `direct`, `off` or another proxy first, the
+  public one is not asked and the version stays unresolved.
+- A spec that is or holds an address (`https://host/pkg.tgz`, `git+https://…`,
+  `name @ https://…`, a path, an archive, npm's `owner/repository`) is asked of
+  nobody, neither a registry nor OSV nor Socket: it is no package they know, and
+  it can hold a credential. The name written beside it is held against the
+  blocklist and the private registrations, and the verdict is a WARN.
+- The extras, the range and the marker of a Python requirement
+  (`requests[socks]>=2.31 ; python_version < "3.9"`) are not a part of its name:
+  the audit asks about `requests`. A range has no version that safe can tell.
 - When resolution fails (network, private registry, `||` ranges, git/workspace
   specs), the check degrades to a package-level audit with a WARN floor and
   reason `version_unresolved` — never a silent GO.
@@ -1001,14 +1008,17 @@ decides when the record has one; the ecosystem's label
 (`ecosystem_specific.severity` of the matching affected entries, the most
 severe of them) comes next; the CVSS v3 and v4 vectors decide only when the
 record has no label, the most severe of them (an invalid v4 vector counts as
-high); with none of these the severity is `unknown`. A CVE (the record's id or
+high). With none of these, the label of GitHub's record of the same vulnerability
+(a `GHSA-` alias) decides: Go's database labels nothing, and RustSec's little.
+A RustSec record that is no vulnerability (`unmaintained`, `notice`) is low;
+an `unsound` one is not. Otherwise the severity is `unknown`. A CVE (the record's id or
 one of its aliases) listed in CISA's Known Exploited Vulnerabilities catalog
-makes the advisory at least high, whatever its label. The catalog is the one
+makes the advisory at least high, whatever its label; where GitHub's record gives
+the label, the CVE that record names counts too. The catalog is the one
 `safe audit ioc --update` stores under the audit data directory
 (`ioc/catalogs/cisa-kev.json`); the readers fetch it themselves when their last
 successful fetch is a day old (one bounded request, one attempt an hour at
-most, never from the lane's evidence-only package reading, which writes
-nothing, nor from a `--no-init` run), and read it only while that fetch is at
+most, and never from a `--no-init` run), and read it only while that fetch is at
 most seven days old. When the catalog was never fetched, is older than that, or
 cannot be read as CISA's shape (every entry with a CVE id, each CVE once, and a
 `count` equal to the number of entries), nothing is lowered: the advisory keeps the
@@ -1043,11 +1053,12 @@ the measurement behind the scope ruling.
 Successful envelopes are cached for the exact ecosystem, package name, and
 resolved version under `<cache>/socket/` (`~/.cache/safe/socket/` with the default roots; default TTL: 7 days; configure
 `install.socket.cache_ttl_days`). The cache root is configurable via
-`install.socket.cache_dir` (the only way: `SAFE_AUDIT_SOCKET_CACHE_DIR` is not read):
-point it at a synced path to share Socket's per-package scoring across trusted
-machines, since entries are per-package JSON keyed by purl (no secrets),
-atomically written, and TTL-bounded. Cache entries are private and atomically
-written. Expired entries never decide a verdict: if the refresh fails, safe
+`install.socket.cache_dir` (the only way: `SAFE_AUDIT_SOCKET_CACHE_DIR` is not read).
+An entry holds the score and the alerts a verdict is made of, and nothing else of
+Socket's answer. In a directory that is not safe's own, an entry this machine
+did not write can only warn or block, never clear
+([configuration](configuration.md)). Cache entries are private and atomically
+written. An entry dated in the future is not used. Expired entries never decide a verdict: if the refresh fails, safe
 returns the live infrastructure WARN and may disclose the last complete score
 and its age as context.
 
@@ -1120,39 +1131,46 @@ decided result is also written, with `gate_exit`, to the file named by the
 leading argument `--result-out FILE` when the caller passes it (no variable carries it); the install gates use it to put the BLOCK override
 to the operator without re-running the audit.
 
-### Evidence-only mode
+### Evidence reading
 
 ```bash
-safe audit package-audit <pkg>@<exact version> --ecosystem npm --evidence-only          # one root, one document
-safe audit package-audit --ecosystem npm --evidence-only < {"roots":[…],"cached":[…]}  # the batch (one process)
+safe audit package-audit --ecosystem npm --evidence-only < {"roots":[…],"cached":[…]}
 ```
 
-The project lane's reading of Socket on the packages a command names. It collects what the per-root audit collects,
-with the same verdict engine and the same Socket cache, then reports the Socket facts and stops: it asks nothing (a
-consent ask is reported as `consent_required`; the batch refuses a terminal as its input), decides nothing (no allow
-policy, no `--gate` exit) and writes nothing, from a cold start: it is dispatched before the initialisation that creates
-the registries and the host-allow log, stores no cache entry, and gives a private identity a read-only `unavailable`
-outcome without running the private decision. A root's document carries its `outcome` (`clear`, `adverse`,
-`unavailable`, `rate_limited`, `consent_required`, `pending`, `blocked`), `gate_exit` (the exit the install gate takes
-for that Socket result: 0, 10, 11, 12, 13, 14, 20), the Socket line, the Socket causes and whether the result came from
-the cache. It takes the Socket tool from the operator's tool configuration (`tools.json`, then the standard install
-directories) and never from `PATH`. For `cached`, the batch reads the cache alone, no call, one requested key at a time:
-the blocking results found are reported, an absent entry is nothing, an entry that cannot be read or is dated in the
-future is a `cache_gap`, and the blocks already read are kept. Only a path shown to be absent (ENOENT) is an absent cache directory; a permission or input/output failure is a gap.
-The credential helper (`bw-env-run`) is resolved like the Socket tool, from the operator's locations only; when
-injection is needed and it is not there, the reading is `unavailable`. `--evidence-progress <file>` (with the batch)
-appends each root's document as it completes, so a supervising process keeps what was classified before it stopped the
-batch. The answer of the batch has `schema_version`, `roots`, `cached_blocks` and `cache_gap` and no other member (what the gate could not tie to its plan is the gate's own statement, never asked of this reader). The mode is set by the parsed flag alone: a value of its internal variable in the environment is overwritten at
-start-up and reaches nothing. The normal paths of `package-audit` are unchanged.
+The project lane's reading of Socket, in one process. `roots` are the exact versions the command introduces or names;
+`cached` are the versions of the graph for which only a stored score counts. The request comes on stdin (a terminal is
+refused), and the reading takes no package argument and no `--gate`. It asks nothing, decides nothing, and writes nothing
+but the scores it read: it is dispatched before the initialisation that creates the registries and the host-allow log.
+
+One call of `socket package shallow` scores up to 1,024 `roots` that have no score in the cache, and the scores are written
+to the cache the other commands read. After a call that fails, no other call is made. A private name is never sent: it is
+`unavailable`. Each root carries its `outcome`, its `gate_exit` (the exit the install gate takes for that Socket result), the
+Socket line, the causes and whether the result came from the cache:
+
+| `outcome` | `gate_exit` | meaning |
+|---|---|---|
+| `clear` | 0 | a score with nothing to say |
+| `adverse` | 10 | any finding but known malware |
+| `unavailable` | 11 | Socket could not be read, or may not be asked |
+| `rate_limited` | 12 | Socket is rate-limited |
+| `pending` | 14 | Socket has no reading of this version, or does not hold its files |
+| `blocked` | 20 | an alert of type `malware` |
+
+For `cached` no call is made. The versions a stored score knows as malware are the `cached_blocks`. An absent entry says
+nothing; an entry that cannot be read or is dated in the future is a `cache_gap`, and the blocks already read are kept. Only
+a path shown to be absent (ENOENT) is an absent cache directory; a permission or input/output failure is a gap. The answer
+has `schema_version`, `roots`, `cached_blocks` and `cache_gap` and no other member.
+
+The Socket tool comes from the operator's tool configuration (`tools.json`, then the standard install directories) and never
+from `PATH`, and so does the credential helper (`bw-env-run`): when it is needed and is not there, the reading is
+`unavailable`.
 
 ### Project lane doors: `lane-acceptances` and `lane-revoke`
 
 Both commands require one JSON object on non-terminal stdin. The entire
 batch must parse before any store lookup or removal. Names, versions and
-hosts must be strings without NUL, CR or LF. The installed Go reader also
-rejects duplicate JSON keys, invalid UTF-8 and unpaired Unicode escapes.
-The standalone checkout uses jq when there is no built core, so repeated
-keys follow jq's last-value rule. Empty arrays are valid.
+hosts must be strings without NUL, CR or LF. Duplicate JSON keys, invalid
+UTF-8 and unpaired Unicode escapes are rejected. Empty arrays are valid.
 
 Each entry must supply `name`, `version` and `host`. Order and duplicates
 are preserved.
@@ -1173,8 +1191,9 @@ are preserved.
   true, it keeps operator decisions (`WARN_TTY_OVERRIDE`,
   `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED` and `WARN_TOLERATED`).
   It always removes matching clean `GO` receipts, `GO_PENDING_SOCKET`,
-  followed verdicts and unknown verdicts. It leaves approvals untouched,
-  runs no audit and makes no network requests.
+  followed verdicts and unknown verdicts. It keeps approvals, but without
+  `own_cleared` the signed export no longer states them until a check lets the
+  artifact pass again. It runs no audit and makes no network requests.
 
 ### Install gate mode
 
@@ -1197,36 +1216,23 @@ proceed:
 
 - **GO** proceeds and records the pinned resolved version in
   `~/.config/safe/run/install-known.json` (machine-written evidence with a
-  pointer to the check receipt) — no operator terminal involved. When the slot
-  already holds an operator-decision receipt (`WARN_TTY_OVERRIDE`,
-  `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`, `WARN_TOLERATED`) for that
-  exact version and source and the operator's own local authority stands (local
-  approval or a local non-followed `host-allow` pin on the default source), the
-  protected receipt is left untouched instead of being overwritten by `GO` or
-  `GO_PENDING_SOCKET`; because no `GO` receipt is written while it is
-  protected, the offline/timeout fallback (which reads `GO` only) does not
-  serve that artifact.
+  pointer to the check receipt) — no operator terminal involved. An approval of
+  the operator is another record
+  ([configuration](configuration.md)), so a confirmed artifact whose check is
+  clean gets its `GO` evidence, and the offline/timeout fallback serves it. The
+  one exception is a decision that only the receipt holds (a local
+  `host-allow` pin, or an approval that does not travel): it is left in place.
 - **WARN** proceeds when prior source-bound gate consent applies, a followed
   allowance applies, a pinned `host-allow` entry matches the
   **resolved** version, or when every WARN cause is listed in the opt-in
   `install.auto_allow_tolerate` config and no advisory affects the resolved
-  version. Adverse evidence still removes a clean `GO` receipt (as well as
-  `GO_PENDING_SOCKET`, followed verdicts, and unknown verdicts), while leaving
-  a protected operator-decision receipt untouched across adverse `WARN` checks
-  and non-terminal writers (`WARN_TOLERATED`, followed passes) whenever the
-  operator's own local authority stands and the blocklist passes; a `BLOCK`
-  (even an advisory-only `BLOCK` passed locally on an approval), an unreadable
-  blocklist, the operator's own authority gone (neither a matching local
-  approval nor a matching local non-followed `host-allow` pin on the default
-  source), a different source or version, or a followed-only pass without
-  local authority still removes or replaces it. A confirmation's receipt
-  (`WARN_TTY_OVERRIDE`, `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`) already
-  removed (including one lost before this change, after a
-  blocking advisory or unreadable blocklist, or evicted by another version of
-  the same package in the single slot per `ecosystem:name`) is not written
-  again without an operator terminal; the origin keeps passing on its approval
-  with no second prompt. A clean (`GO`) or tolerated (`WARN_TOLERATED`) receipt
-  is written again by the next check that earns it. When a local approval promotes a `WARN` or `BLOCK` to
+  version. Adverse evidence removes a clean `GO` receipt, `GO_PENDING_SOCKET`
+  and followed verdicts. It leaves the receipt of an operator's decision in
+  place while their own authority on that artifact stands (a local approval, or a
+  local non-followed `host-allow` pin on the default source). A `BLOCK`, or an
+  unreadable blocklist, removes every receipt of the version, and the signed
+  export no longer states the approval until a check lets the artifact pass
+  again. When a local approval promotes a `WARN` or `BLOCK` to
   exit 22 (`ALLOWED_VIA_LOCAL_APPROVAL`), refusal hints (`host-allow add`,
   `operator review required`, recorded-block terminal notice) are suppressed;
   audit-infrastructure recovery lines on exits 11 and 12 still print. Otherwise
@@ -1266,7 +1272,9 @@ proceed:
   npm-family, Go and requirements-file checks the wrappers run before
   delegating. `package-audit` takes the gate's Python context flags
   `--find-links-selected`, `--python-isolated` and
-  `--uv-config-file-selected`. See [private registries](private-registries.md).
+  `--uv-config-file-selected`. Exit 30 means the trust stores of the private
+  registries, `follow.signers` included, cannot be read: nothing was asked and
+  nothing decided. See [private registries](private-registries.md).
 - **BLOCK** refuses (exit 20) and points at operator review. At an operator
   terminal, a BLOCK on one exact resolved version takes a typed override
   (`<pkg>@<version>` installs once; `record <pkg>@<version>` also records an
@@ -1288,6 +1296,40 @@ socket login
 
 For predictable repeated use, use a Socket account token. The practical token scope for `socket package score` is `packages:list`. `safe doctor` reports the Socket CLI and token wiring.
 
+### Scores ahead of the installs
+
+`safe audit socket-prefetch [<project>...]` asks Socket about packages before a
+command needs them. Without a project it reads the lockfiles under the scan root
+of the local machine in `machines.json`, found as `machine-audit` finds them:
+`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` (Yarn
+Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
+[tools-scan](tools-scan.md) runs it.
+
+- **What is asked.** The packages of `install.socket.ecosystems` that have an
+  exact version and no score of this machine in the cache, or one that expires
+  within 26 hours. Those of the lockfiles that changed last come first. A package
+  Socket has no reading of is not asked about again until
+  `install.socket.cache_ttl_days` has passed. A score that another machine wrote
+  in a shared cache does not count: it can only make a verdict worse.
+- **What it costs.** One call scores up to 1,024 packages for 100 units of the
+  quota, like a call for one package. `install.socket.prefetch_daily_units` limits
+  a day ([configuration](configuration.md)). What does not fit waits for the next
+  runs.
+- **What never leaves.** A name under a registered private namespace, and a
+  package that the lockfile does not take from npm's public registry or PyPI.
+  pnpm, Yarn Berry and Bun leave the registry out of the lockfile when it comes
+  from their settings. safe then reads the `.npmrc`, `.yarnrc.yml`,
+  `pnpm-workspace.yaml` and `bunfig.toml` of the project, of the directories above
+  it and of the home, and `~/.config/pnpm/rc`. A scope that one of them sends to
+  another registry stays out, and so does the whole lockfile when one of these
+  files cannot be read. A registry that only an environment variable names is not
+  seen: register its namespace (`safe run private-registry add`).
+- **What it says.** One line of counts. A rate limit or an outage is part of that
+  line, and the exit status stays 0. It asks nothing. A package that Socket knows
+  as malware is named with the lockfiles that hold it and its page on socket.dev,
+  at each run while a lockfile holds it, and the command exits 20, so the unit
+  fails and shows.
+
 ### Advisory evidence for the project lane
 
 `safe audit scanner-batch` reads one JSON object on stdin. The `packages`
@@ -1295,10 +1337,8 @@ array contains objects with nonempty `name` and `version` strings free of
 whitespace and control characters. The reader sorts these pairs by name,
 then version, and keeps one copy of each. Both modes use private scratch
 files for the request and the resulting list. Invalid input exits 2.
-Failure to stage the request or run the parser exits 4. The installed
-reader rejects repeated JSON keys and malformed Unicode. An unbuilt
-checkout uses jq's input conventions, including last-value handling of
-duplicate keys.
+Failure to stage the request exits 4. Repeated JSON keys and malformed
+Unicode are rejected.
 
 The default mode requires at least one pair and returns a Bun-shaped
 advisory array. An infrastructure failure exits nonzero with no advisories.
@@ -1310,7 +1350,7 @@ The evidence reader keeps the original limits from `validate-npm-package-name`
 (`lib/index.js`, 214 characters including the scope) and `node-semver`
 (`MAX_LENGTH` in `internal/constants.js`, 256 characters for the version).
 The original npm 12.2.2 check accepted a 214-character name and refused
-215. Both readers count Unicode code points, as the earlier jq parser did.
+215. The reader counts Unicode code points.
 
 The structured response has the following shape.
 
@@ -1318,7 +1358,7 @@ The structured response has the following shape.
 {"schema_version": 1,
  "policy": {"block_severities": ["critical"]},
  "identities": [{"name": "p", "version": "1.0.0", "coverage": "complete", "gap": "",
-                 "advisories": [{"id": "GHSA-…", "severity": "high", "malware": false}]}],
+                 "advisories": [{"id": "GHSA-…", "severity": "high", "malware": false, "low_impact": true}]}],
  "blocklist": [{"name": "evil", "reason": "…"}]}
 ```
 
@@ -1328,30 +1368,27 @@ as `missing` and says why in `gap`; every other validated hit stays. Within a
 chunk whose answer is paired to the queries, each result stands or falls on its
 own; the hits of an identity whose pages are re-queried are the union of the
 batch answer's and of every page read, so a failure on page two keeps what page
-one carried. A malformed answer (`NaN` is accepted by `jq` and is not JSON), or one that
-repeats a member (which `jq` would resolve silently to the last), is a gap,
+one carried. A malformed answer (`NaN` is not JSON), or one that repeats a member, is a gap,
 never an empty reading; a repeated member inside one result costs that result
-only, one in the envelope costs the whole chunk. The mode asks `safe-core` (at
-safe's own version) for the paths of repeated members, so it needs it
-installed: a checker that is missing, of another version, or that answers
-anything but "none" or "these paths" is breakage and the exit is 4, never a
-clean answer. A `MAL-` record keeps the
-name and version it affects (`malware: true`). The blocklist is reported by
+only, one in the envelope costs the whole chunk. A `MAL-` record keeps the
+name and version it affects (`malware: true`). `low_impact` is there, and true, for
+npm, Composer and Python when every weakness (CWE) of the record is on GitHub's
+list for its Dependabot preset for development dependencies, the KEV catalog was
+read and it does not list the vulnerability. It lowers no severity: the lane
+decides where it counts. The blocklist is reported by
 name, independently of every OSV outcome. The input may also carry `"blocklist_names": [...]`: names checked against the
 blocklist and reported in `blocklist` exactly like the packages' names, but never
 sent to OSV (the project lane gives it every name of the target graph, whatever
 the advisory request holds). In this mode `packages` may be empty; the blocklist
 is still read, and an unreadable one is still exit 4. The document carries no verdict:
-`safe-core project-decide` reads it as written and decides what a command
-introduces. The standing acceptances are a second, separate input
-(`--acceptances <file>`: a strict document `{"schema_version": 1, "acceptances": [...]}`), so
+the project lane reads it as written and decides what a command
+introduces. The standing acceptances are a second, separate answer of the auditor
+(`lane-acceptances`: a strict document `{"schema_version": 1, "acceptances": [...]}`), so
 nobody merges or re-encodes the evidence to add them; an evidence document that
 carries an `acceptances` member, a repeated member or any other foreign member
-is refused. `project-decide` prints its report and exits with the outcome's
-status (0 clear, otherwise the exit of the first class left: 100, 102 or 104);
-2 is usage and 3 an input that cannot be read, never a report. The mode itself
+is refused. The mode itself
 exits 0 with a document, 2 for malformed input and 4 when no document can be
-trusted (an unreadable blocklist, or no `safe-core`).
+trusted (an unreadable blocklist).
 
 ## IOC Workflows
 
@@ -1387,11 +1424,15 @@ evidence mode may keep the classified reading of a record between two calls (tic
 its state directory with `--state-dir <absolute path>` (never from the environment; without it nothing is kept). A
 reading is addressed by the advisory, the modification stamp OSV gave with the membership answer, and the queried
 package; it is trusted for one day at most and never when dated in the future, is held in
-`<state-dir>/advisory-records/` by `safe-core project-advisory-get`, `project-advisory-put` and `project-advisory-check` (the reader's strict reading of the answer) under the checks of
+`<state-dir>/advisory-records/` under the checks of
 the lane's other stores, and is never a decision, a policy label, a coverage statement or a hit list. A record that
 could not be fetched, read or classified is not stored, so a known-malware record or a new advisory is seen by the
 next call. A `withdrawn` member of a record that is not a timestamp that existed (a date that converts to another, as 29 February 2025 does, is not one) makes the record malformed (missing evidence for the identities that carry it, nothing stored). No value whose size follows the number of identities travels as a process argument. The blocklist is read once for all the names (the per-name reading still decides each name a store holds
 an entry for).
+
+A name in the namespace of a registered private registry is not sent to OSV, in either mode. The evidence mode gives it the
+coverage `missing` with that reason, and the default mode names it on stderr. When the private-registry stores cannot be
+read, the command exits 4 and sends nothing.
 
 ## Arguments the gate hands the auditor
 
@@ -1408,6 +1449,6 @@ initialisation (a probe must not seed state), `--result-out FILE` names where th
 after the call. `safe audit ioc <id> --root DIR` names the directory an indicator scan searches and `safe audit setup --validate-path DIR` the path it scans afterwards. The scan mode is
 `--deps-only` / `--full`; `--no-cache` and `--allow-missing-tools` are flags; the cache lifetime, the Grype database age, the KEV address and the KEV catalog's refresh and freshness ages are constants.
 
-The scanners (`osv-scanner`, `syft`, `grype`, `govulncheck`, `cargo-audit`, `pip-audit`: the probed class, with the Socket tool and the credential helper) run under the operator's own home, the record's, through one function (`safe_probed_run`, with `NODE_OPTIONS` unset), because a version manager behind a scanner's shim keeps its trust state there; the package managers the auditor runs for a project (`npm audit`, `composer audit`, `cargo audit`) and the private-registry client questions (`npm config get`, `go env`, `go work`/`mod edit`) get the caller's environment with `NODE_OPTIONS` filtered to the lane's allow-list (`--max-old-space-size`, `--max-http-header-size`, `--stack-trace-limit`, `--no-warnings`) and `npm_config_node_options` removed, without refusing (ticket 2906); every other tool keeps the home that holds nothing. The remote audit's `ssh` and `scp` run under the record's home and are handed the caller's `SSH_AUTH_SOCK` (the one name taken for them; `ssh` reads its configuration and known hosts from the passwd entry's home, not from `HOME`).
+The scanners (`osv-scanner`, `syft`, `grype`, `govulncheck`, `cargo-audit`, `pip-audit`: the probed class, with the Socket tool and the credential helper) run under the operator's own home, the record's, with `NODE_OPTIONS` unset and the PATH described [above](#how-a-scanner-is-resolved), because a version manager behind a scanner's shim keeps its trust state there; the package managers the auditor runs for a project (`npm audit`, `composer audit`, `cargo audit`) and the private-registry client questions (`npm config get`, `go env`, `go work`/`mod edit`) get the caller's environment with `NODE_OPTIONS` filtered to the lane's allow-list (`--max-old-space-size`, `--max-http-header-size`, `--stack-trace-limit`, `--no-warnings`) and `npm_config_node_options` removed, without refusing (ticket 2906); every other tool keeps the home that holds nothing. The remote audit's `ssh` and `scp` run under the record's home and are handed the caller's `SSH_AUTH_SOCK` (the one name taken for them; `ssh` reads its configuration and known hosts from the passwd entry's home, not from `HOME`).
 
 The Socket tool runs under an environment the gate builds (the record's home, no `NODE_OPTIONS`, the tokens the project lane admits included, and nothing else of the caller's): its credential is the operator's, the vault mapping read by the credential helper or the tool's own stored login, and a token or any `SOCKET_*` name in the caller's environment is ignored and named on the ignored-variable line.

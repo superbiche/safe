@@ -123,13 +123,11 @@ safe_test_compose_exit_trap "rm -rf -- \"\${WORK}\""
 mkdir -p "${WORK}/safe/bin" "${WORK}/control" "${WORK}/independent" "${WORK}/installs/node/delegate"
 # shellcheck source=tests/lib/safe-core.sh
 . "${ROOT}/tests/lib/safe-core.sh"
-# An installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots. SAFE_TEST_PORT=safe starts the compiled dispatcher.
-programs() { # <dir> <program...>: the programs of the checkout, with the library beside them
+# An installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots.
+programs() { # <dir> <program...>: programs of the checkout
   local dir="$1" prog
   shift
   for prog in "$@"; do safe_test_program "${ROOT}" "${dir}" "${prog}" || return 1; done
-  [[ ! -f "${ROOT}/lib/gate-lib.sh" ]] || ln -sf "${ROOT}/lib/gate-lib.sh" "${dir}/safe-gate-lib.sh"
-  cp "${ROOT}/share/tools.list" "${dir}/safe-tools.list" && cp "${ROOT}/share/env.list" "${dir}/safe-env.list" && cp "${ROOT}/docs/contract/agent-contract.json" "${dir}/safe-agent-contract.json"
 }
 programs "${WORK}/safe/bin" safe safe-run || { fail "the programs of the layout"; exit 1; }
 safe_test_write_roots "${WORK}/safe/bin" "${WORK}/safe/roots" "home=${HOME}" "config=${HOME}/.config/safe" "data=${HOME}/.local/share/safe" "cache=${HOME}/.cache/safe" \
@@ -264,9 +262,7 @@ else
 fi
 
 # --- scenario D: `mise exec -- npm install` through the REAL mise ---------------------------------
-# Behind the compiled gate mise starts the gate of npm, and the lane installs what it judged.
-# The Bash lane does not take `mise exec` over (mise would run the original command after an audit that binds
-# nothing): the lane's line names the way out, and nothing is installed or written.
+# mise starts the gate of npm, and the lane installs what it judged.
 if real_mise_bin="$(command -v mise 2>/dev/null)" && [[ -n "${real_mise_bin}" ]]; then
   while IFS= read -r candidate; do
     LC_ALL=C head -n 2 -- "${candidate}" 2>/dev/null | grep -q '^# safe-gate-wrapper' && continue
@@ -276,21 +272,12 @@ if real_mise_bin="$(command -v mise 2>/dev/null)" && [[ -n "${real_mise_bin}" ]]
 fi
 if [[ -n "${real_mise_bin:-}" ]] && ! LC_ALL=C head -n 2 -- "${real_mise_bin}" 2>/dev/null | grep -q '^# safe-gate-wrapper'; then
   new_project "${WORK}/d" || { fail "scenario D project"; exit 1; }
-  before_d="$(sha256sum "${WORK}/d/package.json" "${WORK}/d/package-lock.json" | cut -d' ' -f1 | tr '\n' ' ')"
   ( cd "${WORK}/d" && PATH="$(dirname -- "${real_mise_bin}"):${PATH}" \
       "${WORK}/safe/bin/safe" gate mise exec -- npm install express@5.1.0 --ignore-scripts >"${WORK}/d.out" 2>"${WORK}/d.err" )
   status=$?
   sed 's/^/# D gate: /' "${WORK}/d.err" | tail -n 3
-  if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
-    if (( status == 0 )) && [[ "$(jq -r .version "${WORK}/d/node_modules/express/package.json" 2>/dev/null)" == 5.1.0 ]]; then
-      pass "D (mise exec): mise starts the gate of npm, and the lane installs what it judged"
-    else
-      fail "D (mise exec): exit ${status}; $(tail -n 3 "${WORK}/d.err")"
-    fi
-  elif (( status == 100 )) && grep -q 'mise would run the original command after an audit that binds nothing' "${WORK}/d.err" \
-      && grep -q 'run npm in the project directory instead' "${WORK}/d.err" && [[ ! -e "${WORK}/d/node_modules" ]] \
-      && [[ "$(sha256sum "${WORK}/d/package.json" "${WORK}/d/package-lock.json" | cut -d' ' -f1 | tr '\n' ' ')" == "${before_d}" ]]; then
-    pass "D (mise exec): the lane refuses with its line and the way out, and nothing is installed or written"
+  if (( status == 0 )) && [[ "$(jq -r .version "${WORK}/d/node_modules/express/package.json" 2>/dev/null)" == 5.1.0 ]]; then
+    pass "D (mise exec): mise starts the gate of npm, and the lane installs what it judged"
   else
     fail "D (mise exec): exit ${status}; $(tail -n 3 "${WORK}/d.err")"
   fi
@@ -470,19 +457,13 @@ if [[ -d "${WORK}/h-surplus-ci/node_modules/ms" && ! -e "${WORK}/h-surplus-ci/no
 else
   fail "H3 (surplus entry): exit ${status}; $(tail -n 2 "${WORK}/h-surplus.err")"
 fi
-# no lockfile: npm works from the installed tree, which the lane does not read. The Bash lane refuses; the compiled one gives a committed project to
-# today's gate after its one line.
-no_lockfile() { # <verb> <stderr> <status>
-  if safe_test_ported safe; then (( $3 == 0 )) && grep -qE "npm $1 \[lane: one-shot, .*\] — the closure is not judged on this route" "$2"
-  else (( $3 == 100 )) && grep -q "npm $1 on a project with no lockfile" "$2" && grep -q 'run npm install first' "$2"; fi
-}
+# no lockfile: npm works from the installed tree, which the lane does not read. It gives a committed project to today's gate after its one line.
 for verb in dedupe prune; do
   rm -rf "${WORK}/h-nolock-${verb}"; mkdir -p "${WORK}/h-nolock-${verb}"; cp -r "${WORK}/h-nolock/." "${WORK}/h-nolock-${verb}/"
   gate_in "${WORK}/h-nolock-${verb}" "${WORK}/h-nolock-${verb}" "${verb}" --ignore-scripts
   status=$?
-  if no_lockfile "${verb}" "${WORK}/h-nolock-${verb}.err" "${status}" \
-      && { safe_test_ported safe || [[ ! -e "${WORK}/h-nolock-${verb}/package-lock.json" && ! -e "${WORK}/h-nolock-${verb}/node_modules" ]]; }; then
-    pass "H4 (${verb}, no lockfile): the lane does not judge it: refused with the way out (Bash), or given to today's gate after one line"
+  if (( status == 0 )) && grep -qE "npm ${verb} \[lane: one-shot, .*\] — the closure is not judged on this route" "${WORK}/h-nolock-${verb}.err"; then
+    pass "H4 (${verb}, no lockfile): the lane does not judge it and gives it to today's gate after one line"
   else
     fail "H4 (${verb}, no lockfile): exit ${status}; $(tail -n 2 "${WORK}/h-nolock-${verb}.err")"
   fi
@@ -557,10 +538,8 @@ else
 fi
 gate_in "${WORK}/h-clean" "${WORK}/h-opt2" --loglevel=error de
 status=$?
-if safe_test_ported safe && (( status == 1 )) && grep -q 'Unknown command: "de"' "${WORK}/h-opt2.out" "${WORK}/h-opt2.err" && ! grep -q 'project lane' "${WORK}/h-opt2.err"; then
-  pass "H9b (option before the verb, its value consumed): the compiled lane reads past the option, and npm itself says that it has no such command"
-elif (( status == 100 )) && grep -q 'an option before the verb' "${WORK}/h-opt2.err" && grep -q '\[lane: project\]' "${WORK}/h-opt2.err"; then
-  pass "H9b (option before the verb, its value consumed): the lane refuses it in its own form, before npm is asked about the token"
+if (( status == 1 )) && grep -q 'Unknown command: "de"' "${WORK}/h-opt2.out" "${WORK}/h-opt2.err" && ! grep -q 'project lane' "${WORK}/h-opt2.err"; then
+  pass "H9b (option before the verb, its value consumed): the lane reads past the option, and npm itself says that it has no such command"
 else
   fail "H9b: exit ${status}; $(tail -n 2 "${WORK}/h-opt2.err")"
 fi
@@ -782,15 +761,13 @@ fi
 # The stand-in auditor beside the dispatcher implements `repo-audit`: it writes a result document with a critical finding in ANOTHER
 # ecosystem and scanners that are not ok. The lane prints the scan's lines after the install and the status is the install's.
 # (An earlier stand-in exited 0 for `repo-audit` and wrote nothing, which the lane read, correctly, as "left no readable result".)
-# The Bash lane waits for the scan. The compiled one leaves it to a process of its own, and the next command of the project says what it found.
+# The lane leaves the scan to a process of its own, and the next command of the project says what it found.
 l_data="$(safe_test_root "${WORK}/safe/bin" data)"
 scan_in() { # <dir> <words of an install> : the command whose lines have what the scan of this project found, with the status of the first
   local dir="$1" first
   shift
   gate_in "${dir}" "${dir}" "$@"; first=$?
-  if safe_test_ported safe; then
-    safe_test_scans_done "${l_data}" && gate_in "${dir}" "${dir}" "$@" || return 99
-  fi
+  safe_test_scans_done "${l_data}" && gate_in "${dir}" "${dir}" "$@" || return 99
   return "${first}"
 }
 new_project "${WORK}/l" || { fail "scenario L project"; exit 1; }
@@ -979,9 +956,8 @@ fi
 
 r_case r3 "${R_LANE}" && {
 fixture_project "${WORK}/r3" "${R_DEPS}" "${R_ENTRIES}"
-# the compiled lane does not count a package Socket was not asked about as scored (ticket 2323)
-r3_said='semver@7\.5\.4: clear'
-! safe_test_ported safe || r3_said='socket: 0 of the 3 package\(s\) the command introduces or names have a score .*holds nothing back: socket CLI not available'
+# the lane does not count a package Socket was not asked about as scored (ticket 2323)
+r3_said='socket: 0 of the 3 package\(s\) the command introduces or names have a score .*holds nothing back: socket CLI not available'
 gate_real "${WORK}/r3" install semver@7.5.4 --ignore-scripts
 status=$?
 r_after r3; premise=$?
@@ -1001,12 +977,8 @@ gate_real "${WORK}/r4" install semver@7.5.4 --ignore-scripts
 status=$?
 r_after r4; premise=$?
 sed 's/^/# R4 gate: /' "${WORK}/r4.err" | tail -n 2
-if safe_test_ported safe && (( status == 0 && premise == 0 )) && grep -qE "${r3_said}" "${WORK}/r4.err" && [[ -d "${WORK}/r4/node_modules/semver" ]]; then
-  pass "R4 (real auditor, a named root, no Socket tool anywhere): the compiled lane installs, and says that there is no score and why"
-elif (( status == 102 )) && tail -n 1 "${WORK}/r4.err" | grep -qE '^safe: BLOCKED npm install \[lane: project\] — semver@7\.5\.4: audit infrastructure is unavailable \(not a package finding\); fix the infra \(socket login / wait / safe doctor\), or run the command at an operator terminal to proceed without it; details: safe explain$' \
-    && [[ ! -e "${WORK}/r4/node_modules" ]] \
-    && [[ "$(sha256sum "${WORK}/r4/package.json" "${WORK}/r4/package-lock.json" | cut -d' ' -f1 | tr '\n' ' ')" == "${r4_before}" ]]; then
-  (( premise == 0 )) && pass "R4 (real auditor, a named root, no Socket tool anywhere): refused 102 as audit-infrastructure breakage with its two ways out (fix the infra: socket login / wait / safe doctor; or the operator's terminal); nothing installed, nothing written"
+if (( status == 0 && premise == 0 )) && grep -qE "${r3_said}" "${WORK}/r4.err" && [[ -d "${WORK}/r4/node_modules/semver" ]]; then
+  pass "R4 (real auditor, a named root, no Socket tool anywhere): the lane installs, and says that there is no score and why"
 else
   fail "R4 (real auditor, a named root, no Socket tool anywhere): exit ${status}; $(tail -n 2 "${WORK}/r4.err")"
 fi

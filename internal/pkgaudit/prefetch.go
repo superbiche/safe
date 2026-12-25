@@ -16,6 +16,7 @@ import (
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/discovery"
 	"github.com/superbiche/safe/internal/jsonfile"
+	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // The prefetch scores, some calls a day, what the lockfiles of this machine
@@ -79,7 +80,11 @@ func (a *Auditor) Prefetch(args []string) int {
 		if err != nil {
 			return audittool.Fail(a.host, "socket-prefetch: machines.json cannot be read: %v", err)
 		}
-		roots = append(roots, cmp.Or(machines.Lookup(machines.Local()).Root, a.host.Roots.Home))
+		local, err := machines.Lookup(machines.Local())
+		if err != nil {
+			return audittool.Fail(a.host, "socket-prefetch: %v", err)
+		}
+		roots = append(roots, cmp.Or(local.Root, a.host.Roots.Home))
 	}
 	packages, lockfiles, unread, err := a.lockedUnder(roots)
 	if err != nil {
@@ -155,6 +160,9 @@ func (a *Auditor) quotaLeft() string {
 	out, failed := a.runSocket(15, "organization", "quota", "--json")
 	if failed.Status != "" {
 		return failed.Note
+	}
+	if err := strictjson.ExactDocument(out); err != nil {
+		return "socket did not say how much quota is left"
 	}
 	document, _ := decode(out)
 	left, ok := member(document, "data", "quota").(json.Number)

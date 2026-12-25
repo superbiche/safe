@@ -343,10 +343,11 @@ func fetchWheel(ctx context.Context, client *http.Client, f file, to string) err
 // environment. uv gets no index, so a demand nobody judged cannot be met.
 func (c *command) Finish(r *lane.Run) *lane.Stop {
 	if len(c.own) == 0 {
+		c.keepJudged(r)
 		return nil
 	}
-	words := slices.Concat(syncWords(c.line.selection, "--inexact", "--offline", "--no-index", "--find-links", c.wheelhouse(r)), c.line.build)
-	cmd := &exec.Cmd{Path: c.rt.uv, Args: append([]string{c.rt.uv}, words...), Dir: c.start, Env: c.buildEnvironment(r)}
+	words := slices.Concat(c.sync("--inexact", "--offline", "--no-index", "--find-links", c.wheelhouse(r)), c.line.build)
+	cmd := &exec.Cmd{Path: c.rt.uv, Args: append([]string{c.rt.uv}, words...), Dir: r.Project, Env: c.buildEnvironment(r)}
 	var said sharedBuffer
 	cmd.Stdout, cmd.Stderr = &said, &said
 	code := r.Child(cmd, uvLimit)
@@ -356,6 +357,7 @@ func (c *command) Finish(r *lane.Run) *lane.Stop {
 	}
 	if code == 0 {
 		r.Say("built and installed the project's own %s", some(names))
+		c.keepJudged(r)
 		return nil
 	}
 	if !slices.ContainsFunc(c.builds, func(b build) bool { return !b.asked }) {

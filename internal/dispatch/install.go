@@ -84,13 +84,6 @@ func readInstall(args []string) (line installLine, err error) {
 // sandboxFlags are options of "safe run install", which only make sense there.
 var sandboxFlags = []string{"--allow-scripts", "--strict", "-w", "--write", "-n", "--network", "-s", "--allow-secrets", "--proxy"}
 
-// InstallPorted reports whether this program runs an install line itself: an
-// install on the host goes through the gate of its package manager.
-func InstallPorted(args []string, tools map[string]gate.Tool) bool {
-	line, err := readInstall(args)
-	return err != nil || line.help || line.reuse || line.project || !line.host || tools[line.manager] != nil
-}
-
 //go:embed install.txt
 var installUsage string
 

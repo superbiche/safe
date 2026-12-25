@@ -15,7 +15,6 @@ safe_test_setup_isolation || exit 1
 export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE="$ROOT/bin/safe"
 
 PASS_COUNT=0
 pass() { printf 'ok - %s\n' "$*"; PASS_COUNT=$((PASS_COUNT + 1)); }
@@ -24,7 +23,6 @@ fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 for tool in git jq sha256sum realpath python3; do
   command -v "$tool" >/dev/null 2>&1 || fail "missing required command: $tool"
 done
-bash -n "$SAFE" || fail "bin/safe syntax"
 
 tmp="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
@@ -49,12 +47,7 @@ export PATH="$tmp/bin:$PATH"
 # resolved location (ticket 1682), so a reuse that audited anything would be recorded.
 # shellcheck source=tests/lib/safe-core.sh
 source "$ROOT/tests/lib/safe-core.sh"
-# The compiled dispatcher reads files itself: a case that only a stand-in tool of the Bash can cause has its own form there.
-PORTED=0
-if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
-  PORTED=1
-  safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail "the compiled dispatcher could not be built"
-fi
+safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail "the dispatcher could not be built"
 LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
 install -m 0755 "$tmp/bin/safe-audit-stub" "$LAYOUT/safe-audit"
 SAFE="$(safe_test_front "$LAYOUT")/safe"   # the suite names its stores (test parameters above): the front binds them into the layout's record
@@ -322,7 +315,6 @@ pass "a concurrent vendor/ is never overwritten and an interrupted copy leaves n
 
 # --- review r2: damaged evidence never becomes an accepted baseline ---------------
 make_repo hash-failure
-if (( PORTED )); then
 chmod 000 "$MAIN/vendor/acme/runtime/src/Main.php"
 reuse "$WT" --dry-run
 chmod 644 "$MAIN/vendor/acme/runtime/src/Main.php"
@@ -331,26 +323,6 @@ touch "$MAIN/vendor/acme/runtime/src/two"$'\n'"lines"
 reuse "$WT"
 expect_refusal 102 'could be read and hashed' "a file the manifest cannot hold is an evidence gap, never a baseline"
 [[ ! -e "$SAFE_DATA_DIR/install/reuse/baselines/$(printf '%s' "$MAIN" | sha256sum | cut -c1-32).json" ]] || fail "a partial manifest was recorded as a baseline"
-else
-REAL_SHA="$(command -v sha256sum)"
-mkdir -p "$tmp/hashbin"
-cat > "$tmp/hashbin/sha256sum" <<STUB
-#!/usr/bin/env bash
-for arg in "\$@"; do
-  if [[ "\$arg" == *acme/runtime/src/Main.php ]]; then
-    echo "sha256sum: \$arg: Input/output error" >&2
-    args=(); for a in "\$@"; do [[ "\$a" == "\$arg" ]] || args+=("\$a"); done
-    "$REAL_SHA" "\${args[@]}"; exit 1
-  fi
-done
-exec "$REAL_SHA" "\$@"
-STUB
-chmod +x "$tmp/hashbin/sha256sum"
-REUSE_TOOLS_DIR="$tmp/hashbin" reuse "$WT"
-expect_refusal 102 'could be read and hashed' "a file that cannot be hashed is an evidence gap, never a baseline"
-[[ -z "$(find "$SAFE_DATA_DIR/install/reuse/baselines" -name '*.json' -newer "$tmp/hashbin/sha256sum" 2>/dev/null)" ]] ||
-  fail "a partial manifest was recorded as a baseline"
-fi
 
 make_repo corrupt-baseline
 reuse "$WT"
@@ -523,13 +495,6 @@ grep -Fq "source:    $MAIN" "$tmp/out.txt" || fail "subdirectory project used th
 pass "a project in a repository subdirectory reuses the same subdirectory of the main checkout"
 
 # --- node_modules (operator ruling 2026-11-17) --------------------------------------
-# The tree check runs in safe-core, built from this working tree.
-if ! safe_core_test_prepare "$ROOT" "$tmp/safe-core"; then
-  [[ "${SAFE_TEST_STRICT:-}" == "1" ]] && fail "safe-core could not be built and SAFE_TEST_STRICT=1"
-  printf '\n%d passed, 0 failed (node_modules cases skipped: no Go toolchain)\n' "$PASS_COUNT"
-  exit 0
-fi
-install -m 0755 "$SAFE_TEST_CORE" "$LAYOUT/safe-core"
 for tool in yarn pnpm bun node; do
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$0 $*" >> "%s/forbidden-calls"\nexit 97\n' "$tmp" > "$tmp/bin/$tool"
   chmod +x "$tmp/bin/$tool"
@@ -658,17 +623,6 @@ reuse "$WT"
 expect_refusal 100 "Yarn Plug'n'Play install, which reuse does not cover" "a Plug'n'Play source is refused with the install lane"
 rm -f "$MAIN/.pnp.cjs"
 
-# Without safe-core the tree cannot be checked: infrastructure, never a pass. The compiled dispatcher checks it itself.
-if (( ! PORTED )); then
-rm -f "$LAYOUT/safe-core"
-reuse "$WT"
-expect_refusal 100 'safe-core' "a missing safe-core refuses instead of copying an unchecked tree"
-printf '#!/usr/bin/env bash\necho 0.0.0\n' > "$LAYOUT/safe-core" && chmod +x "$LAYOUT/safe-core"
-reuse "$WT"
-expect_refusal 100 'safe-core' "a safe-core of another release refuses"
-install -m 0755 "$SAFE_TEST_CORE" "$LAYOUT/safe-core"
-fi
-
 # One project, two ecosystems, one command.
 make_node_repo both composer
 reuse "$WT"
@@ -688,10 +642,42 @@ rm -rf "$WT/vendor" "$WT/node_modules" "$WT/packages/ui/node_modules"
 printf '{"name":"left-pad","version":"1.2.0"}\n' > "$MAIN/node_modules/left-pad/package.json"
 reuse "$WT"
 [[ "$RC" == "102" && -d "$WT/vendor" && ! -e "$WT/node_modules" ]] &&
-  grep -Fq 'vendor/ was reused before this refusal and stays in place' "$tmp/err.txt" ||
+  grep -Fq 'vendor/ was reused and stays in place' "$tmp/err.txt" ||
   { cat "$tmp/out.txt" "$tmp/err.txt" >&2; fail "a node refusal after the vendor/ reuse does not say vendor/ stays (rc=$RC)"; }
 [[ "$(wc -l < "$tmp/err.txt")" == "1" ]] || fail "the refusal is not one stderr line"
 pass "a refusal of the second ecosystem says the first one was reused and stays"
+
+# The other way round: a gap in vendor/ is the operator's to settle, and node_modules/ does not wait for it.
+printf '{"name":"left-pad","version":"1.3.0","bin":"cli.js"}\n' > "$MAIN/node_modules/left-pad/package.json"
+rm -rf "$WT/vendor"
+mv "$MAIN/vendor/autoload.php" "$tmp/autoload-aside"
+reuse "$WT"
+[[ "$RC" == "102" && ! -e "$WT/vendor" && -d "$WT/node_modules/left-pad" && "$(wc -l < "$tmp/err.txt")" == "1" ]] &&
+  grep -Fq 'node_modules/ was reused and stays in place' "$tmp/err.txt" ||
+  { cat "$tmp/out.txt" "$tmp/err.txt" >&2; fail "a gap in vendor/ held node_modules/ back, or did not end the command as one (rc=$RC)"; }
+mv "$tmp/autoload-aside" "$MAIN/vendor/autoload.php"
+pass "a gap in vendor/ ends the command as an operator decision, with node_modules/ reused"
+
+# No checkout has a vendor/: what has a source is reused, and what has none is named.
+mv "$MAIN/vendor" "$tmp/vendor-aside"
+for args in "" "--reuse-from $MAIN" "--dry-run"; do
+  rm -rf "$WT/node_modules" "$WT/packages/ui/node_modules"
+  # shellcheck disable=SC2086  # an option and its value, or nothing
+  reuse "$WT" $args
+  [[ "$RC" == "0" && ! -s "$tmp/err.txt" && ! -e "$WT/vendor" ]] && grep -Eq '^safe install: not reused: .* installed vendor/' <(tail -n 1 "$tmp/out.txt") ||
+    { cat "$tmp/out.txt" "$tmp/err.txt" >&2; fail "a vendor/ without a source blocked the node_modules reuse, or was not named (${args:-no option}, rc=$RC)"; }
+  [[ "$args" == --dry-run || -d "$WT/node_modules/left-pad" ]] || fail "node_modules/ was not reused (${args:-no option})"
+done
+pass "a tree without a source is named, and the other one is reused with exit 0"
+gate_log | grep -Fq "reuse:composer | $WT | GATE | non-tty | REFUSED_REUSE_NO_SOURCE" || fail "the gate log lacks the tree that was not reused"
+pass "the gate log keeps the tree that was not reused"
+
+rm -rf "$WT/node_modules" "$WT/packages/ui/node_modules"
+mv "$MAIN/node_modules" "$tmp/modules-aside"
+reuse "$WT"
+grep -Fq 'holds an installed node_modules/ for this package-lock.json' "$tmp/err.txt" || { cat "$tmp/err.txt" >&2; fail "the refusal does not name node_modules/"; }
+expect_refusal 100 'holds an installed vendor/ for this composer.lock' "nothing has a source: one refusal names both trees"
+mv "$tmp/modules-aside" "$MAIN/node_modules"; mv "$tmp/vendor-aside" "$MAIN/vendor"
 
 # Composer: pest's coverage cache is not a dependency. A test run in the
 # source writes it; it is neither copied nor part of the baseline, and a
@@ -705,9 +691,8 @@ printf '<?php // pest\n' > "$MAIN/vendor/pestphp/pest/src/Pest.php"
 printf 'coverage 1\n' > "$MAIN/vendor/pestphp/pest/.temp/code-coverage/a"
 reuse "$WT"
 cache_left_behind() {
-  # Composer creates the directory with the package and Pest needs it: the compiled dispatcher copies it empty (ticket 1597).
-  if (( PORTED )); then [[ -d "$WT/vendor/pestphp/pest/.temp" && -z "$(ls -A "$WT/vendor/pestphp/pest/.temp")" ]]
-  else [[ ! -e "$WT/vendor/pestphp/pest/.temp" ]]; fi
+  # Composer creates the directory with the package and Pest needs it: it is copied empty (ticket 1597).
+  [[ -d "$WT/vendor/pestphp/pest/.temp" && -z "$(ls -A "$WT/vendor/pestphp/pest/.temp")" ]]
 }
 [[ "$RC" == "0" && -f "$WT/vendor/pestphp/pest/src/Pest.php" ]] && cache_left_behind ||
   { cat "$tmp/out.txt" "$tmp/err.txt" >&2; fail "pest's cache was copied, or the package was not (rc=$RC)"; }
@@ -731,7 +716,6 @@ pass "a baseline recorded before the cache exclusion still matches"
 LOCK="$LOCK_SAVED" INSTALLED="$INSTALLED_SAVED"
 
 # --- a checkout cannot make the gate's git run a program (ticket 2062) ----------------
-if (( PORTED )); then
 make_node_repo monitor composer
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$0 $*" >> "%s/monitor-ran"\n' "$tmp" > "$tmp/bin/monitor"
 chmod +x "$tmp/bin/monitor"
@@ -746,7 +730,6 @@ reuse "$WT"
 [[ "$RC" == "0" && -d "$WT/vendor" && -d "$WT/node_modules" ]] || { cat "$tmp/err.txt" >&2; fail "reuse in a checkout with a file monitor (rc=$RC)"; }
 [[ ! -e "$tmp/monitor-ran" ]] || fail "reuse let git run a program of the checkout: $(cat "$tmp/monitor-ran")"
 pass "a program the checkout's git configuration names as its file monitor or hooks is not run"
-fi
 
 # --- argument contract -----------------------------------------------------------
 make_repo arguments

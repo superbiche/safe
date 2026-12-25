@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/seam"
@@ -104,17 +105,16 @@ func SayIgnored(h *host.Host) {
 // that report on it. A command that needs one refuses when it needs it.
 func SayMissingTools(h *host.Host) {
 	var missing []string
-	for line := range strings.Lines(share.Tools()) {
-		field := strings.Split(line, "\t")
-		if len(field) < 7 || strings.HasPrefix(field[0], "#") || field[1] != "plain" {
+	for _, tool := range share.Tools() {
+		if tool.Class != "plain" {
 			continue
 		}
-		if _, err := host.Tool(field[0]); err != nil {
-			missing = append(missing, field[0]+" ("+host.Package(field[0])+")")
+		if _, err := host.Tool(tool.Name); err != nil {
+			missing = append(missing, tool.Name+" ("+host.Package(tool.Name)+")")
 		}
 	}
 	if len(missing) > 0 {
-		h.Errorf("safe: note — %d plain tool(s) missing from %s: %s; install them; details: safe doctor",
+		h.Errorf("safe: note — %d plain tool(s) missing from %s: %s; a command that needs one refuses until it is installed; details: safe doctor",
 			len(missing), strings.ReplaceAll(host.SystemPath(), ":", " and "), strings.Join(missing, ", "))
 	}
 }
@@ -134,6 +134,15 @@ func printable(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// shownPath is a path with every byte it has: as it is, or as a word of a shell
+// when a byte of it would act on a terminal.
+func shownPath(path string) string {
+	if printable(path) == path {
+		return path
+	}
+	return gate.ShellWord(path)
 }
 
 // readOwn reads a record safe wrote itself. A link in its place is not one.

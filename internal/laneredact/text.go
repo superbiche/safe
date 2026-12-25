@@ -36,6 +36,42 @@ func hidden(s string) int {
 	return 0
 }
 
+// Args prepares the values of a message that may hold several lines: every
+// text in them loses its credentials (the password of an address, a token) and
+// keeps its line breaks. The message's own words are safe's and stay.
+func Args(args []any) []any {
+	out := make([]any, len(args))
+	for i, arg := range args {
+		switch value := arg.(type) {
+		case string:
+			out[i] = Lines(value)
+		case []string:
+			lines := make([]string, len(value))
+			for j := range value {
+				lines[j] = Lines(value[j])
+			}
+			out[i] = lines
+		case error:
+			out[i] = Lines(value.Error())
+		default:
+			out[i] = arg
+		}
+	}
+	return out
+}
+
+// Lines applies Redact to each line of a text.
+func Lines(text string) string {
+	if text == "" {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = string(Redact([]byte(line)))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // Text makes one printable line of text safe did not write (a child's
 // message, an argument, a value of a package or a project): Controls, then
 // Redact.

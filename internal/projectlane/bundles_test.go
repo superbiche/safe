@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"crypto/sha1"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -210,14 +209,6 @@ func TestReadBundles(t *testing.T) {
 			got := ReadBundles(graph, fetched(t, graph, map[string][]byte{"@parcel/watcher-wasm@2.5.1": raw}))
 			if !reflect.DeepEqual(said(got), want) {
 				t.Fatalf("readings = %v, want %v", said(got), want)
-			}
-			// the document the gate hands to the decision is read back whole
-			printed, err := json.Marshal(got)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if again, err := ReadBundlesDocument(printed); err != nil || !reflect.DeepEqual(again, got) {
-				t.Fatalf("ReadBundlesDocument() = %+v, %v", again, err)
 			}
 		})
 	}
@@ -425,29 +416,5 @@ func TestTheDecisionHoldsABundledEntryToItsTarball(t *testing.T) {
 	report = Decide(Input{Target: graph, Evidence: evidence, Bundles: &bundles})
 	if got := len(report.Bindability.Unbound); got != 2 || len(report.Coverage) != 0 {
 		t.Fatalf("unbound parent: %+v, %+v", report.Bindability.Unbound, report.Coverage)
-	}
-}
-
-func TestReadBundlesDocumentRefusesWhatIsNotOne(t *testing.T) {
-	good := `{"path":"a","name":"a","version":"1.0.0","cover":"c","covered_by":"p@1.0.0","reason":"","detail":"","gap":""}`
-	if _, err := ReadBundlesDocument([]byte(`{"schema_version":1,"skipped":false,"members":[` + good + `]}`)); err != nil {
-		t.Fatal(err)
-	}
-	for name, raw := range map[string]string{
-		"nothing":              ``,
-		"another schema":       `{"schema_version":2,"skipped":false,"members":[]}`,
-		"no members":           `{"schema_version":1,"skipped":false}`,
-		"null members":         `{"schema_version":1,"skipped":false,"members":null}`,
-		"an unknown member":    `{"schema_version":1,"skipped":false,"members":[],"x":1}`,
-		"two documents":        `{"schema_version":1,"skipped":false,"members":[]}{}`,
-		"a repeated name":      `{"schema_version":1,"skipped":true,"skipped":false,"members":[]}`,
-		"an entry twice":       `{"schema_version":1,"skipped":false,"members":[` + good + `,` + good + `]}`,
-		"an unknown reason":    `{"schema_version":1,"skipped":false,"members":[` + strings.Replace(good, `"reason":""`, `"reason":"fine"`, 1) + `]}`,
-		"a member with no gap": `{"schema_version":1,"skipped":false,"members":[` + strings.Replace(good, `,"gap":""`, ``, 1) + `]}`,
-		"skipped with members": `{"schema_version":1,"skipped":true,"members":[` + good + `]}`,
-	} {
-		if _, err := ReadBundlesDocument([]byte(raw)); err == nil {
-			t.Errorf("%s: read", name)
-		}
 	}
 }

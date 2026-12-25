@@ -5,6 +5,7 @@ package uv
 import (
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -128,7 +129,11 @@ func (c *command) above(r *lane.Run) *lane.Stop {
 
 // operatorSettings is the operator's own uv.toml, nil without one.
 func (rt *runtime) operatorSettings() tomlread.Table {
-	raw, err := os.ReadFile(rt.config() + "/uv.toml")
+	dir := rt.config()
+	if dir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(dir + "/uv.toml")
 	if err != nil {
 		return nil
 	}
@@ -147,37 +152,168 @@ func (c *command) keyring(r *lane.Run, args []string) bool {
 var credential = regexp.MustCompile(`\AUV_INDEX_([A-Z0-9_]+)_(?:USERNAME|PASSWORD)\z`)
 
 // credentials are the variables with a user or a password for a named index
-// that uv gets. The project gives a name its address, so the name alone would
-// have uv send the operator's password wherever the project says. It goes only
-// to an index the operator registered with safe or has in their own uv.toml.
+// that uv gets. A credential is carried only when the operator's own uv.toml
+// defines that index or it is registered as private, and no project file,
+// option or variable binds that name to another address.
 func (c *command) credentials(r *lane.Run) (carried []string, stop *lane.Stop) {
 	view, stop := r.Private()
 	if stop != nil {
 		return nil, stop
 	}
 	own := indexes(c.rt.operatorSettings())
-	defined := slices.Concat(indexes(c.root.uv()), indexes(c.fromFile), own)
+	external, unreadable := c.externalIndexes(r)
 	for _, name := range r.Gate.Host.Caller.Names() {
 		m := credential.FindStringSubmatch(name)
 		if m == nil {
 			continue
 		}
-		var foreign string
-		for _, i := range defined {
-			if indexVariable(i.name) != m[1] {
-				continue
+		allow, foreign := allowCredential(m[1], own, external, unreadable, func(address string) bool { return registered(view, address) })
+		if !allow {
+			if foreign != "" {
+				r.Say("%s is not given to uv: that index points to %s, which is not a registry the operator registered (safe run private-registry list)", name, laneredact.Text(hostOf(foreign)))
 			}
-			if !slices.Contains(own, i) && !registered(view, i.url) {
-				foreign = i.url
-			}
-		}
-		if foreign != "" {
-			r.Say("%s is not given to uv: the project sends that index to %s, which is not a registry the operator registered (safe run private-registry list)", name, laneredact.Text(hostOf(foreign)))
 			continue
 		}
 		carried = append(carried, name)
 	}
 	return carried, nil
+}
+
+// externalIndexes are all named indexes outside the operator's own uv.toml:
+// project files, command options, index variables, and any other uv.toml the
+// caller's config variables point uv to.
+func (c *command) externalIndexes(r *lane.Run) (found []index, unreadable bool) {
+	found = append(found, indexes(c.root.uv())...)
+	found = append(found, indexes(c.fromFile)...)
+	for _, dir := range c.members {
+		if dir == "" {
+			continue
+		}
+		if m, err := readManifest(c.at(path.Join(c.projectDir, dir, "pyproject.toml"))); err == nil {
+			found = append(found, indexes(m.uv())...)
+		}
+	}
+	for i := 0; i+1 < len(c.line.resolution); i++ {
+		switch c.line.resolution[i] {
+		case "--index", "--default-index":
+			if idx, ok := namedIndex(c.line.resolution[i+1]); ok {
+				found = append(found, idx)
+			}
+		}
+	}
+	caller := r.Gate.Host.Caller
+	for _, word := range strings.Fields(caller.Get("UV_INDEX")) {
+		if idx, ok := namedIndex(word); ok {
+			found = append(found, idx)
+		}
+	}
+	if idx, ok := namedIndex(strings.TrimSpace(caller.Get("UV_DEFAULT_INDEX"))); ok {
+		found = append(found, idx)
+	}
+	var altFiles []string
+	if dir := caller.Get("XDG_CONFIG_HOME"); filepath.IsAbs(dir) {
+		altFiles = append(altFiles, dir+"/uv/uv.toml")
+	} else if home := caller.Get("HOME"); filepath.IsAbs(home) {
+		altFiles = append(altFiles, home+"/.config/uv/uv.toml")
+	}
+	for _, dir := range filepath.SplitList(caller.Get("XDG_CONFIG_DIRS")) {
+		if filepath.IsAbs(dir) {
+			altFiles = append(altFiles, dir+"/uv/uv.toml")
+		}
+	}
+	ownFile := ""
+	if dir := c.rt.config(); dir != "" {
+		ownFile = lane.Physical(dir + "/uv.toml")
+	}
+	for _, file := range altFiles {
+		if ownFile != "" && lane.Physical(file) == ownFile {
+			continue
+		}
+		raw, err := os.ReadFile(file)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			unreadable = true
+			continue
+		}
+		doc, err := tomlread.Parse(raw)
+		if err != nil {
+			unreadable = true
+			continue
+		}
+		found = append(found, indexes(doc)...)
+	}
+	return found, unreadable
+}
+
+func allowCredential(varName string, own, external []index, unreadable bool, isRegistered func(string) bool) (allow bool, foreign string) {
+	if unreadable {
+		return false, ""
+	}
+	var ownURLs []string
+	for _, i := range own {
+		if indexVariable(i.name) != varName {
+			continue
+		}
+		canon := canonicalIndexURL(i.url)
+		if canon == "" {
+			return false, i.url
+		}
+		if !slices.Contains(ownURLs, canon) {
+			ownURLs = append(ownURLs, canon)
+		}
+	}
+	var ext []index
+	for _, i := range external {
+		if indexVariable(i.name) == varName {
+			ext = append(ext, i)
+		}
+	}
+	if len(ownURLs) > 0 {
+		for _, i := range ext {
+			canon := canonicalIndexURL(i.url)
+			if canon == "" || !slices.Contains(ownURLs, canon) {
+				return false, i.url
+			}
+		}
+		return true, ""
+	}
+	if len(ext) == 0 {
+		return false, ""
+	}
+	chosen := ""
+	for _, i := range ext {
+		canon := canonicalIndexURL(i.url)
+		if canon == "" || !isRegistered(i.url) {
+			return false, i.url
+		}
+		if chosen != "" && chosen != canon {
+			return false, i.url
+		}
+		chosen = canon
+	}
+	return true, ""
+}
+
+// namedIndex reads a NAME=URL index value from an option or variable.
+func namedIndex(value string) (index, bool) {
+	name, address, ok := strings.Cut(value, "=")
+	if !ok || name == "" || strings.ContainsAny(name, ":/") {
+		return index{}, false
+	}
+	return index{name: name, url: address}, true
+}
+
+func canonicalIndexURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	u.Path = strings.TrimRight(u.Path, "/")
+	return u.String()
 }
 
 // registered reports whether the operator registered an index with safe.

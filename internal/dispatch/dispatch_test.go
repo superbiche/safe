@@ -13,7 +13,7 @@ import (
 
 func TestIgnored(t *testing.T) {
 	h, _, stderr := testHost(t, "HTTPS_PROXY=http://proxy.invalid", "SOCKET_CLI_API_TOKEN=private-value", "SAFE_DATA_DIR=/x", "SAFE_CONFIG_DIR=",
-		"SAFE_TEST_PORT=safe", "AUBE_SECURITY_SCANNER=/elsewhere/scanner.mjs", "PATH=/usr/bin")
+		"SAFE_TEST_ANYTHING=1", "AUBE_SECURITY_SCANNER=/elsewhere/scanner.mjs", "PATH=/usr/bin")
 	names := Ignored(h)
 	if want := []string{"AUBE_SECURITY_SCANNER", "HTTPS_PROXY", "SAFE_DATA_DIR", "SOCKET_CLI_API_TOKEN"}; !slices.Equal(names, want) {
 		t.Fatalf("got %v, want %v", names, want)
@@ -223,6 +223,17 @@ func TestVendorRefusals(t *testing.T) {
 		h, _, stderr := testHost(t, "PATH=/nonexistent")
 		if code := Vendor(h, tc.args); code == 0 || !strings.Contains(stderr(), tc.text) {
 			t.Errorf("%v: %d, %s", tc.args, code, stderr())
+		}
+	}
+}
+
+func TestAPathIsShownWhole(t *testing.T) {
+	for path, want := range map[string]string{
+		"/bin/x": "/bin/x", "/a b  c /x": "/a b  c /x", "/é/x": "/é/x",
+		"/a\nb/x": `$'/a\nb/x'`, "/\x1b[2J/x": `$'/\033[2J/x'`,
+	} {
+		if got := shownPath(path); got != want {
+			t.Errorf("%q: got %s, want %s", path, got, want)
 		}
 	}
 }

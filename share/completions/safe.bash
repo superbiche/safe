@@ -29,7 +29,7 @@ _safe() {
         ;;
       audit)
         if (( COMP_CWORD == 2 )); then
-          words="package-audit repo-audit machine-audit tools-scan ioc setup diff status capabilities tools-report lockfile-support help"
+          words="package-audit repo-audit machine-audit tools-scan socket-prefetch ioc setup diff status capabilities tools-report lockfile-support help"
         elif [[ $prev == --machine ]]; then
           words=$(_safe_machines)
         else
@@ -39,6 +39,7 @@ _safe() {
             package-audit) words="--ecosystem --installer --json" ;;
             capabilities|tools-report|lockfile-support) words="--json" ;;
             tools-scan) words="--publish --out --host" ;;
+            socket-prefetch) files=1 ;;
             ioc) words="--all --machine --list --update --since" ;;
             setup) words="--all --machine --bundle --create-bundle --validate-path $(_safe_machines)" ;;
             diff) words="--all --machine --since --project" ;;

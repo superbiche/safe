@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
@@ -19,10 +21,13 @@ import (
 // the operator's configuration applies, with one word of the project: that
 // its registry is npm's public one.
 //
+// A scope can have a registry of its own when the operator registered every
+// name of that scope as private: none of them is in what npm reads.
+//
 // ok is false when the project names another registry, or when its .npmrc
 // cannot be read with certainty. Then nobody is asked: the operator's
 // registry must not learn names that belong to the project's.
-func npmRegistry(dir string) (flags []string, ok bool) {
+func npmRegistry(dir string, view *privtrust.View) (flags []string, ok bool) {
 	raw, err := os.ReadFile(filepath.Join(dir, ".npmrc"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, true
@@ -30,22 +35,32 @@ func npmRegistry(dir string) (flags []string, ok bool) {
 	if err != nil {
 		return nil, false
 	}
-	for _, refusal := range projectlane.AdmitNpmrc(raw) {
-		if !otherSetting.MatchString(refusal.Text) || strings.EqualFold(strings.TrimSuffix(refusal.Text, "[]"), "registry") {
+	for _, refusal := range projectlane.AdmitNpmrcWithPrivate(raw, view) {
+		key := strings.ToLower(strings.TrimSuffix(refusal.Text, "[]"))
+		if !otherSetting.MatchString(refusal.Text) || key == "registry" || strings.HasSuffix(key, ":registry") {
 			return nil, false
 		}
 	}
+	const public = projectlane.CanonicalRegistry
+	registered := view.NpmNamespaces()
 	for line := range strings.Lines(string(raw)) {
-		if key, _, _ := strings.Cut(line, "="); strings.TrimSpace(key) == "registry" {
-			return []string{"--registry=https://registry.npmjs.org/"}, true
+		key, value, _ := strings.Cut(line, "=")
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		if key == "registry" {
+			flags = []string{"--registry=" + public}
+			continue
+		}
+		scope, ok := strings.CutSuffix(key, ":registry")
+		if ok && strings.HasPrefix(scope, "@") && value != public && value+"/" != public && !slices.Contains(registered, scope+"/*") {
+			return nil, false
 		}
 	}
-	return nil, true
+	return flags, true
 }
 
-// otherSetting is the plain name of a setting. What the reader refuses under
-// any other text may be a registry npm would find there.
-var otherSetting = regexp.MustCompile(`^(@[A-Za-z0-9~][A-Za-z0-9._~-]*:registry|//\S+|_?[A-Za-z][A-Za-z0-9-]*(\[\])?)$`)
+// otherSetting is the plain name of a non-registry setting. What the reader
+// refuses under any other text may be a registry npm would find there.
+var otherSetting = regexp.MustCompile(`^(//\S+|_?[A-Za-z][A-Za-z0-9-]*(\[\])?)$`)
 
 // stageNpm writes the directory an npm audit runs in: the lockfile npm would
 // read, without the private packages, and the manifest. Nothing else of the

@@ -5,7 +5,6 @@ package runprobe
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -15,13 +14,23 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/roots"
 	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/runhistory"
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 const Version = "0.2.0"
-const systemPath = "/usr/bin:/bin"
+
+// tool is a system tool's path. When it is missing the plain path makes the
+// start fail as any other failed start.
+func tool(name string) string {
+	if path, err := host.Tool(name); err == nil {
+		return path
+	}
+	return "/usr/bin/" + name
+}
 
 // TestRunnerConstants checks the version and ordered image set against Bash.
 const (
@@ -54,7 +63,7 @@ var images = []string{
 
 // PodmanPath never searches the caller's PATH.
 func PodmanPath() string {
-	for _, dir := range strings.Split(systemPath, ":") {
+	for _, dir := range strings.Split(host.SystemPath(), ":") {
 		if path := dir + "/podman"; executable(path) {
 			return path
 		}
@@ -63,8 +72,9 @@ func PodmanPath() string {
 }
 
 // PodmanEnvironment keeps configured network settings. Only an explicit
-// network + proxy request can override proxies with the caller's values.
-func PodmanEnvironment(r roots.Roots, cfg runconfig.Config, proxy bool) []string {
+// network + proxy request can override proxies with the caller's values,
+// which the runner passes as NAME=value.
+func PodmanEnvironment(r roots.Roots, cfg runconfig.Config, proxies []string) []string {
 	env := environment(r)
 	for _, pair := range registryEnv(cfg) {
 		key, value, _ := strings.Cut(pair, "=")
@@ -73,11 +83,10 @@ func PodmanEnvironment(r roots.Roots, cfg runconfig.Config, proxy bool) []string
 			env = append(env, strings.ToUpper(key)+"="+value)
 		}
 	}
-	if proxy {
-		for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
-			if value := strings.TrimRight(os.Getenv(name), "\n"); value != "" {
-				env = append(env, name+"="+value)
-			}
+	for _, pair := range proxies {
+		name, value, _ := strings.Cut(pair, "=")
+		if value = strings.TrimRight(value, "\n"); value != "" {
+			env = append(env, name+"="+value)
 		}
 	}
 	return env
@@ -86,48 +95,6 @@ func PodmanEnvironment(r roots.Roots, cfg runconfig.Config, proxy bool) []string
 func executable(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular() && syscall.Access(path, 1) == nil
-}
-
-const wrapperHeaderLimit = 4096
-
-// Match safe_run_is_wrapper: only the first two lines of the first
-// 4096 bytes, stopping at NUL. An execute-only binary cannot be a script.
-func wrapperHeader(path string) ([][]byte, error) {
-	if err := syscall.Access(path, 4); err != nil {
-		if errors.Is(err, syscall.EACCES) && executable(path) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, os.ErrInvalid
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, wrapperHeaderLimit))
-	if err != nil || (len(raw) == 0 && info.Size() > 0) {
-		return nil, os.ErrInvalid
-	}
-	header, _, _ := bytes.Cut(raw, []byte{0})
-	lines := bytes.SplitN(header, []byte{'\n'}, 3)
-	return lines[:min(2, len(lines))], nil
-}
-
-func wrapper(path string) (bool, error) {
-	lines, err := wrapperHeader(path)
-	if err != nil {
-		return false, err
-	}
-	for _, line := range lines {
-		if bytes.Contains(line, []byte("# safe-gate-wrapper")) {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // Only wrappers are skipped. A relative or unclassifiable candidate
@@ -141,11 +108,11 @@ func manager(path string) (string, string) {
 		if !executable(p) {
 			continue
 		}
-		skip, err := wrapper(p)
+		header, err := wrapper.Read(p)
 		if err != nil {
 			return "unreadable", strconv.QuoteToASCII(p)
 		}
-		if skip {
+		if header.Wrapper {
 			continue
 		}
 		if !filepath.IsAbs(p) {
@@ -159,7 +126,7 @@ func manager(path string) (string, string) {
 // The probes get a constructed environment, never the caller's container
 // configuration. The caller's PATH is used only to locate mise.
 func environment(r roots.Roots) []string {
-	env := []string{"PATH=" + systemPath, "LC_ALL=C", "HOME=" + r.Home, "TMPDIR=" + r.Cache + "/tmp"}
+	env := []string{"PATH=" + host.SystemPath(), "LC_ALL=C", "HOME=" + r.Home, "TMPDIR=" + r.Cache + "/tmp"}
 	if d := "/run/user/" + strconv.Itoa(os.Getuid()); isDir(d) {
 		env = append(env, "XDG_RUNTIME_DIR="+d)
 	}
@@ -204,7 +171,13 @@ func probe(env []string, path string, args ...string) (string, bool) {
 }
 
 func Collect(r roots.Roots) (runhistory.Probes, error) {
-	return collect(r, systemPath, os.Getenv("PATH"))
+	return collect(r, host.SystemPath(), os.Getenv("PATH"))
+}
+
+// CollectFrom locates mise through the caller's PATH, which the runner keeps
+// aside from its own environment.
+func CollectFrom(r roots.Roots, callerPath string) (runhistory.Probes, error) {
+	return collect(r, host.SystemPath(), callerPath)
 }
 
 func collect(r roots.Roots, system, caller string) (runhistory.Probes, error) {

@@ -43,9 +43,8 @@ func TestKeyAndStaging(t *testing.T) {
 	write(t, file, "{}")
 	in.Files = []string{file, file}
 	first := bind(t, req, in)
-	// Byte format used by the shell writer, including the final newline.
 	material := "host\n/project\ndeps\n"
-	for _, name := range strings.Fields("osv-scanner syft grype npm composer cargo cargo-audit govulncheck pip-audit") {
+	for _, name := range strings.Fields("osv-scanner syft grype npm composer cargo-audit govulncheck pip-audit") {
 		material += name + "\t<absent>\n"
 	}
 	material += fmt.Sprintf("%x  f  package.json\n", sha256.Sum256([]byte("{}")))

@@ -5,7 +5,7 @@
 // combine. A name in a registered namespace fetched from its origin is trusted
 // like a local artifact; there is no per-version pin or integrity ledger.
 //
-// The package reads two stores, both owned by bin/safe-run's trust root:
+// The package reads two stores, both owned by the runner's trust root:
 //
 //   - private-registries.json: the local registry policy (operator TTY only);
 //   - private-follow-state.json: the last verified signed statement accepted
@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -28,7 +29,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/superbiche/safe/internal/jsonfile"
+	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
@@ -336,26 +340,6 @@ func ValidateRegistry(id string, r Registry) (Registry, error) {
 	return r, nil
 }
 
-var (
-	semverRe = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
-	pep440Re = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?(\+[0-9A-Za-z]+([._-][0-9A-Za-z]+)*)?$`)
-)
-
-// ExactVersion mirrors bin/safe-audit's version_is_exact for the private
-// ecosystems: strict SemVer for npm, v-prefixed SemVer for Go, PEP 440 public
-// plus local segments for Python.
-func ExactVersion(eco, v string) bool {
-	switch eco {
-	case "npm":
-		return len(v) <= 256 && semverRe.MatchString(v)
-	case "go":
-		return strings.HasPrefix(v, "v") && semverRe.MatchString(v[1:])
-	case "python":
-		return pep440Re.MatchString(v)
-	}
-	return false
-}
-
 // ---------------------------------------------------------------------------
 // Loading
 // ---------------------------------------------------------------------------
@@ -364,15 +348,15 @@ func ExactVersion(eco, v string) bool {
 var ErrMalformed = errors.New("malformed")
 
 func readStrict(file string, v any) (bool, error) {
-	raw, err := os.ReadFile(file)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
+	raw, err := jsonfile.ReadRegular(file)
 	if err != nil {
 		return true, fmt.Errorf("%w: %s: %v", ErrMalformed, file, err)
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return false, nil
+	if !utf8.Valid(raw) || len(bytes.TrimSpace(raw)) == 0 {
+		return true, fmt.Errorf("%w: %s: empty or invalid UTF-8", ErrMalformed, file)
 	}
 	if err := strictjson.RejectRepeatedMembers(raw); err != nil {
 		return true, fmt.Errorf("%w: %s: %v", ErrMalformed, file, err)
@@ -382,7 +366,7 @@ func readStrict(file string, v any) (bool, error) {
 	if err := dec.Decode(v); err != nil {
 		return true, fmt.Errorf("%w: %s: %v", ErrMalformed, file, err)
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return true, fmt.Errorf("%w: %s: trailing data", ErrMalformed, file)
 	}
 	return true, nil
@@ -390,16 +374,17 @@ func readStrict(file string, v any) (bool, error) {
 
 // LoadPolicy reads the local registry policy. A missing file is empty.
 func LoadPolicy(file string) (Policy, error) {
-	p := Policy{Schema: PolicySchema, Registries: map[string]Registry{}}
+	none := Policy{Schema: PolicySchema, Registries: map[string]Registry{}}
 	if file == "" {
-		return p, nil
+		return none, nil
 	}
+	var p Policy
 	present, err := readStrict(file, &p)
 	if err != nil {
 		return p, err
 	}
 	if !present {
-		return Policy{Schema: PolicySchema, Registries: map[string]Registry{}}, nil
+		return none, nil
 	}
 	return validatePolicy(file, p)
 }
@@ -409,7 +394,7 @@ func validatePolicy(file string, p Policy) (Policy, error) {
 		return p, fmt.Errorf("%w: %s: schema must be %s", ErrMalformed, file, PolicySchema)
 	}
 	if p.Registries == nil {
-		p.Registries = map[string]Registry{}
+		return p, fmt.Errorf("%w: %s: it lists no registries", ErrMalformed, file)
 	}
 	for id, r := range p.Registries {
 		cr, err := ValidateRegistry(id, r)
@@ -448,21 +433,25 @@ func checkPolicyOverlap(regs map[string]Registry) error {
 
 // LoadFollowState reads the follower ledger. A missing file is empty.
 func LoadFollowState(file string) (FollowState, error) {
-	s := FollowState{Origins: map[string]FollowedOrigin{}}
+	none := FollowState{Origins: map[string]FollowedOrigin{}}
 	if file == "" {
-		return s, nil
+		return none, nil
 	}
+	var s FollowState
 	present, err := readStrict(file, &s)
 	if err != nil {
 		return s, err
 	}
-	if !present || s.Origins == nil {
-		return FollowState{Origins: map[string]FollowedOrigin{}}, nil
+	if !present {
+		return none, nil
 	}
 	return validateOrigins(file, s)
 }
 
 func validateOrigins(file string, s FollowState) (FollowState, error) {
+	if s.Origins == nil {
+		return s, fmt.Errorf("%w: %s: it lists no origins", ErrMalformed, file)
+	}
 	for host, o := range s.Origins {
 		if !ValidHost(host) || o.Accepted == "" || o.Signer == "" {
 			return s, fmt.Errorf("%w: %s: origin %q record incomplete", ErrMalformed, file, host)
@@ -475,42 +464,36 @@ func validateOrigins(file string, s FollowState) (FollowState, error) {
 	return s, nil
 }
 
-// ErrInvalidSigners is returned by LoadSigners and LoadStrict when
+// ErrInvalidSigners is returned by LoadSigners and Load when
 // follow.signers in the run configuration cannot be read or parsed as a list
 // of 40- or 64-hex-character fingerprints.
 var ErrInvalidSigners = errors.New("invalid follow.signers")
 
 // LoadSigners reads follow.signers from the run config, upper-cased. A
-// missing config or key is no signers; an invalid value is an error (the
-// follow code treats it the same way).
+// missing config or key is no signers; an existing file that cannot be read or
+// parsed, or holds repeated members, is an error.
 func LoadSigners(configFile string) ([]string, error) {
 	if configFile == "" {
 		return nil, nil
 	}
-	raw, err := os.ReadFile(configFile)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(configFile); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	raw, err := jsonfile.ReadRegular(configFile)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidSigners, err)
 	}
-	var cfg struct {
-		Follow struct {
-			Signers []string `json:"signers"`
-		} `json:"follow"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	if !utf8.Valid(raw) || len(bytes.TrimSpace(raw)) == 0 {
 		return nil, ErrInvalidSigners
 	}
-	fpr := regexp.MustCompile(`^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$`)
-	var out []string
-	for _, s := range cfg.Follow.Signers {
-		if !fpr.MatchString(s) {
-			return nil, ErrInvalidSigners
-		}
-		out = append(out, strings.ToUpper(s))
+	if err := strictjson.RejectRepeatedMembers(raw); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidSigners, err)
 	}
-	return out, nil
+	signers, err := runconfig.FollowSigners(raw)
+	if err != nil {
+		return nil, ErrInvalidSigners
+	}
+	return signers, nil
 }
 
 func sortedKeys[V any](m map[string]V) []string {
@@ -564,32 +547,12 @@ func StoresForConfigRoot(configRoot string) Stores {
 	}
 }
 
-// Load builds the effective view. Any malformed store is an error: the
-// caller refuses rather than deciding from partial trust.
-func Load(s Stores) (*View, error) {
-	pol, err := LoadPolicy(s.Policy)
-	if err != nil {
-		return nil, err
-	}
-	fs, err := LoadFollowState(s.FollowState)
-	if err != nil {
-		return nil, err
-	}
-	signers, err := LoadSigners(s.Config)
-	if err != nil {
-		// Invalid signer config withdraws every followed statement; local
-		// trust still applies.
-		signers = nil
-	}
-	return Build(pol, fs, signers), nil
-}
-
-// LoadStrict builds the effective view and fails when follow.signers in the
+// Load builds the effective view and fails when follow.signers in the
 // run configuration cannot be read or parsed, rather than silently dropping
 // followed statements. A well-formed list that does not contain a statement's
 // signer is not an error: that statement stays invisible per the 2026-09-29
 // ruling.
-func LoadStrict(s Stores) (*View, error) {
+func Load(s Stores) (*View, error) {
 	pol, err := LoadPolicy(s.Policy)
 	if err != nil {
 		return nil, err

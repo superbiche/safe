@@ -13,8 +13,6 @@ import (
 // <common>/worktrees/<name> in a linked worktree, and is itself below modules/
 // for a nested submodule. The gitdir must also name dir as its checkout, so a
 // repository cannot pass for a submodule by what its own .git file says.
-//
-// bin/safe-audit carries the same rule for the SSH helpers.
 func submodule(dir, super string) bool {
 	own := gitfile(dir)
 	if own == "" {

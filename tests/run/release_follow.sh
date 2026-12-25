@@ -82,19 +82,6 @@ git -C "$checkout" remote set-head origin -a >/dev/null 2>&1 || true
 PATH=/usr/bin:/bin bash "$checkout/install.sh" "${ROOT_ARGS[@]}" --run \
   >/dev/null 2>&1 || fail 'base fixture install failed'
 driver="$SAFE_BIN_DIR/safe"
-# With SAFE_TEST_PORT=safe the dispatcher an installer wrote is replaced by the compiled one, at the version that was installed.
-ported=0; [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]] || ported=1
-if (( ported )); then
-  # shellcheck source=tests/lib/safe-core.sh
-  . "$ROOT/tests/lib/safe-core.sh"
-  safe_core_test_prepare "$ROOT" "$tmp/core" || fail 'cannot build the port'
-fi
-use_port() {
-  (( ported )) && [[ -f "$SAFE_BIN_DIR/safe" && "$(head -c 2 -- "$SAFE_BIN_DIR/safe")" == '#!' ]] || return 0
-  sed -n 's/^SAFE_VERSION="\([0-9.]*\)"$/version=\1/p' "$SAFE_BIN_DIR/safe" > "$SAFE_BIN_DIR/safe-test-seams"
-  mv -f -- "$SAFE_BIN_DIR/safe" "$SAFE_BIN_DIR/safe.bash" && install -m 0755 "$SAFE_TEST_CORE" "$SAFE_BIN_DIR/safe"
-}
-use_port
 [[ "$("$driver" --version 2>/dev/null | sed -n '1s/^safe //p')" == "$base_version" ]] || fail 'base safe version not installed'
 status_file="$SAFE_CONFIG_DIR/release-follow-status.json"
 
@@ -107,8 +94,7 @@ printf 'go 1.26.0\n\nuse ./go-work-module\n' > "$TMPDIR/go.work"
 make_release() {
   local version="$1" mode="${2:-signed}" other_key="${3:-}"
   printf '%s\n' "$version" > "$checkout/VERSION"
-  sed -i -E "s/^SAFE_VERSION=\"[0-9]+\.[0-9]+\.[0-9]+\"/SAFE_VERSION=\"$version\"/" "$checkout/bin/safe"
-  git -C "$checkout" add VERSION bin/safe
+  git -C "$checkout" add VERSION
   git -C "$checkout" commit --quiet -m "fixture $version"
   case "$mode" in
     signed)
@@ -161,7 +147,6 @@ EOF
 run_follow() {
   local output rc=0
   output=$(PATH="${FOLLOW_PATH:-$PATH}" "$driver" release follow "$@" 2>&1) || rc=$?
-  use_port
   printf '%s\n' "$output" > "$tmp/last-output"
   FOLLOW_OUTPUT="$output"
   FOLLOW_RC="$rc"
@@ -226,36 +211,6 @@ git -C "$checkout" tag -d "$huge_tag" >/dev/null
   fail "did not refuse highest tag: $FOLLOW_OUTPUT"
 pass 'large stable versions cannot wrap or be skipped for an older release'
 
-if (( ! ported )); then   # the compiled follower asks no other program
-# Lose one parser reply at a time with a genuine signed tag.
-mv "$SAFE_BIN_DIR/safe-core" "$SAFE_BIN_DIR/safe-core.real"
-cat > "$SAFE_BIN_DIR/safe-core" <<'STUB'
-#!/usr/bin/env bash
-if [[ "$1 $2" == "$(<"$0.fault")" ]]; then cat >/dev/null; exit 0; fi
-exec "$0.real" "$@"
-STUB
-chmod +x "$SAFE_BIN_DIR/safe-core"
-for parser in 'release-tag select' 'release-tag metadata' 'gpg-status release'; do
-  echo "$parser" > "$SAFE_BIN_DIR/safe-core.fault"
-  run_follow --dry-run
-  diagnostic='release tag parser unusable'
-  if [[ $parser == 'gpg-status release' ]]; then diagnostic='GPG parser unusable'; fi
-  [[ "$FOLLOW_RC" == 1 && "$FOLLOW_OUTPUT" == *"$diagnostic"* &&
-     "$FOLLOW_OUTPUT" == *'operator override:'* ]] || fail "$parser refusal lost the manual path: $FOLLOW_OUTPUT"
-done
-echo 'release-state archive' > "$SAFE_BIN_DIR/safe-core.fault"
-run_follow --dry-run
-[[ "$FOLLOW_RC" == 0 ]] || fail 'dry run reached the archive check'
-run_follow
-[[ "$FOLLOW_RC" == 1 && "$FOLLOW_OUTPUT" == *'release archive parser unusable'* &&
-   "$FOLLOW_OUTPUT" == *'operator override:'* ]] || fail "archive refusal lost the manual path: $FOLLOW_OUTPUT"
-[[ "$("$SAFE_BIN_DIR/safe" --version 2>/dev/null | sed -n '1s/^safe //p')" == "$base_version" ]] ||
-  fail 'archive parser failure changed the installed version'
-mv -fT "$SAFE_BIN_DIR/safe-core.real" "$SAFE_BIN_DIR/safe-core"
-rm "$SAFE_BIN_DIR/safe-core.fault"
-pass 'missing tag, signature and archive replies refuse the release with the manual path'
-fi
-
 run_follow
 [[ "$FOLLOW_RC" == 0 ]] || fail "happy path failed: $FOLLOW_OUTPUT"
 grep -q "installed v${RV[1]} signer=" <<<"$FOLLOW_OUTPUT" || fail "happy path did not report signer: $FOLLOW_OUTPUT"
@@ -267,7 +222,7 @@ home=$HOME
 config=$SAFE_CONFIG_DIR
 data=$SAFE_DATA_DIR
 bin=$SAFE_BIN_DIR
-completions=$HOME/.local/share/zsh/site-functions
+completions=$HOME/.local/share/bash-completion/completions
 cache=$HOME/.cache/safe
 zshrc=$HOME/.zshrc" ]] || fail 'the updater changed the roots record: it hands the installer the roots of the record it read'
 jq -e ".installed_before == \"$base_version\" and .candidate == \"v${RV[1]}\" and .verdict == \"installed\" and (.time | strings)" "$status_file" >/dev/null ||
@@ -277,7 +232,7 @@ grep -q '^release follow: installed ' <<<"$status_output" || fail 'status did no
 driver="$SAFE_BIN_DIR/safe"
 [[ "$(cat "$HOME/pinned-go-runs")" == $'env\nbuild' ]] || fail 'follow did not use pinned Go for both version check and build'
 [[ "$(cat "$go_pin")" == 1.26.11 ]] || fail 'follow changed local Go pin'
-rm "$go_pin"
+mv "$go_pin" "$go_pin.kept"
 pass 'verified follow uses the explicit mise Go version under the system PATH, offline'
 pass 'signed descendant installs exact archive bytes, ignores hostile Go configuration and parent go.work, and logs the primary fingerprint'
 
@@ -409,6 +364,9 @@ run_follow --checkout "$checkout"
 grep -q 'WARN checkout is dirty' <<<"$FOLLOW_OUTPUT" || fail 'dirty checkout warning missing'
 [[ -f "$checkout/DIRTY" ]] || fail 'dirty checkout was modified'
 pass 'dirty checkout installs the verified archive and warns on branch advancement'
+# Every release builds with an empty cache, which this suite needs to see twice only (with a pin above, without one here). From now on the pinned Go keeps one.
+sed -i "s#^exec /usr/bin/go#export GOCACHE='$tmp/gocache'; exec /usr/bin/go#" "$go_root/bin/go"
+mv "$go_pin.kept" "$go_pin"
 
 make_release ${RV[11]} signed
 git -C "$checkout" config gpg.program "$tmp/hostile-gpg"
@@ -536,24 +494,17 @@ run_follow
 grep -q "v${RV[15]}" <<<"$FOLLOW_OUTPUT" || fail 'rejected tag name missing'
 grep -q 'repair with' <<<"$FOLLOW_OUTPUT" || fail 'rejected tag repair missing'
 git -C "$checkout" update-ref refs/tags/v${RV[15]} "$candidate_1656_tag"
+# The text a hostile remote can put before git's own is a case of internal/releasestate/fetch_test.go. Here: the checkout names no ssh program.
 hostile_ssh="$tmp/hostile-ssh"
-upload_pack_path="$(git --exec-path)/git-upload-pack"
-cat > "$hostile_ssh" <<EOF
-#!/usr/bin/env bash
-printf 'remote: [rejected] ;evil\$IFS\n' >&2
-exec $upload_pack_path '$origin'
-EOF
+printf '#!/usr/bin/env bash\n: > %q\n' "$tmp/hostile-ssh-ran" > "$hostile_ssh"
 chmod +x "$hostile_ssh"
-git -C "$checkout" config remote.origin.url ssh://git@local/tmp/origin.git
+git -C "$checkout" config remote.origin.url ssh://git@127.0.0.1:1/tmp/origin.git
 git -C "$checkout" config core.sshCommand "$hostile_ssh"
-git -C "$checkout" update-ref refs/tags/v${RV[15]} "$candidate_1655_commit"
 run_follow
-[[ "$FOLLOW_RC" == 1 ]] || fail 'hostile remote rejection was not refused'
-[[ "$FOLLOW_OUTPUT" != *evil* ]] || fail 'hostile remote text entered the repair command'
-grep -q "origin tag update rejected for v${RV[15]}" <<<"$FOLLOW_OUTPUT" || fail 'anchored rejected-tag parse missed the ref-status tag'
-git -C "$checkout" update-ref refs/tags/v${RV[15]} "$candidate_1656_tag"
+[[ "$FOLLOW_RC" == 1 ]] || fail 'an ssh origin that does not answer was not refused'
+grep -q 'transport failure fetching origin' <<<"$FOLLOW_OUTPUT" || fail 'ssh transport failure message missing'
+[[ ! -e "$tmp/hostile-ssh-ran" ]] || fail 'the ssh program that the checkout names ran'
 git -C "$checkout" config --unset core.sshCommand
-git -C "$checkout" remote set-url origin "$origin"
 git -C "$checkout" remote set-url origin "$tmp/missing-origin.git"
 run_follow
 [[ "$FOLLOW_RC" == 1 ]] || fail 'transport failure was not refused'
@@ -561,7 +512,7 @@ grep -q 'transport failure fetching origin' <<<"$FOLLOW_OUTPUT" || fail 'transpo
 grep -q 'missing-origin.git' <<<"$FOLLOW_OUTPUT" || fail 'origin URL missing from transport failure'
 grep -q 'origin must be fetchable with no agent and no credentials' <<<"$FOLLOW_OUTPUT" || fail 'anonymous-origin requirement missing'
 git -C "$checkout" remote set-url origin "$origin"
-pass 'fetch rejection parsing ignores hostile remote text and keeps transport repairs distinct'
+pass 'a rejected tag and a transport failure have distinct repairs, and no ssh program of the checkout runs'
 
 make_release ${RV[16]} signed
 printf 'install.sh export-ignore\n' > "$checkout/.git/info/attributes"
@@ -584,66 +535,14 @@ run_follow
 [[ "$FOLLOW_RC" == 0 ]] || fail "genuine tree equality after core.attributesFile failed: $FOLLOW_OUTPUT"
 pass 'archive tree equality refuses checkout attributes and accepts genuine bytes'
 
-union_checkout="$tmp/union-checkout"
-union_config="$tmp/union-config"
-union_data="$tmp/union-data"
-union_bin="$tmp/union-bin"
-union_home="$tmp/union-home"
-union_stub="$tmp/union-stub"
-git clone --quiet --no-hardlinks "$checkout" "$union_checkout"
-cp "$ROOT/install.sh" "$union_checkout/install.sh"
-mkdir -p "$union_config" "$union_data" "$union_bin" "$union_home" "$union_stub"
-# Model the passwd home only in this isolated copy. The recording command
-# is the only systemctl the fixture reaches, even on a host with no bus.
-sed -i "/^safe_installer_passwd_home() /c\\safe_installer_passwd_home() { printf '%s' '$union_home'; }\\nsystemctl() { '$union_stub/systemctl' \"\\\$@\"; }" "$union_checkout/install.sh"
-grep -qF "systemctl() { '$union_stub/systemctl' " "$union_checkout/install.sh" || fail 'missing systemctl stub'
-cat > "$union_stub/systemctl" <<'SYSTEMCTL'
-#!/usr/bin/env bash
-[[ ${XDG_RUNTIME_DIR:-} == "/run/user/$UID" && ! -v DBUS_SESSION_BUS_ADDRESS ]] || exit 1
-printf '%s\n' "$*" >> "${0%/*}/requests"
-SYSTEMCTL
-chmod +x "$union_stub/systemctl"
-union_env=(HOME="$union_home" PATH="$union_stub:/usr/bin:/bin")
-union_args=(--home-dir "$union_home" --bin-dir "$union_bin" --config-dir "$union_config" --data-dir "$union_data" --zshrc "$union_home/.zshrc")
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --run >/dev/null 2>&1 || fail 'union base install failed'
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --review-timer >/dev/null 2>&1 || fail 'review-timer-only install failed'
-if ! jq -e '.install_flags == ["--run", "--review-timer"]' "$union_config/release-follow.json" >/dev/null; then
-  jq -c . "$union_config/release-follow.json" >&2 || true
-  fail 'review-timer-only install narrowed the record'
-fi
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --no-wrappers >/dev/null 2>&1 || fail 'no-wrappers install failed'
-jq -e '.install_flags == ["--no-wrappers", "--review-timer"]' "$union_config/release-follow.json" >/dev/null ||
-  fail 'no-wrappers did not preserve the component union'
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --wrappers >/dev/null 2>&1 || fail 'wrappers install failed'
-jq -e '.install_flags == ["--all", "--review-timer"]' "$union_config/release-follow.json" >/dev/null ||
-  fail 'wrappers did not re-enable wrappers in the union'
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --no-wrappers >/dev/null 2>&1 || fail 'no-wrappers repeat install failed'
-jq -e '.install_flags == ["--all", "--review-timer"]' "$union_config/release-follow.json" >/dev/null ||
-  fail 'no-wrappers narrowed an existing wrapper union'
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --tools-scan-timer >/dev/null 2>&1 || fail 'tools-scan-timer install failed'
-jq -e '.install_flags == ["--all", "--review-timer", "--tools-scan-timer"]' "$union_config/release-follow.json" >/dev/null ||
-  fail 'tools-scan-timer was not added to the union'
-[[ -f "$union_home/.config/systemd/user/safe-tools-scan.timer" && -f "$union_home/.config/systemd/user/safe-tools-scan.service" ]] ||
-  fail 'tools-scan-timer did not install its units'
-grep -Fxq -- '--user daemon-reload' "$union_stub/requests" &&
-  grep -Fxq -- '--user enable --now safe-tools-scan.timer' "$union_stub/requests" ||
-  fail 'clean installer environment did not reach the user manager'
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --run >/dev/null 2>&1 || fail 'run repeat install failed'
-jq -e '.install_flags == ["--all", "--review-timer", "--tools-scan-timer"]' "$union_config/release-follow.json" >/dev/null ||
-  fail 'a later install dropped tools-scan-timer from the union'
-pass 'installer records the component union and preserves no-wrappers semantics'
-
-timer_stub="$tmp/timer-stub"
-mkdir -p "$timer_stub"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$timer_stub/systemctl"
-chmod +x "$timer_stub/systemctl"
-PATH="$timer_stub:/usr/bin:/bin" bash "$checkout/install.sh" "${ROOT_ARGS[@]}" --run --tools-scan-timer \
+# The home is not the one of the user's service manager, so the installer writes the units and starts nothing.
+PATH=/usr/bin:/bin bash "$checkout/install.sh" "${ROOT_ARGS[@]}" --run --tools-scan-timer \
   >/dev/null 2>&1 || fail 'tools-scan-timer fixture install failed'
 jq -e '.install_flags | index("--tools-scan-timer")' "$SAFE_CONFIG_DIR/release-follow.json" >/dev/null ||
   fail 'tools-scan-timer install did not record its flag'
 rm -f -- "$HOME/.config/systemd/user/safe-tools-scan.timer"
 make_release ${RV[18]} signed
-FOLLOW_PATH="$timer_stub:$PATH" run_follow
+run_follow
 [[ "$FOLLOW_RC" == 0 ]] || fail "follow with a recorded --tools-scan-timer failed: $FOLLOW_OUTPUT"
 grep -q "installed v${RV[18]} signer=" <<<"$FOLLOW_OUTPUT" || fail "tools-scan-timer follow did not install: $FOLLOW_OUTPUT"
 [[ -f "$HOME/.config/systemd/user/safe-tools-scan.timer" ]] || fail 'follow did not reinstall the tools-scan timer'
@@ -713,7 +612,6 @@ pass 'a default branch with other local commits is left in place'
 probe_driver="$tmp/probe-driver"
 cp "$driver" "$probe_driver"
 printf "${RV[23]}\n" > "$checkout/VERSION"
-sed -i -E "s/^SAFE_VERSION=\"[0-9]+\\.[0-9]+\\.[0-9]+\"/SAFE_VERSION=\"${RV[23]}\"/" "$checkout/bin/safe"
 cat > "$checkout/install.sh" <<'PROBE_INSTALL'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -721,7 +619,7 @@ bin_dir=""; while [[ $# -gt 0 ]]; do [[ "$1" == --bin-dir ]] && bin_dir="$2"; sh
 rm -f -- "$bin_dir/safe"
 PROBE_INSTALL
 chmod +x "$checkout/install.sh"
-git -C "$checkout" add VERSION bin/safe install.sh
+git -C "$checkout" add VERSION install.sh
 git -C "$checkout" commit --quiet -m 'fixture probe failure'
 git -c gpg.format=openpgp -c gpg.program=/usr/bin/gpg -C "$checkout" tag -s -u "$fingerprint" -m v${RV[23]} v${RV[23]}
 git -C "$checkout" push --quiet origin HEAD refs/tags/v${RV[23]}
@@ -732,7 +630,7 @@ run_follow
 grep -q 'post-install safe --version probe failed' <<<"$FOLLOW_OUTPUT" || fail 'probe failure refusal missing'
 grep -q 'RELEASE_FOLLOW_REFUSED reason=post-install safe --version probe failed' "$SAFE_RUN_DATA_DIR/audit.log" ||
   fail 'probe failure was not audited'
-cp "$probe_driver" "$SAFE_BIN_DIR/safe"; use_port
+cp "$probe_driver" "$SAFE_BIN_DIR/safe"
 driver="$SAFE_BIN_DIR/safe"
 pass 'post-install probe failures are audited and return the refusal status'
 
@@ -743,89 +641,106 @@ grep -q 'checkout record is missing' <<<"$FOLLOW_OUTPUT" || fail 'missing-record
 pass 'missing checkout record has an operator recovery path'
 
 
-# --- the updater of the releases in the field, installing THIS tree (ticket 1682, B2) -------------------------------------------------------------------------
-# Two releases of the updater are in the field: v1.76.0 (b78180c) starts the installer as `bash install.sh`, and 0810901 as `"$BASH" --norc --noprofile -p install.sh`; both run it under an emptied
-# environment in which they set seven root variables (SAFE_BIN_DIR, SAFE_CONFIG_DIR, SAFE_DATA_DIR, SAFE_RUN_CONFIG_DIR, SAFE_RUN_DATA_DIR, SAFE_ZSH_COMPLETION_DIR, SAFE_ZSHRC). The installer of this tree reads
-# no such variable: one equal to what it chooses has no effect, one that differs is refused with the way out. Each updater is the pinned release AS IT WAS (git archive of the pin), installed with its own
-# installer, and updates to a fixture release carrying this tree whose installer's ONE passwd-home lookup answers the case's home (the real lookup would answer the operator's).
-git -C "$ROOT" cat-file -e b78180c^{commit} 2>/dev/null && git -C "$ROOT" cat-file -e 0810901^{commit} 2>/dev/null || {
-  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then fail 'the pinned releases b78180c and 0810901 are not in this clone: the old-updater cases cannot run'; fi
-  printf 'SKIP: the pinned releases b78180c and 0810901 are not in this clone\n'; printf 'release-follow: all cases passed\n'; exit 0
+# --- the updater of the last Bash release, installing this tree ------------------------------------------------------------------------------------------------
+# Machines on 1.81.1 come here by their own `safe release follow`: that dispatcher verifies the tag, unpacks the release and starts its install.sh with the roots of its record as arguments, an
+# emptied environment, the system PATH and the checkout in a variable. The old release is itself, by its own installer, from a git archive of its commit.
+old=79dfe2f8b86e8f915e0b02f462508c2f25408776 old_version=1.81.1
+git -C "$ROOT" cat-file -e "$old^{commit}" 2>/dev/null || {
+  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then fail "the release $old_version is not in this clone: the upgrade cases cannot run"; fi
+  printf 'SKIP: the release %s is not in this clone\n' "$old_version"; printf 'release-follow: all cases passed\n'; exit 0
 }
-old_next=40
-make_release_for_home() { # <fake passwd home>: a signed release whose installers' passwd lookup answers it
-  local home="$1" version
-  cp "$ROOT/install.sh" "$ROOT/uninstall.sh" "$checkout/"   # the earlier cases of this suite replaced the installer with stubs
-  version="$(printf '%s.%d' "${base_version%.*}" "$(( ${base_version##*.} + old_next ))")"; old_next=$(( old_next + 1 ))
-  for f in install.sh uninstall.sh; do
-    sed -i "s#^safe_installer_passwd_home() { .*\$#safe_installer_passwd_home() { printf '%s' '$home'; }#" "$checkout/$f"
-    grep -qF "safe_installer_passwd_home() { printf '%s' '$home'; }" "$checkout/$f" || fail "the passwd-home lookup of $f was not replaced"
-  done
-  git -C "$checkout" add install.sh uninstall.sh
-  make_release "$version"
-  OLD_RELEASE="$version"
+cp "$ROOT/install.sh" "$checkout/"   # the case above replaced it
+git -C "$checkout" add install.sh
+# The updater refuses a candidate that does not descend from the tag of its own version. The real repository has that tag; this ladder starts later.
+git -C "$checkout" rev-parse --verify --quiet "refs/tags/v$old_version^{commit}" >/dev/null || {
+  git -c gpg.format=openpgp -c gpg.program=/usr/bin/gpg -C "$checkout" tag -s -u "$fingerprint" -m "$old_version" "v$old_version" "v$base_version^{commit}"
+  git -C "$checkout" push --quiet origin "refs/tags/v$old_version"
 }
-digest_tree() { ( cd "$1" && find . -type f -o -type l | LC_ALL=C sort | xargs -r -d '\n' sha256sum | sha256sum ); }
-old_updater_case() { # <pin> <equal|relocated>
-  local pin="$1" kind="$2" t="$tmp/old-$1-$2" H cfg data out rc=0 before after pin_version
-  H="$t/home"; mkdir -p "$H" "$t/tree" "$t/tmp"
-  git -C "$ROOT" archive "$pin" | tar -x -C "$t/tree"
-  # the old installation answers the version of ITS release: this tree's version moves at every release, a pin's never does (the first release after these cases were written failed here)
-  pin_version="$(tr -d '[:space:]' < "$t/tree/VERSION")"
-  [[ "$pin_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$pin: the pinned release carries no readable VERSION"
-  # the updater of the pin refuses unless the tag of ITS version names an ancestor of the candidate: the real repository has that tag, the fixture's ladder starts at this tree's version
-  if ! git -C "$checkout" rev-parse --verify --quiet "refs/tags/v$pin_version^{commit}" >/dev/null; then
-    git -c gpg.format=openpgp -c gpg.program=/usr/bin/gpg -C "$checkout" tag -s -u "$fingerprint" -m "$pin_version" "v$pin_version" "v$base_version^{commit}"
-    git -C "$checkout" push --quiet origin "refs/tags/v$pin_version"
-  fi
-  cfg="$H/.config/safe"; data="$H/.local/share/safe"
-  local -a reloc=()
-  if [[ "$kind" == relocated ]]; then cfg="$t/reloc-config"; reloc=(SAFE_CONFIG_DIR="$cfg"); fi
-  # the old installation, by its own installer, under the old rules (a variable names the root). GOFLAGS: v1.76.0 builds its core without it, and Go then asks git about the first directory
-  # above the tree that holds a .git, the scratch directory's own surroundings; where git cannot answer, the build stops with "error obtaining VCS status: exit status 128" (ticket 2564).
-  # The empty .git is such a place, so the case holds the flag on every machine. The core reads no VCS stamp.
-  mkdir "$t/.git"
-  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" GOCACHE="$tmp/gocache-old" GOFLAGS=-buildvcs=false SAFE_RELEASE_FOLLOW_CHECKOUT="$checkout" "${reloc[@]}" \
-    bash "$t/tree/install.sh" --run >"$t/install.log" 2>&1 || fail "$pin: the old installation failed: $(tail -n 3 "$t/install.log")"
-  printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" > "$cfg/run/config.json"
-  # the updater of those releases reads its signers from the CANONICAL run store, under the passwd home, whatever root the installation was relocated to
-  mkdir -p "$H/.config/safe/run"; printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" > "$H/.config/safe/run/config.json"
+mkdir -p "$tmp/old-tree"
+git -C "$ROOT" archive "$old" | tar -x -C "$tmp/old-tree"
+upgrade_version="$(printf '%s.%d' "${base_version%.*}" "$(( ${base_version##*.} + 40 ))")"
+make_release "$upgrade_version"
+
+stores() { # <directory>...: every file and what it holds, but for the logs, the state of the updater and what a release installs
+  find "$@" -type f ! -path '*/release-follow*' ! -path '*/release-state*' ! -path '*/skills/*' ! -name '*.log' ! -name '*.lock' ! -name '*.zsh' -exec sha256sum {} + | LC_ALL=C sort -k 2
+}
+
+upgrade_case() { # <usual|other|direct>: by the old updater with the usual or other roots, or by the new install.sh started over the old installation
+  local kind="$1" t="$tmp/upgrade-$1" H bin cfg data rc=0 want run name unit
+  H="$t/home" bin="$t/home/.local/bin" cfg="$t/home/.config/safe" data="$t/home/.local/share/safe"
+  mkdir -p "$H/.local/bin" "$t/tmp"
+  if [[ "$kind" == other ]]; then cfg="$t/config" data="$t/data"; fi
+  run=(env -i HOME="$H" PATH="$bin:/usr/bin:/bin" TMPDIR="$t/tmp")
+  # What was there before safe: a uvx that uv put at the path of the link, a yarn of the operator's, and the start file of their shell.
+  printf '#!/bin/sh\necho the real uvx\n' > "$bin/uvx"; printf '#!/bin/sh\necho mine\n' > "$bin/yarn"; chmod +x "$bin/uvx" "$bin/yarn"
+  printf 'export EDITOR=vi\n' > "$H/.zshrc"
+  # The scratch home is not the passwd home, which 1.81.1 wants to be told.
+  "${run[@]}" GOCACHE="$tmp/gocache-old" SAFE_RELEASE_FOLLOW_CHECKOUT="$checkout" \
+    bash "$tmp/old-tree/install.sh" --home-dir "$H" --config-dir "$cfg" --data-dir "$data" --all --review-timer --tools-scan-timer >"$t/install.log" 2>&1 || fail "$kind: the old installation failed: $(tail -n 3 "$t/install.log")"
+  [[ "$("${run[@]}" "$bin/safe" --version | head -n 1)" == "safe $old_version" && "$(head -c 2 "$bin/safe")" == '#!' ]] || fail "$kind: the old dispatcher is not the Bash one of $old_version"
+  [[ -e "$H/.local/share/zsh/site-functions/_safe" && -L "$bin/uvx" && -e "$H/.config/systemd/user/safe-tools-scan.timer" ]] || fail "$kind: the old installation lacks what this case is about"
+  # The configuration already says where the real uvx is.
+  jq -e --arg u "$bin/uvx.original" '.runners.uvx_real == $u' "$cfg/run/config.json" >/dev/null || fail "$kind: the old installation did not record the real uvx: $(cat "$cfg/run/config.json")"
+  jq --arg s "$fingerprint" '.follow = {signers: [$s]}' "$cfg/run/config.json" > "$t/config.json" && cp "$t/config.json" "$cfg/run/config.json"
   printf '{"packages":{"kept-pkg":{"version":"1.0.0","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$cfg/run/host-allow.json"
-  [[ "$(env -i HOME="$H" PATH=/usr/bin:/bin "${reloc[@]}" "$H/.local/bin/safe" --version | sed -n '1s/^safe //p')" == "$pin_version" ]] || fail "$pin: the old dispatcher is not at $pin_version"
+  printf '{"schema":1,"packages":{"npm:kept":{"version":"2.0.0"}},"approvals":{}}\n' > "$cfg/run/install-known.json"
+  mkdir -p "$data/run"; printf '2026-08-27T00:00:00Z | kept line\n' >> "$data/run/audit.log"
+  cp "$data/run/audit.log" "$t/audit.before"; stores "$cfg" "$data" > "$t/stores.before"
   ln -sfn "$GNUPGHOME" "$H/.gnupg"
-  make_release_for_home "$H"
-  before="$(digest_tree "$H/.local/bin")$(sha256sum "$cfg/run/host-allow.json" "$cfg/run/config.json")"   # the old programs and its stores (the refusal itself is audited and logged: those are not what must stay)
-  out="$(cd "$t" && env -i HOME="$H" GNUPGHOME="$GNUPGHOME" PATH=/usr/bin:/bin TMPDIR="$t/tmp" "${reloc[@]}" "$H/.local/bin/safe" release follow 2>&1)" || rc=$?
-  printf '%s\n' "$out" > "$t/follow.out"
-  if [[ "$kind" == equal ]]; then
-    [[ "$rc" == 0 ]] || fail "$pin: the old updater did not install this tree over the defaults: $(tail -n 4 "$t/follow.out")"
-    grep -q "installed v$OLD_RELEASE signer=" "$t/follow.out" || fail "$pin: the old updater did not report the installation: $(cat "$t/follow.out")"
-    [[ "$(env -i HOME="$H" PATH=/usr/bin:/bin "$H/.local/bin/safe" --version | sed -n '1s/^safe //p')" == "$OLD_RELEASE" ]] || fail "$pin: the new dispatcher is not the one installed"
-    want="schema=1
-home=$H
-config=$H/.config/safe
-data=$H/.local/share/safe
-bin=$H/.local/bin
-completions=$H/.local/share/zsh/site-functions
-cache=$H/.cache/safe
-zshrc=$H/.zshrc"
-    [[ "$(cat "$H/.local/bin/safe-roots")" == "$want" ]] || fail "$pin: the record the installer wrote is not the defaults of the home: $(cat "$H/.local/bin/safe-roots")"
-    jq -e '.packages["kept-pkg"].version == "1.0.0"' "$H/.config/safe/run/host-allow.json" >/dev/null || fail "$pin: a store was changed by the installation"
-    # the new dispatcher answers the old updater's probe with its variables set, and still says one thing
-    env -i HOME="$H" PATH=/usr/bin:/bin SAFE_CONFIG_DIR="$H/.config/safe" SAFE_DATA_DIR="$H/.local/share/safe" SAFE_RUN_CONFIG_DIR="$H/.config/safe/run" SAFE_RUN_DATA_DIR="$H/.local/share/safe/run" \
-      "$H/.local/bin/safe" --version >/dev/null 2>&1 || fail "$pin: the old updater's probe (selectors set) fails on the new dispatcher"
-    pass "$pin: the updater in the field installs this tree over the passwd home's defaults (the variables it passes equal the roots), the record is written, stores are untouched"
-  else
-    after="$(digest_tree "$H/.local/bin")$(sha256sum "$cfg/run/host-allow.json" "$cfg/run/config.json")"
-    [[ "$rc" != 0 ]] || fail "$pin: the old updater installed over a relocated root: it must be refused"
-    grep -q "SAFE_CONFIG_DIR=$cfg is set and differs" "$t/follow.out" && grep -q -- '--config-dir' "$t/follow.out" || fail "$pin: the refusal does not name the variable, the values and the arguments: $(tail -n 5 "$t/follow.out")"
-    [[ "$(env -i HOME="$H" PATH=/usr/bin:/bin "${reloc[@]}" "$H/.local/bin/safe" --version | sed -n '1s/^safe //p')" == "$pin_version" && ! -e "$H/.local/bin/safe-roots" ]] || fail "$pin: the refused installation changed the old one"
-    [[ "$before" == "$after" ]] || fail "$pin: the refused installation changed the old programs or stores"
-    pass "$pin: the updater in the field is refused, with the way out on the line, when the roots it passes are not the defaults; nothing is changed"
+  if [[ "$kind" == usual ]]; then   # the operator's pinned Go, for the new installer to find by the arguments the old updater gives it
+    mkdir -p "$H/.local/share/mise/installs/go"
+    cp -a "$go_root" "$H/.local/share/mise/installs/go/"
+    printf '1.26.11\n' > "$cfg/release-follow-go"; chmod 600 "$cfg/release-follow-go"; chmod 700 "$cfg"
   fi
+  # The one root that moves: the completion of zsh, which no program of safe has any more.
+  want="$(sed "s#^completions=$H/.local/share/zsh/site-functions\$#completions=$H/.local/share/bash-completion/completions#" "$bin/safe-roots")"
+  if [[ "$kind" == direct ]]; then
+    "${run[@]}" "$checkout/install.sh" --home-dir "$H" >"$t/follow.out" 2>&1 || rc=$?
+  else
+    "${run[@]}" "$bin/safe" release follow >"$t/follow.out" 2>&1 || rc=$?
+    grep -q "installed v$upgrade_version signer=$fingerprint" "$t/follow.out" || fail "$kind: no word of the installation: $(cat "$t/follow.out")"
+  fi
+  [[ "$rc" == 0 ]] || fail "$kind: $old_version was not replaced by this tree: $(tail -n 6 "$t/follow.out")"
+  [[ "$("${run[@]}" "$bin/safe" --version | head -n 1)" == "safe $upgrade_version" ]] || fail "$kind: the dispatcher installed is not the new one"
+  [[ "$(cat "$bin/safe-roots")" == "$want" ]] || fail "$kind: the upgrade changed the roots record: $(cat "$bin/safe-roots")"
+  for name in safe safe-run safe-audit; do [[ "$(readlink "$bin/$name")" == safe-core ]] || fail "$kind: $name is not the one binary"; done
+  [[ ! -e "$bin/safe-gate-lib.sh" && ! -e "$data/install-wrappers.zsh" ]] || fail "$kind: files of the Bash programs were left"
+  for name in npm pnpm pnpx bun pip pip3 uv cargo go composer mise; do
+    [[ "$(sed -n 2p "$bin/$name")" == "# safe-gate-wrapper v1 tool=$name" ]] || fail "$kind: the $name wrapper is gone"
+  done
+  [[ "$("$bin/yarn")" == mine ]] || fail "$kind: a file of the operator's was replaced by a wrapper"
+  for name in npx bunx uvx; do [[ "$(readlink -f "$bin/$name")" == "$bin/safe-core" ]] || fail "$kind: $name does not lead to safe-run"; done
+  [[ "$("$bin/uvx.original")" == 'the real uvx' && "$(jq -r .runners.uvx_real "$cfg/run/config.json")" == "$bin/uvx.original" ]] || fail "$kind: the real uvx is lost: $(cat "$cfg/run/config.json")"
+  [[ "$(cat "$cfg/runner-links")" == $'npx\nbunx\nuvx' ]] || fail "$kind: the list of the runner links: $(cat "$cfg/runner-links")"
+  # A command that installs nothing goes through the wrapper to the tool.
+  mkdir -p "$t/real"; printf '#!/bin/sh\necho "the real npm: $*"\n' > "$t/real/npm"; chmod +x "$t/real/npm"
+  [[ "$(env -i HOME="$H" PATH="$bin:$t/real:/usr/bin:/bin" TMPDIR="$t/tmp" npm view left-pad 2>"$t/npm.err")" == 'the real npm: view left-pad' ]] || fail "$kind: npm does not answer through its wrapper: $(cat "$t/npm.err")"
+  # The completion of bash is there, the one of zsh is gone, and so are the lines that loaded it.
+  [[ -s "$H/.local/share/bash-completion/completions/safe" && ! -e "$H/.local/share/zsh/site-functions/_safe" ]] || fail "$kind: the completions"
+  grep -qx 'export EDITOR=vi' "$H/.zshrc" && ! grep -qi safe "$H/.zshrc" || fail "$kind: the start file of zsh: $(cat "$H/.zshrc")"
+  for name in safe-host-allow-review safe-tools-scan; do
+    unit="$H/.config/systemd/user/$name"
+    [[ -s "$unit.timer" ]] && grep -F "$bin/" "$unit.service" | grep -q '^ExecStart=' || fail "$kind: the units of $name: $(cat "$unit".*)"
+  done
+  # The operator's stores and records: the same bytes. The new release may add files, and lines at the end of a log.
+  stores "$cfg" "$data" > "$t/stores.after"
+  [[ -z "$(LC_ALL=C comm -23 "$t/stores.before" "$t/stores.after")" ]] || fail "$kind: stores were changed: $(diff "$t/stores.before" "$t/stores.after")"
+  cmp -s "$t/audit.before" <(head -c "$(stat -c %s "$t/audit.before")" "$data/run/audit.log") || fail "$kind: the audit log lost lines: $(cat "$data/run/audit.log")"
+  "${run[@]}" "$bin/safe" doctor --json >"$t/doctor.json" 2>"$t/doctor.err" || true
+  jq -e '.environment.install_wrappers | .runner_links_healthy and .gate_wrappers.npm == "installed" and .gate_wrappers.mise == "installed"' "$t/doctor.json" >/dev/null || fail "$kind: doctor: $(jq -c .environment.install_wrappers "$t/doctor.json") $(cat "$t/doctor.err")"
+  jq -e --arg c "$checkout" '.checkout == $c and .install_flags == ["--all","--review-timer","--tools-scan-timer"]' "$cfg/release-follow.json" >/dev/null || fail "$kind: the next release would not be found: $(cat "$cfg/release-follow.json")"
+  [[ -z "$(find "$H/.cache" -maxdepth 1 -name 'safe-build.*')" ]] || fail "$kind: the build was left behind"
+  [[ "$kind" != usual || "$(cat "$H/pinned-go-runs")" == $'env\nbuild' ]] || fail 'the pinned Go did not build the release'
+  # The new updater does not go back: the release it came from is the newest one now.
+  git --git-dir "$origin" update-ref -d "refs/tags/v$upgrade_version"; git -C "$checkout" tag -d "v$upgrade_version" >/dev/null
+  rc=0; "${run[@]}" "$bin/safe" release follow >"$t/again.out" 2>&1 || rc=$?
+  git -c gpg.format=openpgp -c gpg.program=/usr/bin/gpg -C "$checkout" tag -s -u "$fingerprint" -m "$upgrade_version" "v$upgrade_version"; git -C "$checkout" push --quiet origin "refs/tags/v$upgrade_version"
+  [[ "$("${run[@]}" "$bin/safe" --version | head -n 1)" == "safe $upgrade_version" ]] || fail "$kind: the new updater went back ($rc): $(cat "$t/again.out")"
+  if [[ "$kind" == direct ]]; then name="install.sh over $old_version"; else name="$old_version upgrades itself to this tree ($kind roots)"; fi
+  pass "$name: one binary, the same roots, wrappers, links, timers and stores, the completion of bash, and no way back"
 }
-old_updater_case b78180c equal
-old_updater_case 0810901 equal
-old_updater_case 0810901 relocated
+upgrade_case usual
+upgrade_case other
+upgrade_case direct
 
 printf 'release-follow: all cases passed\n'

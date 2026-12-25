@@ -1,13 +1,11 @@
 package main
 
 import (
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 
-	"github.com/superbiche/safe/internal/runcli"
 	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/runstore"
 )
@@ -22,12 +20,12 @@ type packageRoute struct {
 	skippedPin   bool
 }
 
-func packageBlocked(dir, name string) (bool, error) {
+func packageBlocked(dir, kind, name string) (bool, error) {
 	raw, err := exportSnapshot(dir + "/blocked.json")
 	if err != nil {
 		return false, err
 	}
-	return runstore.Blocked(raw, name)
+	return runstore.Blocked(raw, name, kind == "uv" || kind == "pipx")
 }
 
 func packagePin(dir, name string) (string, bool, error) {
@@ -60,7 +58,7 @@ func localProjectBin(name string) (string, error) {
 // Consult only the stores needed for the selected tier. In particular a
 // local project command never needs host pins or sandbox history.
 func (p packageRequest) decide(dir string) packageRoute {
-	if blocked, err := packageBlocked(dir, p.name); err != nil {
+	if blocked, err := packageBlocked(dir, p.kind, p.name); err != nil {
 		return packageRoute{tier: "block-error"}
 	} else if blocked {
 		return packageRoute{tier: "blocked"}
@@ -95,33 +93,4 @@ func (p packageRequest) decide(dir string) packageRoute {
 		route.tier = "known"
 	}
 	return route
-}
-
-func parsePackageRequest(kind string, f []string) (packageRequest, bool) {
-	if len(f) != 4 || f[1] == "" || (f[2] != "0" && f[2] != "1") || (f[3] != "0" && f[3] != "1") || (f[2] == "0" && f[1] != "latest") {
-		return packageRequest{}, false
-	}
-	pkg := runcli.ParsePackage(kind, f[0])
-	return packageRequest{kind, f[0], f[1], f[2] == "1", f[3] == "1"}, pkg.Role == "bare" && pkg.Name == f[0]
-}
-
-// A confirmation is a fresh read at the host execution boundary. A cached
-// decision cannot stand in for it, even for the same package and version.
-func runDecision(mode, kind string, in io.Reader, out io.Writer) int {
-	f, ok := toolFields(in)
-	p, valid := parsePackageRequest(kind, f)
-	if !ok || !valid {
-		return 3
-	}
-	r, err := loadRoots()
-	if err != nil {
-		return 3
-	}
-	result := p.decide(r.Config + "/run")
-	skip := "0"
-	if result.skippedPin {
-		skip = "1"
-	}
-	reply := append([]string{mode, kind}, f...)
-	return writeToolFields(out, append(reply, result.tier, result.detail, skip))
 }

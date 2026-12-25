@@ -14,7 +14,7 @@ Machine-readable:
 safe doctor --json
 ```
 
-`doctor` checks dispatcher parity, installed component paths, core tools, verifier dependencies, the path each tool of the tools list resolved to (and what is still looked up on the caller's PATH), sandbox readiness, installed wrappers, completions, linked runner state, and whether each fetch-and-execute runner (`npx`, `bunx`, `uvx`) resolves to the gate on the current PATH. It reports with a plain tool missing (and says which); only `jq`, `mkdir`, `basename`, `touch`, `cat` (the rows the list marks `needs`: the reports cannot be made without them) and `readlink` (which locates the program's own siblings) are a refusal (one line, no output). It does not create config or data directories.
+`doctor` checks dispatcher parity, installed component paths, the system's tools (`bash`, `curl`, `ssh`, `podman`), the path each tool of the tools list resolved to (and what is still looked up on the caller's PATH), sandbox readiness, installed wrappers, completions, linked runner state, and whether each fetch-and-execute runner (`npx`, `bunx`, `uvx`) resolves to the gate on the current PATH. It reports without any plain tool, and says which are missing. It does not create config or data directories.
 
 ## Status
 
@@ -365,8 +365,8 @@ suite.
 Before committing documentation or shell changes, run the smoke checks that match the touched area:
 
 ```bash
-bash -n bin/safe bin/safe-run bin/safe-audit install.sh uninstall.sh
-zsh -n lib/install-wrappers.zsh lib/completions/_safe
+bash -n install.sh uninstall.sh
+go vet ./... && go vet -tags safetest ./... && go test ./...
 bash tests/integration/dispatcher.sh
 bash tests/install/run.sh
 bash tests/audit/smoke.sh
@@ -374,4 +374,4 @@ bash tests/run/safe_audit_integration.sh
 git diff --check
 ```
 
-Some tests require optional tools such as `zsh`, `curl`, `tar`, `sha256sum`, or `timeout`. `safe doctor` reports feature readiness for the same operational dependencies.
+Some tests require optional tools such as `curl`, `tar`, `sha256sum`, or `timeout`. `safe doctor` reports feature readiness for the same operational dependencies.

@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,34 +19,6 @@ import (
 	"github.com/superbiche/safe/internal/runhistory"
 	"github.com/superbiche/safe/internal/runprobe"
 )
-
-// The shell has handled startup. Keep stdout and stdin attached to the
-// caller. Only the core can write the completion receipt on fd 3.
-func runContainer(verb string, args []string, stdin io.Reader, out, stderr io.Writer) int {
-	// Bash passed this descriptor across exec. Do not pass it on to
-	// either Podman invocation, even when the child stays in the background.
-	syscall.CloseOnExec(3)
-	receipt := os.NewFile(3, "container receipt")
-	if receipt == nil {
-		return 2
-	}
-	defer receipt.Close()
-	if s, err := receipt.Stat(); err != nil || s.Mode()&os.ModeNamedPipe == 0 {
-		return 2
-	}
-	r, err := loadRoots()
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 100
-	}
-	var rc int
-	if verb == "run-package" {
-		rc = runPackage(r, args, stdin, out, stderr)
-	} else {
-		rc = nativeInstall(r, args, stdin, out, stderr)
-	}
-	return writeToolFields(receipt, []string{verb + "/1", strconv.Itoa(rc)})
-}
 
 func nativeInstall(r roots.Roots, args []string, stdin io.Reader, out, stderr io.Writer) int {
 	p, words := runcli.InstallOperands(args)
@@ -109,7 +80,7 @@ func prepareSandbox(r roots.Roots, s runcli.Sandbox, secrets bool, engine string
 	warn, settingErr := cfg.Setting("warn-env")
 	limits, limitErr := cfg.Limits(runtime.NumCPU())
 	if err != nil || settingErr != nil || limitErr != nil {
-		fmt.Fprintln(stderr, runError+"BLOCKED — cannot read runner configuration; check "+file+" and rerun install.sh if safe-core is out of date; details: safe explain")
+		fmt.Fprintln(stderr, runError+"BLOCKED — cannot read runner configuration; check "+file+"; details: safe explain")
 		return sandboxLaunch{}, 100
 	}
 	interactive := terminalFile(stdin) && terminalFile(out)
@@ -134,14 +105,14 @@ func prepareSandbox(r roots.Roots, s runcli.Sandbox, secrets bool, engine string
 		fmt.Fprintln(stderr, runError+"cannot prepare the sandbox temporary directory")
 		return sandboxLaunch{}, 1
 	}
-	env := runprobe.PodmanEnvironment(r, cfg, s.Network && s.Proxy)
+	env := runprobe.PodmanEnvironment(r, cfg, sandboxProxies(s.Network, s.Proxy))
 	check := exec.Command(engine, "image", "exists", image)
 	check.Env = env
 	if check.Run() != nil {
 		fmt.Fprintf(stderr, runError+"container image not pulled: %s\n  fix: podman pull %s\n", image, image)
 		return sandboxLaunch{}, 1
 	}
-	return sandboxLaunch{s, cwd, image, engine, env, runprobe.PodmanEnvironment(r, cfg, false)}, 0
+	return sandboxLaunch{s, cwd, image, engine, env, runprobe.PodmanEnvironment(r, cfg, nil)}, 0
 }
 
 func installSandbox(r roots.Roots, p runcli.InstallPlan, words []string, engine string, stdin io.Reader, out, stderr io.Writer) int {

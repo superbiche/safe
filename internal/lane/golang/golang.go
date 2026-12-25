@@ -85,7 +85,7 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 	if !c.look() {
 		return handOver
 	}
-	if c.odd == "" && !c.line.changes() && (c.nothing() || c.judged()) {
+	if c.fastPath() {
 		return gate.LaneResult{Code: g.Exec("go", args...)}
 	}
 	result := lane.Do(g, c, c.line.verb)
@@ -114,17 +114,35 @@ func (c *command) start() []string {
 	words = append(words, c.line.verb, "-mod=readonly")
 	for i := 0; i < len(c.line.after); i++ {
 		word := c.line.after[i]
-		name, _, attached := strings.Cut("-"+strings.TrimLeft(word, "-"), "=")
-		if word == "--" || word == "-args" || len(word) < 2 || word[0] != '-' && c.line.verb == "run" {
+		if word == "--" {
 			return append(words, c.line.after[i:]...)
 		}
-		if word[0] == '-' && name == "-mod" {
+		if len(word) < 2 || word[0] != '-' {
+			if c.line.verb != "test" && c.line.verb != "vet" {
+				return append(words, c.line.after[i:]...)
+			}
+			words = append(words, word)
+			continue
+		}
+		name, _, attached, ok := flagParts(word)
+		if !ok {
+			words = append(words, word)
+			continue
+		}
+		if name == "-args" {
+			return append(words, c.line.after[i:]...)
+		}
+		if name == "-mod" {
 			if !attached {
 				i++
 			}
 			continue
 		}
 		words = append(words, word)
+		if !attached && slices.Contains(valueFlags, name) && i+1 < len(c.line.after) {
+			i++
+			words = append(words, c.line.after[i])
+		}
 	}
 	return words
 }
@@ -220,6 +238,9 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 		if stop := c.overlaid(r); stop != nil {
 			return stop
 		}
+	}
+	if stop := c.toolchainCheck(r); stop != nil {
+		return stop
 	}
 	if c.line.changes() {
 		for _, file := range []string{c.modules[0].mod, c.modules[0].sum} {

@@ -325,67 +325,11 @@ func TestWaitIsResolvedAfterTheAdvisoryClassesAndBeforeMissingEvidence(t *testin
 	}
 }
 
-func TestReadReleasesIsStrict(t *testing.T) {
-	good := `{"schema_version":1,"now":"2026-11-20T12:00:00.5Z","policy":{"cooldown_days":3,"security_fix":"exempt"},"identities":[
-	  {"name":"a","version":"1.0.0","host":"registry.npmjs.org","root":false,"status":"read","published":"2026-11-19T10:00:00.359Z","gap":""},
-	  {"name":"b","version":"1.0.0","host":"registry.npmjs.org","root":true,"status":"missing","published":"","gap":"HTTP 500"},
-	  {"name":"c","version":"1.0.0","host":"registry.npmjs.org","root":false,"status":"bounded","published":"2026-11-19T11:00:00.5Z","gap":""}]}`
-	if _, err := ReadReleases([]byte(good)); err != nil {
-		t.Fatalf("a good document was refused: %v", err)
-	}
-	for name, doc := range map[string]string{
-		"not json":               `nope`,
-		"unknown member":         strings.Replace(good, `"now":`, `"extra":1,"now":`, 1),
-		"repeated member":        strings.Replace(good, `"now":"2026-11-20T12:00:00.5Z"`, `"now":"2026-11-20T12:00:00.5Z","now":"2030-01-01T00:00:00Z"`, 1),
-		"another schema":         strings.Replace(good, `"schema_version":1`, `"schema_version":2`, 1),
-		"bad mode":               strings.Replace(good, `"exempt"`, `"waive"`, 1),
-		"negative days":          strings.Replace(good, `"cooldown_days":3`, `"cooldown_days":-1`, 1),
-		"days above limit":       strings.Replace(good, `"cooldown_days":3`, `"cooldown_days":36501`, 1),
-		"read without time":      strings.Replace(good, `"published":"2026-11-19T10:00:00.359Z"`, `"published":""`, 1),
-		"gap with a time":        strings.Replace(good, `"gap":"HTTP 500"`, `"gap":""`, 1),
-		"old status":             strings.Replace(good, `"status":"missing"`, `"status":"unreadable"`, 1),
-		"bad status":             strings.Replace(good, `"status":"read"`, `"status":"old"`, 1),
-		"missing member":         strings.Replace(good, `,"gap":""}]}`, `}]}`, 1),
-		"foreign member":         strings.Replace(good, `"published":"2026-11-19T11:00:00.5Z","gap":""}`, `"published":"2026-11-19T11:00:00.5Z","gap":"","remediates":[]}`, 1),
-		"no_time is gone":        strings.Replace(good, `"status":"bounded"`, `"status":"no_time"`, 1),
-		"bounded without a time": strings.Replace(good, `"published":"2026-11-19T11:00:00.5Z","gap":""}`, `"published":"","gap":""}`, 1),
-		"bounded with a gap":     strings.Replace(good, `"published":"2026-11-19T11:00:00.5Z","gap":""}`, `"published":"2026-11-19T11:00:00.5Z","gap":"x"}`, 1),
-		"now not a date":         strings.Replace(good, `"now":"2026-11-20T12:00:00.5Z"`, `"now":"yesterday"`, 1),
-	} {
-		if _, err := ReadReleases([]byte(doc)); err == nil {
-			t.Errorf("%s: the document was read", name)
-		}
-	}
-	if _, err := ReadReleases([]byte(strings.Replace(good, `"cooldown_days":3`, `"cooldown_days":36500`, 1))); err != nil {
-		t.Errorf("the longest window was refused: %v", err)
-	}
-}
-
-func TestReadReleaseRequestIsStrict(t *testing.T) {
-	good := `{"schema_version":1,"policy":{"cooldown_days":3,"security_fix":"exempt"},"roots":[{"name":"a","version":"1.0.0"}],"identities":[{"name":"a","version":"1.0.0","host":"registry.npmjs.org"}]}`
-	if _, err := ReadReleaseRequest([]byte(good)); err != nil {
-		t.Fatal(err)
-	}
-	for name, doc := range map[string]string{
-		"no host":      strings.Replace(good, `,"host":"registry.npmjs.org"`, ``, 1),
-		"unknown":      strings.Replace(good, `"roots"`, `"x":1,"roots"`, 1),
-		"null roots":   strings.Replace(good, `"roots":[{"name":"a","version":"1.0.0"}]`, `"roots":null`, 1),
-		"another mode": strings.Replace(good, `"exempt"`, `"x"`, 1),
-	} {
-		if _, err := ReadReleaseRequest([]byte(doc)); err == nil {
-			t.Errorf("%s: the request was read", name)
-		}
-	}
-}
-
 // A reading that was not made (an established block ended the command first) is neither judged nor missing evidence.
 func TestCooldownASkippedReadingIsNotJudgedAndNotMissing(t *testing.T) {
 	skipped := reading("young", "1.0.0", 20)
 	skipped.Status, skipped.Published, skipped.Gap = ReadingSkipped, "", "the publish time could not be read (not read)"
 	rel := releasesOf(3, SecurityFixExempt, skipped)
-	if err := rel.validate(); err != nil {
-		t.Fatalf("a skipped reading is a valid reading: %v", err)
-	}
 	report := decideCooldown(t, nil, pkgs("young", "1.0.0"), rel, evidenceOf(read("young", "1.0.0")))
 	c := report.Cooldown
 	if c.Skipped != 1 || c.Checked != 0 || len(c.Missing) != 0 || len(c.Waits) != 0 {

@@ -1,15 +1,14 @@
 package auditcli
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
 
 func TestDispatch(t *testing.T) {
 	for startup, names := range map[string]string{
-		"probe":   "help capabilities effective-sources record-installed lockfile-support lane-acceptances lane-revoke",
-		"normal":  "--version setup status tools-scan tools-report",
+		"probe":   "help capabilities effective-sources record-installed approvals lockfile-support lane-acceptances lane-revoke",
+		"normal":  "--version setup socket-prefetch status tools-scan tools-report",
 		"scratch": "package-audit repo-audit machine-audit private-go private-npm-project private-python-project diff ioc",
 		"batch":   "scanner-batch",
 	} {
@@ -41,7 +40,7 @@ func TestDispatch(t *testing.T) {
 }
 
 func TestOptionValues(t *testing.T) {
-	for _, opt := range strings.Fields("--ecosystem --installer --npm-userconfig --npm-globalconfig --op --gate --dist-tag --registry --project-dir --evidence-progress") {
+	for _, opt := range strings.Fields("--ecosystem --installer --npm-userconfig --npm-globalconfig --op --gate --dist-tag --registry --project-dir") {
 		for _, cmd := range []string{"package-audit", "check"} {
 			args := []string{cmd, opt, "--evidence-only"}
 			for _, want := range []string{"scratch", "evidence"} {
@@ -75,13 +74,6 @@ func TestRefusals(t *testing.T) {
 }
 
 func TestHelp(t *testing.T) {
-	b, err := os.ReadFile("../../bin/safe-audit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), "standalone_usage() {\n  cat <<'EOF'\n"+Help+"EOF\n}") {
-		t.Fatal("run scripts/render-audit-help to refresh the standalone usage")
-	}
 	if !strings.HasSuffix(Help, "\n") || strings.Contains(Help, "binary-audit") {
 		t.Fatal("invalid usage")
 	}

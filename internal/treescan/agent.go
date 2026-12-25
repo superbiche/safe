@@ -108,9 +108,19 @@ func obey(ctx context.Context, h *host.Host, o order, out io.Writer) error {
 	case "detect":
 		return reply(tools.Detect(), nil)
 	case "grype-health":
-		return reply(grypeState(ctx, tools, o.Grype), nil)
+		cwd, err := h.MkdirTemp("cwd.")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(cwd)
+		return reply(grypeState(ctx, tools, cwd, o.Grype), nil)
 	case "grype-update":
-		return reply(true, grypeUpdate(ctx, h, tools, o.Grype))
+		cwd, err := h.MkdirTemp("cwd.")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(cwd)
+		return reply(true, grypeUpdate(ctx, h, tools, cwd, o.Grype))
 	case "install":
 		return reply(installScanners(ctx, tools, o.File, h.Roots.Home+"/.local/bin"))
 	case "indicators":
@@ -118,7 +128,7 @@ func obey(ctx context.Context, h *host.Host, o order, out io.Writer) error {
 		if root == "" {
 			root = h.Roots.Home
 		}
-		return reply(o.Indicators.search(ctx, h, root), nil)
+		return reply(o.Indicators.search(ctx, h, root))
 	}
 
 	work, err := h.MkdirTemp("scan.")
@@ -142,7 +152,10 @@ func obey(ctx context.Context, h *host.Host, o order, out io.Writer) error {
 		return reply(ev, err)
 	case "sbom":
 		tools.Cached = auditmachine.Entry{"syft": &o.File}
-		sbom := c.syft(base, inv.Excludes)
+		sbom, err := c.runSyft(base, inv.Excludes)
+		if err != nil {
+			return err
+		}
 		return reply(sbom, ctx.Err())
 	case "stage":
 		files, err := stageFiles(base, inv, o.Mode, h.Dir)
@@ -164,10 +177,10 @@ func viewOf(registries []privtrust.ListEntry) *privtrust.View {
 
 // stageFiles lists what the scan of the other side needs of this tree.
 func stageFiles(base string, inv *discovery.Inventory, mode, own string) ([]string, error) {
-	files := inv.Sources
+	files := slices.Clone(inv.Sources)
 	switch mode {
 	case "deps":
-		files = inv.Manifests
+		files = slices.Clone(inv.Manifests)
 	case "full":
 		// Everything but the nested repositories, installed trees included.
 		files = nil
@@ -179,6 +192,11 @@ func stageFiles(base string, inv *discovery.Inventory, mode, own string) ([]stri
 				return nil // an unreadable subtree is not in the copy
 			case entry.IsDir() && (path == own || slices.Contains(inv.Nested, path)):
 				return filepath.SkipDir
+			case entry.Name() == npmrc && !entry.Type().IsRegular():
+				files = append(files, path)
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
 			case entry.Type().IsRegular():
 				files = append(files, path)
 			}
@@ -186,12 +204,76 @@ func stageFiles(base string, inv *discovery.Inventory, mode, own string) ([]stri
 		})
 		return files, err
 	}
+	addRegular := func(path string) {
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && !slices.Contains(files, path) {
+			files = append(files, path)
+		}
+	}
+	if mode == "deps" {
+		// Registry selection, workspace boundaries and lockfiles read by
+		// local scanners must travel with the manifests.
+		dirs := append([]string{base}, inv.Roots...)
+		for _, dir := range dirs {
+			for _, name := range []string{"pnpm-workspace.yaml", "requirements.lock"} {
+				addRegular(filepath.Join(dir, name))
+			}
+			if path := filepath.Join(dir, npmrc); exists(path) && !slices.Contains(files, path) {
+				files = append(files, path)
+			}
+		}
+		if root, err := os.OpenRoot(base); err == nil {
+			defer root.Close()
+			seen := map[string]bool{}
+			var walkReq func(string)
+			walkReq = func(file string) {
+				clean := filepath.Clean(file)
+				if seen[clean] {
+					return
+				}
+				seen[clean] = true
+				rel, err := filepath.Rel(base, clean)
+				if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+					return
+				}
+				f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+				if err != nil {
+					return
+				}
+				info, statErr := f.Stat()
+				var raw []byte
+				if statErr == nil && info.Mode().IsRegular() {
+					raw, statErr = io.ReadAll(f)
+				}
+				f.Close()
+				if statErr != nil || !info.Mode().IsRegular() {
+					return
+				}
+				if !slices.Contains(files, clean) {
+					files = append(files, clean)
+				}
+				for _, line := range requirementLines(raw) {
+					other, ok := included(strings.TrimSpace(line))
+					if !ok || other == "" || strings.Contains(other, "://") {
+						continue
+					}
+					if !filepath.IsAbs(other) {
+						other = filepath.Join(filepath.Dir(clean), other)
+					}
+					walkReq(other)
+				}
+			}
+			for _, file := range slices.Clone(files) {
+				if isRequirementsName(file) {
+					walkReq(file)
+				}
+			}
+		}
+	}
 	// What pip resolves for a pyproject can be declared beside it.
 	for _, root := range inv.Roots {
 		for _, name := range []string{"setup.cfg", "setup.py"} {
-			path := filepath.Join(root, name)
-			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && !slices.Contains(files, path) && regular(filepath.Join(root, "pyproject.toml")) {
-				files = append(files, path)
+			if regular(filepath.Join(root, "pyproject.toml")) {
+				addRegular(filepath.Join(root, name))
 			}
 		}
 	}
@@ -227,23 +309,60 @@ func archive(ctx context.Context, base string, files []string, out io.Writer) er
 	return compressed.Close()
 }
 
+// npmrc says which registry the packages of a project come from. Where there
+// is one that the copy cannot hold, unreadNpmrc stands for it: without a file
+// the other side would ask the operator's registry about private names.
+const (
+	npmrc       = ".npmrc"
+	unreadNpmrc = "registry=not-read\n"
+)
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
 func add(root *os.Root, name string, writer *tar.Writer) error {
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	config := filepath.Base(name) == npmrc
+	file, info, err := open(root, name, config)
 	if err != nil {
+		if _, gone := root.Lstat(name); gone != nil || !config {
+			return err
+		}
+		if err := writer.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "./" + name, Mode: 0o600, Size: int64(len(unreadNpmrc))}); err != nil {
+			return err
+		}
+		_, err = io.WriteString(writer, unreadNpmrc)
 		return err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is no longer a regular file", name)
-	}
 	header := &tar.Header{Typeflag: tar.TypeReg, Name: "./" + name, Mode: int64(info.Mode().Perm()), Size: info.Size(), ModTime: info.ModTime()}
 	if err := writer.WriteHeader(header); err != nil {
 		return err
 	}
 	_, err = io.CopyN(writer, file, info.Size())
 	return err
+}
+
+// open opens a regular file of the project. With links it follows one that
+// stays in the project, as npm does for its configuration: root opens nothing
+// outside it.
+func open(root *os.Root, name string, links bool) (*os.File, fs.FileInfo, error) {
+	flags := os.O_RDONLY | syscall.O_NONBLOCK
+	if !links {
+		flags |= syscall.O_NOFOLLOW
+	}
+	file, err := root.OpenFile(name, flags, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s is no longer a regular file", name)
+	}
+	if err != nil {
+		file.Close()
+		return nil, nil, err
+	}
+	return file, info, nil
 }

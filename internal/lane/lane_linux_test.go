@@ -441,7 +441,7 @@ func TestAClearDecisionLeavesNothingAtStake(t *testing.T) {
 		report := projectlane.Report{Baseline: projectlane.BaselineStatus{Source: "graph"}, Bindability: projectlane.Bindability{Bound: true},
 			Cooldown: &projectlane.CooldownReport{}, Socket: &projectlane.SocketReport{}, Bundles: &projectlane.BundleReport{},
 			Outcome: projectlane.Outcome{Status: "clear"}}
-		for _, class := range []string{"adverse_advisory", "blocking_advisory", "malice", "missing_evidence", "socket_root", "wait"} {
+		for _, class := range []string{"adverse_advisory", "blocking_advisory", "malice", "missing_evidence", "wait"} {
 			report.Classes = append(report.Classes, projectlane.ClassOutcome{Class: class})
 		}
 		return report
@@ -577,6 +577,10 @@ func TestThePreviousTreesRecordIsReadOnceAndNeverThroughALink(t *testing.T) {
 		t.Fatal(err)
 	}
 	unreadable("a pipe")
+	os.Remove(record)
+	write(t, record, "{}")
+	os.Truncate(record, maxTreeRecord+1)
+	unreadable("a record above the limit")
 	os.Remove(record)
 	os.Symlink(os.DevNull, record)
 	unreadable("a link")
@@ -847,5 +851,22 @@ func TestACommandThatAnotherProgramStarts(t *testing.T) {
 	r.Verb, r.Gate.Via = "install", "corepack"
 	if stop := r.StartedElsewhere(); !strings.HasPrefix(stop.Stake, "corepack tool install is not covered by the project lane: corepack would") || stop.Code != host.Policy {
 		t.Errorf("%+v", stop)
+	}
+}
+
+func TestVerificationFailureNamesItsCauseWithoutEmptyParens(t *testing.T) {
+	r, _ := newRun(t, php{})
+	// When tree verification errors before producing a TreeReport, Detail holds the reason.
+	stop := r.bindOutcome(projectlane.BindRequest{}, projectlane.BindReport{
+		Outcome: "verification_failed",
+		Detail:  "the staged tree could not be verified: Composer installed no vendor directory",
+	})
+	if strings.Contains(stop.Stake, "()") || !strings.Contains(stop.Stake, "Composer installed no vendor directory") {
+		t.Errorf("with detail: %q", stop.Stake)
+	}
+	// When neither Problems nor Detail is present, no empty parentheses are printed.
+	stop = r.bindOutcome(projectlane.BindRequest{}, projectlane.BindReport{Outcome: "verification_failed"})
+	if strings.Contains(stop.Stake, "()") {
+		t.Errorf("without detail: %q", stop.Stake)
 	}
 }

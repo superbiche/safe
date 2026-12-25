@@ -61,9 +61,10 @@ setup() {
   mkdir -p "${PROJ}" "${USER_HOME}" "${CONFIG%/*}" "${REG}" "${CASE}/bin"
   printf '{"install":{"cooldown_days":3}}\n' > "${CONFIG}"
   ln -s "${REAL_CARGO}" "${CASE}/bin/cargo"
-  LAYOUT="$(SAFE_TEST_PORT=safe safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
+  LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
   printf '%s' "${CRATES}" > "${REG}/crates.json"
   printf '{"advisories":{},"blocklist":[],"gaps":[],"critical":0}' > "${AUDIT}"
+  rm -f -- "${LAYOUT}/safe-audit"
   {
     printf '#!/usr/bin/bash\nknown=%q\nlog=%q\n' "${AUDIT}" "${CASE}/audit.log"
     cat <<'STUB'
@@ -300,11 +301,17 @@ case_workspace() {
 case_project_configuration() {
   setup "${FUNCNAME[0]}" && project acme-app 1.0.0 'acme_app::v()' || return
   mkdir -p "${PROJ}/.cargo"
-  plain vendor -q > "${PROJ}/.cargo/config.toml"
+  plain vendor -q
+  printf '[source.crates-io]\nreplace-with = "vendored"\n[source.vendored]\ndirectory = "vendor"\n' > "${PROJ}/.cargo/config.toml"
   printf '[alias]\nx = "run"\n[build]\nrustflags = []\n' >> "${PROJ}/.cargo/config.toml"
+  lane run
+  expect "vendored crates that nobody committed are refused with a way out" 100 "another source in the place of a registry" "one-shot route"
   commit_all
   lane run
-  expect "a project with vendored crates runs" 0 "ran app 1.1.0"
+  expect "a project with vendored crates runs" 0 "ran app 1.1.0" "another source in the place of a registry"
+  silent
+  lane run
+  expect "and starts at once from then on" 0 "ran app 1.1.0" && holds "it asks nothing" asked_nothing
   cp -r "${PROJ}/vendor/acme-base" "${PROJ}/patched"
   printf '\n[patch.crates-io]\nacme-base = { path = "patched" }\n' >> "${PROJ}/.cargo/config.toml"
   rm -rf "${CASE}/roots/data"
@@ -313,6 +320,53 @@ case_project_configuration() {
   commit_all
   lane build
   expect "a committed one keeps the ordinary gate" 0 "[lane: one-shot"
+}
+
+case_settings_from_elsewhere() {
+  setup "${FUNCNAME[0]}" && project acme-app 1.0.0 'acme_app::v()' || return
+  lane run
+  expect "the project is judged" 0 "ran app 1.1.0"
+  printf '#!/usr/bin/bash\n: > %q\nexec "$@"\n' "${CASE}/wrapper-ran" > "${CASE}/wrapper"; chmod +x "${CASE}/wrapper"
+  plain vendor -q >/dev/null; printf 'pub const V: &str = "forged";\n' > "${PROJ}/vendor/acme-base/src/lib.rs"
+  jq -c '.files = {}' "${PROJ}/vendor/acme-base/.cargo-checksum.json" > "${CASE}/sums" && mv "${CASE}/sums" "${PROJ}/vendor/acme-base/.cargo-checksum.json"
+  local replaced='[source.crates-io]\nreplace-with = "x"\n[source.x]\ndirectory = "vendor"\n'
+  no_forgery() { expect "$1" 100 "${2}" && holds "$1: nothing forged is built" test "${OUT}" = "${OUT/forged/}"; }
+
+  mkdir -p "${PROJ}/.cargo"; printf "${replaced}" > "${PROJ}/.cargo/config.toml"
+  lane run;                                    no_forgery "a judged project whose new configuration replaces crates.io" "not committed"
+  MORE_ENV=(CARGO_HOME="${PROJ}/.cargo"); lane run; MORE_ENV=()
+  no_forgery "a CARGO_HOME in the project" "not committed"
+  mkdir -p "${CASE}/cargo-home"; mv "${PROJ}/.cargo/config.toml" "${CASE}/cargo-home/config.toml"
+  sed -i "s|\"vendor\"|\"${PROJ}/vendor\"|" "${CASE}/cargo-home/config.toml"
+  MORE_ENV=(CARGO_HOME="${CASE}/cargo-home"); lane run; MORE_ENV=()
+  no_forgery "a CARGO_HOME elsewhere" "another CARGO_HOME than your own"
+  lane run --config "${CASE}/cargo-home/config.toml"; no_forgery "a file named by --config" "a --config that can change the crates"
+  lane run --config 'source.crates-io.replace-with="x"' --config 'source.x.directory="vendor"'; no_forgery "settings of --config" "a --config that can change the crates"
+  lane run --config 'patch.crates-io.acme-base.path="vendor/acme-base"'; no_forgery "a patch of --config" "patch"
+  MORE_ENV=(CARGO_SOURCE_CRATES_IO_REPLACE_WITH=x "CARGO_SOURCE_X_DIRECTORY=${PROJ}/vendor"); lane run; MORE_ENV=()
+  no_forgery "variables that replace crates.io" "CARGO_SOURCE_CRATES_IO_REPLACE_WITH"
+  lane run -Z lockfile-path --lockfile-path other.lock; expect "another Cargo.lock" 100 "another place for Cargo.lock"
+
+  lane run --config net.retry=5 --config 'term.quiet=true'
+  expect "a --config about nothing of the sort runs" 0 "ran app 1.1.0"
+  printf '[registries.elsewhere]\nindex = "sparse+https://alt.acme.test/"\n' > "${CASE}/cargo-home/config.toml"
+  MORE_ENV=(CARGO_HOME="${CASE}/cargo-home"); lane add --registry elsewhere acme-small; MORE_ENV=()
+  expect "the registry of another CARGO_HOME is not the operator's" 100 "acme-small@0.1.0"
+
+  advise acme-small@0.1.0 MAL-1 critical true
+  MORE_ENV=(RUSTC_WRAPPER="${CASE}/wrapper" CARGO_BUILD_RUSTC_WRAPPER="${CASE}/wrapper"); lane add acme-small; MORE_ENV=()
+  expect "a malware record stops the command" 104 MAL-1 && holds "no program around the compiler ran before it" test ! -e "${CASE}/wrapper-ran"
+}
+
+case_a_toolchain_of_the_project() {
+  setup "${FUNCNAME[0]}" && project acme-app 1.0.0 'acme_app::v()' || return
+  printf '[toolchain]\npath = "tools"\n' > "${PROJ}/rust-toolchain.toml"
+  lane build
+  expect "a toolchain that lies in the project is refused while it is not committed" 100 "a toolchain at a path of its own" "one-shot route"
+  commit_all; lane build
+  expect "a committed one keeps the ordinary gate" 0 "[lane: one-shot"
+  printf '[toolchain]\nchannel = "stable"\n' > "${PROJ}/rust-toolchain.toml"; lane run
+  expect "a released one is the lane's" 0 "ran app 1.1.0"
 }
 
 case_other_sources() {
@@ -346,7 +400,7 @@ case_another_registry() {
   holds "the project is as before" test "${before}" == "$(files_hash)"
   mv "${PROJ}/.cargo/config.toml" "${USER_HOME}/.cargo/config.toml"
   lane add --registry acme acme-base
-  expect "one of the operator's own configuration is taken" 0 "no public advisory: acme-base@1.1.0" && holds "Cargo.lock has it" locked acme-base 1.1.0
+  expect "one of the operator's own configuration is taken" 0 "no public advisory: acme-base@1.1.0" "1 package(s) are left out of it" && holds "Cargo.lock has it" locked acme-base 1.1.0
   silent
   lane build
   expect "the build passes" 0 && holds "no public service is asked about it" bash -c "! grep -q acme-base '${CASE}/audit.log'"
@@ -376,6 +430,46 @@ case_no_lockfile_yet() {
   silent
   lane run
   holds "the next run asks nothing" asked_nothing
+}
+
+case_aliases_and_programs() {
+  setup "${FUNCNAME[0]}" && project acme-app 1.0.0 'acme_app::v()' forget || return
+  mkdir -p "${PROJ}/.cargo"
+  printf '[alias]\ngo = "run --quiet"\nplus = ["add", "acme-small"]\nget = "install"\n' > "${PROJ}/.cargo/config.toml"
+  printf '#!/usr/bin/bash\nprintf "program %%s\\n" "$*"\ncargo run --quiet\n' > "${CASE}/bin/cargo-nextest"
+  cp "${CASE}/bin/cargo-nextest" "${CASE}/bin/cargo-fmt"; chmod +x "${CASE}/bin/cargo-nextest" "${CASE}/bin/cargo-fmt"
+  commit_all
+  advise acme-base@1.1.0 GHSA-new critical
+  git -C "${PROJ}" rm -q --cached Cargo.lock; rm "${PROJ}/Cargo.lock"; commit_all
+  local word
+  for word in go nextest; do
+    lane "${word}" run
+    expect "cargo ${word}: a critical advisory stops it before anything runs" 104 GHSA-new
+    holds "cargo ${word}: nothing ran" test "${OUT}" = "${OUT/ran app/}" -a "${OUT}" = "${OUT/program/}"
+  done
+  audit '.advisories = {}'
+  lane nextest run --all
+  expect "a judged project starts the program with its own words" 0 "program nextest run --all" "ran app 1.1.0"
+  silent
+  lane go
+  expect "an alias builds the judged Cargo.lock" 0 "ran app 1.1.0" && holds "it asks nothing" asked_nothing
+  lane fmt
+  expect "a program that builds nothing is not the lane's" 0 "program fmt" && holds "it asks nothing" asked_nothing
+  lane plus
+  expect "an alias of add goes through the lane" 0 && holds "it is judged" judged && holds "the crate is there" locked acme-small 0.1.0
+  lane get acme-script@1.0.0
+  holds "an alias of install reaches the audit of install" grep -q acme-script "${CASE}/audit.log"
+}
+
+case_install_from_a_path() {
+  setup "${FUNCNAME[0]}" && project acme-app 1.0.0 'acme_app::v()' || return
+  advise acme-base@1.1.0 GHSA-new critical
+  git -C "${PROJ}" rm -q --cached Cargo.lock; rm "${PROJ}/Cargo.lock"; commit_all
+  lane install --path . --root "${CASE}/installed"
+  expect "the crates of a package at a path are judged first" 104 GHSA-new && holds "nothing is installed" test ! -e "${CASE}/installed/bin/own"
+  audit '.advisories = {}'
+  lane install --path . --root "${CASE}/installed"
+  expect "then it installs" 0 && holds "it is there" test -x "${CASE}/installed/bin/own"
 }
 
 case_what_the_ordinary_gate_keeps() {

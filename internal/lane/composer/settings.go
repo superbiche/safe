@@ -26,14 +26,21 @@ type settings struct {
 // other one the lane knows no effect, so the project keeps today's gate.
 var free = map[string]bool{}
 
+// authKeys are the settings that an auth.json or COMPOSER_AUTH may carry.
+var authKeys = map[string]bool{}
+
 func init() {
 	for _, name := range strings.Fields(`process-timeout use-include-path allow-plugins use-parent-dir audit policy notify-on-install
 		github-protocols gitlab-protocol cache-dir data-dir cache-files-dir cache-repo-dir cache-vcs-dir cache-read-only bin-compat discard-changes
 		autoloader-suffix sort-packages optimize-autoloader strict-psr-autoloader classmap-authoritative apcu-autoloader prepend-autoloader
 		update-with-minimal-changes bitbucket-expose-hostname github-expose-hostname store-auths platform archive-format archive-dir
 		htaccess-protect use-github-api platform-check bump-after-update allow-missing-requirements home
-		gitlab-domains github-domains forgejo-domains preferred-install source-fallback bitbucket-oauth github-oauth gitlab-oauth gitlab-token http-basic bearer forgejo-token custom-headers`) {
+		gitlab-domains github-domains forgejo-domains preferred-install bitbucket-oauth github-oauth gitlab-oauth gitlab-token http-basic bearer forgejo-token custom-headers`) {
 		free[name] = true
+	}
+	for _, name := range strings.Fields(`bitbucket-oauth github-oauth gitlab-oauth gitlab-token http-basic bearer forgejo-token custom-headers
+		github-domains gitlab-domains forgejo-domains`) {
+		authKeys[name] = true
 	}
 }
 
@@ -43,13 +50,15 @@ var usual = map[string]func(any) bool{
 	"bin-dir":             func(v any) bool { return v == "vendor/bin" || v == "./vendor/bin" || v == "vendor/bin/" },
 	"lock":                isTrue,
 	"secure-http":         isTrue,
-	"disable-tls":         func(v any) bool { return v == false || v == "false" },
+	"disable-tls":         isFalse,
+	"source-fallback":     isFalse,
 	"cache-ttl":           positive,
 	"cache-files-ttl":     positive,
 	"cache-files-maxsize": func(v any) bool { return largeSize.MatchString(fmt.Sprint(v)) },
 }
 
-func isTrue(v any) bool { return v == true || v == "true" }
+func isTrue(v any) bool  { return v == true || v == "true" }
+func isFalse(v any) bool { return v == false || v == "false" }
 
 func positive(v any) bool {
 	text := fmt.Sprint(v)
@@ -59,6 +68,17 @@ func positive(v any) bool {
 // Composer empties its cache down to that size at a start. The lane compares
 // the tree with the archives in there right after they were fetched.
 var largeSize = regexp.MustCompile(`(?i)\A\s*[1-9][0-9.]*\s*[mg](?:i?b)?\s*\z`)
+
+// nonAuthKeys are the keys of an auth object that are not credentials, in order.
+func nonAuthKeys(doc object) (names []string) {
+	for name := range doc {
+		if !authKeys[name] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
 
 // unknownSettings are the settings of a "config" object that the lane has no
 // reading for, in order.
@@ -180,6 +200,7 @@ func olderAPI(version string) bool {
 // sortPlugins separates the active plugins of a lockfile into the ones that
 // change nothing here and the others, each with what it does.
 func (c *command) sortPlugins(r *lane.Run, own manifest, lock *lockfile) (listed []string, others []oddPlugin) {
+	c.patches = nil
 	if c.settings.noPlugins {
 		return nil, nil
 	}
@@ -227,18 +248,68 @@ var frameworks = strings.Fields(`agl aimeos akaunting annotatecms asgard attogra
 // elsewhere are the prefixes of common types that are no framework's.
 var elsewhere = strings.Fields(`composer- symfony- phpstan- phpcodesniffer- psalm- rector-`)
 
-// movesPackages: the plugin gives the packages of some types a directory
-// outside vendor. A version the lane has not read can know more of them.
-func movesPackages(_ *command, _ *lane.Run, _ manifest, lock *lockfile, plugin pkg) (string, []string) {
+// movesPackages: the plugin gives the packages of some types, or those named
+// by extra.installer-paths, a directory outside vendor. A version or branch
+// the lane has not read can know more of them.
+func movesPackages(_ *command, _ *lane.Run, own manifest, lock *lockfile, plugin pkg) (string, []string) {
+	extra := own.object.object("extra")
+	if paths, given := extra["installer-paths"]; given && paths != nil {
+		custom, ok := paths.(map[string]any)
+		if !ok {
+			return "configures extra.installer-paths", []string{"composer.json"}
+		}
+		if len(custom) > 0 {
+			if why := matchesInstallerPaths(custom, lock); why != "" {
+				return why, []string{"composer.lock", "composer.json"}
+			}
+		}
+	}
 	for _, p := range lock.packages {
+		if p.installerName != "" {
+			return "installs " + p.name + " outside vendor (extra.installer-name)", []string{"composer.lock", "composer.json"}
+		}
 		framework := slices.ContainsFunc(frameworks, func(name string) bool { return strings.HasPrefix(p.kind, name+"-") })
-		later := plugin.atLeast(2, 4) && strings.Contains(p.kind, "-") &&
+		later := (plugin.atLeast(2, 4) || plugin.branch()) && strings.Contains(p.kind, "-") &&
 			!slices.ContainsFunc(elsewhere, func(prefix string) bool { return strings.HasPrefix(p.kind, prefix) })
 		if framework || later {
 			return "installs " + p.name + " outside vendor (its type is " + p.kind + ")", []string{"composer.lock", "composer.json"}
 		}
 	}
 	return "", nil
+}
+
+func matchesInstallerPaths(custom map[string]any, lock *lockfile) string {
+	var matchers []string
+	for _, value := range custom {
+		switch v := value.(type) {
+		case string:
+			matchers = append(matchers, v)
+		case []any:
+			for _, item := range v {
+				s, ok := item.(string)
+				if !ok {
+					return "configures extra.installer-paths"
+				}
+				matchers = append(matchers, s)
+			}
+		default:
+			return "configures extra.installer-paths"
+		}
+	}
+	for _, p := range lock.packages {
+		vendor, _, _ := strings.Cut(p.name, "/")
+		for _, m := range matchers {
+			switch {
+			case strings.HasPrefix(m, "type:") && strings.EqualFold(p.kind, strings.TrimPrefix(m, "type:")):
+				return "installs " + p.name + " outside vendor (extra.installer-paths)"
+			case strings.HasPrefix(m, "vendor:") && strings.EqualFold(vendor, strings.TrimPrefix(m, "vendor:")):
+				return "installs " + p.name + " outside vendor (extra.installer-paths)"
+			case strings.EqualFold(p.name, m):
+				return "installs " + p.name + " outside vendor (extra.installer-paths)"
+			}
+		}
+	}
+	return ""
 }
 
 // mergesFiles: the plugin adds the requirements of other files to the ones of

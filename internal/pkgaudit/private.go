@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/jsonfile"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/privtrust"
 )
 
@@ -31,21 +33,16 @@ const (
 // list of signers that cannot be read is an error: without it every followed
 // namespace would be public again, without a word.
 func (a *Auditor) privateView() (*privtrust.View, error) {
-	filled := func(name string) bool {
-		info, err := os.Stat(a.runStore(name))
-		return err == nil && info.Size() > 0
-	}
-	followed := filled("private-follow-state.json")
-	if !followed && !filled("private-registries.json") {
-		return nil, nil
-	}
-	load := privtrust.Load
-	if followed {
-		load = privtrust.LoadStrict
-	}
-	view, err := load(privtrust.StoresForConfigRoot(a.host.Roots.Config))
+	view, err := privtrust.Load(privtrust.StoresForConfigRoot(a.host.Roots.Config))
 	if err != nil {
 		return nil, fmt.Errorf("the private-registry trust stores are malformed (%w) — repair them at an operator terminal; nothing was decided", err)
+	}
+	exists := func(name string) bool {
+		_, err := os.Lstat(a.runStore(name))
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	if !exists("private-follow-state.json") && !exists("private-registries.json") {
+		return nil, nil
 	}
 	return view, nil
 }
@@ -114,13 +111,13 @@ func (a *Auditor) finish(ecosystem string, gate, asJSON bool, p privateAnswer) i
 		event[name] = value
 	}
 	a.log(event)
-	spec := audittool.Clean(p.name + "@" + p.version)
+	spec := laneredact.Text(redactCredentials(p.name + "@" + p.version))
 	if p.code == exitPrivate {
-		a.host.Errorf("[safe audit] ALLOWED_VIA_PRIVATE_REGISTRY: %s — %s", spec, audittool.Clean(p.detail))
+		a.host.Errorf("[safe audit] ALLOWED_VIA_PRIVATE_REGISTRY: %s — %s", spec, audittool.Clean(redactCredentials(p.detail)))
 	} else {
-		a.host.Errorf("safe audit: %s — %s", spec, audittool.Clean(p.detail))
+		a.host.Errorf("safe audit: %s — %s", spec, audittool.Clean(redactCredentials(p.detail)))
 		if p.hint != "" {
-			a.host.Errorf("safe audit: %s", audittool.Clean(p.hint))
+			a.host.Errorf("safe audit: %s", audittool.Clean(redactCredentials(p.hint)))
 		}
 	}
 	if gate {
@@ -171,7 +168,7 @@ func sourceLabel(source string) string {
 	} else if at := strings.LastIndexByte(source, '@'); at >= 0 {
 		source = source[at+1:]
 	}
-	return audittool.Clean(strings.TrimRight(source, "/"))
+	return laneredact.Text(strings.TrimRight(source, "/"))
 }
 
 const (
@@ -194,14 +191,14 @@ func (p *privateAnswer) about(name, version string) *privateAnswer {
 
 // blocked is the answer of this machine's own blocklist, nil when the name is
 // not in it. A list nobody can read is not "not blocked".
-func (a *Auditor) blocked(name, version string) *privateAnswer {
+func (a *Auditor) blocked(ecosystem, name, version string) *privateAnswer {
 	blocks := a.blocklist()
 	if !blocks.readable {
 		return ask("blocklist_unreadable", "this host's blocklist could not be read ("+blocks.path+
 			"), so whether it names this package is unknown (local audit-infrastructure breakage, not a package finding)",
 			"repair or remove that file, then retry").about(name, version)
 	}
-	if reason := blocks.reason(name); reason != "" {
+	if reason := blocks.reason(ecosystem, name); reason != "" {
 		p := &privateAnswer{code: exitPrivateBlock, decision: "blocklist", detail: "this host's blocklist names it (" + reason + ")"}
 		return p.about(name, version)
 	}
@@ -223,15 +220,17 @@ func (a *Auditor) privateLane(q *question) (code int, private bool) {
 	if view == nil {
 		return 0, false
 	}
-	m := view.Match(registeredAs(q.ecosystem), q.name)
+	m := view.Match(registeredAs(q.ecosystem), q.listed())
 	if !isPrivate(m) {
 		return 0, false
 	}
 	p := a.privatePackage(view, q, m)
-	if p.name == "" {
+	if q.called != "" {
+		p.about(q.called, redactCredentials(strings.TrimLeft(strings.TrimPrefix(q.spec, q.called), " @")))
+	} else if p.name == "" {
 		p.about(q.name, q.version)
 	}
-	if m.Lane == "private" && p.name == q.name {
+	if m.Lane == "private" && p.name == q.listed() {
 		p.match = &m
 	}
 	return a.finish(q.ecosystem, q.gate, q.json, *p), true
@@ -244,6 +243,9 @@ func conflict(m privtrust.Match) *privateAnswer {
 }
 
 func (a *Auditor) privatePackage(view *privtrust.View, q *question, m privtrust.Match) *privateAnswer {
+	if p := a.blocked(q.ecosystem, q.listed(), q.version); p != nil {
+		return p
+	}
 	if m.Lane == "conflict" {
 		return conflict(m)
 	}
@@ -256,9 +258,6 @@ func (a *Auditor) privatePackage(view *privtrust.View, q *question, m privtrust.
 	}
 	if q.ecosystem == "npm" {
 		q.version = strings.TrimPrefix(q.version, "v")
-	}
-	if p := a.blocked(q.name, q.version); p != nil {
-		return p
 	}
 	route := ""
 	var p *privateAnswer
@@ -369,7 +368,7 @@ func (a *Auditor) namesake(name string, sources []string, origin string) *privat
 		indexes = append(indexes, public)
 	}
 	for _, index := range indexes {
-		status, err := a.download("-sS", "--max-time", "10", "-o", "/dev/null", "-w", "%{http_code}", index+"/"+name+"/")
+		status, err := a.downloadURL(index+"/"+name+"/", "-sS", "--max-time", "10", "-o", "/dev/null", "-w", "%{http_code}")
 		if err != nil {
 			status = nil
 		}

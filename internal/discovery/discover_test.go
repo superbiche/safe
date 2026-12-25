@@ -217,3 +217,26 @@ func TestGlobAndSyft(t *testing.T) {
 		}
 	}
 }
+
+// A scan of a whole home meets directories of other accounts. The target itself must be readable.
+func TestADirectoryThatCannotBeReadIsPassedOver(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+	base := t.TempDir()
+	put(t, base, "go.mod", "")
+	put(t, base, "locked/go.mod", "")
+	for _, dir := range []string{base + "/locked", base} {
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(dir, 0o700) })
+		v, err := Discover(base, Options{})
+		if (err != nil) != (dir == base) {
+			t.Fatalf("%s: %v", dir, err)
+		}
+		if err == nil {
+			check(t, base, v.Manifests, "go.mod")
+		}
+	}
+}

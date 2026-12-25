@@ -123,7 +123,7 @@ grep -Eq '^[[:space:]]*env -u SAFE_TEST_ISOLATION_KEEP_TOOLS bash ' "$ROOT/tests
 pass 'aggregate keeps the live-tool opt local to live probes'
 
 live_tool_suites=(
-  "$ROOT/tests/live/npm_config_oracle.sh"
+  "$ROOT/tests/live/npm_option_oracle.sh"
   "$ROOT/tests/live/npm_abbrev_oracle.sh"
   "$ROOT/tests/live/composer_abbrev_oracle.sh"
   "$ROOT/tests/live/shim_delegation.sh"
@@ -169,7 +169,7 @@ cat > "$npm_prefix_stub" <<'STUB'
 #!/usr/bin/env bash
 if [[ $# -ge 2 && "$1" == prefix && "$2" == -g ]]; then
   if [[ "$PREFIX_MODE" == blocked ]]; then
-    printf 'safe: BLOCKED npm — safe gate library not found\n'
+    printf 'safe: BLOCKED npm — safe is not installed\n'
     exit 100
   elif [[ "$PREFIX_MODE" == warning ]]; then
     printf 'npm: warning: using the configured global prefix\n' >&2
@@ -286,7 +286,7 @@ case_status_isolation_hides_the_system_scanners() {
   mkdir -p "$tree/tests/lib" "$tree/share"
   cp "$ROOT/tests/lib/test-isolation.sh" "$tree/tests/lib/"
   cp "$ROOT/share/env.list" "$tree/share/"   # the list the isolation reads (ticket 2114)
-  printf 'cat\tplain\tx\tx\tstart\tx\tx\n%s\tprobed\tx\tx\tuse\tx\tx\n' "$tool" > "$tree/share/tools.list"
+  printf 'cat\tplain\tx\tx\tstart\tx\n%s\tprobed\tx\tx\tuse\tx\n' "$tool" > "$tree/share/tools.list"
   # shellcheck disable=SC2016 # the child shell expands its own parameters
   local probe='. "$1"; safe_test_setup_isolation $2 || exit 1; [[ -f "/usr/bin/$3" ]] && printf "%s:" present; [[ -x "/usr/bin/$3" ]] && printf "executable" || printf "hidden"'
   out="$(env -u SAFE_TEST_MANAGER_MASKED /usr/bin/bash -c "$probe" _ "$tree/tests/lib/test-isolation.sh" status "$tool" 2>&1)"
@@ -498,7 +498,8 @@ if aggregate:
     end = runner.index('\n)', start)
     (tests / 'run-all.sh').write_text(runner[:start] + 'SUITES=(tests/install/run.sh' + runner[end:])
     (tests / 'install' / 'run.sh').write_text('set -- "$SAFE_TEST_PROBE_LIB" "$SAFE_TEST_PROBE_READY"\n' + script)
-    env.update(SAFE_TEST_PROBE_LIB=iso_path, SAFE_TEST_PROBE_READY=ready_file, SAFE_TEST_JOBS='1')
+    env.update(SAFE_TEST_PROBE_LIB=iso_path, SAFE_TEST_PROBE_READY=ready_file, SAFE_TEST_JOBS='1',
+               SAFE_TEST_AGGREGATE_LOCK=str(tests / 'lock'))
     command = ['/usr/bin/bash', str(tests / 'run-all.sh')]
 proc = subprocess.Popen(
     command,
@@ -560,10 +561,10 @@ fail() { exit 1; }
 SH
     sed -n '/^main() {$/,$p' "$ROOT/tests/install/run.sh"
   } > "$probe/install/run.sh"
-  env -u SAFE_TEST_INSTALL_SHARDS SAFE_TEST_JOBS=4 bash "$probe/run-all.sh" > "$probe/default" ||
+  env -u SAFE_TEST_INSTALL_SHARDS SAFE_TEST_AGGREGATE_LOCK="$probe/lock" SAFE_TEST_JOBS=4 bash "$probe/run-all.sh" > "$probe/default" ||
     fail 'default install partitions rejected'
   grep -Fq 'all 2 suites passed' "$probe/default" || fail 'four slots should split install into two jobs'
-  local -a runner=(env SAFE_TEST_JOBS=2 SAFE_TEST_INSTALL_SHARDS=3 bash "$probe/run-all.sh")
+  local -a runner=(env SAFE_TEST_AGGREGATE_LOCK="$probe/lock" SAFE_TEST_JOBS=2 SAFE_TEST_INSTALL_SHARDS=3 bash "$probe/run-all.sh")
   "${runner[@]}" > "$probe/good" || fail 'valid install partitions rejected'
   grep -Fq 'all 3 suites passed' "$probe/good" || fail 'aggregate did not schedule three partitions'
   # Duplicate a partition without changing the count of result files.

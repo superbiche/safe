@@ -140,9 +140,9 @@ func (r *Run) startScan(store projectlane.ScanStore) (started bool, why string) 
 	return true, ""
 }
 
-// scanFilter is a manager whose lockfile can name packages that no public
-// service may hear of. ForScan gives the scan a lockfile without them, and how
-// many it left out; nil: it could make none.
+// scanFilter is a manager whose lockfile or manifest can name packages that no
+// public service may hear of. ForScan gives the scan a copy without them, and
+// how many it left out; nil: it could make none.
 type scanFilter interface {
 	ForScan(r *Run, name string, lockfile []byte) (filtered []byte, hidden int)
 }
@@ -162,8 +162,11 @@ func (r *Run) readable(copied string) (ok bool) {
 	if err != nil {
 		return false
 	}
+	files := slices.Concat(inventory.Lockfiles, inventory.Manifests)
+	slices.Sort(files)
+	files = slices.Compact(files)
 	replaced, hidden := map[string][]byte{}, 0
-	for _, file := range inventory.Lockfiles {
+	for _, file := range files {
 		raw, err := ReadFile(file)
 		if err != nil {
 			return false
@@ -179,9 +182,8 @@ func (r *Run) readable(copied string) (ok bool) {
 	if hidden == 0 {
 		return true
 	}
-	files := slices.DeleteFunc(slices.Concat(inventory.Lockfiles, inventory.Manifests), func(file string) bool { return replaced[file] != nil })
-	slices.Sort(files)
-	if staging.Local(r.Project, copied, slices.Compact(files), nil) != nil {
+	files = slices.DeleteFunc(files, func(file string) bool { return replaced[file] != nil })
+	if staging.Local(r.Project, copied, files, nil) != nil {
 		return false
 	}
 	for file, raw := range replaced {

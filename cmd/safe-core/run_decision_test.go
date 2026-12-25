@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 )
@@ -94,35 +92,4 @@ func TestPackageDecision(t *testing.T) {
 	check("host-error", "", false)
 	p.kind = "bun"
 	check("known", "", false)
-}
-
-func TestRunDispatchDecision(t *testing.T) {
-	home := t.TempDir()
-	useRoots(t, home)
-	r, _ := loadRoots()
-	check := func(mode string, f []string, want string) {
-		t.Helper()
-		var out bytes.Buffer
-		input := strings.Join(f, "\x00") + "\x00end\x00"
-		rc := runDispatch([]string{mode, "npm"}, strings.NewReader(input), &out)
-		expected := ""
-		if want != "" {
-			expected = mode + "\x00npm\x00" + strings.Join(f, "\x00") + "\x00" + want + "\x00\x000\x00end\x00"
-		}
-		if (rc == 0) != (want != "") || out.String() != expected {
-			t.Fatalf("%v: %d %q", f, rc, out.String())
-		}
-	}
-	good := []string{"fixture", "1.0.0\narg", "1", "0"}
-	check("--decision", good, "unknown")
-	if err := os.MkdirAll(r.Config+"/run", 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(r.Config+"/run/blocked.json", []byte(`{"packages":{"fixture":{}}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	check("--confirm", good, "blocked")
-	for _, bad := range [][]string{good[:3], append(good, "tail"), {"pkg", "", "1", "1"}, {"../pkg", "latest", "0", "0"}, {"Pkg", "latest", "0", "0"}, {"pkg", "1", "0", "1"}, {"pkg", "latest", "2", "0"}, {"pkg", "latest", "0", "2"}} {
-		check("--decision", bad, "")
-	}
 }

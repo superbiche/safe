@@ -36,7 +36,7 @@ type answers struct {
 
 func (a answers) confirmations() projectlane.Confirmations {
 	return projectlane.Confirmations{SchemaVersion: projectlane.ConfirmationsSchema, Malice: nonNil(a.malice), EvidenceGap: a.gap,
-		Socket: []identity{}, PrivateReview: a.private, Answered: nonNil(a.recorded)}
+		PrivateReview: a.private, Answered: nonNil(a.recorded)}
 }
 
 type reply = gate.Reply

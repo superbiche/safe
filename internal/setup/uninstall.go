@@ -11,9 +11,6 @@ import (
 )
 
 func (s *session) uninstall() error {
-	if _, err := s.checkTools("nothing was removed"); err != nil {
-		return err
-	}
 	if err := s.chooseRoots(false); err != nil {
 		return err
 	}
@@ -69,7 +66,7 @@ func (s *session) removeRunners() {
 	for _, name := range wrapper.Runners {
 		path := r.Bin + "/" + name
 		ours := isLink(path) && sameFile(path, r.Bin+"/safe-run")
-		if exists(path) && !ours {
+		if !ours {
 			s.stranded(path)
 			continue
 		}
@@ -103,11 +100,12 @@ func (s *session) removeWrappers() {
 	s.list("restored displaced binaries", restored)
 }
 
-// giveBack removes what safe put at path. A program that safe moved aside takes
-// its place back in the same step.
+// giveBack removes what safe put at path. The program beside it, which the gate
+// ran as the real one, takes its place in the same step. Safe moves only files
+// aside: anything else of that name is not its own and stays.
 func (s *session) giveBack(path string) (restored bool) {
 	aside := path + ".original"
-	if !exists(aside) {
+	if !isFile(aside) {
 		s.remove(path)
 		return false
 	}
@@ -118,11 +116,12 @@ func (s *session) giveBack(path string) (restored bool) {
 	return true
 }
 
-// stranded names a tool that safe moved aside and cannot put back, because the
-// tool was installed again in its place.
+// stranded names a tool that safe moved aside and does not put back, because
+// what safe had put in its place is gone: the operator removed it, or the tool
+// was installed again.
 func (s *session) stranded(path string) {
-	if slices.Contains(displaced, filepath.Base(path)) && exists(path) && isFile(path+".original") {
-		s.warn("%s is not safe's, so it stays. %s.original is beside it: the tool as safe had moved it aside, unless you made that file. Keep the one you want", path, path)
+	if slices.Contains(displaced, filepath.Base(path)) && isFile(path+".original") {
+		s.warn("left %s.original in place: %s is no longer safe's, so the tool that safe had moved aside was not put back. Move it there yourself, or delete it if you do not need it", path, path)
 	}
 }
 

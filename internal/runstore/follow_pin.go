@@ -1,6 +1,7 @@
 package runstore
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -118,12 +119,12 @@ func PrepareFollowPin(origin, stamp, today string, ledger, candidate, local []by
 		plan.Action = "add"
 	default:
 		plan.Action = "keep"
-		// Preserve the original compact-JSON comparison, including key order.
+		// A signed statement is indented and the store is not.
 		old := row["block_override"]
 		if absent(old) {
 			old = nil
 		}
-		if version == c.Version && from == origin && c.Disposition != "verified" && string(old) != c.Override {
+		if version == c.Version && from == origin && c.Disposition != "verified" && compact(string(old)) != compact(c.Override) {
 			plan.Action = "refresh"
 			if c.Disposition == "present" {
 				c.SHA = ""
@@ -153,4 +154,14 @@ func PrepareFollowPin(origin, stamp, today string, ledger, candidate, local []by
 		}
 	}
 	return plan, nil
+}
+
+// compact is a JSON text without the spaces between its parts, and any other
+// text as it is.
+func compact(text string) string {
+	var out bytes.Buffer
+	if json.Compact(&out, []byte(text)) != nil {
+		return text
+	}
+	return out.String()
 }

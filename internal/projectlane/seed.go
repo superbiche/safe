@@ -35,7 +35,7 @@ const seedWorkers = 8
 // from a whole copy leaves an empty place, and the manager installs everything.
 func (t *transaction) seed() error {
 	layout := t.req.Layout
-	if layout == nil || layout.Key == "" || t.liveTree == nil {
+	if layout == nil || layout.Key == "" || layout.Fresh || layout.NoSeed || t.liveTree == nil {
 		return nil
 	}
 	known, ok := knownTree(t.req.StateDir, t.req.Project, t.root, t.liveTree)

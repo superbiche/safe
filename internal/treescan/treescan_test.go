@@ -138,7 +138,7 @@ func registered(namespaces map[string][]string) *privtrust.View {
 	return privtrust.Build(policy, privtrust.FollowState{}, nil)
 }
 
-var acme = map[string][]string{"npm": {"@acme/*"}, "python": {"acme-core"}, "go": {"git.acme.example/team"}}
+var acme = map[string][]string{"npm": {"@acme/*"}, "python": {"acme-core"}, "go": {"git.acme.example/team"}, "composer": {"acme/*"}}
 
 func filterFor(t *testing.T, names map[string][]string) *private {
 	t.Helper()
