@@ -4,11 +4,11 @@ Context marker: `safe:AGENTS.md`
 
 ## What this repo is
 
-`safe` is a bash package-install security gate; `install.sh` deploys its gate wrappers to `~/.local/bin`. Components and routing: `docs/architecture.md`.
+`safe` is a package-install security gate in Go, one static binary; `install.sh` builds it and deploys it with its PATH wrappers to `~/.local/bin`. Components and routing: `docs/architecture.md`.
 
 ## Live-vs-repo trap
 
-The installed gate is a COPY: repo edits change nothing live until `install.sh` re-runs, and gated shells hold zsh function snapshots from their start. Two false "shipped bug" reports came from stale snapshots — before reporting a live-behavior bug, verify which version actually ran (`safe --version`, wrapper realpath).
+The installed gate is a COPY: repo edits change nothing live until `install.sh` re-runs. Before reporting a live-behavior bug, verify which version actually ran (`safe --version`, wrapper realpath).
 
 Running `install.sh` is pre-authorized whenever it makes the live gate better — after landing a fix, to close repo-vs-live skew, or to verify shipped behavior. Do it without asking; report what changed. It stays an ask only when the intent is anything other than improving the installed gate.
 
@@ -47,7 +47,7 @@ Running `install.sh` is pre-authorized whenever it makes the live gate better �
 
 ## Releases
 
-`VERSION` and the `SAFE_VERSION` constant in `bin/safe` move together (drift-suite guarded). Update `CHANGELOG.md` (`## Unreleased` section) with behavior changes in the same PR.
+`VERSION` is the version `install.sh` builds into the program. The `SAFE_VERSION` constant of `bin/safe-audit` moves with it (drift-suite guarded) as long as that program is Bash. Update `CHANGELOG.md` (`## Unreleased` section) with behavior changes in the same PR.
 
 ## Tests
 
@@ -61,8 +61,8 @@ run alone in its own trap) fails when that directory appeared. A case's own stor
 `<layout>.front/` whose programs translate per-call test parameters, the old selector names, into the layout's record, one root per distinct set of names under
 `<layout>.bound/`, and then run the real program unmodified, which reads only the record) or through `safe_test_set_roots`; the front refuses a name outside the
 suite's scratch and two names for one root that already holds content. A suite that sources the gate library without a dispatcher takes its `SAFE_ROOT_*` from
-`tests/lib/gate-lib-under-test.sh`. The installer and the uninstaller run only with root arguments that name scratch directories, or from
-`safe_test_installer_copy` (a copy whose passwd-home lookup the suite replaced and re-read); a suite never runs either bare. `tests/contract/roots_lint.sh`
+`tests/lib/gate-lib-under-test.sh`. The installer and the uninstaller run only with root arguments that name scratch directories, or from the copy that
+`safe_test_installer` lays out, whose passwd home is a test parameter; a suite never runs either bare. `tests/contract/roots_lint.sh`
 holds that no program reads a root from the environment.
 
 Before porting a Bash feature to Go, check its callers and deployed use.

@@ -2,7 +2,7 @@
 """The environment lint (ticket 1682, B3). Derived from the code: it holds no list of the dangerous names.
 
 Rules, each a finding of its own:
-  assigned   a SAFE_* name a program expands is assigned by that program (or the library it sources), or is on share/env.list. A name expanded with
+  assigned   a SAFE_* name a program expands is assigned by that program or is on share/env.list. A name expanded with
              a default and assigned nowhere is exactly a read of the environment nobody listed.
   entry      each bash program carries the environment entry before its first function call, and the keep case of that entry names the SAFE_* names of
              share/env.list and no other.
@@ -20,8 +20,7 @@ import os
 import re
 import sys
 
-BASH_PROGRAMS = ["bin/safe", "bin/safe-run", "bin/safe-audit"]
-LIBRARY = "lib/gate-lib.sh"
+BASH_PROGRAMS = ["bin/safe-run", "bin/safe-audit"]
 LIST = "share/env.list"
 ALLOW = "tests/contract/env_lint.allow"
 GO_ENTRY = "internal/host/host.go"
@@ -168,7 +167,7 @@ def check(root, files, findings):
     for f in files:
         with open(os.path.join(root, f)) as fh:
             texts[f] = fh.read()
-    groups = {"bin/safe": ["bin/safe", LIBRARY], "bin/safe-run": ["bin/safe-run"], "bin/safe-audit": ["bin/safe-audit"], LIBRARY: ["bin/safe", LIBRARY]}
+    groups = {"bin/safe-run": ["bin/safe-run"], "bin/safe-audit": ["bin/safe-audit"]}
     for f in files:
         if f not in groups and not f.endswith(".go"):
             groups[f] = [f]
@@ -207,7 +206,7 @@ def check(root, files, findings):
                 if m.group(1) not in listed and not m.group(1).startswith("SAFE_GATE_"):
                     findings.append("%s:%d: channel: %s is put in front of a program of safe and is not on share/env.list" % (f, lineno, m.group(1)))
         # start
-        if f in ("bin/safe", "bin/safe-run", "bin/safe-audit", LIBRARY):
+        if f in BASH_PROGRAMS:
             for lineno, line in logical_lines(text):
                 if not (PROGRAM_WORD.search(line) or CMD_POSITION.search(line)) or NOT_A_START.search(line):
                     continue
@@ -254,7 +253,7 @@ def main():
     files = a.files
     if not files:
         # A program ported to Go is gone from the tree; what is left of the bash is what these rules cover.
-        files = [f for f in BASH_PROGRAMS + [LIBRARY] if os.path.exists(os.path.join(a.root, f))]
+        files = [f for f in BASH_PROGRAMS if os.path.exists(os.path.join(a.root, f))]
         for d, _, names in os.walk(os.path.join(a.root, "cmd")):
             files += [os.path.relpath(os.path.join(d, n), a.root) for n in names if n.endswith(".go")]
         for d, _, names in os.walk(os.path.join(a.root, "internal")):

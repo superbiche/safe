@@ -93,7 +93,7 @@ def main():
             allow[(parts[0], parts[1])] = parts[2]
     files = a.files
     if not files:
-        files = ["bin/safe", "bin/safe-run", "bin/safe-audit", "lib/gate-lib.sh", "install.sh", "uninstall.sh", "lib/install-wrappers.zsh", "lib/completions/_safe", "share/scanner.mjs"]
+        files = ["bin/safe-run", "bin/safe-audit", "lib/gate-lib.sh", "install.sh", "uninstall.sh", "share/completions/safe.bash", "share/scanner.mjs"]
         for d in ("cmd", "internal"):
             for dp, _, fs in os.walk(os.path.join(a.root, d)):
                 for f in fs:

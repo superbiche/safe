@@ -86,7 +86,7 @@ esac
 STUB
 chmod +x "$tracker"
 echo ok > "$home/mode"
-PATH=/missing "$layout/safe-core" "${args[@]}" --stdout > out 2>err
+PATH=/missing "$layout/safe" "${args[@]}" --stdout > out 2>err
 cmp note out
 FIBERY_ROUTE_TOKEN='' "$layout/safe" "${args[@]}" > out 2>err
 cmp note out

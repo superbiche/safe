@@ -24,21 +24,3 @@ func newGate(h *host.Host) *gate.Gate {
 	g.Tools["pnpm"] = lane.Before(g.Tools["pnpm"], pnpm.Covers, pnpm.Run)
 	return g
 }
-
-// gateCommand is "safe gate <tool> [--] <the command>", the line a wrapper
-// runs.
-func gateCommand(tool string) command {
-	return func(h *host.Host, args []string) int {
-		if len(args) > 0 && args[0] == "--" {
-			args = args[1:]
-		}
-		h.MirrorStderr()
-		return newGate(h).Dispatch(tool, args)
-	}
-}
-
-func init() {
-	for _, tool := range newGate(nil).Names() {
-		gateTools[tool] = gateCommand(tool)
-	}
-}

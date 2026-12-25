@@ -44,8 +44,6 @@ SUITES=(
   tests/install/run.sh
   tests/install/approval_reuse.sh
   tests/install/socket_command_consent.sh
-  tests/install/unattended_green.sh
-  tests/install/host_extraction_npm_reading.sh
   tests/install/gate_adverse_warn_override.sh
   tests/install/reuse.sh
   tests/install/gate_block_override.sh
@@ -84,8 +82,8 @@ SUITES=(
   tests/contract/env_lint.sh
   tests/contract/env_inherit.sh
   tests/contract/roots_ignored.sh
-  tests/install/roots.sh
   tests/install/setup.sh
+  tests/install/bootstrap.sh
   tests/contract/docs_drift.sh
   tests/contract/lane_auditor.sh
   tests/contract/lane_acceptance.sh
@@ -128,10 +126,6 @@ SUITES=(
   tests/run/private_local.sh
   tests/run/private_registry_follow.sh
   tests/run/release_follow.sh
-  tests/run/release_tags.sh
-  tests/run/release_archive.sh
-  tests/run/release_fetch.sh
-  tests/run/release_state.sh
   tests/run/safe_audit_integration.sh
   tests/run/scripts_allow.sh
   tests/run/scripts_store.sh

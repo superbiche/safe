@@ -1377,9 +1377,8 @@ pass 'a refused closure confirmation grants nothing, warns with its reason, and 
 # is today: exit 0, no warning, the install allowance kept, nothing granted from the new member. Their programs run only as release_follow.sh plays
 # an old one: extracted by `git archive` under this case's scratch, installed by their own installer, every command under `env -i` with HOME a
 # directory of the case. 1.76.0 takes its roots from HOME and the environment (the case asserts first that the stores it reads are under the case's
-# home and that it writes no roots record); 1.77.0 asks the system for the user's home, so its installer is a COPY whose lookup answers the case's
-# home (checked by safe_test_installer_copy) and every root is an argument, and the case reads the record it wrote and fails unless every path in it
-# is under the case.
+# home and that it writes no roots record); 1.77.0 asks the system for the user's home, so every root is an argument, and the case reads the record it
+# wrote and fails unless every path in it is under the case.
 printf '#!/usr/bin/env bash\nprintf "cl-oldfix\\n"\n' > "$tmp/bin/hostname"
 printf '{"packages":{}}\n' > "$SAFE_RUN_CONFIG_DIR/host-allow.json"
 jq -n --argjson c "$cl_valid" '{packages: {"npm:fresh-tool": {version: "2.0.0", verdict: "GO", reasons: [], evidence: "x", source: "implicit-default", first_allowed: "2026-10-01T00:00:00+00:00", last_used: "2026-10-01", times_used: 1}}, closure_confirmed: $c}' > "$SAFE_RUN_CONFIG_DIR/install-known.json"
@@ -1400,16 +1399,13 @@ old_follower_case() { # <commit> <version>
   H="$t/home"; rm -rf "$t"; mkdir -p "$H" "$t/tree" "$t/tmp" "$t/in"
   git -C "$ROOT" archive "$pin" | tar -x -C "$t/tree" || fail "$version: git archive failed"
   [[ "$(tr -d '[:space:]' < "$t/tree/VERSION")" == "$version" ]] || fail "$version: $pin is not that release"
-  local installer="$t/tree"
   local -a rootargs=()
   if grep -q '^safe_installer_passwd_home()' "$t/tree/install.sh"; then
-    safe_test_installer_copy "$t/tree" "$t/installer" "$H" || fail "$version: the passwd-home lookup of the installer copy was not replaced"
-    installer="$t/installer"
     rootargs=(--home-dir "$H" --bin-dir "$H/.local/bin" --config-dir "$H/.config/safe" --data-dir "$H/.local/share/safe")
   fi
   # GOFLAGS and the empty .git: as in old_updater_case of release_follow.sh (ticket 2564), v1.76.0 builds with Go's VCS stamp, which asks git about a directory above the scratch tree
   mkdir "$t/.git"
-  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" GOCACHE="$t/gocache" GOFLAGS=-buildvcs=false bash "$installer/install.sh" "${rootargs[@]}" --run > "$t/install.log" 2>&1 || fail "$version: the release's own installation failed: $(tail -n 3 "$t/install.log")"
+  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" GOCACHE="$t/gocache" GOFLAGS=-buildvcs=false bash "$t/tree/install.sh" "${rootargs[@]}" --run > "$t/install.log" 2>&1 || fail "$version: the release's own installation failed: $(tail -n 3 "$t/install.log")"
   # first, where it reads and writes: nothing outside the case
   if [[ -e "$H/.local/bin/safe-roots" ]]; then
     while IFS='=' read -r key path; do

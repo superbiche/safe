@@ -38,6 +38,11 @@ func TestTheDelegateIsTheFirstProgramThatIsNotAWrapper(t *testing.T) {
 	if d, line := m.find("npm", "text", "dir", "wrap", "real"); d.Path != "real/npm" || line != "" {
 		t.Errorf("%+v %s", d, line)
 	}
+	// Every byte of an entry of PATH is part of its name, a line break too.
+	m.program("real\n/npm", realText)
+	if d, line := m.find("npm", "wrap", "real\n"); d.Path != "real\n/npm" || line != "" {
+		t.Errorf("%+v %s", d, line)
+	}
 	// The program the installer moved aside is the last resort.
 	if d, line := m.find("npm", "wrap"); d.Path != "wrap/npm.original" || line != "" {
 		t.Errorf("%+v %s", d, line)

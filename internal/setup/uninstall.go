@@ -69,7 +69,7 @@ func (s *session) removeRunners() {
 	for _, name := range wrapper.Runners {
 		path := r.Bin + "/" + name
 		ours := isLink(path) && sameFile(path, r.Bin+"/safe-run")
-		if exists(path) && !ours {
+		if !ours {
 			s.stranded(path)
 			continue
 		}
@@ -118,11 +118,12 @@ func (s *session) giveBack(path string) (restored bool) {
 	return true
 }
 
-// stranded names a tool that safe moved aside and cannot put back, because the
-// tool was installed again in its place.
+// stranded names a tool that safe moved aside and does not put back, because
+// what safe had put in its place is gone: the operator removed it, or the tool
+// was installed again.
 func (s *session) stranded(path string) {
-	if slices.Contains(displaced, filepath.Base(path)) && exists(path) && isFile(path+".original") {
-		s.warn("%s is not safe's, so it stays. %s.original is beside it: the tool as safe had moved it aside, unless you made that file. Keep the one you want", path, path)
+	if slices.Contains(displaced, filepath.Base(path)) && isFile(path+".original") {
+		s.warn("left %s.original in place: %s is no longer safe's, so the tool that safe had moved aside was not put back. Move it there yourself, or delete it if you do not need it", path, path)
 	}
 }
 

@@ -13,12 +13,12 @@ sig = "eabbb0c056fe84d1"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "install.sh"
-sig = "7c0b3ddfb1d06a0b"
+sig = "4ad8355980556f05"
 
 [[bindings]]
 doc = "docs/command-reference.md"
-target = "lib/completions/_safe"
-sig = "0b966799787d3a3c"
+target = "share/completions/safe.bash"
+sig = "3c28c088b5986422"
 
 [[bindings]]
 doc = "docs/configuration.md"
@@ -38,12 +38,12 @@ sig = "58847c59a7468d76"
 [[bindings]]
 doc = "docs/index.md"
 target = "install.sh"
-sig = "7c0b3ddfb1d06a0b"
+sig = "4ad8355980556f05"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "install.sh"
-sig = "7c0b3ddfb1d06a0b"
+sig = "4ad8355980556f05"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
@@ -53,17 +53,22 @@ sig = "27f5e15cb086f9a4"
 [[bindings]]
 doc = "docs/installation.md"
 target = "install.sh"
-sig = "7c0b3ddfb1d06a0b"
+sig = "4ad8355980556f05"
+
+[[bindings]]
+doc = "docs/installation.md"
+target = "internal/setup/options.go"
+sig = "5862a8e5ec60bc80"
 
 [[bindings]]
 doc = "docs/installation.md"
 target = "uninstall.sh"
-sig = "92cab5e9f6c81979"
+sig = "131b6fed0cd1b90e"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "install.sh"
-sig = "7c0b3ddfb1d06a0b"
+sig = "4ad8355980556f05"
 
 [[bindings]]
 doc = "docs/integration-flows.md"

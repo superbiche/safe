@@ -802,19 +802,19 @@ else
 fi
 
 # ---- 7. G5: the installer's rewrite of the stores leaves the closure members as they are ------------------------------------------------
-# install.sh rewrites existing stores at each installation (it strips the legacy `reason` of grants). It runs here as its copy under a
-# case home (safe_test_installer_copy, every root an argument of the case, the roots record checked after), with a store of each kind:
+# The installer rewrites existing stores at each installation (it strips the legacy `reason` of grants). It runs here under a case home
+# (safe_test_installer, the roots record checked after), with a store of each kind:
 # the installer must leave `closure_confirmed` (install-known.json) and `closure_allowances` (follow-state.json) as they were.
 g5_dir="${WORK}/g5"; g5_home="${g5_dir}/home"
 rm -rf -- "${g5_dir}"; mkdir -p "${g5_home}/.config/safe/run" "${g5_dir}/tmp"
-if safe_test_installer_copy "${ROOT}" "${g5_dir}/installer" "${g5_home}"; then
+if safe_test_installer "${ROOT}" "${g5_dir}/installer" "${g5_home}"; then
   jq -n '{packages: {}, closure_confirmed: {"npm:hdep@1.0.0": {ecosystem: "npm", name: "hdep", version: "1.0.0", source: "implicit-default", advisories: ["GHSA-h1"], wait: false, first_allowed: "2026-12-01T00:00:00+00:00", last_used: "2026-12-01"}}}' > "${g5_home}/.config/safe/run/install-known.json"
   jq -n '{origins: {originfix: {applied: [], granted: [], installed: [], accepted: "gen1", signer: "0123456789ABCDEF0123456789ABCDEF01234567", block_overrides: {}, closure_allowances: {"npm:hdep@1.0.0": {advisories: ["GHSA-h1"], wait: false}}}}}' > "${g5_home}/.config/safe/run/follow-state.json"
   jq -n '{packages: {"legacy": {version: "1.0.0", reason: "legacy text", ecosystem: "npm"}}}' > "${g5_home}/.config/safe/run/host-allow.json"
   g5_before="$(jq -S -c '[.closure_confirmed]' "${g5_home}/.config/safe/run/install-known.json") $(jq -S -c '[.origins.originfix.closure_allowances]' "${g5_home}/.config/safe/run/follow-state.json")"
   g5_rc=0
-  env -i HOME="${g5_home}" PATH=/usr/bin:/bin TMPDIR="${g5_dir}/tmp" GOCACHE="${g5_dir}/gocache" GOPROXY=off GOFLAGS=-mod=mod \
-    bash "${g5_dir}/installer/install.sh" --home-dir "${g5_home}" --bin-dir "${g5_home}/.local/bin" --config-dir "${g5_home}/.config/safe" \
+  env -i HOME="${g5_home}" PATH=/usr/bin:/bin TMPDIR="${g5_dir}/tmp" \
+    "${g5_dir}/installer/install.sh" --home-dir "${g5_home}" --bin-dir "${g5_home}/.local/bin" --config-dir "${g5_home}/.config/safe" \
       --data-dir "${g5_home}/.local/share/safe" --run > "${g5_dir}/install.log" 2>&1 || g5_rc=$?
   g5_outside=""
   if [[ -r "${g5_home}/.local/bin/safe-roots" ]]; then
@@ -833,7 +833,7 @@ if safe_test_installer_copy "${ROOT}" "${g5_dir}/installer" "${g5_home}"; then
     fail "g5_installer: rc=${g5_rc} outside=${g5_outside} before=${g5_before} after=${g5_after} log=$(tail -n 5 "${g5_dir}/install.log")"
   fi
 else
-  fail "g5_installer: the installer copy could not be made"
+  fail "g5_installer: the installer could not be laid out"
 fi
 
 # ---- 8. THE CHAIN, end to end: origin lane -> signed statement -> follow -> follower lane, with no hand-written store, statement or ledger -----------

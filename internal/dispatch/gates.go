@@ -105,7 +105,7 @@ func printGates(h *host.Host) {
 		if r := runnerState(h, name); !r.gated() {
 			entry := name + ":" + r.State
 			if r.Resolved != nil {
-				entry += " (" + printable(*r.Resolved) + ")"
+				entry += " (" + shownPath(*r.Resolved) + ")"
 			}
 			bad = append(bad, entry)
 		}

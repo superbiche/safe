@@ -4,6 +4,21 @@
 
 - npm: a command whose directory is written in one of npm's rarer ways (`npm install -C=dir <package>`, `--prefi dir`, `-EC dir`) is judged on the project of that directory. The gate scanned the project of the current one.
 
+- `safe` and the installer are one static Go program. `safe`, `safe-run` and `safe-audit` are links to `safe-core`, the tool list, the environment list and the agent contract are built into it, and an install removes the files earlier releases kept beside the dispatcher. `safe release follow` of an earlier release upgrades to it. `./install.sh` still builds from the checkout, and a build that fails changes nothing.
+
+- Security: the loader variables, `BASH_ENV` and the exported functions of a session no longer reach the dispatcher. They still act on the shell of a PATH wrapper before it starts `safe`. A script that wants no shell in between can start `~/.local/bin/safe gate npm -- install`.
+
+- `safe` completes in bash instead of zsh. The completion goes to `~/.local/share/bash-completion/completions/safe`, where `bash-completion` finds it by itself. The installer no longer writes in your `.zshrc`: it removes the lines earlier releases wrote there, their zsh completion and `~/.config/safe/install-wrappers.zsh`.
+
+- New `safe ref add|list|remove`: keeps one commit of a public repository under `~/.local/share/safe/references`, without write and execute permissions, with the reason and the exact commit in a manifest. It is for reading how another project does something.
+
+- `./uninstall.sh` also removes the timers of `--review-timer` and `--tools-scan-timer`, which kept starting a program that was gone. It puts a tool that was moved aside back in one step, and names every file it could not remove instead of ending as if all was done.
+
+- When `uv` or `uvx` was installed again over its wrapper or link, the installer and the uninstaller name it with the `<name>.original` that safe had moved aside. Until now the older copy stayed there without a word.
+
+- `safe install --host` takes npm's own reading of a package spec before the first audit, as the install itself does. The first audit could read a spec another way than npm then installed it.
+
+- `safe doctor --json` no longer has `dependencies.core.zsh`, `paths.safe.argv0` and `environment.install_wrappers.script_present`: safe uses no zsh, and the file the last one spoke of is gone.
 - Security: commands that fetched packages with no audit are now gated: `pip download`, `pip wheel` and `pip lock`, `uv tool upgrade`, the dependencies that a Python script declares in its own text (`uv run`, `uv sync --script`, pip's `--requirements-from-script`, which was refused), and the files and packages that the environment names for pip and uv (`PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `UV_CONSTRAINT`...). `uv run -` works again: the gate refused it.
 
 - Security: the release of a package manager is audited when a command fetches it: `pnpm self-update`, `pnpm with <version>`, `yarn set version`, `yarn policies set-version`, and everything corepack downloads.
@@ -23,6 +38,8 @@
 
 - The project lane for pnpm 11 and 12 is in the code, and no installed command uses it yet. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. `safe gate pnpm` keeps today's gate until a release installs the compiled one, which has the lane in front of it.
 - The project lane for Yarn 3.3 to 4 is in the code, and no installed command uses it yet. It judges `yarn install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus` on what they introduce, and installs from the lockfile it judged. `safe gate yarn` keeps today's gate until a release runs the compiled gate. Yarn Classic stays with that gate. An install on an unchanged lockfile keeps the `node_modules` that the lane installed before, and another one starts from it: seconds, where a second whole tree took a minute on a large project.
+- pnpm 11 and 12 have the project lane, on by default and under the same `install.project_lane` switch as npm's. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. What it does not cover keeps the ordinary gate.
+- Yarn 3.3 to 4 has the project lane, on by default and under the same switch. It judges `yarn install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus` on what they introduce, and installs from the lockfile it judged. Yarn Classic keeps the ordinary gate.
 
 - Security: packages that pnpm, yarn and bun install through a longer spelling of a command are now audited: `pnpm add -w <package>` (the gate took the package for the value of `-w`), `pnpm recursive add` with its aliases, `pnpm with <version> add`, `yarn workspace <name> add`, `yarn workspaces foreach add`, `yarn global` with an option before `add`, and `bun a`. A command inside another one counts too (`pnpm with <version> recursive add`, `yarn workspaces foreach dlx`). `pnpm fetch`, `pnpm deploy`, `yarn workspaces focus` and the other names of `pnpm ci` now take the project scan. pnpm's `--config.registry=` counts as a source, and the project scan follows `--dir` and `--cwd`.
 

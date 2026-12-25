@@ -28,8 +28,8 @@ safe audit machine-audit --all
 Install protection is active as soon as `install.sh` has written the PATH
 wrappers — no shell integration and no sourcing involved. Each wrapper in
 the bin directory of the roots record (default `~/.local/bin`) execs the dispatcher by the absolute path the
-installer wrote (`<dir>/safe gate <tool>`, never the name `safe` through PATH), which loads
-the routing tables from the `safe-gate-lib.sh` beside it and delegates to the real
+installer wrote (`<dir>/safe gate <tool>`, never the name `safe` through PATH), which
+audits what the command would fetch and then runs the real
 tool. What activates it is PATH order: that directory must precede the
 directory holding the real package managers (a version-manager shim dir, for
 instance). Verify with:
@@ -37,11 +37,6 @@ instance). Verify with:
 ```bash
 safe status   # wrappers: ok (12/12 installed in ~/.local/bin)
 ```
-
-`~/.config/safe/install-wrappers.zsh` is a compatibility stub for existing
-`.zshrc` lines. It defines no wrapper functions and cannot enable protection;
-it only prints a one-time warning in an interactive shell when the wrappers are
-missing.
 
 ## Unknown Package Execution
 
@@ -131,13 +126,11 @@ changes the command's status.
 Each lane command that reaches its decision also leaves one report document in safe's data directory, written once at
 the end by `safe-core project-report` and never read by the gate (see [configuration](configuration.md)).
 
-The same lane exists for pnpm 11 and 12 (`internal/lane/pnpm`), in front of the compiled pnpm gate. No installed command reaches it yet:
-`safe gate pnpm` keeps the gate above until a release installs the compiled one. What it judges, and what it leaves to that gate, is in
+The same lane runs in front of the pnpm gate for pnpm 11 and 12 (`internal/lane/pnpm`). What it judges, and what it leaves to that gate, is in
 [configuration](configuration.md#the-pnpm-project-lane).
 
-The same lane exists for Yarn 3.3 to 4 (`internal/lane/yarn`), in front of the compiled gate only, which no release runs yet:
-`safe gate yarn` keeps the gate above. See [configuration](configuration.md#the-yarn-berry-project-lane), also for what it does
-with a `node_modules` that is already there.
+The same lane runs in front of the yarn gate for Yarn 3.3 to 4 (`internal/lane/yarn`). See [configuration](configuration.md#the-yarn-berry-project-lane),
+also for what it does with a `node_modules` that is already there.
 
 ## Release Binaries
 

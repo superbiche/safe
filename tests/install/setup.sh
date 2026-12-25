@@ -32,7 +32,7 @@ printf '%s [%s] [%s]\n' "\$*" "\${XDG_RUNTIME_DIR:-}" "\${HOME:-}" >> '$W/system
 EOF
 chmod 0755 "$W/stub/systemctl"
 SRC="$W/checkout"
-safe_test_ported_installer "$ROOT" "$SRC" "$H" || { fail "the installer could not be laid out"; finish; exit 1; }
+safe_test_installer "$ROOT" "$SRC" "$H" || { fail "the installer could not be laid out"; finish; exit 1; }
 printf 'system_path=%s:/usr/bin:/bin\n' "$W/stub" >> "$SRC/built/safe-test-seams"
 
 run() { # <install.sh|uninstall.sh> args...: in an empty environment. The output is in $W/out, the status in RC.
@@ -82,12 +82,32 @@ CASE_HOME="$W/elsewhere" run install.sh
 if [[ $RC == 100 && "$(wc -l < "$W/out")" == 1 && "$(last_line)" == *"HOME is $W/elsewhere, not the passwd home $H"* && ! -e "$W/elsewhere" && -z "$(ls -A "$H")" ]]; then
   pass "a HOME that is not the passwd home is refused on one line, and nothing is written"
 else fail "another HOME: rc=$RC $(cat "$W/out")"; fi
+CASE_HOME="$W/elsewhere" run install.sh --bin-dir "$W/elsewhere/bin"
+if [[ $RC == 100 && ! -e "$W/elsewhere" ]]; then pass "another root does not lift that refusal: only --home-dir names the home"
+else fail "--bin-dir with another HOME: rc=$RC $(cat "$W/out")"; fi
 ln -s home "$W/alias"
 CASE_HOME="$W/alias" run install.sh --print-record
 if [[ $RC == 0 ]] && grep -qx "home=$H" "$W/out"; then pass "another spelling of the passwd home is no refusal, and the record has the system's own"
 else fail "an alias of the home: rc=$RC $(cat "$W/out")"; fi
 
-# --- an installation in the usual places ------------------------------------------------------------------------------------------------------------
+# --- a system without some of the tools ---------------------------------------------------------------------------------------------------------------
+mkdir "$W/farm"; ln -s /usr/bin/* "$W/farm/"; ln -sf "$W/stub/systemctl" "$W/farm/systemctl"; rm "$W/farm/realpath" "$W/farm/curl"
+mv "$SRC/built/safe-test-seams" "$W/seams"; printf 'passwd_home=%s\nsystem_path=%s\n' "$H" "$W/farm" > "$SRC/built/safe-test-seams"
+for script in install.sh:installed uninstall.sh:removed; do
+  run "${script%:*}"
+  if [[ $RC == 1 && "$(cat "$W/out")" == *"missing system tools (safe looks for them only in $W/farm): realpath (coreutils); install the packages, then rerun; nothing was ${script#*:}" && "$(wc -l < "$W/out")" == 1 && -z "$(ls -A "$H")" ]]; then
+    pass "${script%:*} without a tool safe cannot start without: one line names it and its package, and nothing changes"
+  else fail "${script%:*} without realpath: rc=$RC $(cat "$W/out")"; fi
+done
+ln -s /usr/bin/realpath "$W/farm/"
+run install.sh --home-dir "$W/other"
+if [[ $RC == 0 && -e "$W/other/.local/bin/safe" ]] && grep -q "missing system tools that a feature needs (safe looks for them only in $W/farm): curl (curl) for " "$W/out"; then
+  pass "a tool that one feature needs is a warning, and safe is installed"
+else fail "without curl: rc=$RC $(cat "$W/out")"; fi
+mv -f "$W/seams" "$SRC/built/safe-test-seams"
+
+# --- an installation in the usual places, over a dispatcher from before the record of the roots --------------------------------------------------------
+mkdir -p "$BIN"; printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/safe"; chmod 0755 "$BIN/safe"
 run install.sh --all --review-timer --tools-scan-timer
 if [[ $RC == 0 && "$("$BIN/safe" --version 2>/dev/null | head -n 1)" == "safe $VERSION" && "$(readlink "$BIN/safe")" == safe-core ]]; then pass "the installed dispatcher answers as this version"
 else fail "the installation: rc=$RC $(cat "$W/out")"; fi

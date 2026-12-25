@@ -1,7 +1,7 @@
 # Install Wrappers
 
 The install wrappers protect persistent host installs in **every shell** —
-interactive zsh, `bash -c`, Makefile recipes, CI steps, and agent harnesses
+an interactive one, `bash -c`, Makefile recipes, CI steps, and agent harnesses
 alike. They are executables on PATH, installed by `install.sh` at:
 
 ```text
@@ -13,13 +13,14 @@ Each one is a three-line shim:
 ```bash
 #!/usr/bin/bash -p
 # safe-gate-wrapper v1 tool=npm
-exec /home/you/.local/bin/safe gate npm -- "$@"
+exec '/home/you/.local/bin/safe' gate npm -- "$@"
 ```
 
 (The dispatcher is named by the absolute path `install.sh` wrote, never by the name `safe`
 through `PATH`: a `safe` placed ahead on `PATH` by a shell profile or a project file is not
-the gate. The first line is the absolute system bash with `-p`; see
-[Installation](installation.md#the-interpreter).)
+the gate. The first line is the absolute system bash with `-p`, and what it starts is a static
+program; [Installation](installation.md#the-interpreter) says what that protects and what a
+wrapper leaves open.)
 
 The fetch-and-execute runners are not wrappers: the `npx`, `bunx` and `uvx`
 commands are symlinks to `~/.local/bin/safe-run` that `install.sh` owns (see
@@ -30,14 +31,14 @@ reaches the raw binary. It names `safe-run` from the absolute path of the dispat
 `mise`, for a shim that is neither gated nor a runner. `pnpx` is a wrapper above and `bun x` is audited by the
 `bun` wrapper. `safe doctor` reports what each runner resolves to.
 
-All routing lives in `safe gate` (`safe-gate-lib.sh`, installed beside the dispatcher), so upgrading
-safe upgrades the gate — the wrappers themselves never need rewriting.
+All routing lives in `safe gate`, in the program itself, so upgrading safe
+upgrades the gate — the wrappers themselves never need rewriting.
 
-They used to be zsh functions sourced from `.zshrc`. That only gated an
+The first releases used zsh functions sourced from `.zshrc`. That only gated an
 interactive zsh: a non-interactive shell went straight to the version-manager
-shim and was never audited. `~/.config/safe/install-wrappers.zsh` still exists
-and is still sourced (it now only warns, once, when an interactive shell finds
-no wrapper installed), but it defines no wrapper functions.
+shim and was never audited. The installer removes what those releases left: the
+file `~/.config/safe/install-wrappers.zsh`, the zsh completion and their lines in
+`.zshrc`.
 
 An existing file of a wrapped name that does not carry the
 `# safe-gate-wrapper` marker is never overwritten: `install.sh` reports it and
@@ -953,15 +954,10 @@ operator-terminal test.
 
 ## Snapshot-stripped shells are no longer a special case
 
-The zsh wrappers carried inlined "degraded mode" guards for harnesses that
-snapshot interactive shell functions but strip helpers, which used to produce
-a silent 127 mid-install. Executable wrappers have no such state: a wrapper
-either exists on PATH and execs the dispatcher, or it does not exist and the tool
-is ungated. Nothing can be half-loaded.
-
-The one comparable failure — `safe gate` unable to find its routing tables
-(`safe-gate-lib.sh` missing) — fails closed with the usual `safe: BLOCKED` line and
-exit 100, never a silent passthrough.
+Some harnesses take a snapshot of an interactive shell's functions and drop the
+helpers, which used to break the gate in the middle of an install. A wrapper is a
+file: it either exists on PATH and starts the dispatcher, or it does not exist and
+the tool is ungated. Nothing can be half-loaded.
 
 ## Timeouts
 

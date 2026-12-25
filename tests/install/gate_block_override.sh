@@ -27,7 +27,6 @@ for tool in jq python3; do
   command -v "$tool" >/dev/null 2>&1 || fail "missing required command: $tool"
 done
 bash -n "$ROOT/lib/gate-lib.sh" || fail "gate-lib syntax"
-bash -n "$ROOT/bin/safe" || fail "bin/safe syntax"
 pass "bash syntax"
 
 tmp="$(mktemp -d)"
@@ -41,7 +40,7 @@ printf '%s\n' "$*" >> "$tmp/safe-run.argv"
 STUB
 chmod +x "$tmp/safe-run"
 
-# One scenario per process, inside a pty. LANE: wrapper | mise | bin-safe.
+# One scenario per process, inside a pty. LANE: wrapper | mise.
 cat > "$tmp/scenario.sh" <<'SCENARIO'
 #!/usr/bin/env bash
 set -uo pipefail
@@ -65,28 +64,6 @@ case "$LANE" in
   wrapper) safe_gate_check "$TEST_PKG" "$TEST_ECO" || rc=$? ;;
   defer)   safe_gate_check "$TEST_PKG" "$TEST_ECO" defer-socket-consent || rc=$? ;;
   mise)    safe_gate_mise_check_with_env '' "$TEST_PKG" "$TEST_ECO" || rc=$? ;;
-  bin-safe)
-    source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-    source "$ROOT/tests/lib/gate-lib-under-test.sh"
-    source "$ROOT/tests/lib/safe-core.sh"
-    safe_gate_operator_terminal() { [[ "$TEST_TERMINAL" == 1 ]]; }
-    SAFE_TEST_AUDIT="$tmp/audit-stub"
-    cat > "$SAFE_TEST_AUDIT" <<'AUDIT'
-#!/usr/bin/env bash
-case "$1" in
-  effective-sources) printf implicit-default; exit 0 ;;
-  record-installed) exit 0 ;;
-esac
-SAFE_AUDIT_RESULT_OUT=""
-for ((i = 1; i < $#; i++)); do [[ "${!i}" == --result-out ]] && { j=$((i + 1)); SAFE_AUDIT_RESULT_OUT="${!j}"; }; done   # the argument --result-out (ticket 1682, B3)
-[[ -z "${SAFE_AUDIT_RESULT_OUT:-}" || -z "${TEST_RESULT:-}" ]] || printf '%s\n' "$TEST_RESULT" > "$SAFE_AUDIT_RESULT_OUT"
-printf '%s\n' "${SAFE_AUDIT_RESULT_OUT:-none}" > "$tmp/result-path"
-exit "$TEST_AUDIT_RC"
-AUDIT
-    chmod +x "$SAFE_TEST_AUDIT"
-    safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT" "$tmp/safe-run"
-    ( safe_install_audit_package "$TEST_PKG" "$TEST_ECO" ) || rc=$?
-    ;;
 esac
 printf '%s' "$rc" > "$tmp/rc"
 SCENARIO
@@ -175,17 +152,5 @@ rc="$(run_case mise 20 0 "$ADVISORY" '')"
 rc="$(run_case mise 17 0 "$ADVISORY" '')"
 [[ "$rc" == 102 ]] || fail "mise 17 non-terminal: rc=$rc"
 pass "mise install puts the deferred BLOCK override to its own terminal"
-
-# --- safe install lane --------------------------------------------------------
-rc="$(run_case bin-safe 20 1 "$ADVISORY" 'blk@1.0.0')"
-[[ "$rc" == 0 && "$(last_token)" == BLOCK_TTY_OVERRIDE ]] || fail "safe install once: rc=$rc out=$(cat "$tmp/out")"
-result_removed || fail "safe install left its result file behind"
-rc="$(run_case bin-safe 20 0 "$ADVISORY" '')"
-[[ "$rc" == 104 ]] || fail "safe install non-terminal: rc=$rc"
-rc="$(run_case bin-safe 17 0 "$ADVISORY" '')"
-[[ "$rc" == 102 ]] || fail "safe install 17 non-terminal: rc=$rc"
-rc="$(run_case bin-safe 0 0 '' '')"
-[[ "$rc" == 0 ]] && result_removed || fail "safe install GO kept its result file (rc=$rc)"
-pass "safe install shares the override lanes and cleans up its result file"
 
 printf 'all gate BLOCK override checks passed\n'

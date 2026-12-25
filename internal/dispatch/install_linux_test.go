@@ -59,7 +59,9 @@ case " $* " in
 *" repo-audit "*) [ ! -e "$root/document" ] || cat "$root/document" >"$out"; echo "Details: /published"; exit "$(cat "$root/status")" ;;
 esac
 n=$(($(cat "$root/turn" 2>/dev/null || echo 0) + 1)); echo "$n" >"$root/turn"
-exit "$(sed -n "${n}p" "$root/status")"`)
+status=$(sed -n "${n}p" "$root/status")
+[ "$status" != 18 ] || echo '{"private_registry":{"audit_extra":"registry=r"}}' >"$out"
+exit "$status"`)
 	program(t, m.root+"/bin/safe-run", `echo "safe-run $*" >>"${0%/bin/*}/calls"`)
 	program(t, m.root+"/tools/npm", `[ "$1" = config ] || [ "$1" = --version ] || echo "npm $*" >>"${0%/tools/*}/calls"
 exit "$(cat "${0%/tools/*}/npm-status" 2>/dev/null || echo 0)"`)
@@ -205,6 +207,7 @@ func TestInstallNobodyWatches(t *testing.T) {
 		{"16 0", 0, "INSTALL_UNATTENDED_FOLLOWED_GRANT"},
 		{"0 21", 0, "INSTALL_UNATTENDED_FOLLOWED_INSTALL"},
 		{"22 16", 0, "INSTALL_UNATTENDED_LOCAL_APPROVAL"},
+		{"18 21", 0, "INSTALL_UNATTENDED_PRIVATE_REGISTRY"},
 		{"14 0", 102, "REFUSED_PENDING_NONTTY"},
 		{"0 15", 102, "REFUSED_TOLERATED_NONTTY"},
 		{"0 11", 102, "REFUSED_INFRA_NONTTY"},

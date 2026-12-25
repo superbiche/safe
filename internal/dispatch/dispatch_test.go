@@ -226,3 +226,14 @@ func TestVendorRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestAPathIsShownWhole(t *testing.T) {
+	for path, want := range map[string]string{
+		"/bin/x": "/bin/x", "/a b  c /x": "/a b  c /x", "/é/x": "/é/x",
+		"/a\nb/x": `$'/a\nb/x'`, "/\x1b[2J/x": `$'/\033[2J/x'`,
+	} {
+		if got := shownPath(path); got != want {
+			t.Errorf("%q: got %s, want %s", path, got, want)
+		}
+	}
+}
