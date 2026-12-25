@@ -34,7 +34,7 @@ fi
 
 export HOME="$tmp/home"
 export SAFE_RUN_CONFIG_DIR="$HOME/.config/safe/run" SAFE_RUN_DATA_DIR="$tmp/data"
-export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0 SAFE_RUN_NO_INIT=0
+export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0
 export SAFE_AUDIT_AUDIT_LOG="$tmp/audit/audit-log.jsonl"
 mkdir -p "$SAFE_RUN_CONFIG_DIR" "$tmp/bin" "$tmp/fix"
 export PATH="$tmp/bin:$PATH"
@@ -347,6 +347,7 @@ AUDITED="$(safe_test_layout "$ROOT" "$tmp/audited" --tools-dir "$tmp/bin" --root
 GATED="$(safe_test_layout "$ROOT" "$tmp/gated" --tools-dir "$tmp/bin" --root "home=$HOME" --root "config=${SAFE_RUN_CONFIG_DIR%/run}" --root "data=$tmp/rdata")" || fail "the gate's layout"
 export AUDITED GATED
 printf '{"install":{"project_lane":false}}\n' > "$SAFE_RUN_CONFIG_DIR/config.json"
+rm -f -- "$GATED/safe-audit"
 cat > "$GATED/safe-audit" <<'AUDIT'
 #!/usr/bin/env bash
 out="" command=""
@@ -377,7 +378,7 @@ case "$name $*" in
 esac
 printf 'DELEGATED %s %s PIP_CONFIG_FILE=%s PIP_INDEX_URL=%s UV_NO_CONFIG=%s UV_INDEX=%s UV_INDEX_P_PASSWORD=%s\n' "$name" "$*" "${PIP_CONFIG_FILE:-}" "${PIP_INDEX_URL:-}" "${UV_NO_CONFIG:-}" "${UV_INDEX:-}" "${UV_INDEX_P_PASSWORD:+set}" > "$tmp/delegated"
 MANAGER
-chmod +x "$tmp/managers/npm"
+chmod +x "$tmp/managers/npm" "$GATED/safe-audit"
 for name in go pip uv; do cp "$tmp/managers/npm" "$tmp/managers/$name"; done
 route() { # <tool> <argument...>: the gate of the tool, in ROUTE_DIR, with no terminal; sets rc, writes $tmp/out
   local tool="$1"; shift

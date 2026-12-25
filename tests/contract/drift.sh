@@ -223,8 +223,8 @@ case_doctor_says_the_state_of_the_project_lane_in_one_line() {
   cfg="$(safe_test_root "$layout" config)"; mkdir -p "$cfg/run"
   for value in NOFILE '{"install":{}}' '{"install":{"project_lane":"false"}}' '{"install":{"project_lane":false}}{}' '{"install":{"project_lane":false}}'; do
     if [[ "$value" == NOFILE ]]; then rm -f "$cfg/run/config.json"; else printf '%s\n' "$value" > "$cfg/run/config.json"; fi
-    got="$(env -i PATH=/usr/bin:/bin HOME="$rh" SAFE_RUN_NO_INIT=1 "$layout/safe" doctor --json 2>/dev/null | jq -r '.features.npm_project_lane')" || got=error
-    line="$(env -i PATH=/usr/bin:/bin HOME="$rh" SAFE_RUN_NO_INIT=1 "$layout/safe" doctor 2>/dev/null | grep -c '^  npm project lane: ')" || line=0
+    got="$(env -i PATH=/usr/bin:/bin HOME="$rh" "$layout/safe" doctor --json 2>/dev/null | jq -r '.features.npm_project_lane')" || got=error
+    line="$(env -i PATH=/usr/bin:/bin HOME="$rh" "$layout/safe" doctor 2>/dev/null | grep -c '^  npm project lane: ')" || line=0
     n=$((n + 1))
     if [[ "$value" == '{"install":{"project_lane":false}}' ]]; then [[ "$got" == off && "$line" == 1 ]] || bad+=" [$value: $got/$line]"
     else [[ "$got" == on && "$line" == 1 ]] || bad+=" [${value}: $got/$line]"; fi

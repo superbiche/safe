@@ -98,8 +98,7 @@ setup() {
   printf '{"install":{"cooldown_days":3}}\n' > "${CONFIG}"
   launcher "${CASE}/bin" "${YARN}"
   LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
-  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-yarn-lane"
-  : > "${LAYOUT}/safe-yarn-lane.bash"
+  safe_test_program "${ROOT}" "${LAYOUT}" safe-yarn-lane
   START=("${LAYOUT}/safe-yarn-lane")
   printf '{}' > "${CASE}/packages.json"
   printf '{"advisories":{},"blocklist":[],"socket":{},"gaps":[]}' > "${AUDIT}"

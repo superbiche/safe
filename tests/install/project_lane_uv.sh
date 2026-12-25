@@ -64,9 +64,10 @@ setup() {
   printf '{"install":{"cooldown_days":3}}\n' > "${CONFIG}"
   ln -s "${REAL_UV}" "${CASE}/bin/uv"
   LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
-  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-uv-lane"
+  safe_test_program "${ROOT}" "${LAYOUT}" safe-uv-lane
   packages '[]'
   printf '{}' > "${CASE}/advisories"
+  rm -f -- "${LAYOUT}/safe-audit"
   cat > "${LAYOUT}/safe-audit" <<STUB
 #!/usr/bin/bash
 known='${CASE}/advisories'

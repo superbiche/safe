@@ -61,9 +61,10 @@ setup() {
   mkdir -p "${PROJ}" "${USER_HOME}" "${CONFIG%/*}" "${REG}" "${CASE}/bin"
   printf '{"install":{"cooldown_days":3}}\n' > "${CONFIG}"
   ln -s "${REAL_CARGO}" "${CASE}/bin/cargo"
-  LAYOUT="$(SAFE_TEST_PORT=safe safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
+  LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
   printf '%s' "${CRATES}" > "${REG}/crates.json"
   printf '{"advisories":{},"blocklist":[],"gaps":[],"critical":0}' > "${AUDIT}"
+  rm -f -- "${LAYOUT}/safe-audit"
   {
     printf '#!/usr/bin/bash\nknown=%q\nlog=%q\n' "${AUDIT}" "${CASE}/audit.log"
     cat <<'STUB'

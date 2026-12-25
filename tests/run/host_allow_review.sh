@@ -73,14 +73,13 @@ esac
 SH
 chmod +x "$tmp/bin/safe-audit-stub"
 # safe-run finds its auditor beside itself and nowhere else (ticket 1682): a copy of safe-run laid out with the stub beside it
-LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --floor 1 --seam SAFE_RUN_NO_INIT --roots-under "$tmp/roots" --root "config=$tmp/config" --root "data=$tmp/data")"
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --floor 1 --roots-under "$tmp/roots" --root "config=$tmp/config" --root "data=$tmp/data")"
 install -m 0755 "$tmp/bin/safe-audit-stub" "$LAYOUT/safe-audit"
 SAFE_RUN="$LAYOUT/safe-run"
 
 # The digest path is derived from the configuration root of the layout's record (<config>/audit): that derivation is what these cases exercise.
 run_safe_run() {
   SAFE_HOST_ALLOW_REVIEW_TIMEOUT=1 \
-  SAFE_RUN_NO_INIT=1 \
     "$SAFE_RUN" "$@"
 }
 
@@ -351,12 +350,12 @@ pass "probes pass --no-init"
 
 # --- review must not seed run state (F1a) ---------------------------------
 fresh="$tmp/fresh"
-FRESH_LAYOUT="$(safe_test_layout "$ROOT" "$fresh/layout" --seam SAFE_RUN_NO_INIT --roots-under "$fresh/roots")"
+FRESH_LAYOUT="$(safe_test_layout "$ROOT" "$fresh/layout" --roots-under "$fresh/roots")"
 "$FRESH_LAYOUT/safe-run" host-allow review --no-audit >/dev/null 2>&1 || true
 [[ ! -e "$fresh/roots/config/run/host-allow.json" ]] || fail "review seeded host-allow.json on a fresh machine"
 [[ ! -e "$fresh/roots/data/run/audit.log" ]] || fail "review seeded audit.log on a fresh machine"
 [[ ! -e "$fresh/roots/config/audit" ]] || fail "review seeded the digest directory on a fresh machine"
-pass "review does not seed trust, audit, or digest state (no SAFE_RUN_NO_INIT)"
+pass "review does not seed trust, audit, or digest state"
 
 # --- chronological last_used across offsets (F3) --------------------------
 # Append order is chronological; the second line is the later instant
@@ -462,6 +461,7 @@ pass "failed preparation and invalid store preserve the last digest"
 
 # Keep the real auditor out of reach, including with a caller PATH that
 # contains a different command under its name.
+rm -f -- "$strict/safe-audit"
 cat >"$strict/safe-audit" <<'SH'
 #!/bin/sh
 [ "$#" = 6 ] && [ "$1 $2 $4 $6" = '--no-init package-audit --ecosystem --json' ] || exit 99

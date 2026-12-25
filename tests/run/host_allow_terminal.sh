@@ -29,7 +29,7 @@ import os, pathlib, pty, select, signal, time
 root = os.environ['ROOT']; fix = pathlib.Path(os.environ['CAP_FIX'])
 def run(name, argv, answer, extra_env=None):
     cap = fix / ('capture-' + name); cap.mkdir(exist_ok=True)
-    env = {'PATH': '/usr/bin:/bin', 'ROOT': root, 'FIX': str(fix), 'HOME': str(fix / 'home'), 'SAFE_RUN_NO_INIT': '1'}
+    env = {'PATH': '/usr/bin:/bin', 'ROOT': root, 'FIX': str(fix), 'HOME': str(fix / 'home')}
     env.update(extra_env or {})
     pid, fd = pty.fork()
     if pid == 0:
@@ -73,9 +73,8 @@ exit 10
 AUDIT
 chmod +x "$tmp/cap-fix/ha-audit"
 mkdir -p "$tmp/cap-fix/ha-layout"
-safe_test_program "$ROOT" "$tmp/cap-fix/ha-layout" safe-run || exit 1
+safe_test_program "$ROOT" "$tmp/cap-fix/ha-layout" safe-run && safe_test_program "$ROOT" "$tmp/cap-fix/ha-layout" safe-core || exit 1
 safe_test_write_roots "$tmp/cap-fix/ha-layout" "$tmp/cap-fix/ha-roots" || exit 1   # a layout of its own has its record
-install -m 0755 "$SAFE_TEST_CORE" "$tmp/cap-fix/ha-layout/safe-core"
 install -m 0755 "$tmp/cap-fix/ha-audit" "$tmp/cap-fix/ha-layout/safe-audit"
 python3 <<'PY' || exit 1
 import os, pathlib, pty, select, signal, time
@@ -83,7 +82,7 @@ root = os.environ['ROOT']; fix = pathlib.Path(os.environ['CAP_FIX'])
 def run(name, argv, mode):
     (fix / "ha-layout" / "safe-audit.mode").write_text(mode)
     cap = fix / ('capture-' + name); cap.mkdir(exist_ok=True)
-    env = {'PATH': '/usr/bin:/bin', 'ROOT': root, 'FIX': str(fix), 'HOME': str(fix / 'home'), 'SAFE_RUN_NO_INIT': '1',
+    env = {'PATH': '/usr/bin:/bin', 'ROOT': root, 'FIX': str(fix), 'HOME': str(fix / 'home'),
            'FIXTURE_AUDIT_MODE': mode}
     pid, fd = pty.fork()
     if pid == 0:

@@ -55,11 +55,11 @@ setup() {
   ln -s "${REAL_COMPOSER}" "${CASE}/bin/composer"
   ln -s "${REAL_PHP}" "${CASE}/bin/php"
   LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
-  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-composer-lane"
-  : > "${LAYOUT}/safe-composer-lane.bash"
+  safe_test_program "${ROOT}" "${LAYOUT}" safe-composer-lane
   printf '[]' > "${REG}/packages.json"
   printf '[http]\n\tsslCAInfo = %s\n' "${WORK}/cert.pem" > "${USER_HOME}/.gitconfig"
   printf '{}' > "${CASE}/advisories"
+  rm -f -- "${LAYOUT}/safe-audit"
   cat > "${LAYOUT}/safe-audit" <<STUB
 #!/usr/bin/bash
 known='${CASE}/advisories'
@@ -552,10 +552,10 @@ case_words_of_the_command() {
   [[ "${RC}" != 0 ]] && pass "a word that takes another source does not pass" || fail "--prefer-source: ${OUT}"
 }
 
-# The compiled safe, as a release will have it: the gate of Composer has the lane in front of it.
+# The command as the wrapper starts it.
 case_the_compiled_gate() {
   local LANE=(safe gate composer)
-  SAFE_TEST_PORT="safe" setup "${FUNCNAME[0]}"
+  setup "${FUNCNAME[0]}"
   packages "${TWO}"
   lane require acme/dev:3.0.0
   expect "safe gate composer goes through the lane" 0 "project lane: composer require"

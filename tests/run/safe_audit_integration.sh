@@ -663,7 +663,7 @@ pass "host-allow add --accept-block records only a typed, advisory-only, exact-v
 # PATH.
 fake="$tmp/fake-install"; decoy="$tmp/decoy-bin"
 mkdir -p "$fake" "$decoy"
-command cp "$LAYOUT/safe-run" "$LAYOUT/safe-core" "$fake/"
+safe_test_program "$ROOT" "$fake" safe-run && safe_test_program "$ROOT" "$fake" safe-core || fail "the programs of the fake install"
 safe_test_write_roots "$fake" "$tmp/fake-roots" || fail "record for the fake install"
 cat > "$fake/safe-audit" <<'SH'
 #!/usr/bin/env bash

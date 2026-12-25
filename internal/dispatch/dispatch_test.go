@@ -13,7 +13,7 @@ import (
 
 func TestIgnored(t *testing.T) {
 	h, _, stderr := testHost(t, "HTTPS_PROXY=http://proxy.invalid", "SOCKET_CLI_API_TOKEN=private-value", "SAFE_DATA_DIR=/x", "SAFE_CONFIG_DIR=",
-		"SAFE_TEST_PORT=safe", "AUBE_SECURITY_SCANNER=/elsewhere/scanner.mjs", "PATH=/usr/bin")
+		"SAFE_TEST_ANYTHING=1", "AUBE_SECURITY_SCANNER=/elsewhere/scanner.mjs", "PATH=/usr/bin")
 	names := Ignored(h)
 	if want := []string{"AUBE_SECURITY_SCANNER", "HTTPS_PROXY", "SAFE_DATA_DIR", "SOCKET_CLI_API_TOKEN"}; !slices.Equal(names, want) {
 		t.Fatalf("got %v, want %v", names, want)

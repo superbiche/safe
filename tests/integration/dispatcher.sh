@@ -48,7 +48,7 @@ safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 shim="$tmp/bin"
 mkdir -p "$shim"
 safe_test_program "$ROOT" "$shim" safe || fail "lay out the dispatcher"
-safe_test_env_passthrough "$shim/safe" || fail "the copy of the dispatcher takes no fixture variables"   # the stub auditor reads its parameters from the environment (SAFE_TEST_*)
+safe_test_set_seam "$shim" env_passthrough fixture || fail "the copy of the dispatcher takes no fixture variables"   # the stub auditor reads its parameters from the environment (SAFE_TEST_*)
 safe_test_write_roots "$shim" "$tmp/shim-roots" || fail "record for the shim directory"
 SHIMF="$(safe_test_front "$shim")"   # the cases name their stores per command (test parameters): the front binds them into the record
 
@@ -220,7 +220,7 @@ refusal_case large-pending 102 14 'Socket score for the fresh release is still p
 refusal_case large-block 104 20 'safe: BLOCKED npm install of a@1.0.0' --yes -g a@1.0.0 b@1.0.0 c@1.0.0 d@1.0.0
 pass "large safe install audits and delegates clean pins while preserving audit refusals"
 
-cp "$SAFE_TEST_CORE" "$shim/safe-core" || fail "copy project scan reader"
+safe_test_program "$ROOT" "$shim" safe-core || fail "copy project scan reader"
 
 # --- safe install project mode ---------------------------------------------
 # No package spec + a manifest in cwd = bulk audit of the project's dependency

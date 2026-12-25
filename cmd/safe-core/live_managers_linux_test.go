@@ -209,7 +209,6 @@ func inSandbox(t *testing.T) {
 	// The test binary holds the whole program: under this name it is the gate.
 	for name, content := range map[string][]byte{
 		"bin/safe":       self,
-		"bin/safe.bash":  []byte("exit 1\n"), // a test build takes its port only beside this file
 		"bin/safe-audit": []byte(liveAuditor),
 		"bin/safe-roots": []byte(fmt.Sprintf("schema=1\nhome=%[1]s/home\nconfig=%[1]s/config\ndata=%[1]s/data\nbin=%[1]s/bin\ncompletions=%[1]s/c\ncache=%[1]s/cache\nzshrc=%[1]s/zshrc\n", scratch)),
 		// The lanes replace the manager's own command. This is about the gate.

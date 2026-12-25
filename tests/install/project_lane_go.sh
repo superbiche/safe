@@ -51,9 +51,10 @@ setup() {
   mkdir -p "${PROJ}" "${USER_HOME}/.config/go" "${CONFIG%/*}" "${PROXY}" "${CASE}/bin"
   printf '{"install":{"cooldown_days":3}}\n' > "${CONFIG}"
   ln -s "${REAL_GO}" "${CASE}/bin/go"
-  LAYOUT="$(SAFE_TEST_PORT=safe safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
+  LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
   printf '%s' "${MODULES}" > "${PROXY}/modules.json"
   printf '{"advisories":{},"blocklist":[],"gaps":[],"critical":0}' > "${AUDIT}"
+  rm -f -- "${LAYOUT}/safe-audit"
   {
     printf '#!/usr/bin/bash\nknown=%q\nlog=%q\n' "${AUDIT}" "${CASE}/audit.log"
     cat <<'STUB'

@@ -25,6 +25,7 @@ layout=$(safe_test_layout "$ROOT" "$TEST_ROOT/bin" --strict-env --roots-under "$
 cd "$TEST_ROOT"
 home=$TEST_ROOT/roots/home
 mkdir -p .git "$home/.local/bin"
+rm -f -- "$layout/safe-audit"
 cat > "$layout/safe-audit" <<'STUB'
 #!/usr/bin/bash
 set -eu
@@ -34,6 +35,7 @@ printf '%s\0' "$@" > "$dir/argv"
 /usr/bin/cat "$dir/payload"   # a program of safe gets the caller's PATH and sets its own
 exit 104
 STUB
+chmod +x "$layout/safe-audit"
 cat > "$TEST_ROOT/payload.json" <<'JSON'
 {
   "spec": "happy-dom@20.11.1",

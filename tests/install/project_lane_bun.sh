@@ -75,8 +75,7 @@ setup() {
   printf '{"install":{"cooldown_days":3}}\n' > "${CONFIG}"
   mkdir -p "${CASE}/bin" && cp "${BUN}" "${CASE}/bin/bun"
   LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
-  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-bun-lane"
-  : > "${LAYOUT}/safe-bun-lane.bash"
+  safe_test_program "${ROOT}" "${LAYOUT}" safe-bun-lane
   START=("${LAYOUT}/safe-bun-lane")
   printf '{}' > "${CASE}/packages.json"
   printf '{"advisories":{},"blocklist":[],"socket":{},"gaps":[]}' > "${AUDIT}"
