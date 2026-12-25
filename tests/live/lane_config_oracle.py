@@ -138,6 +138,15 @@ def run_cases(node, npm_dir, original, root, never):
     check("control variable", (" || control(name)", ""), discover("control_variable", auth, auth + '="\\u0024{PWD}"\n'))
     check("alternate npmrc", disable("!operatorLayer(cfg, layer)"),
           discover("alternate_config", auth, env={"npm_config_userconfig": str(alternate)}))
+    # npm names the entries of its cache by the address it asked: the lane keeps no cache where an address holds a password.
+    def told(expected, rc):
+        status, reply = run("config-audit", doc, rc)
+        return status == 0 and "cause" not in reply and reply.get("credentialsInURL") is expected
+    check("credentials in a registry's address", ("url.username !== '' || url.password !== ''", "false"),
+          lambda: told(True, "@corp:registry=https://user:fixture@npm.corp.example/\n")
+          and told(True, "registry=https://user:fixture@npm.corp.example/\n")
+          and told(True, "@corp:registry=https://token@npm.corp.example/\n")
+          and told(False, "@corp:registry=https://npm.corp.example/\n//npm.corp.example/:_authToken=fixture\n"))
     prefix = root / "redirect"
     (prefix / "etc").mkdir(parents=True)
     (prefix / "etc/npmrc").write_text(auth + "=${FIXTURE_TOKEN}\n")

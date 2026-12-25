@@ -11637,6 +11637,26 @@ case_project_lane_project_npmrc_is_admitted_as_text_before_any_npm_run() {
   pass "$FUNCNAME"
 }
 
+# npm names the entries of its cache by the address it asked. When the operator's own configuration holds a password in a registry's
+# address, the command gets a cache of its own that ends with it, and the one the lane keeps is not touched (ticket 2127).
+case_project_lane_a_password_in_a_registry_address_gets_a_cache_that_ends() {
+  lane_prepare "lane-password-cache" kept@1.0.0
+  printf '@corp:registry=https://user:hunter2@npm.corp.example/\n' > "${HOME_DIR}/.npmrc"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
+  rm -f "${HOME_DIR}/.npmrc"
+  assert_status 0 "$FUNCNAME" || return
+  local line cache total=0
+  while IFS= read -r line; do
+    total=$((total + 1))
+    cache="${line#*--cache=}"; cache="${cache%%$'\t'*}"
+    [[ "${cache}" == */npm-cache && "${cache}" != "${HOME_DIR}/.local/share/safe/"* ]] || { fail "$FUNCNAME: a run used the cache the lane keeps: ${line}"; return; }
+    [[ ! -e "${cache}" ]] || { fail "$FUNCNAME: the cache outlived its command: ${cache}"; return; }
+  done < <(grep -P '^(PROJECTION|REAL)\tnpm\t(?!config\t)' "${LOG_FILE}") # reading the configuration asks no registry
+  (( total >= 2 )) || { fail "$FUNCNAME: too few npm command lines seen (${total})"; return; }
+  assert_err_not_contains_fragment 'hunter2' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
 # S2. Every npm run carries an explicit cache and log destination outside the
 # project and no registry rewriting; the operator's destinations in the
 # environment are checked as strings before the first npm run.
@@ -20046,6 +20066,7 @@ main() {
     case_project_lane_an_interrupted_publication_is_told_by_the_next_command \
     case_project_lane_project_npmrc_is_admitted_as_text_before_any_npm_run \
     case_project_lane_every_npm_command_line_fixes_its_destinations \
+    case_project_lane_a_password_in_a_registry_address_gets_a_cache_that_ends \
     case_project_lane_projection_carries_allow_remote_only_where_the_npm_defines_it \
     case_project_lane_frozen_check_and_frozen_installation_carry_no_allow_remote \
     case_project_lane_a_caller_allow_remote_does_not_decide \

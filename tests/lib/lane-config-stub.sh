@@ -99,5 +99,8 @@ safe_test_lane_config_answer() (
       return
     fi
   done
-  /usr/bin/jq -cn --argjson registries "${reg}" --argjson cfg "${cfg}" '{$registries, platform: ($cfg | {os,cpu,libc,omit,include})}'
+  local credentials=false # the registries of the user's own file are all this stand-in reads of them
+  ! /usr/bin/grep -qsE '^(@[^/]+:)?registry=[a-z]+://[^/]*@' "${HOME}/.npmrc" || credentials=true
+  /usr/bin/jq -cn --argjson registries "${reg}" --argjson cfg "${cfg}" --argjson credentials "${credentials}" \
+    '{$registries, credentialsInURL: $credentials, platform: ($cfg | {os,cpu,libc,omit,include})}'
 )
