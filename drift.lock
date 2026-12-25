@@ -28,7 +28,7 @@ sig = "6927772cb412df9d"
 [[bindings]]
 doc = "docs/configuration.md"
 target = "internal/pkgaudit/policy.go"
-sig = "e814cb0beb2bd41b"
+sig = "0879dd59aab83b28"
 
 [[bindings]]
 doc = "docs/dependencies.md"

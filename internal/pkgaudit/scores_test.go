@@ -144,6 +144,8 @@ func TestAFailedBatchIsNeverClear(t *testing.T) {
 		"no login":              {`{"ok":false,"message":"Unauthorized"}`, failing, "unavailable"},
 		"not an answer":         {`<html>`, "", "unavailable"},
 		"not ok":                {`{"ok":false,"data":[]}`, "", "unavailable"},
+		"repeated alerts":       {`{"ok":true,"data":[{"type":"npm","name":"a","version":"1.0.0","inputPurl":"pkg:npm/a@1.0.0","size":10,"score":{"overall":0.9},"alerts":[` + batchAlert("malware", "critical", "supplyChainRisk") + `],"alerts":[]}]}`, "", "unavailable"},
+		"repeated data":         {`{"ok":true,"data":[` + row("a", "1.0.0", "0", 10, batchAlert("malware", "critical", "supplyChainRisk")) + `],"data":[]}`, "", "unavailable"},
 	} {
 		d := newDesk(t)
 		d.configure(socketOn)

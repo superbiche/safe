@@ -94,12 +94,26 @@ func TestARemovalMakesNoStore(t *testing.T) {
 }
 
 func TestAStoreNobodyCanReadIsNotReplaced(t *testing.T) {
-	for _, damaged := range []string{`{`, `[]`, `{"packages":[]}`, `{"packages":{}}{}`} {
+	for _, damaged := range []string{`{`, `[]`, `{"packages":[]}`, `{"packages":{}}{}`, `{"packages":{},"packages":{}}`, ""} {
 		d := newDesk(t)
 		d.write("config/run/install-known.json", damaged)
 		if err := d.writeReceipt(npm("left", "1.0.0"), "GO", nil, ""); err == nil || d.read("config/run/install-known.json") != damaged {
 			t.Errorf("%s: %v, now %s", damaged, err, d.read("config/run/install-known.json"))
 		}
+	}
+	// A dangling symlink is an unreadable store, never an absent one.
+	d := newDesk(t)
+	if err := os.Symlink(d.path("missing.json"), d.path("config/run/install-known.json")); err != nil {
+		t.Fatal(err)
+	}
+	if store, err := d.readStore(installStore); err == nil || store != nil {
+		t.Errorf("dangling symlink readStore = %v, %v; want error", store, err)
+	}
+	// Repeated members in config.json must not override earlier settings.
+	dCfg := newDesk(t)
+	dCfg.configure(`{"install":{"socket":{"mode":"always"},"socket":{"mode":"never"}}}`)
+	if p := dCfg.install(); p.socketMode == "never" {
+		t.Errorf("repeated member in config.json disabled socket: %+v", p)
 	}
 }
 
