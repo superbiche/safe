@@ -57,6 +57,7 @@ SUITES=(
   tests/install/project_lane_pnpm.sh
   tests/install/project_lane_composer.sh
   tests/install/project_lane_closure_records.sh
+  tests/install/project_lane_bun.sh
   tests/install/project_lane_yarn.sh
   tests/install/project_lane_go.sh
   tests/audit/check_version_aware.sh
