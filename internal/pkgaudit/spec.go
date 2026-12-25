@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"cmp"
 	"regexp"
 	"strings"
 )
@@ -31,8 +32,27 @@ func splitSpec(spec string) (name, version string) {
 	return strings.TrimSpace(spec[:at]), strings.TrimSpace(spec[at+1:])
 }
 
-// left[extra]
-var pythonExtras = regexp.MustCompile(`^([^\[\s]+)\s*\[[^\]]*\]$`)
+var pythonExtras = regexp.MustCompile(`^\s*\[[^\]]*\]`)
+
+// splitRequirement reads a requirement of pip or uv: a name, its extras, then
+// name@version, ==version, a range or nothing, then a marker. A name read with
+// any of the rest in it would be no package that anyone knows: no advisory
+// would name it, and no list would block it.
+func splitRequirement(spec string) (name, version string) {
+	whole, _, _ := strings.Cut(spec, ";")
+	whole = strings.TrimSpace(whole)
+	name = requirementName.FindString(whole)
+	if name == "" {
+		return splitSpec(spec)
+	}
+	version = strings.TrimSpace(pythonExtras.ReplaceAllString(whole[len(name):], ""))
+	for _, exact := range []string{"@", "===", "=="} {
+		if pinned, ok := strings.CutPrefix(version, exact); ok {
+			return name, strings.TrimSpace(pinned)
+		}
+	}
+	return name, cmp.Or(version, "latest")
+}
 
 // addressed separates what a spec with an address calls the package ("left @
 // https://...") from the address, which can hold a credential. It reads the

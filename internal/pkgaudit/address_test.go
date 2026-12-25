@@ -100,9 +100,34 @@ func TestTheNameInASpecIsBlocked(t *testing.T) {
 	}
 }
 
+func TestARequirementOfPip(t *testing.T) {
+	for spec, want := range map[string]string{
+		"left": "left latest", "left==1.0": "left 1.0", "left == 1.0": "left 1.0", "left===1.0": "left 1.0", "left@1.0": "left 1.0", "left@": "left ",
+		"left[a,b]==1": "left 1", "left[a]@1": "left 1", "left [a] == 1 ; python_version < '3.9'": "left 1", "Left_Pad.x[a]": "Left_Pad.x latest",
+		"left; python_version == '3.9'": "left latest", "left[a]>=1,<2": "left >=1,<2", "left>=1,==1.5": "left >=1,==1.5", "left==1.5,<2": "left 1.5,<2",
+		"left~=1.4": "left ~=1.4", "left!=1": "left !=1", "left (>=1)": "left (>=1)", "left==1.*": "left 1.*", "[a]==1": "[a]==1 latest",
+	} {
+		if name, version := splitRequirement(spec); name+" "+version != want {
+			t.Errorf("%s: %q %q", spec, name, version)
+		}
+	}
+}
+
+// pip takes a version of the range, and nobody but pip knows which.
+func TestARangeOfPipHasNoVersion(t *testing.T) {
+	for _, spec := range []string{"left[extra]>=1,<2", "left~=1.0", "left==1.*", "left>=1 ; python_version < '3.9'"} {
+		d := newDesk(t)
+		d.answers["https://pypi.org/pypi/left/json"] = `{"info":{"version":"9.0.0"}}`
+		code, out, errOut := d.run(d.Package, spec, "--ecosystem", "python", "--gate", "install")
+		if asked := strings.Join(d.asked, " "); code != exitWarn || !strings.Contains(asked, `"name":"left"}}`) || strings.Contains(asked, "9.0.0") {
+			t.Errorf("%s: %d, asked %q\n%s%s", spec, code, d.asked, out, errOut)
+		}
+	}
+}
+
 // OSV knows left, not left[extra].
 func TestTheExtrasOfAPythonPackageAreNotItsName(t *testing.T) {
-	for _, spec := range []string{"left[extra]==1.0.0", "left[one,two]@1.0.0", "left [extra] == 1.0.0"} {
+	for _, spec := range []string{"left[extra]==1.0.0", "left[one,two]@1.0.0", "left [extra] == 1.0.0", "left===1.0.0", "left[extra]==1.0.0; python_version < '3.9'"} {
 		d := newDesk(t)
 		d.answers["left@1.0.0"] = highAdvisory
 		if code, out, errOut := d.run(d.Package, spec, "--ecosystem", "python", "--gate", "install"); code != exitWarn {

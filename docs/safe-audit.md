@@ -971,8 +971,9 @@ that exact version's affected ranges.
   nobody, neither a registry nor OSV nor Socket: it is no package they know, and
   it can hold a credential. The name written beside it is held against the
   blocklist and the private registrations, and the verdict is a WARN.
-- The extras of a Python package (`requests[socks]==2.31.0`) are not a part of its
-  name: the audit asks about `requests`.
+- The extras, the range and the marker of a Python requirement
+  (`requests[socks]>=2.31 ; python_version < "3.9"`) are not a part of its name:
+  the audit asks about `requests`. A range has no version that safe can tell.
 - When resolution fails (network, private registry, `||` ranges, git/workspace
   specs), the check degrades to a package-level audit with a WARN floor and
   reason `version_unresolved` — never a silent GO.

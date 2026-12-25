@@ -3,7 +3,6 @@ package pkgaudit
 import (
 	"cmp"
 	"fmt"
-	"strings"
 
 	"github.com/superbiche/safe/internal/auditcli"
 )
@@ -23,8 +22,7 @@ type question struct {
 	// addressed: the spec holds an address, which no public service is asked
 	// about. name is then the whole spec.
 	addressed bool
-	// called is the package's name where name holds more: an address beside it,
-	// or a range of pip.
+	// called is then the package's name beside the address, when there is one.
 	called string
 	// sources are the places the package can come from, empty for the public
 	// default of its ecosystem.
@@ -47,16 +45,7 @@ func (a *Auditor) ask(p auditcli.PackageArgs) (*question, error) {
 	q.ecosystem = ecosystemName(p.Ecosystem)
 	q.name, q.version = splitSpec(p.Spec)
 	if q.ecosystem == "python" {
-		// The way pip writes a version. A name read with its version or its
-		// extras in it would be no package that anyone knows, so no advisory
-		// would name it and no list would block it.
-		if name, version, ok := strings.Cut(p.Spec, "=="); ok {
-			q.name, q.version = strings.TrimSpace(name), strings.TrimSpace(version)
-		}
-		q.name = pythonExtras.ReplaceAllString(q.name, "$1")
-		if name := requirementName.FindString(q.name); name != q.name {
-			q.called = name
-		}
+		q.name, q.version = splitRequirement(p.Spec)
 	}
 	if name, ok := addressed(q.ecosystem, p.Spec); ok {
 		q.addressed, q.called = true, name
