@@ -86,7 +86,7 @@ func (c *command) decide(r *lane.Run, snapshot string) *lane.Stop {
 func (c *command) inputs(r *lane.Run) []string {
 	files := []string{"pyproject.toml", "uv.lock", "uv.toml"}
 	for _, name := range sortedKeys(c.taken) {
-		if inside, own := rel(r.Project, name); own && !slices.Contains(files, inside) {
+		if inside, own := rel(r.Project, name); own && c.taken[name] != aLink && !slices.Contains(files, inside) {
 			files = append(files, inside)
 		}
 	}
@@ -94,26 +94,32 @@ func (c *command) inputs(r *lane.Run) []string {
 }
 
 // changedElsewhere is the first of the other files that an uncommitted change
-// was made to: what setuptools reads beside a manifest, and the files of
-// directories beside or above the project. One of those that no commit holds
-// has no earlier state: it is taken as it is.
+// was made to: a link, what setuptools reads beside a manifest, and the files
+// of directories beside or above the project. One of those that is in no
+// repository has no earlier state: it is taken as it is.
 func (c *command) changedElsewhere(r *lane.Run) string {
 	for _, name := range sortedKeys(c.taken) {
 		dir, base := path.Dir(name), path.Base(name)
 		var files []string
 		inside, own := rel(r.Project, dir)
 		if !own {
-			if _, held := c.commit(r, dir, base); !held {
+			inside, files = dir, []string{base}
+			if !c.commit(r, dir, base).Repository {
 				continue
 			}
-			inside, files = dir, []string{base}
+		}
+		if c.taken[name] == aLink {
+			if to, err := os.Readlink(name); err != nil || to != string(c.head(r, dir, base)) {
+				return laneredact.Text(path.Join(inside, base))
+			}
+			continue
 		}
 		if base == "pyproject.toml" && name != c.higher && c.taken[name] != "absent" {
 			files = append(files, "setup.py", "setup.cfg")
 		}
 		for _, file := range files {
 			raw, _ := os.ReadFile(dir + "/" + file)
-			if committed, _ := c.commit(r, dir, file); !bytes.Equal(raw, committed) {
+			if !bytes.Equal(raw, c.head(r, dir, file)) {
 				return laneredact.Text(path.Join(inside, file))
 			}
 		}
@@ -124,7 +130,7 @@ func (c *command) changedElsewhere(r *lane.Run) string {
 // choosing are the settings that say which packages the project wants, as its
 // dependencies do. The others can change how one is built or where from.
 var choosing = strings.Fields(`dev-dependencies default-groups dependency-groups override-dependencies constraint-dependencies exclude-dependencies
-	sources workspace package managed`)
+	sources workspace`)
 
 // sameSettings reports whether the committed files give uv the same settings.
 func (c *command) sameSettings(r *lane.Run) bool {
@@ -145,29 +151,26 @@ func (c *command) sameSettings(r *lane.Run) bool {
 		if name == "" {
 			continue
 		}
-		committed, held := c.commit(r, path.Dir(name), path.Base(name))
-		if name == c.higher && !held {
+		committed := c.commit(r, path.Dir(name), path.Base(name))
+		if name == c.higher && !committed.Repository {
 			continue
 		}
 		raw, _ := os.ReadFile(c.at(name))
 		if inside, own := rel(r.Project, name); own {
 			raw, _ = os.ReadFile(c.snapshot + "/" + inside)
 		}
-		if !reflect.DeepEqual(settings(raw, name), settings(committed, name)) {
+		if !reflect.DeepEqual(settings(raw, name), settings(committed.Raw, name)) {
 			return false
 		}
 	}
 	return true
 }
 
-// held is what the committed manifest of a directory tells. One beside the
-// project that no commit holds has no earlier state: it is taken as it is.
-func (c *command) held(r *lane.Run, dir string, before bool) bool {
-	if _, own := rel(r.Project, dir); before || own {
-		return before
-	}
-	_, held := c.commit(r, dir, "pyproject.toml")
-	return !held
+// loose reports whether a directory is beside the project and in no
+// repository. It has no earlier state then: it is taken as it is.
+func (c *command) loose(r *lane.Run, dir string) bool {
+	_, own := rel(r.Project, dir)
+	return !own && !c.commit(r, dir, "pyproject.toml").Repository
 }
 
 // headManifest is the committed pyproject.toml of a directory, an empty one
@@ -178,25 +181,24 @@ func (c *command) headManifest(r *lane.Run, dir string) manifest {
 }
 
 func (c *command) head(r *lane.Run, dir, name string) []byte {
-	raw, _ := c.commit(r, dir, name)
-	return raw
+	return c.commit(r, dir, name).Raw
 }
 
-// commit is a file of the head commit, and whether that commit holds it. A
-// commit that cannot be read may.
-func (c *command) commit(r *lane.Run, dir, name string) (raw []byte, held bool) {
+// commit is what the head commit has of a file. One that cannot be read has
+// nothing of it.
+func (c *command) commit(r *lane.Run, dir, name string) lane.Committed {
 	known, asked := c.commits[dir+"/"+name]
 	if !asked {
 		var err error
 		if known, err = lane.ReadCommitted(r.Gate.Host, dir, name); err != nil {
-			known = lane.Committed{Found: true}
+			known = lane.Committed{Repository: true}
 		}
 		if c.commits == nil {
 			c.commits = map[string]lane.Committed{}
 		}
 		c.commits[dir+"/"+name] = known
 	}
-	return known.Raw, known.Found
+	return known
 }
 
 // hadSource reports whether a manifest gives a package that same source.
@@ -210,17 +212,22 @@ func (m manifest) hadSource(name string, entry tomlread.Table) bool {
 	return false
 }
 
-// hadLocked reports whether the committed uv.lock has a package, from the same
-// place when the package gives one. Its version may be another.
-func (c *command) hadLocked(r *lane.Run, p pkg) bool {
+// committedLock is the uv.lock of the head commit, an empty one without it.
+func (c *command) committedLock(r *lane.Run) *lockfile {
 	if !c.headRead {
 		c.headRead = true
 		c.headLock, _ = readLock(c.head(r, r.Project, "uv.lock"))
 	}
 	if c.headLock == nil {
-		return false
+		return &lockfile{}
 	}
-	for _, have := range c.headLock.find(p.name) {
+	return c.headLock
+}
+
+// hadLocked reports whether the committed uv.lock has a package, from the same
+// place when the package gives one. Its version may be another.
+func (c *command) hadLocked(r *lane.Run, p pkg) bool {
+	for _, have := range c.committedLock(r).find(p.name) {
 		if p.source == "" || have.source == p.source && standing(have.from) == standing(p.from) {
 			return true
 		}

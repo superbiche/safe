@@ -104,22 +104,28 @@ func (c *command) above(r *lane.Run) *lane.Stop {
 	for dir := filepath.Dir(r.Project); ; dir = filepath.Dir(dir) {
 		var settings tomlread.Table
 		name := ""
+		var unread error
 		if raw, err := os.ReadFile(dir + "/uv.toml"); err == nil {
 			name = dir + "/uv.toml"
-			if settings, err = tomlread.Parse(raw); err != nil {
-				return c.beyond(r, "a "+name+" that safe cannot read ("+err.Error()+")")
-			}
+			settings, unread = tomlread.Parse(raw)
 		} else if raw, err := os.ReadFile(dir + "/pyproject.toml"); err == nil {
 			if doc, err := tomlread.Parse(raw); err == nil && doc.Table("tool", "uv") != nil {
 				name, settings = dir+"/pyproject.toml", doc.Table("tool", "uv")
 			}
 		}
 		if name != "" {
+			c.higher = name
+			if stop := c.take(r, name); stop != nil {
+				return stop
+			}
+			if unread != nil {
+				return c.beyond(r, "a "+name+" that safe cannot read ("+unread.Error()+")")
+			}
 			if unknown := unknownSettings(settings); len(unknown) > 0 {
 				return c.beyond(r, "the uv setting "+strings.Join(unknown, ", ")+" of "+name)
 			}
-			c.fromFile, c.higher = settings, name
-			return c.take(r, name)
+			c.fromFile = settings
+			return nil
 		}
 		if dir == "/" {
 			return nil

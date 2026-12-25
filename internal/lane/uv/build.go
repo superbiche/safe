@@ -37,8 +37,8 @@ import (
 type build struct {
 	requires []string
 	packages []pkg
-	// committed: every package that builds with it asks for the same in its
-	// committed manifest, and what it resolves to is older than the cooldown.
+	// committed: a package that builds with it did so in the committed files, and
+	// what it resolves to is older than the cooldown.
 	// Then nothing of it is new with this command.
 	committed bool
 	// asked: the committed manifests ask for them, for the same packages and with
@@ -125,12 +125,12 @@ func (c *command) readBuilds(r *lane.Run) *lane.Stop {
 			c.collect(own.name+" with a setup_requires, which only a run can tell", c.ownBefore(r, own.name, own.from))
 			continue
 		}
-		committed := c.asksTheSame(r, own.from, requires)
-		asked := committed && c.ownBefore(r, own.name, own.from) && c.sameSettings(r)
+		committed := c.ownBefore(r, own.name, own.from) && c.asksTheSame(r, own.from, requires)
+		asked := committed && c.sameSettings(r)
 		at := slices.IndexFunc(c.builds, func(b build) bool { return slices.Equal(b.requires, requires) })
 		if at >= 0 {
 			c.builds[at].asked = c.builds[at].asked && asked
-			c.builds[at].committed = c.builds[at].committed && committed
+			c.builds[at].committed = c.builds[at].committed || committed
 			continue
 		}
 		c.builds = append(c.builds, build{requires: requires, committed: committed, asked: asked})
@@ -180,7 +180,7 @@ func (c *command) ownDirectory(r *lane.Run, name string) string {
 			return path.Dir(file)
 		}
 	}
-	for _, lock := range []*lockfile{c.before, c.headLock} { // one whose manifest has no name
+	for _, lock := range []*lockfile{c.before, c.committedLock(r)} { // one whose manifest has no name
 		if lock == nil {
 			continue
 		}
@@ -199,7 +199,7 @@ func (c *command) builtBefore(r *lane.Run, name string) bool {
 	if dir := c.ownDirectory(r, name); dir != "" {
 		return c.ownBefore(r, name, dir)
 	}
-	return c.hadLocked(r, pkg{name: name}) && slices.ContainsFunc(c.headLock.find(name), func(p pkg) bool { return len(c.usable(p)) == 0 })
+	return slices.ContainsFunc(c.committedLock(r).find(name), func(p pkg) bool { return !p.local() && len(c.usable(p)) == 0 })
 }
 
 // ownBefore reports whether a package of the project's own was one in the
@@ -221,7 +221,7 @@ func (c *command) read(r *lane.Run, dir string) (manifest, error) {
 func (c *command) sameReferences(r *lane.Run) bool {
 	for _, name := range sortedKeys(c.taken) {
 		dir := path.Dir(name)
-		if path.Base(name) != "pyproject.toml" || name == c.higher || c.held(r, dir, false) {
+		if path.Base(name) != "pyproject.toml" || name == c.higher || c.loose(r, dir) {
 			continue
 		}
 		m, err := c.read(r, dir)
@@ -235,7 +235,7 @@ func (c *command) sameReferences(r *lane.Run) bool {
 // builtAsBefore reports whether the committed manifest of a directory leaves
 // the same to a build, and has it built with the same.
 func (c *command) builtAsBefore(r *lane.Run, dir string) bool {
-	if c.held(r, dir, false) {
+	if c.loose(r, dir) {
 		return true
 	}
 	m, err := c.read(r, dir)
@@ -263,7 +263,7 @@ func (c *command) builtAsBefore(r *lane.Run, dir string) bool {
 	}
 	setup := setupRequires(dir)
 	return (m.Table["project"] == nil) == (head.Table["project"] == nil) && len(head.Table) > 0 &&
-		slices.Equal(left(m), left(head)) && slices.Equal(requires, had) && why == whyThen &&
+		reflect.DeepEqual(m.uv()["package"], head.uv()["package"]) && slices.Equal(left(m), left(head)) && slices.Equal(requires, had) && why == whyThen &&
 		reflect.DeepEqual(m.Table.Table("build-system"), head.Table.Table("build-system")) &&
 		reflect.DeepEqual(from(m), from(head)) && reflect.DeepEqual(from(root), from(c.headManifest(r, r.Project))) &&
 		(setup == "" || strings.Contains(string(c.head(r, dir, setup)), setupWord))

@@ -1845,10 +1845,10 @@ carry one of these:
 What the project has counts as established when the committed files had the very same thing, whatever dependency was edited since. For a package
 that needs a build that means: the committed `uv.lock` had it without a wheel, or, for one of the project's own, its committed manifest left the
 same to the same build, with the same requirements. A change of the `[tool.uv]` settings that can change a build or an index (all but the lists
-of dependencies, `sources` and `workspace`) takes that away. For anything else, and for the command and the environment, every file the plan
-rests on must be the committed one: `uv.lock`, `uv.toml`, the manifests of the workspace, a `setup.py` or `setup.cfg` beside one, and the manifest
-of a directory beside the project when a commit holds it. Otherwise the command is refused, and the operator can confirm that one command at their
-terminal. `uv remove` is never refused for such a cause.
+of dependencies, `sources` and `workspace`) takes that away. For anything else every file the plan rests on must be the committed one: `uv.lock`,
+`uv.toml`, the manifests of the workspace, a `setup.py` or `setup.cfg` beside one, and the files of a directory beside or above the project that is
+in a repository. For a word of the command or a variable these are the `pyproject.toml`, `uv.lock` and `uv.toml` of the project. Otherwise the
+command is refused, and the operator can confirm that one command at their terminal. `uv remove` is never refused for such a cause.
 A uv older than 0.11 and a `.venv` that is a link go to the ordinary gate in any case: they belong to the machine, not to a change.
 
 **Private indexes and credentials.** An index registered with `safe run private-registry add` is followed. `UV_INDEX_<NAME>_USERNAME` and

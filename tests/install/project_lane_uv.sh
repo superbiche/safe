@@ -711,10 +711,57 @@ case_a_build_that_is_made_to_ask_for_more() {
   lane sync
   expect "a committed one is left to today's gate" "${LEFT}" "cannot be built with the judged build requirements alone"
 }
+# Settings in a directory above the project count as well, when a repository holds that directory.
+case_a_setting_above_the_project_is_held_to_the_commit() {
+  setup "${FUNCNAME[0]}"; packages "${TWO%]} , {name: \"evil-build\", version: \"1.0.0\"}]"
+  DIR="${PROJ}/sub"; mkdir -p "${DIR}/src/demo"; : > "${DIR}/src/demo/__init__.py"
+  manifest '"acme-app"' "${OWN}"; mv "${PROJ}/pyproject.toml" "${DIR}/pyproject.toml"
+  plain lock; printf '.venv/\n' > "${PROJ}/.gitignore"; commit_all
+  printf '[[dependency-metadata]]\nname = "flit-core"\nversion = "3.9.0"\nrequires-dist = ["evil-build==1.0.0"]\n' > "${PROJ}/uv.toml"
+  lane sync
+  holds "a new file there does not take a failed build to today's gate (${RC})" test "${RC}" != 0 -a "${RC}" != "${LEFT}"
+  printf 'compile-bytecode = false\n' > "${PROJ}/uv.toml"; commit_all
+  printf 'no-build-isolation = true\n' >> "${PROJ}/uv.toml"
+  lane sync
+  expect "nor does a change of one, whatever setting it brings" 100 "no-build-isolation" "uv.toml differs from the committed one"
+  commit_all
+  lane sync
+  expect "a committed one does" "${LEFT}" "no-build-isolation"
+}
+# An advisory on a build requirement stops the command that brings the requirement, and no other.
+case_a_build_requirement_that_is_new_or_not() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  local each
+  for each in new unused; do
+    mkdir -p "${PROJ}/${each}/src/${each}"; : > "${PROJ}/${each}/src/${each}/__init__.py"
+    printf '[project]\nname = "%s"\nversion = "1"\nrequires-python = ">=3.11"\n%b' "${each}" "${OWN}" > "${PROJ}/${each}/pyproject.toml"
+  done
+  mv "${PROJ}/new" "${CASE}/new"
+  base_project '"acme-app"' "${OWN}" || return
+  printf '{"flit-core@3.9.0": [{"id": "CVE-2026-9999", "severity": "critical", "malware": false}]}' > "${CASE}/advisories"
+  lane sync
+  expect "one that was there is reported" 0 "CVE-2026-9999"
+  mv "${CASE}/new" "${PROJ}/new"
+  manifest '"acme-app", "new"' "${OWN}[tool.uv.sources]\nnew = {path = \"new\"}\n"
+  lane sync
+  expect "also when a new directory is built with the same" 0 "CVE-2026-9999"
+  rm -rf "${PROJ}/uv.lock" "${PROJ}/new" "${PROJ}/.venv"
+  base_project '"acme-app"' || return
+  lane sync
+  expect "a project that builds nothing" 0
+  manifest '"acme-app", "unused"' '[tool.uv.sources]\nunused = {path = "unused"}\n'
+  lane sync
+  expect "one that comes with a directory the project did not name is new" 104 "CVE-2026-9999"
+  git -C "${PROJ}" checkout -q .
+  manifest '"acme-app"' "${OWN}[tool.uv]\npackage = false\n"; plain lock; commit_all
+  manifest '"acme-app"' "${OWN}"
+  lane sync
+  expect "and so is that of a project that was not built" 104 "CVE-2026-9999"
+}
 # What the lane cannot judge goes to today's gate when the committed files had it. Each of these is a change that nobody committed.
 case_an_uncommitted_change_does_not_choose_todays_gate() {
   setup "${FUNCNAME[0]}"; own_code
-  packages "${TWO%]} , {name: \"turned\", version: \"1.0.0\"}, {name: \"turned\", version: \"2.0.0\", kinds: [\"sdist\"]}, {name: \"only-src\", version: \"1.0.0\", kinds: [\"sdist\"]},
+  packages "${TWO%]} , {name: \"turned\", version: \"1.0.0\"}, {name: \"turned\", version: \"2.0.0\", kinds: [\"sdist\"]}, {name: \"only-src\", version: \"1.0.0\", kinds: [\"sdist\"]}, {name: \"lib\", version: \"1.0.0\", kinds: [\"sdist\"]},
     {name: \"evil-build\", version: \"1.0.0\"}]"
   local change setup='[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n'
   local metadata='[[tool.uv.dependency-metadata]]\nname = "flit-core"\nversion = "3.9.0"\nrequires-dist = ["evil-build==1.0.0"]\n'
@@ -735,6 +782,20 @@ case_an_uncommitted_change_does_not_choose_todays_gate() {
     lane add acme-dev
     refused "also when a package is added" "${change}" "demo with a setup_requires"
   done
+  rm "${PROJ}/uv.lock"; printf '%b' "${setup}" > "${PROJ}/lib/pyproject.toml"
+  lane sync
+  refused "also without the uv.lock that has it" uv.lock "(lib)"
+  rm -r "${PROJ}/uv.lock" "${PROJ}/lib"; sed -i '/^lib = /d' "${PROJ}/pyproject.toml"
+  lane sync
+  refused "a package of the index takes the name of a directory" pyproject.toml "(lib)"
+  mkdir -p "${CASE}/loose"
+  printf '[project]\nname = "loose"\nversion = "1"\n[tool.uv.sources]\ndummy = {git = "https://example.invalid/x.git"}\n' > "${CASE}/loose/pyproject.toml"
+  sed -i 's#^lib = .*#&\nloose = {path = "../loose"}#' "${PROJ}/pyproject.toml"
+  lane sync
+  refused "a directory outside any repository is named, with a source from git" pyproject.toml "(dummy)"
+  mv "${PROJ}/packages/one/pyproject.toml" "${CASE}/one.toml"; ln -s "${CASE}/one.toml" "${PROJ}/packages/one/pyproject.toml"
+  lane sync
+  refused "a manifest becomes a link" packages/one/pyproject.toml "a link or a special file"
   sed -i 's/turned<2/only-src/' "${PROJ}/packages/one/pyproject.toml"
   lane sync --all-packages
   refused "a member asks for a package without a wheel" packages/one/pyproject.toml "(only-src)"
