@@ -1454,9 +1454,11 @@ run_zsh() {
       bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${answers_file}"'"' bash "${CASE_SHELL[@]}")
     command_text="$(capture_stderr "$command_text" "$ERR_FILE")"
     if [[ -n "${LANE_PTY_DELAY:-}" ]]; then
-      # the operator answers late: the answers arrive after LANE_PTY_DELAY seconds
+      # the operator answers late: the answers arrive LANE_PTY_DELAY seconds after the first prompt appeared, however long the machine
+      # took to reach it (without a prompt within a minute, they arrive all the same and the case says what it saw)
       runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE
-        bash -c '(sleep "$1"; cat "$2") | python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:3}"' bash "${LANE_PTY_DELAY}" "${answers_file}" "${CASE_SHELL[@]}")
+        bash -c '(for _ in {1..600}; do ! grep -qE "\[(y/)?N\]" "$3" || break; sleep 0.1; done; sleep "$1"; cat "$2") |
+          python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:4}"' bash "${LANE_PTY_DELAY}" "${answers_file}" "${OUT_FILE}" "${CASE_SHELL[@]}")
     fi
     if [[ "${LANE_PTY_HOLD:-0}" == 1 ]]; then
       # the terminal stays open and gives no answer (no end of input): a prompt waits until it is cancelled
