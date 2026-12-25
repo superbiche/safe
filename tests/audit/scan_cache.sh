@@ -17,7 +17,6 @@ safe_test_setup_isolation || exit 1
 export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_AUDIT="$ROOT/bin/safe-audit"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -37,7 +36,7 @@ SAFE_AUDIT="$(safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --
 
 # Every scanner logs its invocation and emits the minimal valid document the
 # scan pipeline expects on stdout.
-for tool in osv-scanner grype syft govulncheck cargo-audit pip-audit socket npm composer cargo; do
+for tool in osv-scanner grype syft govulncheck cargo-audit pip-audit socket npm composer; do
   cat > "$MOCKBIN/$tool" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$(basename -- "$0")" >> "${SCANNER_LOG:-/dev/null}"
@@ -56,7 +55,7 @@ case "$(basename -- "$0")" in
   # assertion here about the wrong thing.
   npm)         printf '{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}}}\n' ;;
   composer)    printf '{"advisories":{}}\n' ;;
-  cargo)       printf '{"vulnerabilities":{"list":[]}}\n' ;;
+  cargo-audit) printf '{"vulnerabilities":{"list":[]}}\n' ;;
   pip-audit)   printf '{"dependencies":[]}\n' ;;
   govulncheck) printf '{"config":{"protocol_version":"v1.0.0"}}\n' ;;
   *)           printf '{}\n' ;;
@@ -714,57 +713,6 @@ case_result_out_hands_back_a_private_copy() {
   pass "$FUNCNAME"
 }
 
-# derive_key <logical target> <staging root> [filtered lockfile]
-# Calls the key function directly: staging-path independence is a property of
-# the key, not something a local scan can express (its root IS its target).
-derive_key() {
-  local target="$1" root="$2"
-  SA="$SAFE_AUDIT" TARGET="$target" ROOT="$root" FILTERED="${3:-}" bash -c '
-    set -euo pipefail
-    source "$SA" --no-init help >/dev/null 2>&1
-    CURRENT_LOCKFILES=("$ROOT/package-lock.json")
-    CURRENT_MANIFESTS=("$ROOT/package.json")
-    CURRENT_PROJECT_ROOTS=("$ROOT")
-    if [[ -n "$FILTERED" ]]; then
-      # The private filter indexes the resolved directory and npm basename.
-      SCAN_FILTER_PRIVATE_NPM=1
-      SCAN_PRIVATE_NPM_HAS_NS=1
-      SCAN_PRIVATE_NPM_FILTERED=1
-      SCAN_PRIVATE_NPM_OMITTED=1
-      SCAN_PRIVATE_NPM_LOCK_MAP["$(path_abs "$ROOT")/package-lock.json"]="$FILTERED"
-    fi
-    binding=$(scan_cache_key local "$TARGET" "$ROOT")
-    printf "%s" "${binding%%:*}"
-  ' 2>/dev/null
-}
-
-case_key_is_independent_of_the_staging_directory() {
-  prepare_case "staging-independence"
-  # A remote scan stages the target into a fresh mktemp directory every run.
-  # If the absolute staging path entered the key, two scans of an unchanged
-  # remote target would never hit — exactly where a hit is worth most.
-  local a="$CASE_DIR/stage-a" b="$CASE_DIR/stage-b"
-  mkdir -p "$a" "$b"
-  printf '{"name":"demo","version":"1.0.0"}\n' | tee "$a/package.json" > "$b/package.json"
-  printf '{"lockfileVersion":3,"packages":{}}\n' | tee "$a/package-lock.json" > "$b/package-lock.json"
-
-  local key_a key_b key_other
-  key_a="$(derive_key "/remote/project" "$a")"
-  key_b="$(derive_key "/remote/project" "$b")"
-  key_other="$(derive_key "/a/different/project" "$b")"
-
-  [[ -n "$key_a" && "$key_a" == "$key_b" ]] || { printf 'staging path leaked into the key: %s vs %s\n' "$key_a" "$key_b" >&2; fail "$FUNCNAME"; return; }
-  # The logical target still separates projects.
-  [[ "$key_a" != "$key_other" ]] || { printf 'different targets produced the same key\n' >&2; fail "$FUNCNAME"; return; }
-
-  # Content still decides: change a byte, get a different key.
-  printf '{"lockfileVersion":3,"packages":{"x":{}}}\n' > "$b/package-lock.json"
-  local key_changed
-  key_changed="$(derive_key "/remote/project" "$b")"
-  [[ "$key_changed" != "$key_a" ]] || { printf 'content change did not change the key\n' >&2; fail "$FUNCNAME"; return; }
-  pass "$FUNCNAME"
-}
-
 case_symlinked_evidence_is_hashed() {
   prepare_case "symlinked-evidence"
   # Discovery walks regular files, so a symlinked lockfile is invisible to it
@@ -784,21 +732,6 @@ case_symlinked_evidence_is_hashed() {
   run_scan
   assert_no_hit "$FUNCNAME" || return
   assert_scanners_ran "$FUNCNAME" || return
-  pass "$FUNCNAME"
-}
-
-case_filtered_lockfile_link_tracks_both_inputs() {
-  prepare_case "filtered-link"
-  local original="$CASE_DIR/original" filtered="$CASE_DIR/filtered" first second third
-  mv "$CASE_PROJECT/package-lock.json" "$original"
-  ln -s "$original" "$CASE_PROJECT/package-lock.json"
-  printf '{}\n' > "$filtered"
-  first="$(derive_key /fixture "$CASE_PROJECT" "$filtered")" || { fail "$FUNCNAME"; return; }
-  printf '{"packages":{}}\n' > "$filtered"
-  second="$(derive_key /fixture "$CASE_PROJECT" "$filtered")" || { fail "$FUNCNAME"; return; }
-  printf '\n' >> "$original"
-  third="$(derive_key /fixture "$CASE_PROJECT" "$filtered")" || { fail "$FUNCNAME"; return; }
-  [[ -n "$first" && "$first" != "$second" && "$second" != "$third" ]] || { fail "$FUNCNAME"; return; }
   pass "$FUNCNAME"
 }
 
@@ -1050,9 +983,7 @@ main() {
     case_evidence_changed_during_scan_is_not_cached \
     case_source_reading_scanner_is_not_cached \
     case_result_out_hands_back_a_private_copy \
-    case_key_is_independent_of_the_staging_directory \
     case_symlinked_evidence_is_hashed \
-    case_filtered_lockfile_link_tracks_both_inputs \
     case_registry_config_is_part_of_the_key \
     case_python_build_config_is_part_of_the_key \
     case_python_marker_invalidates_cached_selection \

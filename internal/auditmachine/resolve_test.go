@@ -78,8 +78,12 @@ func fixtureTool(t *testing.T, dir, name string) string {
 func TestToolResolution(t *testing.T) {
 	d := t.TempDir()
 	system, caller, probe := d+"/system", d+"/caller\n", d+"/probe with spaces"
-	r, err := NewResolver("../../share/tools.list", system, caller, []string{probe})
+	list, err := os.ReadFile("../../share/tools.list")
 	if err != nil {
+		t.Fatal(err)
+	}
+	r := Resolver{System: system, Caller: caller, Dirs: []string{probe}}
+	if r.Tools, err = ParseTools(string(list)); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"node", "npm", "syft", "curl", "unknown"} {
@@ -192,5 +196,30 @@ func TestTheToolsListIsRead(t *testing.T) {
 		if tools, err := ParseTools(bad); err == nil {
 			t.Errorf("%q: %v", bad, tools)
 		}
+	}
+}
+
+// The mise that says what is installed is the operator's, though the gate
+// takes the caller's.
+func TestTheMiseOfAScanIsTheOperators(t *testing.T) {
+	d := t.TempDir()
+	for _, dir := range []string{"caller", "own", "system"} {
+		if err := os.Mkdir(filepath.Join(d, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, dir, "mise"), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := Resolver{Tools: []Tool{{Name: "mise", Class: "delegate"}}, Caller: d + "/caller", Dirs: []string{d + "/own"}, System: d + "/system"}
+	if got := r.Resolve("mise"); got != d+"/caller/mise" {
+		t.Error(got)
+	}
+	if got := r.ManagementMise(); got != d+"/own/mise" {
+		t.Error(got)
+	}
+	r.Dirs = nil
+	if got := r.ManagementMise(); got != d+"/system/mise" {
+		t.Error(got)
 	}
 }

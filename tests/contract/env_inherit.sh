@@ -228,13 +228,13 @@ if [[ "$RC" == 100 && "$RC2" == 3 && "$(tail -n 1 "$W/err")" == *"safe audit fai
   pass "scratch: the blocklisted fixture with the scratch of safe's own unwritable is not a WARN (100, \"failed with exit 3 (fail closed)\", no host-allow hint); the auditor says audit-infrastructure breakage and exits 3"
 else fail "scratch unwritable: rc=$RC rc2=$RC2 $(tail -n 2 "$W/err" | head -c 300)"; fi
 
-# --- 12. the core's tools scan looks nothing up on the PATH it was started with ----------------------------------------------------------------------------------------------------
+# --- 12. the tools scan looks nothing up on the PATH it was started with ----------------------------------------------------------------------------------------------------
 : > "$RAN"
 for t in mise syft grype; do printf '#!/usr/bin/bash\nprintf "%%s %%s\\n" "%s" "$*" >> %q\nexit 22\n' "$t" "$RAN" > "$X/bin/$t"; chmod +x "$X/bin/$t"; done
 X0="$(digest "$X")"; listing "$X" > "$W/x0.list"
-( cd "$W" && env -i PATH="$X/bin:/usr/bin:/bin" HOME="$RH" "$L/safe-core" tools-scan --cache-dir "$W/toolcache" --dir "$RH" ) >"$W/out" 2>"$W/err"; RC=$?
-if [[ ! -s "$RAN" && "$RC" != 0 ]] && grep -q 'syft missing, grype missing' "$W/err"; then pass "core: tools-scan started directly with a mise, a syft and a grype first on its PATH runs none of them (a tool that is not handed is reported missing)"
-else fail "core tools-scan lookup: rc=$RC ran=[$(cat "$RAN")] $(head -c 200 "$W/err")"; fi
+( cd "$W" && env -i PATH="$X/bin:/usr/bin:/bin" HOME="$RH" "$L/safe-audit" tools-scan --dir "$RH" ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ ! -s "$RAN" && "$RC" != 0 ]] && grep -q 'syft missing, grype missing' "$W/err"; then pass "tools-scan started with a mise, a syft and a grype first on its PATH runs none of them (they are reported missing)"
+else fail "tools-scan lookup: rc=$RC ran=[$(cat "$RAN")] $(head -c 200 "$W/err")"; fi
 rm -f "$X/bin/mise" "$X/bin/syft" "$X/bin/grype"
 
 # --- 13. a caller can lengthen a deadline, never shorten it -------------------------------------------------------------------------------------------------------------------------------
@@ -260,18 +260,10 @@ grep -q 'SAFE_RUN_PREFLIGHT_TIMEOUT=30 is below the 90 seconds' "$W/err" && pass
 rm -f "$RH/.local/bin/socket"
 
 # --- 14. the strict layout starts its programs as an installation does ----------------------------------------------------------------------------------------------------------------
-want="$SAFE_TEST_INTERPRETER_LINE"
-entry_ok() { # a compiled program (SAFE_TEST_PORT) has no interpreter that could read a startup file
-  local program="$L/$1"; [[ ! -f "$program.bash" ]] || program="$program.bash"
-  [[ "$(head -c 2 "$program")" != '#!' || "$(LC_ALL=C head -n 1 "$program" | tr -d '\0')" == "$want" ]]
-}
-if entry_ok safe && entry_ok safe-audit; then
-  pass "strict layout: a program that is still Bash starts with $want"
-else fail "strict layout interpreter line: $(head -c 60 "$L/safe" | tr -cd '[:print:]')"; fi
 printf 'printf "BASH_ENV-RAN\\n" > %q\nexit 0\n' "$W/bashenv-ran" > "$W/bashenv"
 rm -f "$W/bashenv-ran"
 ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" BASH_ENV="$W/bashenv" "$L/safe" gate npm install malice-pkg@1.0.0 ) >"$W/out" 2>"$W/err"; RC=$?
-if [[ "$RC" == 104 && ! -e "$W/bashenv-ran" ]]; then pass "strict layout: a BASH_ENV file never runs and the blocklisted fixture is 104 (the entry runs under bash -p, as installed)"
+if [[ "$RC" == 104 && ! -e "$W/bashenv-ran" ]]; then pass "strict layout: a BASH_ENV file never runs and the blocklisted fixture is 104 (no program of safe is a script)"
 else fail "BASH_ENV under the strict layout: rc=$RC ran=$([[ -e "$W/bashenv-ran" ]] && echo yes || echo no)"; fi
 
 # --- 15. a scanner (the probed class) runs under the operator's own home, never the home that holds nothing ----------------------------------------------------------------------
@@ -286,12 +278,12 @@ printf '{"name":"p","lockfileVersion":3,"packages":{"":{"name":"p","version":"1.
 seen_n="$(grep -c 'HOME='"$RH"'$' "$SC")"; bad_n="$(grep -vc 'HOME='"$RH"'$' "$SC")"
 if (( seen_n >= 1 )) && (( bad_n == 0 )) && ! grep -q 'HOME=/dev/null' "$SC"; then pass "project scan (repo-audit): the scanners it started ($seen_n runs) ran under the operator's home (the record's), none under the home that holds nothing"
 else fail "scanner home, project scan: rc=$RC runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
-# the tools scan (the core under the auditor): mise, syft and grype handed by absolute path, under the record's home as well
+# the tools scan: mise, syft and grype started by absolute path, under the record's home as well
 printf '#!/usr/bin/bash\nprintf "mise HOME=%%s\\n" "$HOME" >> %q\n[[ -d "$HOME" ]] || exit 9\nprintf "{}\\n"\nexit 0\n' "$SC" > "$RH/.local/bin/mise"; chmod +x "$RH/.local/bin/mise"
 : > "$SC"
 ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe-audit" tools-scan ) >"$W/out" 2>"$W/err"; RC=$?
 seen_n="$(grep -c 'HOME='"$RH"'$' "$SC")"; bad_n="$(grep -vc 'HOME='"$RH"'$' "$SC")"
-if grep -q "^syft HOME=$RH\$" "$SC" && grep -q "^grype HOME=$RH\$" "$SC" && (( bad_n == 0 )); then pass "tools scan (the core): the scanners it started (syft, grype; $seen_n runs) ran under the operator's home, none under the home that holds nothing"
+if grep -q "^syft HOME=$RH\$" "$SC" && grep -q "^grype HOME=$RH\$" "$SC" && (( bad_n == 0 )); then pass "tools scan: the scanners it started (syft, grype; $seen_n runs) ran under the operator's home, none under the home that holds nothing"
 else fail "scanner home, tools scan: rc=$RC runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
 # the mise that says which tools are installed is the operator's, never one placed first on the caller's PATH (review round 2: resolved as the delegate it is elsewhere, a fake one answered
 # "nothing installed" and the published report came out empty)
@@ -302,7 +294,7 @@ printf '#!/usr/bin/bash\nprintf "caller-mise %%s\\n" "$*" >> %q\nprintf "{}\\n"\
 if [[ ! -s "$CMSEEN" ]] && grep -q "^mise HOME=$RH\$" "$SC"; then pass "tools scan: a mise placed first on the caller's PATH is not started; the operator's own (the probe directories) says which tools are installed"
 else fail "tools scan mise: rc=$RC caller-mise=[$(tr '\n' ';' < "$CMSEEN")] runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
 
-# --- 16. a delegate started as a tool (npm audit, composer audit, cargo audit) gets the caller's environment as it came, never the home that holds nothing and never the tools' home -----------------
+# --- 16. a delegate started as a tool (npm audit, composer audit) gets the caller's environment as it came, never the home that holds nothing and never the tools' home -----------------
 DN="$W/dtool-bin"; mkdir -p "$DN" "$W/caller-home"; DSEEN2="$W/dtool.seen"; : > "$DSEEN2"
 printf '#!/usr/bin/bash\nprintf "%%s HOME=%%s REG=%%s TMPDIR=%%s PATH0=%%s\\n" "$1" "$HOME" "$NPM_CONFIG_REGISTRY" "$TMPDIR" "${PATH%%%%:*}" >> %q\nprintf "{}\\n"\nexit 0\n' "$DSEEN2" > "$DN/npm"; chmod +x "$DN/npm"
 : > "$SC"
@@ -342,7 +334,9 @@ dash_refused "a configured machine's host, machine-audit --machine" "its host" m
 dash_refused "a configured machine's host, machine-audit --all" "its host" machine-audit --deps-only --all
 dash_refused "a configured machine's host, setup <machine>" "its host" setup remote1
 dash_refused "a configured machine's host, ioc --machine" "its host" ioc some-identifier --machine remote1
-dash_refused "an unconfigured machine name taken as the host" "machine -oProxyCommand" machine-audit --deps-only --machine "-oProxyCommand=$W/proxy-program"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$W/caller-home" "$L/safe-audit" machine-audit --deps-only --machine "-oProxyCommand=$W/proxy-program" ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ "$RC" == 1 && ! -s "$SSHSEEN" && ! -e "$PROXYRAN" ]] && grep -q 'unknown machine: "-oProxyCommand' "$W/err"; then pass "a name the register does not hold is never taken as a host word (no ssh started)"
+else fail "unknown machine name: rc=$RC ssh=[$(tr "\n" ";" < "$SSHSEEN")] err=[$(head -c 600 "$W/err" | tr "\n" "|")]"; fi
 rm -f "$TOOLS/ssh" "$MACHINES"
 
 # --- 18. doctor --json: the probes of the report run as the tools run (podman under the record's home), and the components record is shown -------------------------------------------------

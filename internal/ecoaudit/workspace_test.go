@@ -40,7 +40,20 @@ func TestWorkspaceDecisions(t *testing.T) {
 		{"missing-bundle", dep, hoist, `{"bundleDependencies":["other"]}`, outOfStep},
 		{"bad-manifest", dep, hoist, "{", outOfStep},
 		{"different-name", `{"name":"old"}`, "", `{"name":"new"}`, outOfStep},
+		{"required-peer", peer, "", `{"peerDependencies":{"x":"1"},"peerDependenciesMeta":{"x":{"optional":false}}}`, unresolved},
+		{"nearest-empty-version", dep, hoist + `,"packages/ui/node_modules/x":{"version":""}`, dep, unresolved},
+		{"nearest-not-a-record", dep, hoist + `,"packages/ui/node_modules/x":"1"`, dep, unresolved},
+		// npm takes every value that is not empty, zero or false for a link.
+		{"word-link", dep, `,"node_modules/x":{"link":"yes","version":"1","resolved":"lib"},"lib":{"version":"1"}`, dep, unresolved},
+		{"false-link", dep, `,"node_modules/x":{"link":false,"version":"1"}`, dep, covered},
+		{"link-to-a-word-link", dep, `,"node_modules/x":{"link":true,"resolved":"lib"},"lib":{"link":"yes"}`, dep, unresolved},
+		{"link-to-an-installed-package", dep, `,"node_modules/x":{"link":true,"resolved":"node_modules/y"},"node_modules/y":{"version":"1"}`, dep, unresolved},
+		{"name-with-a-slash", `{"dependencies":{"a/b":"1"}}`, `,"node_modules/a/b":{"version":"1"}`, `{"dependencies":{"a/b":"1"}}`, unresolved},
+		{"name-with-a-backslash", `{"dependencies":{"a\\b":"1"}}`, `,"node_modules/a\\b":{"version":"1"}`, `{"dependencies":{"a\\b":"1"}}`, unresolved},
+		{"empty-name", `{"dependencies":{"":"1"}}`, `,"node_modules/":{"version":"1"}`, `{"dependencies":{"":"1"}}`, unresolved},
+		{"name-with-a-line-break", `{"dependencies":{"x\n":"1"}}`, `,"node_modules/x\n":{"version":"1"}`, `{"dependencies":{"x\n":"1"}}`, unresolved},
 		{"link-member", `{"link":true}`, "", "{}", ""},
+		{"word-link-member", `{"link":"yes"}`, "", "{}", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			idx := indexLock([]byte(workspaceLock(tc.entry, tc.extra)))
@@ -109,6 +122,11 @@ func TestCoverageBoundaries(t *testing.T) {
 		t.Fatal("symlinked path")
 	}
 	link("ws/.npmrc", "missing")
+	check(member, "ok", rootSelects)
+	if err := os.Remove(base + "/ws/.npmrc"); err != nil {
+		t.Fatal(err)
+	}
+	write("ws/.npmrc/file", "")
 	check(member, "ok", rootSelects)
 	write("ws/npm-shrinkwrap.json", "{}")
 	check(member, "ok", "")

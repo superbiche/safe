@@ -92,6 +92,19 @@ func TestScanGuidance(t *testing.T) {
 	}
 }
 
+// The tools to install are those of the machine that reads the files.
+func TestACopyIsAuditedWithTheToolsOfThisMachine(t *testing.T) {
+	lines := strings.Join(ScanCheck{Machine: "far", QuotedMachine: "far", ProjectTools: true, Copied: true}.Guidance([]string{"npm"}).Warnings, "\n")
+	for _, want := range []string{"far: its files are copied and audited here", "this machine missing project audit tools for discovered ecosystems: npm", "this machine: install", "--machine far"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("no %q in:\n%s", want, lines)
+		}
+	}
+	if strings.Contains(lines, "far: install") || strings.Contains(lines, "far missing") {
+		t.Error(lines)
+	}
+}
+
 func TestScanAnswer(t *testing.T) {
 	for _, answer := range []string{"y", "Y", "yes"} {
 		if g := ScanAnswer("host", answer); g.Action != "continue" || len(g.Warnings) > 0 {

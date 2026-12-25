@@ -29,7 +29,7 @@ TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 
 SIX='SAFE_AUDIT_BIN|SAFE_AUDIT_PATH|SAFE_GATE_AUDIT_BIN|SAFE_GATE_LIB|SAFE_CORE_BIN|SAFE_RUN_PATH'
-PROGRAMS=(bin/safe-audit)
+PROGRAMS=(install.sh uninstall.sh)   # the programs that are compiled are held by tests/contract/env_lint.sh
 LINTED=("${PROGRAMS[@]}" share/scanner.mjs)   # the adapter is code the host runs: it names its auditor by the path install.sh rendered into it
 
 # ---- 1. the lint ----------------------------------------------------------------------------------------------------------------------------

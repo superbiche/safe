@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/superbiche/safe/internal/auditmachine"
 	"github.com/superbiche/safe/internal/auditremote"
 	"github.com/superbiche/safe/internal/audittool"
+	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/staging"
 )
@@ -29,12 +31,25 @@ func (o *remote) close() {
 }
 
 // remote puts the program on a machine, once per command.
-func (r *run) remote(m auditmachine.Machine) (*remote, error) {
+func (r *run) remote(m auditmachine.Machine) (*remote, error) { return r.reach(m, false) }
+
+// reach also says, for a scan, which scanners the machine lacks before the
+// program is copied there: the operator can stop here and install them.
+func (r *run) reach(m auditmachine.Machine, scan bool) (*remote, error) {
 	if o := r.remotes[m.Name]; o != nil {
 		return o, nil
 	}
 	session := auditremote.Session{Home: r.h.Roots.Home, Socket: r.h.Caller.Get("SSH_AUTH_SOCK")}
-	guest, err := session.Open(r.ctx, r.h.Deadline("SAFE_AUDIT_SSH_CONNECT_TIMEOUT"), m.Host, r.h.Exe, r.h.Stderr)
+	guest, err := session.Open(r.ctx, r.h.Deadline("SAFE_AUDIT_SSH_CONNECT_TIMEOUT"), m.Host, auditmachine.CoreTools(), r.h.Stderr)
+	if err == nil {
+		if scan && len(guest.Lacks) > 0 {
+			audittool.Warnf(r.h, "%s: it does not have %s; safe audit setup %s --bundle <scanners.tar.gz> installs them there (safe audit setup --create-bundle makes the bundle from the scanners of this machine)",
+				m.Name, strings.Join(guest.Lacks, ", "), gate.ShellWord(m.Name))
+		}
+		if err = guest.Load(r.ctx, r.h.Exe); err != nil {
+			guest.Close()
+		}
+	}
 	var other *auditremote.Platform
 	switch {
 	case errors.As(err, &other):
@@ -96,7 +111,7 @@ func (o *remote) stage(j job, dest string) error {
 // of that machine, else with a copy of this one's syft. The other modes copy
 // the files they read and scan them here.
 func (r *run) scanRemote(m auditmachine.Machine, j job) (string, error) {
-	o, err := r.remote(m)
+	o, err := r.reach(m, true)
 	switch {
 	case errors.Is(err, auditremote.ErrUnreachable):
 		audittool.Warnf(r.h, "%s: host unreachable; skipping scan", m.Name)

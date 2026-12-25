@@ -597,11 +597,8 @@ shapes in uncommitted changes refuse with `[lane: project]`; a global command, i
 `--global` only, keeps the checks below ([routing](configuration.md)). Private names matching an
 operator-authorized private registry are judged inside the lane by their origin binding without
 sending them to public audit services, and the post-publication scan passes `--filter-private-npm`
-to `repo-audit` so private npm entries are filtered out of npm scanners (`npm audit` runs in a
-fresh directory holding only the filtered lockfile and manifest, with no `.npmrc`) while every other
-ecosystem in the project is still scanned and reported ([private registries](private-registries.md)).
-
-For the gate's own Node-backed steps outside the lane (the project scan's `npm audit`, the private-registry scope query, the standing-pin `prefix`/`root` questions and the `scripts-allow` `npm --version` check — ticket 2906), the lane's allow-list filters `NODE_OPTIONS` without refusing (admitted tokens are carried, every other token and `npm_config_node_options` are dropped), while the delegated command keeps the caller's environment as it came. The Socket CLI and the scanners get no `NODE_OPTIONS` at all.
+to `repo-audit`, which records how many private npm entries were kept from the scanners that ask a public
+service ([private registries](private-registries.md)). For the gate's own Node-backed steps outside the lane (the project scan's `npm audit`, the private-registry scope query, the standing-pin `prefix`/`root` questions and the `scripts-allow` `npm --version` check — ticket 2906), the lane's allow-list filters `NODE_OPTIONS` without refusing (admitted tokens are carried, every other token and `npm_config_node_options` are dropped), while the delegated command keeps the caller's environment as it came. The Socket CLI and the scanners get no `NODE_OPTIONS` at all.
 
 When an operator-authorized private registry exists, project operations also
 check the origin binding of their private identities before delegating

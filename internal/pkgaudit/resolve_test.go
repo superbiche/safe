@@ -108,6 +108,7 @@ func TestTheSourcesOfACommand(t *testing.T) {
 		{name: "the environment before it", ecosystem: "npm", spec: "left", environ: []string{"npm_config_registry=https://env.example"}, files: map[string]string{"home/.npmrc": "registry=https://npm.example"}, want: []string{"https://env.example"}},
 		{name: "a scope", ecosystem: "npm", spec: "@a/b", files: map[string]string{"home/.npmrc": "@a:registry=https://a.example\nregistry=https://npm.example"}, want: []string{"https://a.example"}},
 		{name: "pip.conf", ecosystem: "python", spec: "torch", files: map[string]string{"home/.config/pip/pip.conf": "[global]\nExtra_Index_URL :\n  https://a.example\n  https://b.example\n"}, want: []string{"https://a.example", "https://b.example"}},
+		{name: "a named index of uv, as it was written", ecosystem: "python", spec: "torch", environ: []string{"UV_INDEX=p=https://pypi.org/simple"}, want: []string{"p=https://pypi.org/simple"}},
 		{name: "no index", ecosystem: "python", spec: "torch", environ: []string{"PIP_NO_INDEX=yes"}, want: []string{noIndex}},
 		{name: "GOPROXY", ecosystem: "go", spec: "a.example/b", environ: []string{"GOPROXY=https://go.example|https://proxy.golang.org,direct"}, want: []string{"https://go.example"}},
 		{name: "cargo's default registry", ecosystem: "cargo", spec: "serde", environ: []string{"CARGO_REGISTRY_DEFAULT=my-own", "CARGO_REGISTRIES_MY_OWN_INDEX=https://cargo.example"}, want: []string{"https://cargo.example"}},

@@ -39,6 +39,7 @@ exec sh -c "$command"`, 0o755)
 	writeMode(t, clients+"/scp", `#!/bin/sh
 for dest do from=$last; last=$dest; done
 printf 'scp %s\n' "$dest" >> `+o.log+`
+[ ! -e "`+o.home+`/full" ] || exit 1
 cp "$from" "${dest#*:}"`, 0o755)
 	if uname != "" {
 		writeMode(t, o.tools+"/uname", "#!/bin/sh\necho "+uname, 0o755)
@@ -200,6 +201,53 @@ func TestAMachineThatIsOffIsPassedOver(t *testing.T) {
 	hasAll(t, "stderr", m.stderr(t), "far: host unreachable; skipping scan")
 	if code := Setup(m.h, []string{"--machine", "far"}); code != 1 {
 		t.Errorf("setup: exit %d", code)
+	}
+}
+
+func TestANameThatIsNotRegisteredIsNeverAMachineThatIsOff(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	o := m.reach(t, "")
+	for name, code := range map[string]int{
+		"machine-audit": Scan(m.h, "machine-audit", []string{"--machine", "local,fra"}),
+		"setup":         Setup(m.h, []string{"fra"}),
+		"diff":          Diff(m.h, []string{"--machine", "fra"}),
+		"ioc":           IOC(m.h, []string{"CVE-2026-1", "--machine", "fra"}),
+	} {
+		if code != 1 {
+			t.Errorf("%s: exit %d", name, code)
+		}
+	}
+	const refusal = `unknown machine: "fra" (known: local, far); add a machine to `
+	if n := strings.Count(m.stderr(t), refusal); n != 4 {
+		t.Errorf("%d refusals: %s", n, m.stderr(t))
+	}
+	if regular(o.log) || m.seen(t, "osv-scanner.args") != "" {
+		t.Error("something was started")
+	}
+}
+
+// The operator reads it while they can still stop: here the copy fails.
+func TestTheMissingScannersAreSaidBeforeAnythingIsCopied(t *testing.T) {
+	const line = "far: it does not have osv-scanner, grype, syft; safe audit setup far --bundle <scanners.tar.gz> installs them there"
+	for _, there := range []bool{false, true} {
+		m := newMachine(t)
+		m.scanners(t)
+		o := m.reach(t, "")
+		if there {
+			o.scannersThere(t, m)
+		}
+		write(t, o.home+"/full", "")
+		if code := Scan(m.h, "machine-audit", []string{"--machine", "far"}); code != 1 {
+			t.Errorf("exit %d", code)
+		}
+		if strings.Contains(m.stderr(t), line) == there {
+			t.Errorf("its scanners are there: %v, stderr: %s", there, m.stderr(t))
+		}
+		o.left(t)
+		if code := Setup(m.h, []string{"far", "--bundle", "x"}); code != 1 || strings.Count(m.stderr(t), "it does not have") > 1 {
+			t.Errorf("setup: exit %d: %s", code, m.stderr(t))
+		}
 	}
 }
 

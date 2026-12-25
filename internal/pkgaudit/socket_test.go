@@ -200,3 +200,11 @@ func TestAFailureOfSocketIsOneOfOurOwnWords(t *testing.T) {
 		t.Errorf("text before the answer: %+v", reading)
 	}
 }
+
+func TestSocketNamesAnEcosystemAsAPackageURLDoes(t *testing.T) {
+	for ecosystem, want := range map[string]string{"npm": "npm", "pip": "pypi", "cargo": "cargo", "go": "golang", "composer": "composer"} {
+		if got := purlType(ecosystemName(ecosystem)); got != want {
+			t.Errorf("%s: %s, want %s", ecosystem, got, want)
+		}
+	}
+}

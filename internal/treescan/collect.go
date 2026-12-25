@@ -455,12 +455,14 @@ func (c *collector) composer(dir string) ecoaudit.Row {
 	return ecoaudit.Normalize(scanner, out, evidence, "audited composer.lock (no installed packages)")
 }
 
-// cargo names the lockfile: without one, cargo-audit would write it.
+// cargo names the lockfile: without one, cargo-audit would write it. The
+// scanner is started by its own path. Through cargo, the first cargo-audit of
+// the caller's PATH would answer, which can be a file of the project.
 func (c *collector) cargo(dir string) ecoaudit.Row {
 	if !regular(filepath.Join(dir, "Cargo.lock")) {
 		return notRun("cargo-audit", "skipped", "Cargo.lock missing: Rust dependencies at this root were not audited; provide the lockfile and retry")
 	}
-	return ecoaudit.Normalize("cargo-audit", c.in(dir, "cargo", nil, "audit", "--json", "--file", "Cargo.lock"), "", "")
+	return ecoaudit.Normalize("cargo-audit", c.in(dir, "cargo-audit", nil, "audit", "--json", "--file", "Cargo.lock"), "", "")
 }
 
 // govulncheck loads the packages of the project, and Go downloads the modules

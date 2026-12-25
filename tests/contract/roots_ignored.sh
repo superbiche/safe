@@ -42,8 +42,10 @@ RC=0; env "${OLD[@]}" "$L/safe-run" --no-init malice-pkg@1.0.0 >"$W/o" 2>"$W/e" 
 [[ "$RC" != 0 ]] && grep -q 'blocklist' "$W/e" && pass "a block in the record's store is consulted whatever store a variable names empty" || fail "block: rc=$RC $(tail -n 2 "$W/e")"
 out="$(env "${OLD[@]}" "$L/safe-run" --no-init status 2>/dev/null)"
 [[ "$out" == *"$CFG/run"* && "$out" == *"$DATA/run"* && "$out" != *"$OTHER"* ]] && pass "safe-run keeps its stores at <config>/run and <data>/run of the record" || fail "safe-run roots: $out"
-out="$(env "${OLD[@]}" SAFE_TEST_AUDIT="$L/safe-audit" bash -c 'set -- --no-init --version; source "$SAFE_TEST_AUDIT" >/dev/null; printf "%s\n%s\n%s\n%s\n" "$CONFIG_DIR" "$DATA_DIR" "$RUN_STORE_DIR" "$(socket_cache_dir)"' 2>/dev/null)"
-[[ "$out" == "$CFG/audit"$'\n'"$DATA/audit"$'\n'"$CFG/run"$'\n'"$(safe_test_root "$L" cache)/socket" ]] && pass "safe-audit keeps its state at <config>/audit, <data>/audit, <config>/run and <cache>/socket of the record" || fail "safe-audit roots: $out"
+out="$(env "${OLD[@]}" "$L/safe-audit" --no-init status 2>&1)"
+[[ "$out" == *"config: $CFG/audit"$'\n'"data:   $DATA/audit"$'\n'* && "$out" != *"$OTHER"* ]] && pass "safe-audit keeps its state at <config>/audit and <data>/audit of the record" || fail "safe-audit roots: $out"
+RC=0; env "${OLD[@]}" "$L/safe-audit" --no-init package-audit malice-pkg@1.0.0 >"$W/o" 2>"$W/e" </dev/null || RC=$?
+[[ "$RC" == 20 ]] && grep -q '^Blocklist: *BLOCK' "$W/o" && pass "safe-audit reads the blocklist of the record's store whatever store a variable names empty" || fail "safe-audit blocklist: rc=$RC $(tail -n 3 "$W/o" "$W/e")"
 # the gate, with an auditor that warns about every package: only a grant lets a version through
 G="$(safe_test_layout "$ROOT" "$W/gate" --root "config=$CFG" --root "data=$DATA")"; mkdir -p "$W/manager"
 printf '#!/usr/bin/env bash\nexit 10\n' > "$G/safe-audit"; printf '#!/usr/bin/env bash\n[[ "$1" != install ]] || echo started\n' > "$W/manager/npm"; chmod +x "$G/safe-audit" "$W/manager/npm"
@@ -116,10 +118,6 @@ DEV="$W/dev"; mkdir -p "$DEV/cmd/safe-core"
 printf 'package main\n' > "$DEV/cmd/safe-core/main.go"
 for f in safe safe-run safe-audit; do safe_test_program "$ROOT" "$DEV/bin" "$f"; done
 install -m 0755 "$SAFE_TEST_CORE" "$DEV/bin/safe-core"
-if compgen -G "$ROOT/bin/safe-*" >/dev/null; then   # a program that is still Bash reads the lists of the checkout
-  mkdir -p "$DEV/share" "$DEV/docs/contract"
-  cp "$ROOT/share/tools.list" "$DEV/share/"; cp "$ROOT/docs/contract/agent-contract.json" "$DEV/docs/contract/"
-fi
 HOMEDIR="$W/dev-home"; mkdir -p "$HOMEDIR"
 RC=0; ( cd "$W" && env HOME="$HOMEDIR" "$DEV/bin/safe" status ) >"$W/o" 2>"$W/e" || RC=$?
 if [[ "$RC" == 0 && -z "$(find "$HOMEDIR" -mindepth 1 -print -quit)" ]] && grep -q 'development checkout: no record' "$W/o" && [[ -d "$DEV/.safe-dev-roots" ]]; then

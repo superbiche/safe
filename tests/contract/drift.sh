@@ -179,20 +179,6 @@ case_release_check_reads_the_versions_as_written() {
   fi
 }
 
-case_audit_version_constant_matches_version_file() {
-  # bin/safe-audit carries its own expected version because it is installed as
-  # a standalone executable and pins safe-core unconditionally: a second version
-  # source, which drifted from VERSION in the past.
-  local file_v const_v
-  file_v="$(tr -d '[:space:]' < "$ROOT/VERSION")"
-  const_v="$(sed -n 's/^SAFE_VERSION="\(.*\)"$/\1/p' "$ROOT/bin/safe-audit" | head -n 1)"
-  if [[ -n "$file_v" && "$file_v" == "$const_v" ]]; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (VERSION file '$file_v' vs bin/safe-audit SAFE_VERSION '$const_v')"
-  fi
-}
-
 case_contract_never_suggests_latest() {
   # The standing operator ruling: allow entries are pinned to resolved
   # versions, and nothing safe prints may model `@latest` as acceptable.
@@ -265,7 +251,6 @@ case_release_follow_tree_has_no_gitattributes
 case_explain_json_is_the_contract_verbatim
 case_explain_text_renders_from_the_contract
 case_contract_never_suggests_latest
-case_audit_version_constant_matches_version_file
 case_release_check_reads_the_versions_as_written
 case_infra_cause_sets_match_between_gates
 # A supported host need not have the hex dumper that comes with vim, and where it is missing a suite does not say so: its fixtures come out empty and the

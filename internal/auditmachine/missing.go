@@ -73,6 +73,7 @@ func SetupGuidance(machine string, absent []string, recheck bool) Guidance {
 type ScanCheck struct {
 	Machine, QuotedMachine, QuotedProject string
 	ProjectTools, Terminal, AllowMissing  bool
+	Copied                                bool // this machine reads a copy of its files, with its own tools
 }
 
 // Guidance keeps the partial-report option confined to project tools.
@@ -91,11 +92,16 @@ func (c ScanCheck) Guidance(absent []string) Guidance {
 	scope, description := "required scanners", "partial audit"
 	if c.ProjectTools {
 		scope, description = "project audit tools", "incomplete ecosystem audit"
-		g.Warnings = []string{
-			machine + " missing project audit tools for discovered ecosystems: " + list,
-			machine + ": without these tools, ecosystem CVE counts would be incomplete.",
-			machine + ": install missing tools manually after verification:",
+		where := machine
+		if c.Copied {
+			where = "this machine"
+			g.Warnings = []string{machine + ": its files are copied and audited here, with the tools of this machine"}
 		}
+		g.Warnings = append(g.Warnings,
+			where+" missing project audit tools for discovered ecosystems: "+list,
+			machine+": without these tools, ecosystem CVE counts would be incomplete.",
+			where+": install missing tools manually after verification:",
+		)
 	} else {
 		g.Warnings = []string{
 			machine + " missing required scanners: " + list,

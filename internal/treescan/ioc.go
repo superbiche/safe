@@ -74,15 +74,9 @@ func IOC(h *host.Host, args []string) int {
 		}
 		var targets []auditmachine.Machine
 		if !update || len(selectors) > 0 {
-			machines, err := auditmachine.Load(r.machinesFile())
-			if err == nil {
-				targets, err = machines.Targets(selectors)
-			}
-			if err != nil {
-				return fmt.Errorf("cannot resolve machines from %s", r.machinesFile())
-			}
-			if len(targets) == 0 {
-				return errors.New("no target machines resolved")
+			var err error
+			if targets, err = auditmachine.Select(r.machinesFile(), selectors); err != nil {
+				return err
 			}
 			if err := r.checkHosts(targets); err != nil {
 				return err

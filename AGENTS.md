@@ -48,7 +48,7 @@ Running `install.sh` is pre-authorized whenever it makes the live gate better â€
 
 ## Releases
 
-`VERSION` is the version `install.sh` builds into the program. The `SAFE_VERSION` constant of `bin/safe-audit` moves with it (drift-suite guarded) as long as that program is Bash. Update `CHANGELOG.md` (`## Unreleased` section) with behavior changes in the same PR.
+`VERSION` is the one version: `install.sh` builds it into the program. Update `CHANGELOG.md` (`## Unreleased` section) with behavior changes in the same PR.
 
 ## Tests
 
@@ -65,25 +65,18 @@ suite's scratch and two names for one root that already holds content. The insta
 `safe_test_installer` lays out, whose passwd home is a test parameter; a suite never runs either bare. `tests/contract/roots_lint.sh`
 holds that no program reads a root from the environment.
 
-Before porting a Bash feature to Go, check its callers and deployed use.
-Remove confirmed obsolete features and their dedicated migration code.
-If retirement is uncertain, confirm it with Michel before removing anything.
-Keep protections that still apply to old inputs and test them independently.
+Every program is Go; what stays in shell is the PATH wrappers, the completions
+and `install.sh` / `uninstall.sh`, which only build and start the installer.
+The suites drive the working-tree binary: `tests/lib/safe-core.sh` builds it and
+lays it out as an installation does (`safe_test_layout`); no variable names a
+component. `tests/run-all.sh` exports `SAFE_TEST_STRICT=1`, under which a missing
+Go toolchain fails `tests/go/run.sh` instead of skipping, and refuses
+unregistered suites: every `tests/*/*.sh` file must appear in `SUITES` or its
+explicit exclusion list.
 
-Parity belt (Go migration law): a slice migrating a surface to Go ports that
-surface's tests to Go in the same slice, AND the surface's existing bash suite
-stays registered in `tests/run-all.sh` (`SUITES`) and stays green run against
-the Go implementation until the commit that deletes the surface's bash
-implementation â€” only that commit may remove the suite. Live instance today:
-suites build the working-tree Go binary via `tests/lib/safe-core.sh` and lay it
-out beside copies of the components (`safe_test_layout`): no variable names a
-component. Belt-not-run is red: `tests/run-all.sh` exports
-`SAFE_TEST_STRICT=1`, under which a missing Go toolchain fails
-`tests/go/run.sh` instead of skipping. `tests/run-all.sh` refuses unregistered
-suites: every `tests/*/*.sh` file must appear in `SUITES` or its explicit
-exclusion list. The suite-to-surface mapping (which commit may drop which
-suite) is deliberately law, not tooling, until the mixed-era binary shape is
-ruled.
+Before retiring a feature, check its callers and deployed use, and confirm with
+Michel when that is uncertain. Keep the protections that still apply to old
+inputs and test them independently.
 
 ## Git
 

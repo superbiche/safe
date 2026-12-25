@@ -117,23 +117,8 @@ func ParseScan(command string, args []string, machinesFile string) (ScanCommand,
 		}
 	}
 	var err error
-	c.Targets, err = commandTargets(machinesFile, selectors)
+	c.Targets, err = Select(machinesFile, selectors)
 	return c, err
-}
-
-func commandTargets(machinesFile string, selectors []string) ([]Machine, error) {
-	ms, err := Load(machinesFile)
-	var targets []Machine
-	if err == nil {
-		targets, err = ms.Targets(selectors)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("cannot resolve machines from %s", machinesFile)
-	}
-	if len(targets) == 0 {
-		return nil, errors.New("no target machines resolved")
-	}
-	return targets, nil
 }
 
 // Resolve a repo requirement once for both the cache and the adapter.

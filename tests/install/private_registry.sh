@@ -463,8 +463,6 @@ done
 pass "uv named indexes: --index/--default-index <name>=<origin> install unattended with the index credentials kept; a named index elsewhere BLOCKs (104)"
 ROUTE_DIR="$tmp/fix/pyproj" route uv pip install --index p=https://pypi.org/simple requests==2.32.0
 [[ "$rc" == 0 ]] && grep -q -- '--registry p=https://pypi.org/simple' "$tmp/spec" || fail "the general source set rewrote a uv named index: rc=$rc $(cat "$tmp/spec")"
-[[ "$(UV_INDEX=p=https://pypi.org/simple bash -c 'source <(sed -n "/^python_env_sources() {/,/^}/p" "$ROOT/bin/safe-audit"); python_bool_truthy() { return 1; }; safe_caller_val() { printf %s "${!1-}"; }; safe_caller_home() { printf %s "$HOME"; }; python_env_sources' 2>/dev/null | head -n 1)" == p=https://pypi.org/simple* ]] \
-  || fail "the environment source set rewrote a uv named index"
 pass "public audits keep a uv named index selector verbatim; only the private lane reads its URL"
 
 # --- go -----------------------------------------------------------------------

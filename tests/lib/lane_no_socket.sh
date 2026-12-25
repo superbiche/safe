@@ -2,7 +2,7 @@
 # The premise of a lane scenario that says "no Socket tool": it is established, not assumed (ticket 1884, review rounds 1 and 2).
 #
 # The auditor finds a `socket` program the first time it scans a project and writes it into the home's tool cache, and the Socket reader then
-# runs what the cache names; when the cache names none, the reader looks in the directories under the home (`TOOL_PROBE_DIRS` of bin/safe-audit),
+# runs what the cache names; when the cache names none, the reader looks in the directories under the home (`ProbeDirs` of internal/audittool),
 # and the scan finds the program on the PATH a login shell gives it. A scenario that keeps the machine's PATH therefore runs the machine's Socket
 # tool, with the machine's credentials. The machine's own `socket` tool is NEVER run by any suite.
 #
@@ -13,8 +13,13 @@
 #   - the home's tool cache (<home>/.config/safe/audit/tools.json) names a Socket tool;
 #   - the tool cache exists and cannot be read as a cache (a premise that cannot be checked is not a premise that holds).
 # A scenario calls it before and after each case, whether the case passed or not.
+# lane_probe_dirs: the directories under the home where the auditor looks for a scanner, one per line, out of its source.
+lane_probe_dirs() {
+  sed -n '/^func ProbeDirs/,/^}/p' "$(dirname "${BASH_SOURCE[0]}")/../../internal/audittool/tools.go" | grep -o 'home + "/[^"]*"' | sed -e 's#^home + "/##' -e 's#"$##'
+}
+
 lane_no_socket_check() {
-  local path_value="$1" home="$2" auditor="${3:-${LANE_NO_SOCKET_AUDITOR:-}}" dir tools="$2/.config/safe/audit/tools.json" found=0 login_path decl
+  local path_value="$1" home="$2" auditor="${3:-${LANE_NO_SOCKET_AUDITOR:-}}" dir tools="$2/.config/safe/audit/tools.json" found=0 login_path
   local -a probe_dirs=()
   [[ -n "$auditor" && -r "$auditor" ]] || { printf 'the auditor whose fallback directories are checked cannot be read: %s\n' "${auditor:-(none given)}" >&2; return 1; }
   local IFS=:
@@ -36,27 +41,15 @@ lane_no_socket_check() {
     fi
   done
   unset IFS
-  # the directories the reader falls back to, as the auditor's code defines them (evaluated with the home as HOME)
-  decl="$(sed -n '/^TOOL_PROBE_DIRS=(/,/^)/p' "$auditor")"
-  if [[ "$(head -c 2 "$auditor")" != '#!' ]]; then
-    # a compiled auditor: the list is the one of its source, after the directory its layout gives it
-    decl="$(sed -n '/^func ProbeDirs/,/^}/p' "$(dirname "${BASH_SOURCE[0]}")/../../internal/audittool/tools.go" | grep -o 'home + "[^"]*"' | sed -e 's#^home + "#"${HOME}#')"
-    [[ -z "$decl" ]] || decl="TOOL_PROBE_DIRS=($(sed -n 's/^probe_dir=\(.*\)$/"\1"/p' "$(dirname "$auditor")/safe-test-seams") $decl)"
-  fi
-  if [[ -z "$decl" ]]; then
-    printf 'the fallback directories could not be read from %s\n' "$auditor" >&2
-    found=1
-  else
-    # shellcheck disable=SC2034
-    probe_dirs=(); HOME="$home" eval "$decl" 2>/dev/null && probe_dirs=("${TOOL_PROBE_DIRS[@]}")
-    [[ "${#probe_dirs[@]}" -gt 0 ]] || { printf 'the fallback directories of %s read as none\n' "$auditor" >&2; found=1; }
-    for dir in "${probe_dirs[@]}"; do
-      if [[ -e "$dir/socket" || -L "$dir/socket" ]]; then
-        printf 'a socket program is in a directory the reader falls back to: %s/socket\n' "$dir" >&2
-        found=1
-      fi
-    done
-  fi
+  # the directories the reader falls back to, and the one a test layout puts before them
+  mapfile -t probe_dirs < <(lane_probe_dirs | sed "s|^|$home/|"; sed -n 's/^probe_dir=//p' "$(dirname "$auditor")/safe-test-seams" 2>/dev/null)
+  [[ -n "$(lane_probe_dirs)" ]] || { printf 'the fallback directories of the auditor could not be read\n' >&2; found=1; }
+  for dir in "${probe_dirs[@]}"; do
+    if [[ -e "$dir/socket" || -L "$dir/socket" ]]; then
+      printf 'a socket program is in a directory the reader falls back to: %s/socket\n' "$dir" >&2
+      found=1
+    fi
+  done
   if [[ -e "$tools" || -L "$tools" ]]; then
     if [[ ! -r "$tools" ]]; then
       printf 'the tool cache %s cannot be read\n' "$tools" >&2

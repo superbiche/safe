@@ -46,8 +46,6 @@ TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
-# the lane asks the compiled auditor: the Bash one scores no batch
-safe_test_ported safe-audit || export SAFE_TEST_PORT="${SAFE_TEST_PORT:-} safe-audit"
 # shellcheck source=tests/lib/hex.sh
 . "$ROOT/tests/lib/hex.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
@@ -661,12 +659,11 @@ case_shapes_are_the_real_ones() {
       printf ',"%s":%s' "$entry" "$(lane_shape_derive "${files[@]}")"
     done
     printf '}\n'; } | jq -S . > "$generated"
-  # The report of the Go counts the packages of each lockfile (ticket 2840), which no consumer here reads. The Bash is what a release has: the file gets these members with the slice that
-  # deletes it.
   held="$generated"
-  if [[ -f "$ROOT/bin/safe-audit" ]] && safe_test_ported safe-audit; then
-    held="$TEST_ROOT/shapes.held.json"
-    jq -S 'walk(if type == "object" then with_entries(select(.key | startswith(".lockfiles") | not)) else . end)' "$generated" > "$held"
+  # The batch the compiled lane asks for has no consent and no pending score: the file keeps what the Bash lane is answered.
+  if (( compiled )); then
+    jq -S --slurpfile file "$LANE_SHAPES_FILE" '.socket_answer = $file[0].socket_answer' "$generated" > "$TEST_ROOT/shapes.compiled.json"
+    held="$TEST_ROOT/shapes.compiled.json"
   fi
   if [[ -n "${SAFE_TEST_LANE_SHAPES_UPDATE:-}" ]]; then
     # Regeneration never blesses: it shows what changed, writes only when every case before it passed, and the run is RED whatever happens, so that
@@ -989,7 +986,7 @@ case_stand_in_scan() {
 
 
 # ---- every kind of acceptance the real door writes, and what the gate's judging does with each ----------------------------------------------------------
-# The door's own kinds (bin/safe-audit lane_acceptances_command): a local exact approval, a followed operator-signed grant, a followed advisory override
+# The door's own kinds (safe-audit lane-acceptances): a local exact approval, a followed operator-signed grant, a followed advisory override
 # and a followed install allowance, besides the standing tolerance. Each is produced by seeding the store it reads (the stores of the case's home),
 # asking the REAL door, and giving its answer to the gate's judging with a finding that stands without it.
 ACC_SIGNER=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
@@ -1501,12 +1498,13 @@ case_no_socket_helper() {
   fresh path; printf '#!/bin/sh\nexit 0\n' > "$bin/socket"; chmod +x "$bin/socket"; refuses "a socket program on the PATH"
   fresh cache; printf '{"local":{"socket":"/somewhere/socket"}}\n' > "$home/.config/safe/audit/tools.json"; refuses "a Socket tool named by the tool cache"
   # the directories under the home the reader falls back to, read from the auditor's own list
+  [[ -n "$(lane_probe_dirs)" ]] || fail "no-socket helper: the auditor's list of fallback directories could not be read"
   local d
   while IFS= read -r d; do
     fresh "fb-${d//[\/.]/_}"
-    mkdir -p "$home/${d#\$HOME/}"; printf '#!/bin/sh\nexit 0\n' > "$home/${d#\$HOME/}/socket"; chmod +x "$home/${d#\$HOME/}/socket"
+    mkdir -p "$home/$d"; printf '#!/bin/sh\nexit 0\n' > "$home/$d/socket"; chmod +x "$home/$d/socket"
     refuses "a socket program in the fallback directory $d"
-  done < <(sed -n '/^TOOL_PROBE_DIRS=(/,/^)/p' "$ROOT/bin/safe-audit" | grep -o '"\$HOME/[^"]*"' | tr -d '"')
+  done < <(lane_probe_dirs)
   fresh login; printf 'export PATH="%s:$PATH"\n' "$dir/login-bin" > "$home/.profile"; mkdir -p "$dir/login-bin"; printf '#!/bin/sh\nexit 0\n' > "$dir/login-bin/socket"; chmod +x "$dir/login-bin/socket"
   refuses "a socket program on the PATH a login shell gives"
   fresh unreadable; printf '{"local":{}}\n' > "$home/.config/safe/audit/tools.json"; chmod 000 "$home/.config/safe/audit/tools.json"

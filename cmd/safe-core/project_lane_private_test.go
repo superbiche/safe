@@ -191,13 +191,11 @@ func TestProjectLaneCLIMalformedPrivateStoresExit100(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(runDir, "config.json"), []byte(`{"install":{"project_lane":true},"follow":{"signers":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	filterDir := filepath.Join(base, "filter-out")
 	for name, args := range map[string][]string{
 		"admit":  {"project-admit", "--private-origins"},
 		"graph":  {"project-graph", "--private-origins", lock},
 		"diff":   {"project-diff", "--private-origins", "--no-baseline", lock},
 		"decide": {"project-decide", "--private-origins", "--no-baseline", "--evidence", ev, lock},
-		"filter": {"project-filter-lockfile", "--private-origins", "--lock", lock, "--out-dir", filterDir},
 	} {
 		t.Run("malformed-signers/"+name, func(t *testing.T) {
 			code, stdout, stderr := runLane(args...)

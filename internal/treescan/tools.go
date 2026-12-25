@@ -85,7 +85,7 @@ func (r *run) projectTools(j job, inv *discovery.Inventory, c *collector) error 
 			}
 		}
 	}
-	check := auditmachine.ScanCheck{Machine: j.machine, ProjectTools: true, Terminal: r.interactive(), AllowMissing: j.options.AllowMissing}
+	check := auditmachine.ScanCheck{Machine: j.machine, ProjectTools: true, Terminal: r.interactive(), AllowMissing: j.options.AllowMissing, Copied: j.strategy != "local-direct"}
 	return r.decide(check, j.target, r.tools.Missing(auditmachine.Requirements(scanners)))
 }
 

@@ -56,7 +56,7 @@ source "${ROOT_DIR}/tests/lib/lane-calls.sh"
 # shellcheck source=tests/lib/hex.sh
 source "${ROOT_DIR}/tests/lib/hex.sh"
 if GO_BIN="$(real_tool go)"; then
-  # The runner of a case is this binary: the build that reads test parameters from the file safe-test-seams beside it (internal/seam).
+  # The compiled programs of a case are this build, which reads test parameters from the file safe-test-seams beside it (internal/seam).
   if ( cd "${ROOT_DIR}" && GOCACHE="${INSTALL_GO_CACHE}" "${GO_BIN}" build -trimpath -tags safetest -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
     SAFE_CORE_TEST_AVAILABLE=1
     export SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}"
@@ -1291,8 +1291,8 @@ prepare_case() {
   harness_program safe "${BIN_DIR}"
   put_runner "${BIN_DIR}"
   mkdir -p "${CASE_DIR}/real"
-  install -m 0755 "${ROOT_DIR}/bin/safe-audit" "${CASE_DIR}/real/safe-audit"
-  harness_lower_floor "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
+  put_auditor "${CASE_DIR}/real"
+  harness_lower_floor "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
   layout_roots "${BIN_DIR}"
   layout_roots "${CASE_DIR}/real"
   if [[ "${SAFE_CORE_TEST_AVAILABLE}" == "1" ]]; then cp -f "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/real/safe-core"; fi
@@ -1339,16 +1339,15 @@ harness_tools_dir() {
     [[ -f "$f" ]] || continue
     if [[ "$(head -c 2 -- "$f")" != '#!' ]]; then
       harness_seam "$(dirname -- "$f")" system_path "${dir}:/usr/bin:/bin"
-      f="$f.bash"
-      [[ -f "$f" ]] || continue
+      f="$f.bash"; [[ -f "$f" ]] || continue
     fi
     sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${dir}:/usr/bin:/bin#" "$f"
   done
   return 0
 }
-# The runner is the built core under its own name.
-put_runner() {
-  [[ "${SAFE_CORE_TEST_AVAILABLE}" != 1 ]] || install -m 0755 "${SAFE_CORE_TEST_BIN}" "$1/safe-run"
+# The auditor is the built core under its own name.
+put_auditor() {
+  [[ "${SAFE_CORE_TEST_AVAILABLE}" != 1 ]] || install -m 0755 "${SAFE_CORE_TEST_BIN}" "$1/safe-audit"
 }
 harness_lower_floor() {
   local f
@@ -7756,7 +7755,12 @@ case_hygiene_guard_catches_leaks_and_resets_directories() {
 
   # 7. A case that passes and leaves its registry, or any other background process: caught, named, stopped.
   _hygiene_dummy_leaks_registry() { cooldown_registry_start "${TEST_ROOT}/hygiene-registry-leaked" "a@1.0.0=10"; reg_pid="${COOLDOWN_REG_PID}"; }
-  _hygiene_dummy_leaks_process() { sleep 300 & reg_pid=$!; }
+  # The child has the name of this suite until it starts sleep.
+  _hygiene_dummy_leaks_process() {
+    local try
+    sleep 300 & reg_pid=$!
+    for ((try = 0; try < 100; try++)); do grep -aq '^sleep' "/proc/${reg_pid}/cmdline" && break; sleep 0.1; done
+  }
   local dummy named
   for dummy in _hygiene_dummy_leaks_registry:fake_registry.py _hygiene_dummy_leaks_process:'sleep 300'; do
     named="${dummy#*:}"; dummy="${dummy%%:*}"
@@ -10607,8 +10611,8 @@ case_gate_delegate_behind_a_shim_refuses_a_manager_found_through_a_relative_path
 # Ticket 2888 in `safe doctor`: the readiness line of the lane says what the lane says (unsupported_launcher, the same reason), the same
 # with and without an agent marker, and the reading itself (`doctor --lane-readiness-probe`, what the doctor runs under its deadline)
 # never starts the file of the directory it is run in; with the relative entry after the manager's directory, that cause is absent.
-# The whole doctor does not start it either: it also runs `safe audit tools-report`, whose own resolver (private_real_tool in
-# bin/safe-audit) refuses the same manager and names the tools it did not look up (`manager_on_relative_path`, NOT LOOKED UP).
+# The whole doctor does not start it either: it also runs `safe audit tools-report`, whose own resolver (internal/audittool)
+# refuses the same manager and names the tools it did not look up (`manager_on_relative_path`, NOT LOOKED UP).
 case_doctor_project_lane_manager_found_through_relative_path_entry() {
   prepare_case "doctor-lane-mgr-rel"
   local cwd="${CASE_DIR}/cwd" rh="${CASE_DIR}/op-home" layout out_json rc=0 ran="${CASE_DIR}/project-mise.ran" marker first="" got
@@ -16563,7 +16567,7 @@ lane_real_gate() { # the real auditor answers the lane's ordinary audits, for th
   export SAFE_AUDIT_REAL_GATE=1 SAFE_AUDIT_REAL_GATE_MOCKBIN="${ROOT_DIR}/tests/lib/socket-mockbin"
   # the mock curl and the mock socket are the real auditor's: it finds them in its own PATH and probe directories, never on the caller's PATH
   harness_tools_dir "${SAFE_AUDIT_REAL_GATE_MOCKBIN}" "${CASE_DIR}/real/safe-audit"
-  sed -i "s#^TOOL_PROBE_DIRS=(\$#TOOL_PROBE_DIRS=(\n  \"${SAFE_AUDIT_REAL_GATE_MOCKBIN}\"#" "${CASE_DIR}/real/safe-audit"
+  harness_seam "${CASE_DIR}/real" probe_dir "${SAFE_AUDIT_REAL_GATE_MOCKBIN}"
 }
 
 lane_config() { # <jq filter on the lane config>
@@ -16801,12 +16805,6 @@ JSON
   rm -f "${file}"
   printf '%s' "${request}" | HOME="${HOME_DIR}" SAFE_RUN_CONFIG_DIR="${dir}" "$(safe_test_front "${CASE_DIR}/real")/safe-audit" lane-revoke >/dev/null 2>&1
   [[ ! -e "${file}" ]] || { fail "$FUNCNAME: the operation created a store"; return; }
-  # and by construction: its body reaches no audit, no network and no writer of receipts or approvals
-  local body
-  body="$(sed -n '/^lane_revoke_command() {/,/^}/p' "${ROOT_DIR}/bin/safe-audit")"
-  ! grep -qE 'mark_install_known|record_local_install_approval|followed_[a-z_]*_record|package_audit_command|curl|socket_|osv_|SAFE_AUDIT_RESULT_OUT|> *"?\$file|mv ' <<<"${body}" || { fail "$FUNCNAME: the operation reaches something that is not a removal"; return; }
-  [[ "$(sed -n '/^revoke_install_known() {/,/^}/p' "${ROOT_DIR}/bin/safe-audit" | grep -c 'del(\.packages')" == 1 ]] || { fail "$FUNCNAME: revoke_install_known is not the removal it was"; return; }
-  # a terminal is refused, and the dispatcher knows no other writer
   pass "$FUNCNAME"
 }
 

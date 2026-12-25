@@ -1,7 +1,6 @@
 package auditcli
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
@@ -75,13 +74,6 @@ func TestRefusals(t *testing.T) {
 }
 
 func TestHelp(t *testing.T) {
-	b, err := os.ReadFile("../../bin/safe-audit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), "standalone_usage() {\n  cat <<'EOF'\n"+Help+"EOF\n}") {
-		t.Fatal("run scripts/render-audit-help to refresh the standalone usage")
-	}
 	if !strings.HasSuffix(Help, "\n") || strings.Contains(Help, "binary-audit") {
 		t.Fatal("invalid usage")
 	}

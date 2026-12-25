@@ -365,7 +365,7 @@ suite.
 Before committing documentation or shell changes, run the smoke checks that match the touched area:
 
 ```bash
-bash -n install.sh uninstall.sh bin/safe-audit
+bash -n install.sh uninstall.sh
 go vet ./... && go vet -tags safetest ./... && go test ./...
 bash tests/integration/dispatcher.sh
 bash tests/install/run.sh

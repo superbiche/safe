@@ -1607,7 +1607,7 @@ Default machine config:
 }
 ```
 
-Unknown machine names are treated as SSH host names. A host word that starts with a dash (a configured `host`, or a machine name taken as the host) is refused with one line where the machine is resolved, before `ssh` or `scp` starts: `ssh` would read it as an option (`-oProxyCommand=<program>` starts that program). `ssh` and `scp` also get the host after an end-of-options marker (`--`).
+A machine name that the file does not have is refused with the names it has. A `host` that starts with a dash is refused with one line where the machine is resolved, before `ssh` or `scp` starts: `ssh` would read it as an option (`-oProxyCommand=<program>` starts that program). `ssh` and `scp` also get the host after an end-of-options marker (`--`).
 
 `machines.json` lists targets in selection order. The first entry of type `local` is the default.
 Each entry can set `scan_root`. Give an `ssh` entry a `host`. See

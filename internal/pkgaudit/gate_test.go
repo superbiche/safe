@@ -1,8 +1,11 @@
 package pkgaudit
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/verdict"
 )
 
 const (
@@ -45,6 +48,16 @@ func TestASignedStatementInstallsWhatItNames(t *testing.T) {
 		if code, _ := d.gateNpm("left@1.0.0"); code == exitFollowed || code == exitFollowedGrant {
 			t.Errorf("%s, signer removed: exit %d", one.name, code)
 		}
+	}
+}
+
+func TestASignedStatementIsOfItsEcosystem(t *testing.T) {
+	d := newDesk(t)
+	d.follow(`"applied":["left@1.0.0"],"granted":["npm:left@1.0.0"],"installed":["npm:left@1.0.0"]`)
+	d.write("config/run/host-allow.json", `{"packages":{"left":{"version":"1.0.0","ecosystem":"python","followed_from":"rainbow"}}}`)
+	d.answers["left@1.0.0"] = `{"vulns":[{"id":"GHSA-high","database_specific":{"severity":"HIGH"}}]}`
+	if code, _, errOut := d.run(d.Package, "left@1.0.0", "--ecosystem", "python", "--gate", "install"); code == exitFollowed || code == exitFollowedGrant {
+		t.Errorf("exit %d\n%s", code, errOut)
 	}
 }
 
@@ -105,5 +118,42 @@ func TestAnApprovalOfABlockHoldsForItsAdvisories(t *testing.T) {
 	d.answers["left@1.0.0"] = strings.Replace(critical, "GHSA-crit", "MAL-1", 1)
 	if code, _ := d.gateNpm("left@1.0.0"); code != exitBlock {
 		t.Errorf("malware since: exit %d", code)
+	}
+}
+
+// A pin of the affected version alone must not clear a command that installs
+// several, when something else than the advisory warned.
+func TestOnlyAnAdvisoryNamesTheVersionItWarnsAbout(t *testing.T) {
+	both := []string{"1.0.0", "2.0.0"}
+	for _, one := range []struct {
+		causes, want []string
+	}{
+		{[]string{"osv_affecting"}, both[:1]},
+		{[]string{"socket_disabled", "osv_affecting"}, both},
+		{[]string{"blocklist_unreadable", "osv_affecting"}, both},
+		{[]string{"a_cause_of_tomorrow", "osv_affecting"}, both},
+		{[]string{"socket_not_found"}, both},
+	} {
+		g := &audit{resolved: resolution{versions: both}, Result: verdict.Result{Causes: one.causes},
+			versions: []versionAdvisories{{Version: "1.0.0", Classification: classification{Affecting: []advisory{{ID: "CVE-x"}}}}, {Version: "2.0.0"}}}
+		if got := g.warnedVersions(); !slices.Equal(got, one.want) {
+			t.Errorf("%v: %v, want %v", one.causes, got, one.want)
+		}
+	}
+}
+
+// A tolerated warning is an answer about the default registry. For another
+// source the gate is told that the setting let it through, and nothing more.
+func TestAToleratedWarningIsAnApprovalOfTheDefaultSourceOnly(t *testing.T) {
+	for registry, want := range map[string]int{"": exitLocalApproval, "https://npm.example": exitTolerated} {
+		d := newDesk(t)
+		d.configure(`{"install":{"cooldown_days":0,"socket":{"mode":"never"},"auto_allow_tolerate":["socket_disabled","custom_source"]}}`)
+		args := []string{"left@1.0.0", "--ecosystem", "npm", "--gate", "install"}
+		if registry != "" {
+			args = append(args, "--registry", registry)
+		}
+		if code, _, errOut := d.run(d.Package, args...); code != want {
+			t.Errorf("%q: exit %d, want %d\n%s", registry, code, want, errOut)
+		}
 	}
 }

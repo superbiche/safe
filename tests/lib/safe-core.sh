@@ -156,7 +156,7 @@ safe_test_layout() {
       sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${tools_dir}:/usr/bin:/bin#" "$dir/$prog" || return 1
       grep -q "^SAFE_SYSTEM_PATH=${tools_dir}:" "$dir/$prog" || return 1
     fi
-    if [[ -n "$probe_dir" && ( "${prog%.bash}" == safe-audit || "${prog%.bash}" == safe-run ) ]]; then
+    if [[ -n "$probe_dir" && "${prog%.bash}" == safe-run ]]; then
       sed -i "s#^TOOL_PROBE_DIRS=(\$#TOOL_PROBE_DIRS=(\n  \"${probe_dir}\"#" "$dir/$prog" || return 1
       grep -qF "  \"${probe_dir}\"" "$dir/$prog" || return 1
     fi
@@ -187,15 +187,9 @@ safe_test_layout() {
   if (( strict_env )); then
     for prog in ${shell_programs[@]+"${shell_programs[@]}"}; do sed -i "1s|.*|${SAFE_TEST_INTERPRETER_LINE}|" "$dir/$prog" || return 1; done
   fi
-  # the KEV address is a constant of the auditor (ticket 1682, B3): a suite that needs another one edits the COPY it lays out, never the program of the checkout.
-  # Since ticket 2331 the advisory readers fetch the catalog themselves when it is due: a layout that names no address gets a closed loopback port
+  # The KEV address is a constant of the auditor, and a parameter of its test build. Since ticket 2331 the advisory readers fetch the catalog themselves when it is due: a layout that names no address gets a closed loopback port
   # (connection refused at once), so that no suite reaches CISA and none waits on the network; the readers then keep the most severe band.
   kev_url="${kev_url:-http://127.0.0.1:1/safe-test-kev-closed.json}"
-  if [[ -n "$kev_url" && -f "$root/bin/safe-audit" ]]; then
-    prog=safe-audit; [[ ! -f "$dir/safe-audit.bash" ]] || prog=safe-audit.bash
-    sed -i "s#^DEFAULT_CISA_KEV_URL=.*\$#DEFAULT_CISA_KEV_URL=\"${kev_url}\"#" "$dir/$prog" || return 1
-    grep -qF "DEFAULT_CISA_KEV_URL=\"${kev_url}\"" "$dir/$prog" || return 1
-  fi
   if [[ -n "${SAFE_TEST_CORE:-}" && -x "${SAFE_TEST_CORE}" ]]; then
     install -m 0755 "$SAFE_TEST_CORE" "$dir/safe-core" || return 1
   fi
@@ -292,7 +286,7 @@ AUDIT
 
 # safe_test_deny_network <installed-bin-dir> <deny-dir>
 # For a suite that installs safe for real (install.sh into an isolated home) and runs the gate: the programs look for `curl` only in their own PATH, so a stub on the
-# caller's PATH never reaches the auditor. The installed copies get <deny-dir> in front of /usr/bin:/bin (the suite's own copies, after the production PATH was checked):
+# caller's PATH never reaches the auditor. Build the core first (safe_core_test_prepare). The installed copies get <deny-dir> in front of /usr/bin:/bin (the suite's own copies, after the production PATH was checked):
 # its curl refuses (exit 7) and answers "no advisory" to the one batch question the scanner adapter's host puts, so nothing in the suite reaches the registry or the
 # advisory service and the blocklist decides without either. A suite registered in run-all must pass with no network at all (`unshare -c -n bash <suite>`).
 safe_test_deny_network() {
@@ -307,6 +301,8 @@ printf 'curl: (7) no network in this suite\n' >&2
 exit 7
 CURL
   chmod +x "$deny/curl" || return 1
+  # The installed binary is a release, which reads no test parameter: the test build takes its place.
+  [[ -n "${SAFE_TEST_CORE:-}" ]] && install -m 0755 "$SAFE_TEST_CORE" "$bin/safe-core" || return 1
   safe_test_set_system_path "${deny}:/usr/bin:/bin" "$bin"/safe "$bin"/safe-audit "$bin"/safe-run
 }
 
@@ -380,13 +376,9 @@ safe_test_write_roots() {
 # safe_test_root <layout-dir> <key> : the root a layout's record names (a suite reads its paths from here, never from a variable)
 safe_test_root() { sed -n "s/^$2=//p" "$1/safe-roots"; }
 
-# safe_test_ported <program>: whether the layouts start the Go of a program (SAFE_TEST_PORT). A case about a process the Go does not have (a jq that
-# fails, a core that is missing, lies or is of another release) runs only when this is false, and goes with the Bash.
+# safe_test_ported <program>: whether the layouts start the Go of a program that still has a Bash file (SAFE_TEST_PORT). A case about a process the Go
+# does not have runs only when this is false, and goes with the Bash.
 safe_test_ported() { [[ " ${SAFE_TEST_PORT:-} " == *" $1 "* ]]; }
-
-# safe_test_shell <layout-dir> <program>: the Bash file of a program in a layout, for a suite that sources it. Under SAFE_TEST_PORT the port has the program's name and the layout keeps
-# the Bash beside it.
-safe_test_shell() { if [[ -f "$1/$2.bash" ]]; then printf '%s\n' "$1/$2.bash"; else printf '%s\n' "$1/$2"; fi; }
 
 # safe_test_set_aside <layout-dir> <program>: moves a program of a layout to <program>.real, for a suite that puts a stand-in in its place and still wants the real one for some commands.
 # A compiled program is chosen by the name it is started under, so its .real starts it under its own.

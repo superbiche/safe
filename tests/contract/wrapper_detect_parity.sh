@@ -7,40 +7,23 @@ safe_test_setup_isolation || exit 1
 # What the tests' own reader (tests/lib/real-tool.sh) takes for one of safe's wrappers: the rule of internal/wrapper, whose table of files is held by
 # TestDetection. The reader is a copy on purpose: the tests must not need the gate they test to find a real tool. One such drift scanned the whole
 # probe where the gate reads two lines, so that a real `go` with the marker in a later comment was a wrapper to the tests and real to the gate.
-# A program that is still Bash carries a copy too, taken here from its own text.
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 source "$ROOT/tests/lib/real-tool.sh"
-copies=()
-if [[ -f "$ROOT/bin/safe-run" ]]; then
-  eval "$(sed -n '/^safe_run_read_wrapper_header() {$/,/^}$/p; /^safe_run_is_wrapper() {$/,/^}$/p; /^safe_run_target_is_gate_bound() {$/,/^}$/p' "$ROOT/bin/safe-run"
-    sed -n '/^safe_caller_path() {/p; /^safe_run_real_manager() {$/,/^}$/p; /^host_runner_unavailable() {$/,/^}$/p; /^safe_run_find_gate_bound_target() {$/,/^}$/p' "$ROOT/bin/safe-run")"
-  copies+=(safe_run_read_wrapper_header safe_run_is_wrapper safe_run_target_is_gate_bound safe_run_real_manager host_runner_unavailable safe_run_find_gate_bound_target)
-else safe_run_is_wrapper() { real_tool_is_wrapper "$1"; }; fi
-if [[ -f "$ROOT/bin/safe-audit" ]]; then
-  eval "$(sed -n '/^private_classify_wrapper() {$/,/^}$/p' "$ROOT/bin/safe-audit")"
-  copies+=(private_classify_wrapper)
-else private_classify_wrapper() { real_tool_is_wrapper "$1"; }; fi
 
 PASS_COUNT=0
 FAIL_COUNT=0
 pass() { PASS_COUNT=$((PASS_COUNT + 1)); printf 'ok - %s\n' "$1"; }
 fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); printf 'not ok - %s\n' "$1" >&2; }
 
-for fn in ${copies[@]+"${copies[@]}"}; do
-  if declare -F "$fn" >/dev/null; then pass "the copy $fn was found in its program's text"; else fail "the copy $fn was not found in its program's text"; fi
-done
-
-# Every copy returns the expected verdict (0=wrapper, 1=not a wrapper, 2=could not classify) and prints nothing on stderr.
+# The reader returns the expected verdict (0=wrapper, 1=not a wrapper, 2=could not classify) and prints nothing on stderr.
 check_parity() {
-  local name="$1" file="$2" expect="$3" b=0 r=0 a=0 b_err="" r_err="" a_err="" _m=""
-  b_err="$(real_tool_is_wrapper "$file" 2>&1 >/dev/null)" || b=$?
-  r_err="$(safe_run_is_wrapper "$file" 2>&1 >/dev/null)" || r=$?
-  a_err="$(private_classify_wrapper "$file" _m 2>&1 >/dev/null)" || a=$?
-  if [[ "$b:$r:$a" == "$expect:$expect:$expect" && -z "$b_err$r_err$a_err" ]]; then
+  local name="$1" file="$2" expect="$3" rc=0 err=""
+  err="$(real_tool_is_wrapper "$file" 2>&1 >/dev/null)" || rc=$?
+  if [[ "$rc" == "$expect" && -z "$err" ]]; then
     pass "$name (rc=$expect, stderr empty)"
   else
-    fail "$name (the tests' rc=$b err=[$b_err], safe-run rc=$r err=[$r_err], safe-audit rc=$a err=[$a_err], expect=$expect)"
+    fail "$name (rc=$rc err=[$err], expect=$expect)"
   fi
 }
 
@@ -146,7 +129,7 @@ else
 fi
 
 # A read that fails after the file opened (ticket 2938). bash gives it a failure status and no bytes, as it does at the end of a file:
-# pinned here on a directory, the one thing a test can open and not read. Every copy of the reader must then answer 2 on a file that
+# pinned here on a directory, the one thing a test can open and not read. The reader must then answer 2 on a file that
 # holds bytes, and a lookup must neither return nor start the candidate. The failing read below is that answer of bash put in place
 # of the builtin for the reader's call only (the one that names a descriptor): every other read stays the builtin's.
 pin_rc=0 pin_buf=""
@@ -171,11 +154,6 @@ check_failed_read() {
   fi
 }
 check_failed_read "real_tool_is_wrapper (tests/lib/real-tool.sh)" real_tool_is_wrapper "$tmp/l2"
-if [[ -f "$ROOT/bin/safe-run" ]]; then
-  check_failed_read "safe_run_is_wrapper (bin/safe-run)" safe_run_is_wrapper "$tmp/l2"
-  check_failed_read "safe_run_target_is_gate_bound (bin/safe-run)" safe_run_target_is_gate_bound "$tmp/l2" go
-fi
-[[ ! -f "$ROOT/bin/safe-audit" ]] || check_failed_read "private_classify_wrapper (bin/safe-audit)" private_classify_wrapper "$tmp/l2" _m
 
 # A read that fails AFTER some bytes were returned (review round 1, F1): a real failure, no emulation. A child maps one page of 'A'
 # and nothing after it; this shell reads the child's memory from 100 bytes before the end of that page, with the readers' own form.
@@ -240,30 +218,6 @@ if [[ "$lookup_clean $lookup_failed" == "0:[$tmp/cand/go] 1:[]" && ! -e "$tmp/ca
   pass "the tests' lookup returns a candidate it read and found unmarked, and none whose read failed"
 else
   fail "the tests' lookup: got [$lookup_clean] [$lookup_failed]"
-fi
-
-# safe-run's own lookup of the manager, and what it says.
-if [[ -f "$ROOT/bin/safe-run" ]]; then
-run_failed="$( (
-  eval "$failing_read"
-  err() { printf '%s\n' "$*" >&2; }
-  unset SAFE_CALLER_PATH
-  PATH="$tmp/cand"
-  rc=0; out="$(safe_run_real_manager)" || rc=$?
-  printf 'manager:%s:[%s] ' "$rc" "$out"
-  rc=0; msg="$( (host_runner_unavailable npx 4 "$out") 2>&1 )" || rc=$?
-  printf 'refusal:%s:[%s] ' "$rc" "$msg"
-  safe_run_first_path_candidate() { printf '%s\n' "$tmp/l2"; }
-  safe_run_target_is_self() { return 1; }
-  rc=0; out="$(safe_run_find_gate_bound_target go)" || rc=$?
-  printf 'gate-target:%s:[%s]' "$rc" "$out"
-) 2>&1 )"
-want_run="manager:3:[$tmp/cand/mise] refusal:100:[BLOCKED: npx — $tmp/cand/mise could not be read, so safe cannot tell its own wrapper from the real mise: the real npx is not linked, so the manager would be asked for it; nothing was started; run the command again, and if that file still cannot be read, make it readable, take its directory out of PATH, or run: safe run link; details: safe explain] gate-target:3:[]"
-if [[ "$run_failed" == "$want_run" && ! -e "$tmp/cand/ran.log" ]]; then
-  pass "safe-run: a mise whose read failed is not the manager, the refusal names it and the way out, and a gate target that could not be read is not called unbound"
-else
-  fail "safe-run with a failed read: got [$run_failed]"
-fi
 fi
 
 # A live npm probe needs the Node shipped beside that npm, without
