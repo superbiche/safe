@@ -39,3 +39,12 @@ func TestOperatorRefusal(t *testing.T) {
 		t.Fatal(entries, err)
 	}
 }
+
+func TestRegistryEcosystems(t *testing.T) {
+	for word, want := range map[string]string{"bun": "npm", "golang": "go", "uv": "python", "composer": "composer", "php": "composer", "cargo": ""} {
+		reg, err := registryOptions([]string{"--ecosystem", word, "--origin", "https://packages.example.com", "--namespace", "acme/*"})
+		if (err == nil) != (want != "") || err == nil && reg.Ecosystem != want {
+			t.Errorf("%s: %q %v", word, reg.Ecosystem, err)
+		}
+	}
+}

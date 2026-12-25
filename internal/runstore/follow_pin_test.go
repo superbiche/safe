@@ -79,6 +79,12 @@ func TestFollowPinOverride(t *testing.T) {
 			t.Fatal(p)
 		}
 	}
+	// The statement is written with indentation, the store without.
+	spaced := c
+	spaced.Override = "{\n  \"advisories\": [\n    \"STUB:1\"\n  ],\n  \"accepted\": \"2026-02-30\"\n}"
+	if p := pinDecision(t, pinLedger, string(got.Row), spaced); p.Action != "keep" {
+		t.Fatal(p)
+	}
 	c.Override = ""
 	drop := pinDecision(t, pinLedger, string(got.Row), c)
 	if drop.Action != "refresh" || strings.Contains(string(drop.Row), "block_override") {

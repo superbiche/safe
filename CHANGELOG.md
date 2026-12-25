@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Security: `safe release follow` starts no hook, filter, file monitor or helper that the Git configuration of the checkout names. They ran before the signature of the release was checked.
+- Security: `safe install --reuse` follows a link to where it leads. A link that goes through another one could leave the project while its text stayed inside.
+- Security: a blocked Python package stays blocked under every spelling PyPI accepts (`evil-pkg`, `Evil_Pkg`, `evil.pkg`), for the Python runners too.
+- `./uninstall.sh --purge` also removes the read-only clones of `safe ref`, on which it failed.
 - `safe install --reuse` checks where each package of an npm tree lies, not only which versions it holds. A stale tree with the right versions in each other's folders passed for the locked one; it is now an evidence gap that names the folders.
 - Security: a package named by an address that holds a password or a token (`uv tool install https://user:password@host/tool.whl`) no longer shows it in a refusal, a question, a report or the logs of `safe`.
 - Project lane: when the auditor cannot answer, a project whose packages all come from a private registry is no longer cleared without its blocklist check. The command ends as with any missing evidence: 102 for an agent, one question at the operator's terminal.

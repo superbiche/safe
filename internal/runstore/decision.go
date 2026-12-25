@@ -2,15 +2,25 @@ package runstore
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
+
+	"github.com/superbiche/safe/internal/privtrust"
 )
 
 // Blocked checks the entire document before accepting a miss. An unreadable
 // row is a broken blocklist, even if its key is unrelated to this request.
-func Blocked(raw []byte, name string) (bool, error) {
+// PyPI reads several spellings of a name as one, so a blocked name is compared
+// with a Python one in their normal form.
+func Blocked(raw []byte, name string, python bool) (bool, error) {
 	_, blocks, err := decode(raw)
 	if err != nil {
 		return false, err
+	}
+	if python {
+		return slices.ContainsFunc(blocks.order, func(key string) bool {
+			return privtrust.NormalizeName("python", key) == privtrust.NormalizeName("python", name)
+		}), nil
 	}
 	scope, _, scoped := strings.Cut(name, "/")
 	return blocks.rows[name] != nil || (scoped && blocks.rows[scope+"/*"] != nil), nil

@@ -19,10 +19,23 @@ func TestBlockedRefusesARepeatedMember(t *testing.T) {
 		"a member twice elsewhere":       {document: `{"packages":{"evil":{}},"x":1e400,"meta":[{"a":1,"a":2}]}`, refused: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			blocked, err := Blocked([]byte(tc.document), "evil")
+			blocked, err := Blocked([]byte(tc.document), "evil", false)
 			if blocked != tc.blocked || (err != nil) != tc.refused {
 				t.Fatalf("Blocked() = %v, %v; want %v, refused %v", blocked, err, tc.blocked, tc.refused)
 			}
 		})
+	}
+}
+
+// PyPI serves one package under each of these spellings.
+func TestBlockedPythonNames(t *testing.T) {
+	document := []byte(`{"packages":{"evil-pkg":{}}}`)
+	for name, want := range map[string]bool{"evil-pkg": true, "Evil_Pkg": true, "evil.pkg": true, "evil--pkg": true, "evilpkg": false} {
+		if got, err := Blocked(document, name, true); err != nil || got != want {
+			t.Errorf("%s: %v %v", name, got, err)
+		}
+	}
+	if got, err := Blocked(document, "evil_pkg", false); err != nil || got {
+		t.Errorf("npm has another package of that name: %v %v", got, err)
 	}
 }
