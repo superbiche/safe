@@ -104,7 +104,7 @@ setup() {
   printf '{}' > "${CASE}/packages.json"
   printf '{"advisories":{},"blocklist":[],"socket":{},"gaps":[]}' > "${AUDIT}"
   # The writer of the operator's stores is the real one.
-  safe_test_set_aside "${LAYOUT}" safe-audit
+  safe_test_set_aside "${LAYOUT}" safe-audit || return 1
   {
     printf '#!/usr/bin/bash\nknown=%q\nlog=%q\n' "${AUDIT}" "${CASE}/audit.log"
     cat <<'STUB'
