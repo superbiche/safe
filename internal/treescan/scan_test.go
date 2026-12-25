@@ -155,8 +155,14 @@ func TestAStoredResultIsReplayedOnlyForTheSameEvidence(t *testing.T) {
 	if n := scans(); n != 2 {
 		t.Errorf("a result made before a name was registered was replayed: %d", n)
 	}
-	write(t, project+"/package-lock.json", strings.ReplaceAll(npmLock, "1.3.0", "1.2.0"))
+	// Changing a registered registry's origin changes which lockfile entries match it.
+	write(t, m.h.Roots.Config+"/run/private-registries.json",
+		`{"schema":"safe-private-registries/2","registries":{"corp":{"ecosystem":"npm","origin":"https://npm2.corp.example/","namespace":["@acme/*"]}}}`)
 	if n := scans(); n != 3 {
+		t.Errorf("a result made for another private origin was replayed: %d", n)
+	}
+	write(t, project+"/package-lock.json", strings.ReplaceAll(npmLock, "1.3.0", "1.2.0"))
+	if n := scans(); n != 4 {
 		t.Errorf("a result of another lockfile was replayed: %d", n)
 	}
 }

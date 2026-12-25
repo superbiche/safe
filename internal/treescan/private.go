@@ -89,14 +89,14 @@ func namePattern(eco, ns string) string {
 	return regexp.QuoteMeta(ns) + `(?:/[a-z0-9._~+!-]+)*`
 }
 
-// registered names the namespaces of every ecosystem, for the cache key: they
-// decide what a scanner was shown.
+// registered names the origin and namespaces of every ecosystem, for the cache
+// key: they decide what a scanner was shown.
 func (p *private) registered() []string {
 	var all []string
 	for _, eco := range []string{"npm", "python", "go", "composer"} {
 		for _, registry := range p.view.Registries(eco) {
 			for _, ns := range registry.Namespace {
-				all = append(all, eco+" "+ns)
+				all = append(all, eco+" "+registry.Origin+" "+ns)
 			}
 		}
 	}
