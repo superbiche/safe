@@ -44,11 +44,18 @@ func noSourceScan(note string) json.RawMessage {
 }
 
 // sourceScan reads the files line by line for shapes that fetch and run code.
-// A nil list means every file under source, else they are files of base.
-func sourceScan(base, source string, files []string) (json.RawMessage, error) {
+// A nil list means every file under source but skip and what is below it,
+// else they are files of base.
+func sourceScan(base, source string, files, skip []string) (json.RawMessage, error) {
 	if files == nil {
 		base = source
 		_ = filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
+			if slices.Contains(skip, path) {
+				if entry != nil && entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if err == nil && entry.Type().IsRegular() {
 				files = append(files, path)
 			}

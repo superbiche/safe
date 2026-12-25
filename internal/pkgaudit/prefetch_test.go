@@ -234,7 +234,7 @@ func TestThePrefetchStartsWithTheProjectsInUse(t *testing.T) {
 	if err := os.Remove(d.path("cache/socket-own/" + cacheIdentity{"npm", "shared", "1.0.0"}.key())); err != nil {
 		t.Fatal(err)
 	}
-	packages, _, _, err := d.lockedUnder([]string{d.path("p")})
+	packages, _, _, _, err := d.lockedUnder([]string{d.path("p")})
 	if err != nil {
 		t.Fatal(err)
 	}

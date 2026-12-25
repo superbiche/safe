@@ -86,9 +86,12 @@ func (a *Auditor) Prefetch(args []string) int {
 		}
 		roots = append(roots, cmp.Or(local.Root, a.host.Roots.Home))
 	}
-	packages, lockfiles, unread, err := a.lockedUnder(roots)
+	packages, lockfiles, unread, remote, err := a.lockedUnder(roots)
 	if err != nil {
 		return audittool.Fail(a.host, "socket-prefetch: %v", err)
+	}
+	for _, dir := range remote {
+		audittool.Infof(a.host, "socket-prefetch: did not enter %s: a network or cloud file system, or an automatic mount", dir)
 	}
 	for _, line := range unread[:min(len(unread), 5)] {
 		audittool.Infof(a.host, "socket-prefetch: not read: %s", line)
@@ -185,18 +188,19 @@ func upTo(most int, names []string) string {
 }
 
 // lockedUnder reads every lockfile under the roots. unread says which could
-// not be, and why.
-func (a *Auditor) lockedUnder(roots []string) (packages []*lockedPackage, lockfiles int, unread []string, err error) {
+// not be, and why. remote are the directories that were not entered.
+func (a *Auditor) lockedUnder(roots []string) (packages []*lockedPackage, lockfiles int, unread, remote []string, err error) {
 	view, err := a.privateView()
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, nil, err
 	}
 	byID, seen := map[cacheIdentity]*lockedPackage{}, map[string]bool{}
 	for _, root := range roots {
 		inventory, err := discovery.Discover(root, discovery.Options{Home: a.host.Roots.Home})
 		if err != nil {
-			return nil, 0, nil, fmt.Errorf("%s cannot be read: %w", root, err)
+			return nil, 0, nil, nil, fmt.Errorf("%s cannot be read: %w", root, err)
 		}
+		remote = append(remote, inventory.Remote...)
 		for _, file := range inventory.Lockfiles {
 			if seen[file] {
 				continue
@@ -233,7 +237,7 @@ func (a *Auditor) lockedUnder(roots []string) (packages []*lockedPackage, lockfi
 	}
 	return slices.SortedFunc(maps.Values(byID), func(x, y *lockedPackage) int {
 		return cmp.Or(strings.Compare(x.id.Ecosystem, y.id.Ecosystem), strings.Compare(x.id.Name, y.id.Name), strings.Compare(x.id.Version, y.id.Version))
-	}), lockfiles, unread, nil
+	}), lockfiles, unread, remote, nil
 }
 
 // duePackages are those whose score is missing or about to expire, the ones of

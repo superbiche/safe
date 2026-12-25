@@ -192,6 +192,9 @@ func (r Report) Render(display string) (string, error) {
 		fmt.Fprintf(&b, "Private npm filter: %d private-registry lockfile entry(ies) omitted from npm scanners\n", r.Private.Omitted)
 	}
 	r.privateOmitted(&b)
+	for _, dir := range r.NotEntered {
+		fmt.Fprintf(&b, "Not scanned: %s (a network or cloud file system, or an automatic mount)\n", OneLine(dir))
+	}
 	e := r.Summary.Ecosystems
 	fmt.Fprintf(&b, "SBOM: %d packages cataloged (npm: %d, python: %d, go: %d, php: %d, rust: %d)\n", r.Summary.Packages, e["npm"], e["python"], e["go"], e["php"], e["rust"])
 	r.unread(&b)

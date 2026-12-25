@@ -369,6 +369,11 @@ func TestTheFilesOfACopy(t *testing.T) {
 			t.Errorf("%s: %q", mode, got)
 		}
 	}
+	inv := m.discover(t, c, base, "full")
+	inv.Remote = []string{base + "/node_modules/x", base + "/data.bin"} // a mount where no walk for projects goes, and one of a file
+	if list, err := stageFiles(base, inv, "full", base+"/safe-audit.own"); err != nil || len(list) == 0 || slices.Contains(list, base+"/node_modules/x/index.js") || slices.Contains(list, base+"/data.bin") {
+		t.Errorf("the files of a mount are copied: %q, %v", list, err)
+	}
 }
 
 func TestDepsStageIncludesNpmrcWorkspaceAndPythonIncludes(t *testing.T) {

@@ -93,44 +93,46 @@ func (r Resolver) ScannerDirs() []string {
 	return slices.Concat(r.Dirs, strings.Split(r.System, ":"), toolchains)
 }
 
-// Unfound names the programs a scanner of this machine starts by name and does
-// not find, though the caller's PATH has them.
-func (r Resolver) Unfound() []string {
+// Needed names the programs the scanners of this machine start by name, when
+// that can be told.
+func (r Resolver) Needed() []string {
 	var names []string
 	for _, t := range r.Tools {
 		if t.Class != "probed" {
 			continue
 		}
 		if path := r.Resolve(t.Name); path != "" {
-			name := needs(t.Name, path)
-			if !slices.Contains(names, name) && findTool(name, r.ScannerDirs(), false) == "" && findTool(name, strings.Split(r.Caller, ":"), true) != "" {
-				names = append(names, name)
+			for _, name := range Needs(t.Name, path) {
+				if !slices.Contains(names, name) {
+					names = append(names, name)
+				}
 			}
 		}
 	}
 	return names
 }
 
-// needs names the program a scanner starts by name, when that can be told
-// from its file.
-func needs(name, path string) string {
-	if name == "govulncheck" {
-		return "go"
+// Needs names the programs a scanner starts by name: the go of the two that
+// load the packages of a Go project, and the interpreter its file names.
+func Needs(name, path string) []string {
+	var names []string
+	if name == "govulncheck" || name == "osv-scanner" {
+		names = append(names, "go")
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return ""
+		return names
 	}
 	defer file.Close()
 	line, _ := bufio.NewReader(io.LimitReader(file, 256)).ReadString('\n')
 	words := strings.Fields(strings.TrimPrefix(line, "#!"))
 	if !strings.HasPrefix(line, "#!") || len(words) < 2 || filepath.Base(words[0]) != "env" {
-		return ""
+		return names
 	}
 	if words[1] == "-S" && len(words) > 2 {
-		return words[2]
+		return append(names, words[2])
 	}
-	return words[1]
+	return append(names, words[1])
 }
 
 // Detection includes distribution tools. Normal resolution of a probed

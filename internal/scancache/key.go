@@ -39,7 +39,9 @@ type Inputs struct {
 	Root         string
 	Tools        map[string]string
 	Files, Roots []string
-	Filter       *Filter
+	// NotEntered are the directories the scan left out: the report names them.
+	NotEntered []string
+	Filter     *Filter
 }
 
 type Filter struct {
@@ -160,6 +162,9 @@ func (req Request) Bind(in Inputs) (Binding, error) {
 			return Binding{}, err
 		}
 		fmt.Fprintf(h, "%s\t%d:%d:%s\n", tool, info.Size(), info.ModTime().Unix(), path)
+	}
+	for _, dir := range in.NotEntered {
+		fmt.Fprintf(h, "not-entered\t%q\n", strings.TrimPrefix(dir, in.Root+"/"))
 	}
 	files, err := in.paths()
 	if err != nil || len(files) == 0 {

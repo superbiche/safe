@@ -42,7 +42,10 @@ type Report struct {
 	// What was left out of the questions to public services, by ecosystem.
 	PrivateOmitted map[string]int  `json:"private_omitted,omitempty"`
 	Lockfiles      []LockfileCount `json:"lockfiles,omitempty"`
-	Delta          Delta           `json:"delta"`
+	// The directories below the target that were not read, because they show the
+	// files of another machine.
+	NotEntered []string `json:"not_entered,omitempty"`
+	Delta      Delta    `json:"delta"`
 }
 
 type PrivateFilter struct {
@@ -186,10 +189,11 @@ type Artifacts struct {
 	Private                          *PrivateFilter
 	PrivateOmitted                   map[string]int
 	Lockfiles                        []LockfileCount
+	NotEntered                       []string
 }
 
 func Build(meta Metadata, in Artifacts) (Report, error) {
-	r := Report{Metadata: meta, Audits: in.Audits, Source: in.Source, Private: in.Private, PrivateOmitted: in.PrivateOmitted, Lockfiles: in.Lockfiles, Verdict: "GO"}
+	r := Report{Metadata: meta, Audits: in.Audits, Source: in.Source, Private: in.Private, PrivateOmitted: in.PrivateOmitted, Lockfiles: in.Lockfiles, NotEntered: in.NotEntered, Verdict: "GO"}
 	if in.Source == nil {
 		r.Source = json.RawMessage(`{"status":"skipped","note":"source scan unavailable","scanned_files":0,"total":0,"findings":[]}`)
 	}

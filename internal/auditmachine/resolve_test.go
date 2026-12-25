@@ -155,13 +155,17 @@ func TestAvailability(t *testing.T) {
 	}
 }
 
-func TestTheProgramsOfAScannerAreNotTheCallers(t *testing.T) {
+func TestTheProgramsAScannerStartsByName(t *testing.T) {
 	d := t.TempDir()
 	probe, caller := d+"/probe", d+"/caller"
 	r := Resolver{System: "/absent", Caller: caller, Dirs: []string{probe}, Tools: []Tool{
-		{Name: "socket", Class: "probed"}, {Name: "syft", Class: "probed"}, {Name: "grype", Class: "probed"}, {Name: "govulncheck", Class: "probed"}, {Name: "npm", Class: "delegate"},
+		{Name: "socket", Class: "probed"}, {Name: "syft", Class: "probed"}, {Name: "grype", Class: "probed"},
+		{Name: "osv-scanner", Class: "probed"}, {Name: "govulncheck", Class: "probed"}, {Name: "npm", Class: "delegate"},
 	}}
-	for name, text := range map[string]string{"socket": "#!/usr/bin/env -S safe-test-node --flag\n", "syft": "#!/usr/bin/env safe-test-node\n", "grype": "#!/bin/sh\n", "govulncheck": "\x7fELF"} {
+	for name, text := range map[string]string{
+		"socket": "#!/usr/bin/env -S safe-test-node --flag\n", "syft": "#!/usr/bin/env safe-test-node\n", "grype": "#!/bin/sh\n",
+		"govulncheck": "\x7fELF", "osv-scanner": "#!/usr/bin/env safe-test-shell\n",
+	} {
 		if err := os.WriteFile(fixtureTool(t, probe, name), []byte(text), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -169,16 +173,8 @@ func TestTheProgramsOfAScannerAreNotTheCallers(t *testing.T) {
 	if slices.Contains(r.ScannerDirs(), caller) {
 		t.Error(r.ScannerDirs())
 	}
-	if got := r.Unfound(); len(got) != 0 {
-		t.Errorf("nobody has it: %q", got)
-	}
-	fixtureTool(t, caller, "safe-test-node")
-	if got := r.Unfound(); !slices.Equal(got, []string{"safe-test-node"}) {
+	if got := r.Needed(); !slices.Equal(got, []string{"safe-test-node", "go", "safe-test-shell"}) {
 		t.Errorf("%q", got)
-	}
-	fixtureTool(t, probe, "safe-test-node")
-	if got := r.Unfound(); len(got) != 0 {
-		t.Errorf("the operator has it: %q", got)
 	}
 }
 

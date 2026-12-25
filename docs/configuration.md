@@ -1771,7 +1771,7 @@ In human output, `safe doctor` prints:
 
 In `safe doctor --json`, `.features.npm_project_lane` stays `"on"` or `"off"`, and `.features.npm_project_lane_readiness` carries `{state: "ready"|"not_ready"|"off", ready: true|false, npm_version: "<ver>"|null, causes: [{code, key, layer, variable, detail, remedy}]}`. Each cause's `remedy` is its specific machine fix; no configuration or environment value appears in any field.
 
-When `install.sh` installs wrappers and the lane is on, it runs the same bounded readiness reading and prints one warning line if the machine is not ready (`npm project lane is on but NOT READY for this machine (<N> cause(s)); run 'safe doctor' to read them`); it prints nothing when ready or off, and never fails or hangs installation beyond the reading's deadline.
+When `install.sh` installs wrappers, the lane is on and the `PATH` it runs with holds the wrappers, it runs the same bounded readiness reading and prints one warning line if the machine is not ready (`npm project lane is on but NOT READY for this machine (<N> cause(s)); run 'safe doctor' to read them`); it prints nothing when ready or off, and never fails or hangs installation beyond the reading's deadline.
 
 | Cause `code` | Layer | What it reports (`key` / `variable`) | Remedy |
 | --- | --- | --- | --- |
@@ -1794,8 +1794,6 @@ When `install.sh` installs wrappers and the lane is on, it runs the same bounded
 | `private_store_unreadable`, `invariant`, `changed_config`, `config_discover_failed`, `config_audit_failed`, `config_probe_unknown`, `cooldown_policy` | `config` | config/store key (`private-registries`, `install.cooldown_days`, `npmrc`, etc.) that cannot be read or held across runs | fix the store or configuration, update npm, or rerun `install.sh` |
 
 ### The uv project lane
-
-This lane is in front of the compiled gate, which no release runs yet: until then `safe gate uv` keeps the ordinary gate.
 
 `uv sync`, `add`, `remove`, `lock` and `run` in a project go through the project lane, on the same switch as npm's (`install.project_lane`).
 They are judged by what they introduce: an advisory that was there before the command is reported and does not stop it. The baseline, the

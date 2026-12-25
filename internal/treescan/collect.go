@@ -76,6 +76,8 @@ type evidence struct {
 	Lockfiles []scanreport.LockfileCount `json:"lockfiles"`
 	NPMLock   bool                       `json:"npm_lock"` // osv-scanner covers an npm lockfile
 	Omitted   map[string]int             `json:"omitted"`
+	// NotEntered are the directories of another machine's files that the scan left out.
+	NotEntered []string `json:"not_entered,omitempty"`
 }
 
 // collect runs every scanner. base is the project tree, and read what syft
@@ -90,7 +92,7 @@ func (c *collector) collect(ev *evidence, base, read string, inv *discovery.Inve
 	}
 	if mode == "deps" {
 		ev.Source = noSourceScan("source scan disabled in deps-only mode")
-	} else if ev.Source, err = sourceScan(base, read, sources); err != nil {
+	} else if ev.Source, err = sourceScan(base, read, sources, inv.Remote); err != nil {
 		return err
 	}
 	if ev.SBOM == nil {
@@ -105,7 +107,7 @@ func (c *collector) collect(ev *evidence, base, read string, inv *discovery.Inve
 	if ev.Audits, err = c.ecosystems(base, inv); err != nil {
 		return fmt.Errorf("cannot assemble ecosystem audits (%v); this scan produced no verdict", err)
 	}
-	ev.Omitted = c.private.omitted
+	ev.Omitted, ev.NotEntered = c.private.omitted, inv.Remote
 	ev.NPMLock = slices.ContainsFunc(inv.Lockfiles, func(file string) bool {
 		name := filepath.Base(file)
 		return name != "bun.lockb" && lockfileEcosystem(name) == "npm"

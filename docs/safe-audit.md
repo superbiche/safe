@@ -114,10 +114,11 @@ through two steps in this order:
    `~/go/bin`, `~/.cargo/bin`, `~/.local/share/mise/shims` — for a scanner
    installed since the last detection. They are the OPERATOR's own (the passwd entry of the user the program runs as, never `HOME`).
 
-A scanner that starts another program by its name (`govulncheck` starts `go`, a scanner written for Node starts `node`)
+A scanner that starts another program by its name (`govulncheck` and `osv-scanner` start `go`, a scanner written for Node starts `node`)
 finds it in the same install directories, the system directories, `/usr/local/bin` and `/usr/local/go/bin`, in that order. The caller's PATH is not
-searched: a `go` that a project puts first on PATH would otherwise answer for the check. `safe audit tools-report` and `safe doctor`
-name a program that a scanner needs and that only the caller's PATH holds: install it, or link it, into `~/.local/bin`.
+searched: a `go` that a project puts first on PATH would otherwise answer for the check. A wrapper of safe is passed over: the scanner gets the next
+program of that name, the one mise names for your user when it is a mise shim, or the one safe moved aside for its wrapper. `safe audit tools-report` and `safe doctor`
+name a program that a scanner needs and that only the caller's PATH holds: install it, or link it, into one of these directories.
 A package manager the audit runs keeps the caller's PATH first.
 
 No directory comes from the environment: `SAFE_AUDIT_SCANNER_DIR`, which used to be looked in first (and put on the PATH of a command, and handed to the remote copy of a
@@ -416,6 +417,25 @@ regular files and hard links to earlier files in the tree. It checks paths,
 the tar end marker and the gzip checksum before publishing the directory.
 A failed transfer no longer triggers a retry with just the manifests.
 If staging fails, the command returns an error without a verdict for that tree.
+
+### Network and cloud file systems
+
+A scan does not enter a directory below its target on which a file system of
+another machine is mounted: NFS, SMB, Ceph and the like, and every FUSE file
+system (sshfs, rclone, WebDAV, a desktop's remote folders) but those that keep
+their files on this machine (gocryptfs, mergerfs, ntfs-3g, ...). Nor does it
+enter an automatic mount that nothing has opened yet, since looking into it would
+mount the share. Reading one costs the network and the quota of the drive, and
+can take hours.
+
+The scan names each directory it did not enter, in its output, in its summary
+(`Not scanned: …`) and in the result document (`not_entered`). For another machine
+that is scanned from a copy of its files, only the output names them. A target
+that is itself on such a file system is scanned: `safe audit repo-audit <path>`.
+A tool that looks for the packages of a project itself can still list such a
+directory when it lies inside the project: `govulncheck` with a Go module,
+`pip-audit` with a Python project that has no lockfile. `safe audit ioc` searches
+every directory below its target.
 
 ### Nested repositories
 
@@ -1300,7 +1320,8 @@ For predictable repeated use, use a Socket account token. The practical token sc
 
 `safe audit socket-prefetch [<project>...]` asks Socket about packages before a
 command needs them. Without a project it reads the lockfiles under the scan root
-of the local machine in `machines.json`, found as `machine-audit` finds them:
+of the local machine in `machines.json`, found as `machine-audit` finds them
+(not in a [network or cloud file system](#network-and-cloud-file-systems)):
 `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` (Yarn
 Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
 [tools-scan](tools-scan.md) runs it.

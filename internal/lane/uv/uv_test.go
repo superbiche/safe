@@ -290,6 +290,31 @@ func TestArtifactsAreHeldToTheirIndex(t *testing.T) {
 	}
 }
 
+func TestWhatIsNotJudgedSaysWhy(t *testing.T) {
+	const mine, other = "https://packages.example/simple", "https://other.example/simple"
+	lock, err := readLock([]byte(lockText(
+		entry("acme-app", "1.0", pypiSource, ""),
+		entry("acme-core", "1.0", `registry = "`+mine+`/"`, ""),
+		entry("acme-new", "1.0", `registry = "`+mine+`/"`, ""),
+		entry("stranger", "1.0", `registry = "`+other+`"`, ""),
+	)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, one := range lock.outside(
+		func(p pkg) bool { return p.name == "acme-core" },
+		func(index string) bool { return index == mine },
+	) {
+		for _, p := range one.packages {
+			got[p.name] = one.what
+		}
+	}
+	if len(got) != 2 || !strings.Contains(got["acme-new"], "not in its namespace") || !strings.Contains(got["stranger"], "neither PyPI nor one the operator registered") {
+		t.Errorf("%q", got)
+	}
+}
+
 func TestPins(t *testing.T) {
 	for _, text := range []string{"3", "3.12", "3.12.4", "3.13t", "3.14.0rc2", "cpython@3.12", "cpython-3.12.4-linux-x86_64-gnu", "pypy3.10", ">=3.11,<3.14", "python3.12"} {
 		if !pin.MatchString(text) {

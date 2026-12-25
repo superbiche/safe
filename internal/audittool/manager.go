@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -45,6 +46,21 @@ func (f *Finder) manager(ctx context.Context, name, dir string, everyEntry bool)
 		// manager's lookup reads it, in order to refuse what it finds there.
 		entries = entries[:last]
 	}
+	return past(ctx, name, entries, func() (string, error) {
+		return f.manager(ctx, "mise", "", true)
+	}, func(ctx context.Context, mise string) *exec.Cmd {
+		cmd := f.h.AsCaller(ctx, mise, "which", name)
+		cmd.Env = StepEnv(f.h)
+		cmd.Dir = dir
+		return cmd
+	})
+}
+
+// past is the first program of that name in entries that is not a wrapper of
+// safe. A shim that safe's mise wrapper serves stands for another program: which
+// asks the version manager that mise finds for its path.
+func past(ctx context.Context, name string, entries []string, mise func() (string, error), which func(ctx context.Context, mise string) *exec.Cmd) (string, error) {
+	displaced := ""
 	for _, entry := range entries {
 		if entry == "" {
 			entry = "."
@@ -60,20 +76,28 @@ func (f *Finder) manager(ctx context.Context, name, dir string, everyEntry bool)
 		if !header.Wrapper {
 			return candidate, nil
 		}
+		// The only installation of a tool can sit where its wrapper goes: the
+		// installer moves it to <name>.original, and the gate starts it there
+		// when PATH has no other.
+		if original := candidate + ".original"; displaced == "" && regular(original) {
+			if header, err := wrapper.Read(original); err == nil && !header.Wrapper {
+				displaced = original
+			}
+		}
 		if name == "mise" || header.Tool != "mise" {
 			continue
 		}
-		mise, err := f.manager(ctx, "mise", "", true)
+		manager, err := mise()
 		if errors.Is(err, ErrUnclassified) {
 			return "", err
 		}
 		if err != nil {
 			continue
 		}
-		if !filepath.IsAbs(mise) {
+		if !filepath.IsAbs(manager) {
 			return "", ErrRelativeManager
 		}
-		real := f.which(ctx, mise, name, dir)
+		real := answer(ctx, manager, which)
 		if real == "" || real == candidate || !regular(real) {
 			continue
 		}
@@ -85,15 +109,17 @@ func (f *Finder) manager(ctx context.Context, name, dir string, everyEntry bool)
 			return real, nil
 		}
 	}
+	if displaced != "" {
+		return displaced, nil
+	}
 	return "", ErrNoManager
 }
 
-func (f *Finder) which(ctx context.Context, mise, name, dir string) string {
+// answer is the last line of what the version manager says, or nothing.
+func answer(ctx context.Context, manager string, which func(ctx context.Context, mise string) *exec.Cmd) string {
 	ctx, cancel := context.WithTimeout(ctx, managerLimit)
 	defer cancel()
-	cmd := f.h.AsCaller(ctx, mise, "which", name)
-	cmd.Env = StepEnv(f.h)
-	cmd.Dir = dir
+	cmd := which(ctx, manager)
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {

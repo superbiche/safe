@@ -263,7 +263,7 @@ func (r *run) bind(request scancache.Request, base string, inv *discovery.Invent
 		return scancache.Binding{}, err
 	}
 	files = append(files, extra...)
-	in := scancache.Inputs{Root: base, Tools: map[string]string{}, Roots: inv.Roots, Files: files}
+	in := scancache.Inputs{Root: base, Tools: map[string]string{}, Roots: inv.Roots, Files: files, NotEntered: inv.Remote}
 	for _, tool := range cachedTools {
 		in.Tools[tool] = r.tools.Resolve(tool)
 	}
@@ -323,6 +323,13 @@ func (c *collector) discover(base, mode string, fallback bool) (*discovery.Inven
 	}
 	if n := len(inv.Nested); n > 0 {
 		audittool.Infof(c.h, "discovery: skipped %d nested repositories (worktrees or clones); --verbose lists them", n)
+	}
+	if len(inv.Remote) > 0 {
+		shown := make([]string, len(inv.Remote))
+		for i, dir := range inv.Remote {
+			shown[i] = gate.ShellWord(dir)
+		}
+		audittool.Infof(c.h, "discovery: did not enter %s: a network or cloud file system, or an automatic mount. To audit a project there: safe audit repo-audit <path>", strings.Join(shown, ", "))
 	}
 	if len(outside) > 0 {
 		shown := make([]string, len(outside))

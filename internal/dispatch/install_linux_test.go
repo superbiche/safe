@@ -56,7 +56,7 @@ for a; do [ "$last" = --result-out ] && out=$a; last=$a; done
 case " $* " in
 *" effective-sources "*) echo implicit-default; exit ;;
 *" record-installed "*) exit ;;
-*" repo-audit "*) [ ! -e "$root/document" ] || cat "$root/document" >"$out"; echo "Details: /published"; exit "$(cat "$root/status")" ;;
+*" repo-audit "*) [ ! -e "$root/document" ] || cat "$root/document" >"$out"; echo "Not scanned: /mnt/share"; echo "Details: /published"; exit "$(cat "$root/status")" ;;
 esac
 n=$(($(cat "$root/turn" 2>/dev/null || echo 0) + 1)); echo "$n" >"$root/turn"
 status=$(sed -n "${n}p" "$root/status")
@@ -391,7 +391,7 @@ func TestProjectAudit(t *testing.T) {
 	}
 	m.write("document", document("GO", 0))
 	m.run("0")
-	if out := m.read("stdout"); !strings.Contains(out, "manifests: package.json\n") || !strings.Contains(out, "details:   /published\n") {
+	if out := m.read("stdout"); !strings.Contains(out, "manifests: package.json\n") || !strings.Contains(out, "details:   /published\n") || !strings.Contains(out, "  Not scanned: /mnt/share\n") {
 		t.Errorf("the report:\n%s", out)
 	}
 	if code, screen := m.answer("0", "n\n"); code != 1 || !strings.Contains(screen, "project audit not accepted") {

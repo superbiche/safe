@@ -3,6 +3,7 @@ package gate
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -69,8 +70,12 @@ func Initializer(word string) string {
 	return scope + "create-" + name + spec
 }
 
-// PythonSpec reads name==version, or uv's name@version.
+var pythonExtras = regexp.MustCompile(`^(\s*[A-Za-z0-9][A-Za-z0-9._-]*)\s*\[[^\]]*\]\s*`)
+
+// PythonSpec reads name==version, or uv's name@version. The extras are no part
+// of the name: an audit, a grant and a receipt are about the package.
 func PythonSpec(word string) string {
+	word = pythonExtras.ReplaceAllString(word, "$1")
 	if name, version, pinned := strings.Cut(word, "=="); pinned {
 		return joinSpec(name, version)
 	}

@@ -237,13 +237,17 @@ func TestInstallAndUninstall(t *testing.T) {
 	if exists(m.home + "/.zshrc") {
 		t.Error("a .zshrc was made")
 	}
-	if !strings.Contains(m.stderr, "NOT READY for this machine (causes: 2)") {
-		t.Errorf("the lane is not ready and nothing says so:\n%s", m.stderr)
+	if strings.Contains(m.stderr, "NOT READY") {
+		t.Errorf("a PATH without the wrappers says nothing of the operator's npm:\n%s", m.stderr)
 	}
 
 	// A second run replaces safe's own files and keeps the operator's.
 	m.write(m.config("run/config.json"), `{"mine":true}`)
+	m.environ = []string{"PATH=" + m.home + "/.local/bin:/usr/bin"}
 	m.install()
+	if !strings.Contains(m.stderr, "NOT READY for this machine (causes: 2)") {
+		t.Errorf("the lane is not ready and nothing says so:\n%s", m.stderr)
+	}
 	if m.read(m.config("run/config.json")) != `{"mine":true}` {
 		t.Error("the operator's configuration was replaced")
 	}

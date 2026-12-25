@@ -441,8 +441,9 @@ func (o oddity) text() string {
 }
 
 // outside says what of a lockfile the lane does not judge. known reports
-// whether the operator registered the index of a package.
-func (l *lockfile) outside(known func(p pkg) bool) (found []oddity) {
+// whether the operator registered the name of a package as a private one, and
+// registered whether they registered an index.
+func (l *lockfile) outside(known func(p pkg) bool, registered func(index string) bool) (found []oddity) {
 	kinds := map[string][]pkg{}
 	for _, p := range l.packages {
 		what := ""
@@ -453,6 +454,8 @@ func (l *lockfile) outside(known func(p pkg) bool) (found []oddity) {
 			what = "packages from git"
 		case p.source != "registry":
 			what = "packages from an address or a file of their own"
+		case p.index() != publicIndex && !known(p) && registered(p.index()):
+			what = "packages of a registered index whose names are not in its namespace (safe run private-registry list)"
 		case p.index() != publicIndex && !known(p):
 			what = "packages of an index that is neither PyPI nor one the operator registered (safe run private-registry list)"
 		default:

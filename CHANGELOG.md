@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 2.0.1 - 2026-12-25
+
+- Project scans and the daily `safe audit socket-prefetch` no longer enter a network or cloud file system mounted under what they scan (NFS, SMB, sshfs, rclone, an automatic mount, ...), and name the directories they left out: in the output, in the summary and in the result document (`not_entered`). On a machine with a mounted cloud drive the daily run read the whole drive. A project there is scanned when you name its path.
+- The refusal of a Python package named with its extras (`urllib3[secure]==1.24.1`) gives a `safe run host-allow add` command that works. It named the package with its extras, and an entry under that name covers nothing.
+- `safe doctor` finds a tool whose only installation safe moved aside for its wrapper, such as `~/.local/bin/uv.original`. It said `MISSING`, though the gate starts it.
+- The scan of a Go project gets the answers of `govulncheck` and `osv-scanner` again on a machine with a registered private Go registry. Both start `go`, and found safe's own wrapper first: its gate refused their `go list`, and the scan reported an error for each of the two checks, never a clean result. A scanner now passes over the wrappers of safe.
+- `safe release follow` no longer warns that the npm project lane is not ready when it installs a release. The PATH of its service says nothing of the operator's npm.
+- The uv project lane says what is wrong with a package that comes from a private index you registered while its name is not in the namespace of that registry. It said that the index was not registered.
+- Removed: the files of `config/seed`, which no program read any more.
+
 ## 2.0.0 - 2026-12-25
 
 - `safe` 2 is one Go program. Every command, the gates, the auditor, the runner, the installer and the followers are in `safe-core`; the Bash programs `safe`, `safe-run`, `safe-audit` and `gate-lib.sh` are gone. What a user or a script sees changes in few places, listed below. In particular: a store, a report or a reply that is malformed, incomplete or names a member twice stops the command instead of being read as far as it goes; output files are written whole or not at all, and never through a link; two commands that write the same store at once no longer lose one of the changes; a remote scan that copies less than it announced stops.

@@ -80,6 +80,11 @@ func TestKeyAndStaging(t *testing.T) {
 			t.Fatal("removal did not restore original inputs", name)
 		}
 	}
+	in.NotEntered = []string{in.Root + "/mnt/drive"}
+	if bind(t, req, in).Key == first.Key {
+		t.Fatal("a mount that came keeps the report that does not name it")
+	}
+	in.NotEntered = nil
 	otherFile := filepath.Join(in.Root, "custom requirements.txt")
 	write(t, otherFile, "extra")
 	in.Files = append(in.Files, otherFile)
