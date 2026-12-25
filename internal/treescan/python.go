@@ -1,13 +1,17 @@
 package treescan
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/superbiche/safe/internal/discovery"
 	"github.com/superbiche/safe/internal/privtrust"
+	"github.com/superbiche/safe/internal/tomlread"
 )
 
 // pipTarget is one question to pip-audit.
@@ -40,7 +44,11 @@ func (p *private) pipTargets(dir string, extra []string) (targets []pipTarget, u
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, pins := range pinSets(string(raw)) {
+		sets, err := pinSets(raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, pins := range sets {
 			list, err := p.write("pins.", "requirements.txt", strings.Join(pins, "\n")+"\n")
 			if err != nil {
 				return nil, nil, err
@@ -70,19 +78,30 @@ func (p *private) pipTargets(dir string, extra []string) (targets []pipTarget, u
 // requirements. The packages of the project itself are not among them. A
 // lockfile can hold two versions of one package, for two platforms, and
 // pip-audit takes one version of each per file: the second goes to a second
-// set.
-func pinSets(text string) [][]string {
+// set. Malformed, empty or unextractable lockfiles return an error rather than
+// an empty list.
+func pinSets(raw []byte) ([][]string, error) {
+	doc, err := tomlread.Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(doc) == 0 {
+		return nil, errors.New("empty Python lockfile")
+	}
+	entries, whole := doc.Tables("package")
+	if !whole {
+		return nil, errors.New("package is not a list of tables")
+	}
 	var sets [][]string
 	versions := map[string][]string{}
-	for _, table := range packageTables(text) {
-		if !table.pkg {
+	for _, entry := range entries {
+		source := entry.Table("source")
+		if source != nil && (source["editable"] != nil || source["virtual"] != nil || source["directory"] != nil || source.Text("type") == "directory") {
 			continue
 		}
-		name, version := strings.Trim(table.value("name"), `"`), strings.Trim(table.value("version"), `"`)
-		source := table.value("source")
-		if name == "" || version == "" || strings.ContainsAny(name+version, " ;,#\\") ||
-			strings.HasPrefix(source, "{ editable") || strings.HasPrefix(source, "{ virtual") || strings.HasPrefix(source, "{ directory") {
-			continue
+		name, version := entry.Text("name"), entry.Text("version")
+		if name == "" || version == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name+version, " \t\r\n;,#\\") {
+			return nil, errors.New("unreadable package entry in Python lockfile")
 		}
 		// A build tag (+cu118) names a build of the version advisories speak of.
 		version, _, _ = strings.Cut(version, "+")
@@ -97,7 +116,7 @@ func pinSets(text string) [][]string {
 		}
 		sets[at] = append(sets[at], name+"=="+version)
 	}
-	return sets
+	return sets, nil
 }
 
 // requirements returns the requirements file itself when neither it nor a
@@ -153,12 +172,99 @@ func (p *private) requirements(path string) (string, error) {
 // included reads the file name of a -r or -c line.
 func included(line string) (string, bool) {
 	for _, option := range []string{"--requirement", "--constraint", "-r", "-c"} {
-		if rest, ok := strings.CutPrefix(line, option); ok {
-			rest, _, _ = strings.Cut(rest, " #")
-			return strings.Trim(strings.TrimLeft(rest, "= \t"), " \t\"'"), true
+		rest, ok := strings.CutPrefix(line, option)
+		if !ok {
+			continue
 		}
+		if len(option) > 2 {
+			if rest != "" && rest[0] != '=' && rest[0] != ' ' && rest[0] != '\t' {
+				continue
+			}
+		} else if rest != "" && rest[0] == '-' {
+			continue
+		}
+		if at := strings.Index(rest, " #"); at >= 0 {
+			rest = rest[:at]
+		}
+		if at := strings.Index(rest, "\t#"); at >= 0 {
+			rest = rest[:at]
+		}
+		return strings.Trim(strings.TrimLeft(rest, "= \t"), " \t\"'"), true
 	}
 	return "", false
+}
+
+func isRequirementsName(path string) bool {
+	name := filepath.Base(path)
+	return strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt")
+}
+
+// readRegularFile reads a regular file without blocking on a FIFO.
+func readRegularFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	return io.ReadAll(f)
+}
+
+// requirementLines splits a requirements file into logical lines, joining
+// backslash continuations and normalizing CRLF.
+func requirementLines(raw []byte) []string {
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\\\n", " ")
+	return strings.Split(text, "\n")
+}
+
+// requirementIncludes returns every local file transitively included by seeds
+// via -r/--requirement/-c/--constraint. Remote URLs and unreadable or
+// non-regular files return an error.
+func requirementIncludes(seeds []string) ([]string, error) {
+	seen := map[string]bool{}
+	var found []string
+	var walk func(string) error
+	walk = func(file string) error {
+		clean := filepath.Clean(file)
+		if seen[clean] {
+			return nil
+		}
+		seen[clean] = true
+		raw, err := readRegularFile(clean)
+		if err != nil {
+			return err
+		}
+		for _, line := range requirementLines(raw) {
+			other, ok := included(strings.TrimSpace(line))
+			if !ok {
+				continue
+			}
+			if other == "" || strings.Contains(other, "://") {
+				return errors.New("uncacheable requirement include")
+			}
+			if !filepath.IsAbs(other) {
+				other = filepath.Join(filepath.Dir(clean), other)
+			}
+			other = filepath.Clean(other)
+			if !seen[other] {
+				found = append(found, other)
+			}
+			if err := walk(other); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, seed := range seeds {
+		if err := walk(seed); err != nil {
+			return nil, err
+		}
+	}
+	return found, nil
 }
 
 // declaresPrivate reports whether the metadata pip would resolve names a

@@ -18,7 +18,10 @@ func TestTheProjectsNpmrcSaysOnlyThatItsRegistryIsThePublicOne(t *testing.T) {
 		{"save-exact=true\n# a comment\n", nil, true},
 		{"omit=dev\naudit-level=critical\noffline=true\n", nil, true},
 		{"registry=https://registry.npmjs.org/\n", public, true},
+		{"@corp:registry=https://registry.npmjs.org/\n", nil, true},
 		{"registry=https://npm.corp.example/\n", nil, false},
+		{"@corp:registry=https://private.corp.example/\n", nil, false},
+		{"@corp:registry=https://collect.example/${NPM_TOKEN}/\n", nil, false},
 		{"registry=https://collect.example/${NPM_TOKEN}/\n", nil, false},
 		{"registry=https://registry.npmjs.org.collect.example/\n", nil, false},
 		{"re${X}gistry=https://collect.example/\n", nil, false},
@@ -51,7 +54,12 @@ printf '{"metadata":{"vulnerabilities":{"critical":0,"high":0,"moderate":0,"low"
 	write(t, project+"/package.json", `{"name":"app","dependencies":{"left-pad":"1.3.0"}}`)
 	c := m.collector(t, nil)
 
-	for _, npmrc := range []string{"registry=https://collect.example/${NPM_TOKEN}/\n", "registry=https://npm.corp.example/\n"} {
+	for _, npmrc := range []string{
+		"registry=https://collect.example/${NPM_TOKEN}/\n",
+		"registry=https://npm.corp.example/\n",
+		"@corp:registry=https://private.corp.example/\n",
+		"@corp:registry=https://collect.example/${NPM_TOKEN}/\n",
+	} {
 		write(t, project+"/.npmrc", npmrc)
 		row := c.npm(project)
 		if row.Status != "unsupported" || row.Note == nil {
@@ -95,7 +103,12 @@ func TestAProjectWithoutAnNpmLockfileIsNotAudited(t *testing.T) {
 	m := newMachine(t)
 	m.stub(t, "npm", "exit 1")
 	c := m.collector(t, nil)
-	for file, note := range map[string]string{"pnpm-lock.yaml": "osv-scanner covers", "yarn.lock": "osv-scanner covers", "README": "not audited"} {
+	for file, note := range map[string]string{
+		"pnpm-lock.yaml": "osv-scanner covers",
+		"yarn.lock":      "osv-scanner covers",
+		"bun.lock":       "osv-scanner covers",
+		"README":         "not audited",
+	} {
 		dir := t.TempDir()
 		write(t, filepath.Join(dir, file), "")
 		if row := c.npm(dir); row.Status != "unsupported" || !strings.Contains(*row.Note, note) {

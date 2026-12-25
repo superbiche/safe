@@ -262,12 +262,26 @@ func (r *run) lockfileSupport() (lockfileSupport, error) {
 	if err != nil {
 		return support, err
 	}
+	cwd, err := r.scratch("cwd.")
+	if err != nil {
+		return support, err
+	}
+	cfgDir, err := r.scratch("osvcfg.")
+	if err != nil {
+		return support, err
+	}
+	cfg := cfgDir + "/osv-scanner.toml"
+	if err := os.WriteFile(cfg, nil, 0o600); err != nil {
+		return support, err
+	}
 	for _, name := range osvFormats {
 		path := dir + "/" + name
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
 			return support, err
 		}
-		_, stderr, code := output(r.tools.Probed(r.ctx, scanner, "scan", "source", "--offline", "--format", "json", "--lockfile="+path))
+		cmd := r.tools.Probed(r.ctx, scanner, "scan", "source", "--offline", "--format", "json", "--config="+cfg, "--lockfile="+path)
+		cmd.Dir = cwd
+		_, stderr, code := output(cmd)
 		says := func(text string) bool { return strings.Contains(string(stderr), text) }
 		switch {
 		case says("could not determine extractor"):

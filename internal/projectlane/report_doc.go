@@ -37,7 +37,7 @@ var (
 	bindOutcomes = map[string]int{"published": 0, "refused": 30, "install_failed": 31, "verification_failed": 32, "inputs_changed": 33, "interrupted": 34, "publication_failed": 35, "install_unsettled": 36}
 	promptEnded  = map[string]bool{"accepted": true, "declined": true, "unread": true}
 	severities   = map[string]bool{"critical": true, "high": true, "moderate": true, "low": true, "unknown": true}
-	advClasses   = map[string]bool{AdvisoryBlocking: true, AdvisoryAdverse: true, AdvisoryBelowHigh: true}
+	advClasses   = map[string]bool{AdvisoryBlocking: true, AdvisoryAdverse: true, AdvisoryBelowHigh: true, AdvisoryDevelopment: true}
 	maliceSignal = map[string]bool{"blocklist": true, "malware_record": true, "socket_block": true, MaliceSignalPrivateOrigin: true}
 	baselines    = map[string]bool{baselineGraph: true, baselineEmpty: true, baselineUnreadable: true}
 	outcomeState = map[string]bool{"clear": true, "stopped": true, "unbound": true}

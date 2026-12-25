@@ -50,6 +50,8 @@ func TestWhatPackageManagersWrite(t *testing.T) {
 		"escapes":             {`a: "b\n\u00e9\x41\"c"` + "\nd: 'it''s'\n", `[{"a":"'b\néA\"c","d":"'it's"}]`},
 		"a URL and a range":   {"a: https://h:1/x\nb: '>=1 <2'\nc: workspace:*\n", `[{"a":"https://h:1/x","b":"'>=1 <2","c":"workspace:*"}]`},
 		"carriage returns":    {"a: b\r\nc:\r\n  - d\r\n", `[{"a":"b","c":["d"]}]`},
+		"tabs around colons":  {"a\t: 1\n'b'\t:\t2\nc:\t3\t# note\nd: {e\t:\t4}\n", `[{"a":"1","b":"2","c":"3","d":{"e":"4"}}]`},
+		"comment with tab":    {"a\t# b: c\n", `["a"]`},
 	} {
 		documents, err := Parse([]byte(c.text))
 		if err != nil {
@@ -79,9 +81,14 @@ func TestWhatReadersDisagreeOnIsAnError(t *testing.T) {
 		"a tag":                    "a: !!str b\n",
 		"a merge key":              "a:\n  <<: b\n",
 		"a repeated key":           "a: b\na: c\n",
+		"a repeated key with tab":  "a: b\na\t: c\n",
 		"a repeated key in a flow": "a: {b: 1, b: 2}\n",
 		"a repeated quoted key":    "a: b\n'a': c\n",
 		"a tab in the indentation": "a:\n\tb: c\n",
+		"a tab after a dash":       "-\ta\n",
+		"a tab inside a list item": "- \ta\n",
+		"a tab after a second key": "a: b:\tc\n",
+		"an end mark with tab":     "a: b\n...\t# end\n",
 		"a plain over two lines":   "a: b\n  c\n",
 		"a quote over two lines":   "a: 'b\n  c'\n",
 		"a second key":             "a: b: c\n",

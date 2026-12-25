@@ -9,6 +9,7 @@ import (
 
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // The evidence reading tells the project lane what Socket says of the packages
@@ -65,6 +66,9 @@ func (a *Auditor) facts(ecosystem string) int {
 	}
 	raw, err := io.ReadAll(a.host.Stdin)
 	if err != nil {
+		return audittool.Fail(a.host, shape)
+	}
+	if strictjson.ExactDocument(raw) != nil {
 		return audittool.Fail(a.host, shape)
 	}
 	request, _ := decode(raw)

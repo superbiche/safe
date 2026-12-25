@@ -67,20 +67,16 @@ func valid(name, value string) bool {
 // any order. A vector without a scope has two scores, so its band is unknown.
 // Any other one that cannot be scored is high, never low.
 func Band3(vector string) string {
-	m := map[string]string{}
-	for _, field := range strings.Split(vector, "/") {
-		if k, v, ok := strings.Cut(field, ":"); ok && !strings.Contains(v, ":") {
-			m[k] = v
-		}
+	if !strings.HasPrefix(vector, "CVSS:") {
+		vector = "CVSS:3.1/" + vector
 	}
-	if m["S"] != "U" && m["S"] != "C" {
+	if score, ok := Score3(vector); ok {
+		return Band(score)
+	}
+	if !strings.Contains(vector, "/S:U") && !strings.Contains(vector, "/S:C") {
 		return "unknown"
 	}
-	score, ok := base(m)
-	if !ok {
-		return "high"
-	}
-	return Band(score)
+	return "high"
 }
 
 // base applies the base score equations of CVSS v3.

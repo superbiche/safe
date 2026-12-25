@@ -1,7 +1,9 @@
 package treescan
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/tomlread"
 )
 
 // omittedName stands where a private name stood in a file handed to a scanner.
@@ -37,7 +40,7 @@ type publicFile struct {
 
 func newPrivate(view *privtrust.View, dir string) *private {
 	p := &private{view: view, dir: dir, names: map[string]*regexp.Regexp{}, files: map[string]publicFile{}, omitted: map[string]int{}}
-	for _, eco := range []string{"npm", "python", "go"} {
+	for _, eco := range []string{"npm", "python", "go", "composer"} {
 		var names []string
 		for _, registry := range view.Registries(eco) {
 			for _, ns := range registry.Namespace {
@@ -68,6 +71,14 @@ func namePattern(eco, ns string) string {
 			name = regexp.QuoteMeta(name)
 		}
 		return regexp.QuoteMeta(scope) + `(?:/|%2f)` + name
+	case "composer":
+		vendor, name, _ := strings.Cut(ns, "/")
+		if name == "*" {
+			name = `[a-z0-9._-]+`
+		} else {
+			name = regexp.QuoteMeta(name)
+		}
+		return regexp.QuoteMeta(vendor) + `(?:/|%2f)` + name
 	case "python":
 		// PEP 503: a run of -, _ and . is one separator.
 		words := strings.FieldsFunc(ns, func(r rune) bool { return r == '-' || r == '_' || r == '.' })
@@ -79,14 +90,14 @@ func namePattern(eco, ns string) string {
 	return regexp.QuoteMeta(ns) + `(?:/[a-z0-9._~+!-]+)*`
 }
 
-// registered names the namespaces of every ecosystem, for the cache key: they
-// decide what a scanner was shown.
+// registered names the origin and namespaces of every ecosystem, for the cache
+// key: they decide what a scanner was shown.
 func (p *private) registered() []string {
 	var all []string
-	for _, eco := range []string{"npm", "python", "go"} {
+	for _, eco := range []string{"npm", "python", "go", "composer"} {
 		for _, registry := range p.view.Registries(eco) {
 			for _, ns := range registry.Namespace {
-				all = append(all, eco+" "+ns)
+				all = append(all, eco+" "+registry.Origin+" "+ns)
 			}
 		}
 	}
@@ -96,7 +107,7 @@ func (p *private) registered() []string {
 // inventory returns an SBOM without the private packages. One that is not
 // readable is returned as it is: grype says so.
 func (p *private) inventory(sbom []byte) []byte {
-	kinds := map[string]string{"pkg:npm/": "npm", "pkg:pypi/": "python", "pkg:golang/": "go"}
+	kinds := map[string]string{"pkg:npm/": "npm", "pkg:pypi/": "python", "pkg:golang/": "go", "pkg:composer/": "composer"}
 	var doc map[string]json.RawMessage
 	var components []json.RawMessage
 	if len(p.names) == 0 || json.Unmarshal(sbom, &doc) != nil || json.Unmarshal(doc["components"], &components) != nil {
@@ -162,6 +173,8 @@ func lockfileEcosystem(name string) string {
 		return "python"
 	case "go.mod":
 		return "go"
+	case "composer.lock":
+		return "composer"
 	}
 	return ""
 }
@@ -200,13 +213,19 @@ func (p *private) filter(path string) publicFile {
 	case "pnpm-lock.yaml", "yarn.lock", "bun.lock":
 		text, removed = p.dropEntries(text)
 	case "uv.lock", "poetry.lock":
-		text, removed = p.dropTables(text)
+		if text, removed, err = p.dropTables(raw); err != nil {
+			return publicFile{}
+		}
 	case "Pipfile.lock":
 		if text, removed, err = p.dropMembers(raw); err != nil {
 			return publicFile{}
 		}
 	case "go.mod":
 		text, removed = p.dropModules(text)
+	case "composer.lock":
+		if text, removed, err = p.dropComposer(raw); err != nil {
+			return publicFile{}
+		}
 	}
 	dir, err := os.MkdirTemp(p.dir, "lock.")
 	if err != nil {
@@ -292,28 +311,61 @@ func (p *private) dropEntries(text string) (string, int) {
 
 // dropTables removes the [[package]] tables of private packages from a TOML
 // lockfile (uv, Poetry), and the lines that only name one as a dependency.
-func (p *private) dropTables(text string) (string, int) {
+func (p *private) dropTables(raw []byte) (string, int, error) {
+	if _, err := tomlread.Parse(raw); err != nil {
+		return "", 0, err
+	}
 	var out strings.Builder
 	removed := 0
-	for _, table := range packageTables(text) {
-		if table.pkg && p.starts("python", table.value("name")) {
-			removed++
-			continue
+	for _, table := range packageTables(string(raw)) {
+		if table.pkg {
+			doc, err := tomlread.Parse([]byte(table.text))
+			if err != nil {
+				return "", 0, err
+			}
+			pkgs, whole := doc.Tables("package")
+			if !whole || len(pkgs) != 1 {
+				return "", 0, errors.New("lockfile package table could not be parsed")
+			}
+			if p.starts("python", pkgs[0].Text("name")) {
+				removed++
+				continue
+			}
 		}
 		names := false // the lines of this table start with the name of a package
 		for line := range strings.Lines(table.text) {
 			body := strings.TrimSpace(line)
-			if strings.HasPrefix(line, "[") {
+			if strings.HasPrefix(body, "[") {
 				names = body == "[package.dependencies]"
 			}
-			dependency, inline := strings.CutPrefix(body, "{ name = ")
-			if names && p.starts("python", body) || inline && p.starts("python", dependency) {
+			if names && p.starts("python", body) || inlineDepMentions(body, p) {
 				continue
 			}
 			out.WriteString(line)
 		}
 	}
-	return out.String(), removed
+	result := out.String()
+	if removed > 0 && strings.TrimSpace(result) == "" {
+		result = "package = []\n"
+	}
+	return result, removed, nil
+}
+
+func inlineDepMentions(body string, p *private) bool {
+	if !strings.HasPrefix(body, "{") {
+		return false
+	}
+	rest := strings.TrimSpace(body[1:])
+	rest, ok := strings.CutPrefix(rest, "name")
+	if !ok {
+		return false
+	}
+	rest = strings.TrimSpace(rest)
+	rest, ok = strings.CutPrefix(rest, "=")
+	if !ok {
+		return false
+	}
+	return p.starts("python", strings.TrimSpace(rest))
 }
 
 // dropMembers removes the private packages of a Pipfile.lock.
@@ -339,6 +391,63 @@ func (p *private) dropMembers(raw []byte) (string, int, error) {
 			return "", 0, err
 		}
 		doc[section] = text
+	}
+	text, err := json.Marshal(doc)
+	return string(text), removed, err
+}
+
+// dropComposer removes the private packages from a composer.lock and strips
+// references to them from the dependency maps of the remaining packages.
+func (p *private) dropComposer(raw []byte) (string, int, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+		return "", 0, errors.New("composer.lock is not a JSON object")
+	}
+	removed := 0
+	for _, section := range []string{"packages", "packages-dev"} {
+		rawList, ok := doc[section]
+		if !ok || bytes.Equal(bytes.TrimSpace(rawList), []byte("null")) {
+			continue
+		}
+		var entries []json.RawMessage
+		if err := json.Unmarshal(rawList, &entries); err != nil {
+			return "", 0, err
+		}
+		kept := make([]json.RawMessage, 0, len(entries))
+		for _, entry := range entries {
+			var pkg map[string]any
+			if err := json.Unmarshal(entry, &pkg); err != nil || pkg == nil {
+				return "", 0, errors.New("composer.lock package is not a JSON object")
+			}
+			name, _ := pkg["name"].(string)
+			if p.starts("composer", name) {
+				removed++
+				continue
+			}
+			changed := false
+			for _, depKey := range []string{"require", "require-dev", "replace", "provide", "conflict", "suggest"} {
+				if deps, ok := pkg[depKey].(map[string]any); ok {
+					for k := range deps {
+						if p.starts("composer", k) {
+							delete(deps, k)
+							changed = true
+						}
+					}
+				}
+			}
+			if changed {
+				var err error
+				if entry, err = json.Marshal(pkg); err != nil {
+					return "", 0, err
+				}
+			}
+			kept = append(kept, entry)
+		}
+		encoded, err := json.Marshal(kept)
+		if err != nil {
+			return "", 0, err
+		}
+		doc[section] = encoded
 	}
 	text, err := json.Marshal(doc)
 	return string(text), removed, err
@@ -372,26 +481,13 @@ func packageTables(text string) []table {
 	tables := []table{{}}
 	for line := range strings.Lines(text) {
 		head := strings.TrimSpace(line)
-		if head == "[[package]]" {
+		if head == "[[package]]" || strings.HasPrefix(head, "[[package]] ") || strings.HasPrefix(head, "[[package]]#") || strings.HasPrefix(head, "[[package]]\t") {
 			tables = append(tables, table{pkg: true})
-		} else if strings.HasPrefix(line, "[") && tables[len(tables)-1].pkg &&
+		} else if strings.HasPrefix(head, "[") && tables[len(tables)-1].pkg &&
 			!strings.HasPrefix(head, "[package.") && !strings.HasPrefix(head, "[[package.") {
 			tables = append(tables, table{})
 		}
 		tables[len(tables)-1].text += line
 	}
 	return tables
-}
-
-// value reads a key of the table itself, before the tables under it.
-func (t table) value(key string) string {
-	for i, line := range strings.Split(t.text, "\n") {
-		if i > 0 && strings.HasPrefix(line, "[") {
-			break
-		}
-		if value, ok := strings.CutPrefix(line, key+" = "); ok {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }

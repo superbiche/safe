@@ -1,8 +1,6 @@
 package pkgaudit
 
 import (
-	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -31,7 +29,7 @@ import (
 func (a *Auditor) lockedPackages(view *privtrust.View, file string) (found []cacheIdentity, read bool, err error) {
 	ecosystem := "npm"
 	keep := func(name, version string) {
-		if exactVersion(ecosystem, version) && (view == nil || !isPrivate(view.Match(ecosystem, name))) {
+		if exactVersion(ecosystem, version) && (view == nil || !isPrivate(view.Match(registeredAs(ecosystem), name))) {
 			found = append(found, cacheIdentity{ecosystem, name, version})
 		}
 	}
@@ -158,9 +156,9 @@ func (a *Auditor) npmSettingsOf(dir string) (npmSettings, error) {
 }
 
 func (s *npmSettings) npmrc(raw []byte) error {
-	lines := bufio.NewScanner(bytes.NewReader(raw))
-	for lines.Scan() {
-		key, value, _ := strings.Cut(lines.Text(), "=")
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		key, value, _ := strings.Cut(line, "=")
 		key, value = strings.Trim(key, " \t\"'"), strings.Trim(value, " \t\"'")
 		if scope, ok := strings.CutSuffix(key, ":registry"); ok && strings.HasPrefix(scope, "@") {
 			s.set(scope, value)
@@ -168,7 +166,7 @@ func (s *npmSettings) npmrc(raw []byte) error {
 			s.set("", value)
 		}
 	}
-	return lines.Err()
+	return nil
 }
 
 func (s *npmSettings) yarnrc(raw []byte) error {

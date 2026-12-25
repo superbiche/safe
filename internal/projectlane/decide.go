@@ -46,6 +46,9 @@ const (
 	AdvisoryBlocking  = "blocking"
 	AdvisoryAdverse   = "adverse"
 	AdvisoryBelowHigh = "below_high"
+	// AdvisoryDevelopment is one of low impact on artifacts that the target
+	// graph has for development only: it informs, whatever its severity.
+	AdvisoryDevelopment = "development"
 )
 
 // Baseline sources of a report.
@@ -224,7 +227,7 @@ type PresentAdvisory struct {
 }
 
 // IntroducedAdvice is after only. Class says whether it gates (blocking,
-// adverse) or only informs (below_high). Cleared and ClearedBy say whether a
+// adverse) or only informs (below_high, development). Cleared and ClearedBy say whether a
 // standing acceptance covers every artifact that carries it.
 type IntroducedAdvice struct {
 	Name      string   `json:"name"`
@@ -306,6 +309,8 @@ type Outcome struct {
 //     command bumps the package, or carries it at more versions. Introduced
 //     (target only) it blocks when its severity is in the policy's block set,
 //     is adverse at high or unreadable severity, and only informs below high.
+//     One of low impact (AdvisoryHit.LowImpact) also only informs where every
+//     occurrence of the artifact is a development dependency (ticket 1504).
 //   - Where the reading is missing for a package of the target on either
 //     side, introduction cannot be told for it: Missing evidence. What the
 //     part that was read establishes stands: an advisory read on the target
@@ -487,6 +492,17 @@ func indexEvidence(evidence Evidence) evidenceIndex {
 // at that name and how many occurrences carry each.
 type side struct {
 	occurrences map[Identity]int
+	// shipped are the identities with an occurrence that is no development one.
+	shipped map[Identity]bool
+}
+
+// class is what an advisory of an artifact means for the install.
+func (s *side) class(identity Identity, hit AdvisoryHit, blockSet map[string]struct{}) string {
+	class := severityClass(hit.Severity, blockSet)
+	if class != AdvisoryBelowHigh && hit.LowImpact && !s.shipped[identity] {
+		return AdvisoryDevelopment
+	}
+	return class
 }
 
 func sideOf(graph Graph) map[string]*side {
@@ -497,8 +513,11 @@ func sideOf(graph Graph) map[string]*side {
 		}
 		s := out[occurrence.Name]
 		if s == nil {
-			s = &side{occurrences: map[Identity]int{}}
+			s = &side{occurrences: map[Identity]int{}, shipped: map[Identity]bool{}}
 			out[occurrence.Name] = s
+		}
+		if !occurrence.Dev {
+			s.shipped[occurrence.Identity()] = true
 		}
 		s.occurrences[occurrence.Identity()]++
 	}
@@ -510,7 +529,7 @@ func sideOf(graph Graph) map[string]*side {
 // carry it.
 type advisoryFacts struct {
 	severities map[string]struct{}
-	versions   map[string]string // version -> severity at that version
+	versions   map[string]AdvisoryHit // by version that carries it
 	count      int
 }
 
@@ -535,11 +554,11 @@ func (s *side) read(evidence evidenceIndex) (map[string]*advisoryFacts, bool, []
 			}
 			fact := facts[hit.ID]
 			if fact == nil {
-				fact = &advisoryFacts{severities: map[string]struct{}{}, versions: map[string]string{}}
+				fact = &advisoryFacts{severities: map[string]struct{}{}, versions: map[string]AdvisoryHit{}}
 				facts[hit.ID] = fact
 			}
 			fact.severities[hit.Severity] = struct{}{}
-			fact.versions[identity.Version] = hit.Severity
+			fact.versions[identity.Version] = hit
 			fact.count += occurrences
 		}
 	}
@@ -627,8 +646,8 @@ func differential(report *Report, baseline, target Graph, evidence evidenceIndex
 	report.coverBlocking = map[string]map[string]struct{}{}
 	for _, item := range pending {
 		for id, fact := range item.introduced {
-			for version, severity := range fact.versions {
-				if severityClass(severity, blockSet) != AdvisoryBlocking {
+			for version, hit := range fact.versions {
+				if after[item.name].class(Identity{Name: item.name, Version: version}, hit, blockSet) != AdvisoryBlocking {
 					continue
 				}
 				for _, occurrence := range target.Occurrences {
@@ -651,14 +670,14 @@ func differential(report *Report, baseline, target Graph, evidence evidenceIndex
 			continue
 		}
 		for _, hit := range evidence[occurrence.Identity()].Advisories {
-			if !hit.Malware && severityClass(hit.Severity, blockSet) == AdvisoryBlocking {
+			if !hit.Malware && after[occurrence.Name].class(occurrence.Identity(), hit, blockSet) == AdvisoryBlocking {
 				report.coverBlocking[coverKey(occurrence)][hit.ID] = struct{}{}
 			}
 		}
 	}
 	for _, item := range pending {
 		report.Advisories.Introduced = append(report.Advisories.Introduced,
-			introducedAdvisories(item.name, item.introduced, target, doc, blockSet, report.coverBlocking, namedRoots)...)
+			introducedAdvisories(item.name, item.introduced, after[item.name], target, doc, blockSet, report.coverBlocking, namedRoots)...)
 	}
 }
 
@@ -769,7 +788,7 @@ func severityClass(severity string, blockSet map[string]struct{}) string {
 // advisory that is critical at one version and high at another is a blocking
 // item for the first and an adverse item for the second, each cleared (or
 // not) by an authority of its own class and only for the artifacts it names.
-func introducedAdvisories(name string, introduced map[string]*advisoryFacts, target Graph, doc Evidence, blockSet map[string]struct{}, coverBlocking map[string]map[string]struct{}, namedRoots map[Identity]bool) []IntroducedAdvice {
+func introducedAdvisories(name string, introduced map[string]*advisoryFacts, after *side, target Graph, doc Evidence, blockSet map[string]struct{}, coverBlocking map[string]map[string]struct{}, namedRoots map[Identity]bool) []IntroducedAdvice {
 	ids := make([]string, 0, len(introduced))
 	for id := range introduced {
 		ids = append(ids, id)
@@ -781,16 +800,16 @@ func introducedAdvisories(name string, introduced map[string]*advisoryFacts, tar
 		fact := introduced[id]
 		byClass := map[string]map[string]struct{}{}
 		severities := map[string]map[string]struct{}{}
-		for version, severity := range fact.versions {
-			class := severityClass(severity, blockSet)
+		for version, hit := range fact.versions {
+			class := after.class(Identity{Name: name, Version: version}, hit, blockSet)
 			if byClass[class] == nil {
 				byClass[class] = map[string]struct{}{}
 				severities[class] = map[string]struct{}{}
 			}
 			byClass[class][version] = struct{}{}
-			severities[class][severity] = struct{}{}
+			severities[class][hit.Severity] = struct{}{}
 		}
-		for _, class := range []string{AdvisoryBlocking, AdvisoryAdverse, AdvisoryBelowHigh} {
+		for _, class := range []string{AdvisoryBlocking, AdvisoryAdverse, AdvisoryDevelopment, AdvisoryBelowHigh} {
 			versions, ok := byClass[class]
 			if !ok {
 				continue
@@ -799,7 +818,7 @@ func introducedAdvisories(name string, introduced map[string]*advisoryFacts, tar
 				Name: name, ID: id, Severity: maxSeverity(severities[class]), Versions: sortedIDs(versions),
 				Class: class, ClearedBy: []string{},
 			}
-			if class == AdvisoryBelowHigh {
+			if class == AdvisoryBelowHigh || class == AdvisoryDevelopment {
 				item.Cleared = true
 				items = append(items, item)
 				continue

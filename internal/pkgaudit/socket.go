@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/strictjson"
 	"github.com/superbiche/safe/internal/verdict"
 )
 
@@ -41,6 +42,9 @@ type alert struct {
 // parseEnvelope accepts only an answer whose every alert can be classed. One
 // of a severity safe does not know must not count as clean.
 func parseEnvelope(raw []byte) (*envelope, error) {
+	if err := strictjson.ExactDocument(raw); err != nil {
+		return nil, err
+	}
 	document, err := decode(raw)
 	if err != nil {
 		return nil, err

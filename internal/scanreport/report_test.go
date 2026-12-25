@@ -27,7 +27,7 @@ func TestReportCountsOccurrencesAndPreservesEvidence(t *testing.T) {
 	in.OSV = []byte(`{"results":[{"packages":[{"package":{"name":"a","version":"1","ecosystem":"npm"},"vulnerabilities":[
  {"id":"A","database_specific":{"severity":"HIGH"},"summary":"first\nline\u001b"},
  {"id":"A","database_specific":{"severity":"HIGH"},"summary":"second"},
- {"aliases":["B"],"severity":[{"score":"9.2"}],"summary":" ","details":"long form"},
+ {"aliases":["B"],"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],"summary":" ","details":"long form"},
  {"id":"C","severity":[{"type":"CVSS_V3"}]}]}]}]}`)
 	in.Grype = []byte(`{"matches":[
  {"artifact":{"type":"php-composer","name":"c","version":"2"},"vulnerability":{"id":"D","severity":"CrItIcAl"},"relatedVulnerabilities":[{"description":"related"}]},
@@ -85,9 +85,12 @@ func TestCoverageAndVerdict(t *testing.T) {
 		{"unavailable", `{"skip_reason":"scanner_unavailable"}`, `{"metadata":{"tools":{"components":[{"name":"safe-audit","note":"syft unavailable"}]}}}`, `{"error":"broken"}`, "", "", false, "WARN", "osv-scanner skipped (scanner unavailable); syft skipped (syft unavailable); grype error (broken)"},
 		{"covered", "", "", "", `[{"scanner":"npm-audit","status":"unsupported"}]`, "", true, "GO", ""},
 		{"uncovered", "", "", "", `[{"scanner":"npm-audit","status":"unsupported"}]`, "", false, "WARN", ""},
+		{"lockless beside locked", "", "", "", `[{"scanner":"npm-audit","root":"web","status":"unsupported","note":"npm audit cannot read pnpm/yarn lockfiles; osv-scanner covers that evidence"},{"scanner":"npm-audit","root":"api","status":"unsupported","note":"no lockfile: these npm dependencies are not audited"}]`, "", true, "WARN", ""},
 		{"scanner error", "", "", "", `[{"scanner":"cargo-audit","status":"error"}]`, "", false, "WARN", ""},
 		{"source only", "", "", "", "", `{"total":1}`, false, "WARN", ""},
 		{"unknown only", "", "", "", `[{"scanner":"pip-audit","status":"ok","unknown":1,"total":1}]`, "", false, "WARN", ""},
+		{"grype missing matches", "", "", `{}`, "", "", false, "WARN", "grype error (grype output missing matches array)"},
+		{"syft missing components", "", `{}`, "", "", "", false, "WARN", "syft error (syft output missing components array)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := emptyInputs()
@@ -109,7 +112,7 @@ func TestCoverageAndVerdict(t *testing.T) {
 }
 
 func TestCachedAdvisories(t *testing.T) {
-	r, err := Parse([]byte(`{"verdict":"WARN","ecosystem_audits":[],"cve_scan":{"findings":[{"source":"osv","severity":7.8,"id":"old","package":"p","version":"1"},{"source":"grype","severity":"critical","id":"a","summary":"` + strings.Repeat("é", 241) + `"}]}}`))
+	r, err := Parse([]byte(`{"verdict":"WARN","ecosystem_audits":[],"cve_scan":{"findings":[{"source":"osv","severity":"HIGH","id":"old","package":"p","version":"1"},{"source":"grype","severity":"critical","id":"a","summary":"` + strings.Repeat("é", 241) + `"}]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,13 +140,13 @@ func TestMalformedEvidence(t *testing.T) {
 func TestScannerExtensionFields(t *testing.T) {
 	in := emptyInputs()
 	in.OSV = []byte(`{"results":[{"packages":[{"vulnerabilities":[
- {"id":"A","database_specific":{"severity":9.2,"custom":{"Foo":1,"foo":2}}},
- {"id":"B","database_specific":{"severity":{"band":"other"}},"severity":[{"score":"7.2"}]}
+ {"id":"A","database_specific":{"severity":"CRITICAL","custom":{"Foo":1,"foo":2}}},
+ {"id":"B","database_specific":{"severity":{"band":"other"}},"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}]}
  ]}]}]}`)
 	in.SBOM = []byte(`{"components":[],"metadata":{"vendor":{"A":"a","a":"b"}}}`)
 	in.Previous = &Previous{Result: []byte("{}"), SBOM: in.SBOM}
 	r := build(t, in)
-	if r.CVE.Critical != 1 || r.CVE.High != 1 || r.CVE.Findings[0].Severity != json.Number("9.2") || r.Delta.Previous != nil {
+	if r.CVE.Critical != 1 || r.CVE.High != 1 || r.CVE.Findings[0].Severity != "CRITICAL" || r.Delta.Previous != nil {
 		t.Fatal(r)
 	}
 	for _, bad := range []string{`{"results":[],"Results":[]}`, `{"results":[],"extra":{"a":1,"a":2}}`} {
@@ -181,7 +184,7 @@ func TestDecodeRefusesUnicodeFoldedRepeats(t *testing.T) {
 func TestTheSummarySaysWhatWasNotAsked(t *testing.T) {
 	zero, two := 0, 2
 	r, err := Build(Metadata{Date: "2026-01-01"}, Artifacts{SBOM: []byte(`{"components":[]}`), OSV: []byte(`{"results":[]}`), Grype: []byte(`{"matches":[]}`),
-		Audits: []byte(`[]`), Source: []byte(`{"scanned_files":0,"total":0,"findings":[]}`), PrivateOmitted: map[string]int{"npm": 4, "python": 1, "go": 2},
+		Audits: []byte(`[]`), Source: []byte(`{"scanned_files":0,"total":0,"findings":[]}`), PrivateOmitted: map[string]int{"npm": 4, "python": 1, "go": 2, "composer": 3},
 		Lockfiles: []LockfileCount{{Path: "a/bun.lock", OSV: &zero, Syft: &two}, {Path: "b/uv.lock", OSV: &two, Syft: &two}, {Path: "c/go.mod", Syft: &two}}})
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +193,7 @@ func TestTheSummarySaysWhatWasNotAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"left out of the public advisory questions: python: 1, go: 2\n", "  a/bun.lock: osv-scanner read no package, the inventory has 2\n"} {
+	for _, want := range []string{"left out of the public advisory questions: python: 1, go: 2, composer: 3\n", "  a/bun.lock: osv-scanner read no package, the inventory has 2\n"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q in\n%s", want, text)
 		}

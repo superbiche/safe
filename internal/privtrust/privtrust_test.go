@@ -512,6 +512,46 @@ func TestSignersThatCannotBeReadAreAnError(t *testing.T) {
 	if err != nil || v.Match("npm", "@p/x").Lane != "none" {
 		t.Errorf("missing config: v=%+v err=%v", v, err)
 	}
+
+	// Existing but empty, dangling, or duplicate-keyed stores and signer configs must fail closed.
+	for name, setup := range map[string]struct {
+		prepare func(fixture)
+		wantErr error
+	}{
+		"empty policy": {func(f fixture) {
+			os.WriteFile(f.s.Policy, nil, 0o600)
+		}, ErrMalformed},
+		"whitespace policy": {func(f fixture) {
+			os.WriteFile(f.s.Policy, []byte(" \n\t"), 0o600)
+		}, ErrMalformed},
+		"dangling policy symlink": {func(f fixture) {
+			os.Symlink(filepath.Join(f.dir, "missing"), f.s.Policy)
+		}, ErrMalformed},
+		"empty follow state": {func(f fixture) {
+			os.WriteFile(f.s.FollowState, nil, 0o600)
+		}, ErrMalformed},
+		"dangling follow state symlink": {func(f fixture) {
+			os.Symlink(filepath.Join(f.dir, "missing"), f.s.FollowState)
+		}, ErrMalformed},
+		"empty config": {func(f fixture) {
+			os.WriteFile(f.s.Config, nil, 0o600)
+		}, ErrInvalidSigners},
+		"dangling config symlink": {func(f fixture) {
+			os.Symlink(filepath.Join(f.dir, "missing"), f.s.Config)
+		}, ErrInvalidSigners},
+		"unicode-folded signers": {func(f fixture) {
+			os.WriteFile(f.s.Config, []byte("{\"follow\":{\"signers\":[\""+signerA+"\"],\"\u017figners\":[]}}"), 0o600)
+		}, ErrInvalidSigners},
+		"duplicate signers": {func(f fixture) {
+			os.WriteFile(f.s.Config, []byte(`{"follow":{"signers":["`+signerA+`"],"signers":[]}}`), 0o600)
+		}, ErrInvalidSigners},
+	} {
+		fx := newFixture(t)
+		setup.prepare(fx)
+		if _, err := Load(fx.s); !errors.Is(err, setup.wantErr) {
+			t.Errorf("%s: Load err = %v, want %v", name, err, setup.wantErr)
+		}
+	}
 }
 
 func TestFollowChecksSignerInsideLock(t *testing.T) {

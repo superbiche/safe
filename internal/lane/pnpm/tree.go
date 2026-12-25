@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"slices"
 	"strings"
 
@@ -72,52 +72,45 @@ func (c *command) verify(r *lane.Run) func(context.Context, map[string]string) (
 			report.Present = append(report.Present, projectlane.TreePresent{Name: e.name, Version: e.version, Path: place(pkg)})
 		}
 		slices.SortFunc(report.Present, func(a, b projectlane.TreePresent) int { return strings.Compare(a.Path, b.Path) })
+		report.PresentAll = report.Present
 		report.Checked, report.Absent, report.Limits = len(c.at), len(result.Absent), limits
 		return report, nil
 	}
 }
 
-// Settled reports whether the installed tree is already the one of the plan,
-// as after a second install: pnpm finds nothing to do for the lockfile and the
-// settings, and the tree holds every package of the plan where Node looks.
-func (c *command) Settled(r *lane.Run) bool {
-	if !c.inPlace || len(c.changed) > 0 || !c.untouched(r) {
-		return false
-	}
-	// pnpm keeps the lockfile it installed, without what the command left out.
-	raw, err := lane.ReadFile(r.Project + "/" + c.TreeRecord())
-	if err != nil {
-		return false
-	}
-	installed, err := readLockfile(raw)
-	if err != nil || !c.plan.installed(installed, c.line.groups()) {
-		return false
-	}
-	trees := map[string]string{}
-	for _, dir := range append([]string{""}, c.members...) {
-		if tree := path.Join(r.Project, dir, "node_modules"); lane.Exists(tree) {
-			trees[dir] = tree
+// treeKey names everything that decides the tree: the judged files, the groups
+// and options of the command, the effective settings outside what the lane
+// decides, the machine platform and the pnpm version.
+func (c *command) treeKey(request projectlane.BindRequest) string {
+	settings := map[string]json.RawMessage{}
+	for k, v := range c.age {
+		if !laneDecides(k) {
+			settings[k] = v
 		}
 	}
-	result, err := c.plan.plan(c.line.groups(), c.platform()).Verify(trees)
-	return err == nil && len(result.Problems) == 0
-}
-
-// nothingToDo asks pnpm whether the installed tree is up to date with the
-// manifests, the lockfile and the settings, as it does before it runs a
-// script. The lockfile then fits the manifests as well, and the frozen check,
-// which is slow for a large one, has nothing to add.
-func (c *command) nothingToDo(r *lane.Run) bool {
-	if c.line.verb != "install" || c.line.lockOnly || c.line.dryRun || len(c.placed) > 0 || slices.Contains(c.line.quiet, "--force") ||
-		!lane.Exists(r.Project+"/"+c.TreeRecord()) {
-		return false
+	g := c.line.groups()
+	key := struct {
+		Pnpm, Machine string
+		Groups        struct{ Prod, Dev, Optional bool }
+		Both          []string
+		Settings      map[string]json.RawMessage
+		Files         map[string]string
+	}{
+		Pnpm:     c.rt.version,
+		Machine:  goruntime.GOOS + "/" + goruntime.GOARCH,
+		Groups:   struct{ Prod, Dev, Optional bool }{g.prod, g.dev, g.optional},
+		Both:     c.line.both,
+		Settings: settings,
+		Files:    map[string]string{},
 	}
-	user := c.user(r)
-	// The lane turns this check off for the scripts it could start.
-	user.env = slices.DeleteFunc(user.env, func(entry string) bool { return strings.HasPrefix(entry, settingPrefix+"verify_deps_before_run=") })
-	_, code := user.output(r.Project, answerLimit, "--config.verify-deps-before-run=error", "exec", "/usr/bin/true")
-	c.inPlace = code == 0
-	return c.inPlace
+	for _, file := range slices.Concat(request.Publish, request.Copy) {
+		key.Files[file.Rel] = lane.Digest(file.Content)
+	}
+	raw, err := json.Marshal(key)
+	if err != nil {
+		return ""
+	}
+	return lane.Digest(raw)
 }
 
 // platform is the machine the optional packages are for: any, when the
@@ -164,12 +157,12 @@ func (c *command) restate(tree, store string) error {
 		if !lane.Regular(file) {
 			continue
 		}
-		raw, err := lane.ReadFile(file)
+		orig, err := lane.ReadFile(file)
 		if err != nil {
 			return err
 		}
 		var state, settings map[string]json.RawMessage
-		if json.Unmarshal(raw, &state) != nil || json.Unmarshal(state["settings"], &settings) != nil || settings == nil {
+		if json.Unmarshal(orig, &state) != nil || json.Unmarshal(state["settings"], &settings) != nil || settings == nil {
 			return fmt.Errorf("the record %s of pnpm cannot be read", name)
 		}
 		for _, key := range []string{"minimumReleaseAge", "minimumReleaseAgeExclude", "minimumReleaseAgeStrict"} {
@@ -194,8 +187,12 @@ func (c *command) restate(tree, store string) error {
 		if state["settings"], err = json.Marshal(settings); err != nil {
 			return err
 		}
-		if raw, err = json.MarshalIndent(state, "", "  "); err != nil {
+		raw, err := json.MarshalIndent(state, "", "  ")
+		if err != nil {
 			return err
+		}
+		if bytes.Equal(orig, raw) {
+			continue
 		}
 		if err := replace(file, raw, 0o644); err != nil {
 			return err
@@ -291,6 +288,9 @@ func (c *command) Scripts(r *lane.Run, manifest string, request projectlane.Scri
 	c.rebuilds = map[string]string{}
 	for pkg, places := range c.at {
 		e := c.plan.packages[pkg]
+		if c.rebuilt && slices.Contains(c.workspace.allowed, e.name) {
+			continue
+		}
 		if old != nil {
 			if was, had := old.packages[pkg]; had && was.integrity == e.integrity {
 				continue
@@ -317,4 +317,32 @@ func (c *command) Scripts(r *lane.Run, manifest string, request projectlane.Scri
 		return report, fmt.Errorf("more than %d packages have scripts", request.Limit)
 	}
 	return report, nil
+}
+
+// Finish runs lifecycle scripts on the verified tree when the command asked
+// for them and the operator's own pnpm configuration does not keep scripts
+// off. It uses pnpm rebuild so nothing resolves or fetches again.
+func (c *command) Finish(r *lane.Run) *lane.Stop {
+	if !c.line.scripts {
+		return nil
+	}
+	if c.userScriptsOff {
+		r.Say("install scripts did not run: the operator's pnpm configuration sets ignoreScripts: true")
+		return nil
+	}
+	rebuild := c.user(r)
+	rebuild.env = slices.DeleteFunc(rebuild.env, func(entry string) bool {
+		return strings.HasPrefix(entry, settingPrefix+"ignore_scripts=")
+	})
+	rebuild.env = append(rebuild.env, settingPrefix+"ignore_scripts=false")
+	args := []string{"rebuild", "--config.ignore-scripts=false"}
+	if len(c.members) > 0 {
+		args = append(args, "-r")
+	}
+	if said, code := rebuild.run(r.Project, c.ages(false), args...); code != 0 {
+		return failed(r, "running install scripts on the verified tree failed", said, code, "fix the failing build script and retry")
+	}
+	c.rebuilt = true
+	r.Say("ran install scripts on the verified tree, with the scripts the project allows")
+	return nil
 }

@@ -126,11 +126,15 @@ func (s statement) lists(member1, id string) bool {
 
 // followedGrant is the signed statement behind a host-allow entry. The entry
 // alone is not enough: the statement must still name this exact artifact in
-// this ecosystem.
-func (a *Auditor) followedGrant(ecosystem, name string, g grant) (statement, bool) {
+// this ecosystem, and a signed statement speaks of the public default source
+// only.
+func (a *Auditor) followedGrant(id artifact, g grant) (statement, bool) {
+	if id.source != implicitDefault {
+		return statement{}, false
+	}
 	var found []statement
 	for _, s := range a.statements() {
-		if s.lists("applied", name+"@"+g.version) && s.lists("granted", identity(ecosystem, name, g.version)) {
+		if s.lists("applied", id.name+"@"+g.version) && s.lists("granted", identity(id.ecosystem, id.name, g.version)) {
 			found = append(found, s)
 		}
 	}
@@ -154,11 +158,15 @@ func (s statement) overridesBlock(ecosystem, name string, g grant, advisories []
 }
 
 // followedInstall is the statement of a machine that already installed this
-// exact artifact. It allows an install here, and nothing else.
-func (a *Auditor) followedInstall(ecosystem, name, version string) (statement, bool) {
-	id := identity(ecosystem, name, version)
+// exact artifact from the public default source. It allows an install here,
+// and nothing else.
+func (a *Auditor) followedInstall(id artifact) (statement, bool) {
+	if id.source != implicitDefault {
+		return statement{}, false
+	}
+	named := identity(id.ecosystem, id.name, id.version)
 	for _, s := range a.statements() {
-		if s.lists("installed", id) {
+		if s.lists("installed", named) {
 			return s, true
 		}
 	}

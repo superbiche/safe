@@ -131,7 +131,10 @@ func malwareID(id string) bool { return strings.HasPrefix(id, "MAL-") }
 // classify reads the records OSV gave for one version of a package. A record
 // that is malformed loses only its own severity: it stays an advisory, of
 // unknown severity.
-func classify(vulns []any, ecosystem, name string, catalog *kev.Catalog) classification {
+//
+// alias gives the severity of a record whose own database has none; nil: it
+// stays unknown.
+func classify(vulns []any, ecosystem, name string, catalog *kev.Catalog, alias func(map[string]any) string) classification {
 	out := newClassification()
 	for _, vuln := range vulns {
 		record, _ := vuln.(map[string]any)
@@ -145,22 +148,18 @@ func classify(vulns []any, ecosystem, name string, catalog *kev.Catalog) classif
 		row := advisory{ID: audittool.Clean(id), Severity: "unknown", Malware: malwareID(id), Affects: true}
 		affected, err := affectedEntries(record, ecosystem, name)
 		if err == nil {
-			var band string
-			if band, err = severity(record, affected, catalog); err == nil {
-				row.Severity = band
+			if band, sevErr := severity(record, affected, catalog); sevErr == nil {
+				if row.Severity = band; band == "unknown" && alias != nil && record != nil {
+					row.Severity = alias(record)
+				}
 			}
-		}
-		if err == nil && record != nil {
-			var fixed string
-			var known bool
-			fixed, known, err = fixedVersion(affected)
-			row.Unfixed, row.Ambiguous = err == nil && fixed == "", err == nil && !known
-			if fixed != "" {
-				row.Fixed = audittool.Clean(fixed)
+			if record != nil {
+				fixed, known, rangeErr := fixedVersion(affected)
+				row.Unfixed, row.Ambiguous = rangeErr == nil && fixed == "", rangeErr == nil && !known
+				if fixed != "" {
+					row.Fixed = audittool.Clean(fixed)
+				}
 			}
-		}
-		if err != nil {
-			row.Severity = "unknown"
 		}
 		out.Affecting = append(out.Affecting, row)
 		if row.Ambiguous {

@@ -4,11 +4,11 @@ package yarn
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +43,10 @@ type runtime struct {
 	imposed []string
 	// carried are the values that must not be printed.
 	carried []string
+	// uncarried are caller YARN_* variables outside the explicit allow-list;
+	// they route an established project to the one-shot route instead of being
+	// silently dropped or passed to Yarn.
+	uncarried []string
 }
 
 // unfit is a Yarn that is there and that the lane cannot follow.
@@ -56,33 +60,32 @@ var errNoYarn = errors.New("no non-wrapper yarn on PATH, or none that answers in
 // corepack's when that is what stands there. chosen is the release a yarnPath
 // selects: that Yarn would start it, so it is the one that runs.
 func (rt *runtime) find(project string, manifest []byte, chosen string) error {
-	path, shim, err := rt.gate.Lookup("yarn")
-	if err != nil {
-		return errNoYarn
-	}
 	if rt.release = chosen; chosen == "" {
-		if shim {
-			if path, err = rt.managed("yarn", project); err != nil {
-				return err
-			}
+		path, why := lane.Program(rt.gate, rt.child, "yarn", project)
+		switch {
+		case why != "":
+			return unfit{why}
+		case path == "":
+			return errNoYarn
 		}
 		real, err := program(path, project)
 		if err != nil {
 			return err
 		}
-		if rt.release, err = releaseOf(real, manifest, rt.gate.Host.Caller); err != nil {
+		if rt.release, err = releaseOf(real, manifest, rt.gate.Host.Caller, rt.gate.Host.Roots.Home, project); err != nil {
 			return err
 		}
+	} else if _, _, err := rt.gate.Lookup("yarn"); err != nil {
+		return errNoYarn
 	}
-	node, managed, err := rt.gate.Lookup("node")
-	if err != nil {
+	node, why := lane.Program(rt.gate, rt.child, "node", project)
+	switch {
+	case why != "":
+		return unfit{why}
+	case node == "":
 		return unfit{"a yarn with no node on PATH"}
 	}
-	if managed {
-		if node, err = rt.managed("node", project); err != nil {
-			return err
-		}
-	}
+	var err error
 	rt.node, err = program(node, project)
 	return err
 }
@@ -104,37 +107,16 @@ func program(path, project string) (string, error) {
 	return real, nil
 }
 
-// managerLimit ends a version manager that waits for a question or a download.
-const managerLimit = time.Minute
-
-// managed asks the version manager which program its shim starts here.
-func (rt *runtime) managed(tool, project string) (string, error) {
-	manager, found, refusal := rt.gate.FindManager()
-	if refusal != nil {
-		return "", unfit{refusal.Reason}
-	}
-	if !found {
-		return "", errNoYarn
-	}
-	cmd := rt.gate.Host.AsCaller(context.Background(), manager, "which", tool)
-	var answer bytes.Buffer
-	cmd.Dir, cmd.Stdout = project, &answer
-	if rt.child(cmd, managerLimit) != 0 {
-		return "", errNoYarn
-	}
-	return strings.TrimRight(answer.String(), "\n"), nil
-}
-
 var releaseName = regexp.MustCompile(`\Ayarn(?:-[0-9A-Za-z.+-]+)?\.c?js\z`)
 
 // launcherSize is far above the two lines that start the file beside them.
 const launcherSize = 4096
 
 // releaseOf is the file of JavaScript behind a yarn program.
-func releaseOf(real string, manifest []byte, env *callerenv.Env) (string, error) {
+func releaseOf(real string, manifest []byte, env *callerenv.Env, operatorHome, project string) (string, error) {
 	dir := filepath.Dir(real)
 	if strings.HasSuffix(dir, "/corepack/dist") {
-		return corepackRelease(manifest, env)
+		return corepackRelease(manifest, env, operatorHome, project)
 	}
 	if releaseName.MatchString(filepath.Base(real)) {
 		return real, nil
@@ -150,8 +132,9 @@ func releaseOf(real string, manifest []byte, env *callerenv.Env) (string, error)
 }
 
 // corepackRelease is the Yarn that corepack has for the project's
-// packageManager. The lane has corepack download nothing.
-func corepackRelease(manifest []byte, env *callerenv.Env) (string, error) {
+// packageManager. The lane has corepack download nothing, and only accepts a
+// release under the operator's own home directory and outside the project.
+func corepackRelease(manifest []byte, env *callerenv.Env, operatorHome, project string) (string, error) {
 	var doc struct {
 		PackageManager string `json:"packageManager"`
 	}
@@ -161,18 +144,25 @@ func corepackRelease(manifest []byte, env *callerenv.Env) (string, error) {
 	if !isYarn || !projectlane.StrictVersion(version) {
 		return "", unfit{"a yarn that corepack chooses, in a project whose packageManager names no exact version of Yarn"}
 	}
+	realHome := lane.Physical(operatorHome)
 	home := env.Get("COREPACK_HOME")
 	if home == "" {
 		if home = env.Get("XDG_CACHE_HOME"); home == "" {
-			home = env.Get("HOME") + "/.cache"
+			home = operatorHome + "/.cache"
 		}
 		home += "/node/corepack"
 	}
 	release := home + "/v1/yarn/" + version + "/yarn.js"
-	if !filepath.IsAbs(release) || !lane.Regular(release) {
+	real := lane.Physical(release)
+	if !filepath.IsAbs(release) || realHome == "" || real == "" ||
+		!(real == realHome || strings.HasPrefix(real, strings.TrimSuffix(realHome, "/")+"/")) ||
+		(project != "" && lane.Inside(real, project)) {
+		return "", unfit{"a corepack cache outside the operator's home directory or inside the project"}
+	}
+	if !lane.Regular(release) {
 		return "", unfit{"yarn@" + version + ", which corepack chooses and has not downloaded yet (corepack install downloads it)"}
 	}
-	return release, nil
+	return real, nil
 }
 
 // --- the environment ----------------------------------------------------------
@@ -185,6 +175,15 @@ var carriedNames = words(`USER LOGNAME LANG LANGUAGE TZ SSL_CERT_FILE SSL_CERT_D
 // choosing are the settings that load code or that choose which files Yarn
 // reads: in the environment they are the caller's, before anything is judged.
 var choosing = words(`plugins yarnPath rcFilename lockfileFilename cacheKeyOverride injectEnvironmentFiles`)
+
+// carriedYarn are the YARN_* settings the lane carries from the caller's
+// environment. Security-sensitive settings (enableStrictSsl,
+// unsafeHttpWhitelist, defaultProtocol, npmPreapprovedPackages, credentials,
+// certificate files, scopes/registries, packageExtensions) and unknown settings
+// are never carried.
+var carriedYarn = words(`nodeLinker nmHoistingLimits nmSelfReferences compressionLevel defaultLanguageName
+	defaultSemverRangePrefix enableTransparentWorkspaces preferReuse tsEnableAutoTypes
+	enableImmutableInstalls npmMinimalAgeGate npmRegistryServer npmAlwaysAuth httpProxy httpsProxy`)
 
 // settingOf is the setting a variable of Yarn's gives, empty for another
 // variable: YARN_NODE_LINKER is nodeLinker, in any case.
@@ -248,16 +247,32 @@ func (rt *runtime) environment(carries []string) error {
 	}
 	for _, name := range caller.Names() {
 		setting := settingOf(name)
+		value := caller.Get(name)
 		switch {
 		case strings.HasPrefix(name, "LC_"):
 			carry(name)
 		case setting == "" || setting == "ignorePath" || setting == "ignoreCwd" || slices.Contains(owned, setting):
-		case slices.Contains(choosing, setting) && caller.Get(name) != "":
+		case slices.Contains(carries, name):
+			// Carried and concealed below through the operator's own ~/.yarnrc.yml.
+		case slices.Contains(choosing, setting) && value != "":
 			return unfit{"the environment variable " + name + ", which chooses what Yarn loads or reads; unset it and retry"}
-		case setting == "npmRegistryServer" && caller.Get(name) != "":
-			rt.env = append(rt.env, name+"="+server(caller.Get(name)))
-		default:
+		case value == "":
+		case setting == "npmRegistryServer":
+			rt.env = append(rt.env, name+"="+server(value))
+		case slices.Contains(carriedYarn, setting):
 			carry(name)
+			if setting == "httpProxy" || setting == "httpsProxy" {
+				if parsed, err := url.Parse(value); err == nil && parsed.User != nil {
+					if pass, ok := parsed.User.Password(); ok && pass != "" {
+						rt.carried = append(rt.carried, pass)
+					}
+					if raw := parsed.User.String(); raw != "" {
+						rt.carried = append(rt.carried, raw)
+					}
+				}
+			}
+		default:
+			rt.uncarried = append(rt.uncarried, name)
 		}
 	}
 	for _, name := range carries {

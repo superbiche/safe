@@ -68,7 +68,7 @@ func (a *Auditor) examine(q *question) (*audit, error) {
 	t.readAdvisories()
 	t.custom = slices.ContainsFunc(q.sources, func(source string) bool { return !p.trusts(sourceURL(source), q.ecosystem) })
 	list := a.blocklist()
-	t.listing = verdict.Blocklist{Readable: list.readable, Reason: list.reason(q.name), Path: list.path}
+	t.listing = verdict.Blocklist{Readable: list.readable, Reason: list.reason(q.ecosystem, q.name), Path: list.path}
 	if a.ctx.Err() != nil {
 		return nil, errors.New("the audit was interrupted")
 	}
@@ -118,10 +118,14 @@ func (t *audit) readAdvisories() {
 		return
 	}
 	catalog, _ := t.kev()
+	var alias func(map[string]any) string
+	if catalog != nil { // without the catalog nothing may be lowered
+		alias = func(record map[string]any) string { return t.aliasBand(t.host.Stderr, record) }
+	}
 	failed := false
 	for i, version := range t.resolved.versions {
 		answer := t.queryOSV(newQuery(q.ecosystem, q.name, version))
-		found := classify(answer.Vulns, advisoryEcosystem(q.ecosystem), q.name, catalog)
+		found := classify(answer.Vulns, advisoryEcosystem(q.ecosystem), q.name, catalog, alias)
 		t.versions = append(t.versions, versionAdvisories{version, found})
 		t.advisories.merge(found)
 		failed = failed || !answer.ok()

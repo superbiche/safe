@@ -45,10 +45,21 @@ func TestParse(t *testing.T) {
 		"add x -- --y": "a dash", "ci x": "naming packages", "install --filter": "without its value", "add --lockfile-dir .. x": "--lockfile-dir", "install --new-option": "--new-option",
 		"install --config.pnpmfile=x": "--pnpmfile", "install --lockfile=false": "--no-lockfile", "add --config x": "a configuration dependency", "remove --save-exact x": "--save-exact",
 		"update -i --filter [main]": "changed in git", "install --env-file=x": "--env-file",
+		"install --config.//registry.npmjs.org/:tokenHelper=/tmp/h.sh":  "tokenHelper",
+		"install --config.//registry.npmjs.org/:token-helper=/tmp/h.sh": "token-helper",
+		"install --config.//registry.npmjs.org/:TOKEN_HELPER=/tmp/h.sh": "TOKEN_HELPER",
+		"install --config.tokenHelper=/tmp/h.sh":                        "token-helper",
+		"install --config.//registry.npmjs.org/:strict-ssl=false":       "strict-ssl",
 	} {
 		if c := words(line); !strings.Contains(c.refused, want) {
 			t.Errorf("%q: %q does not name %q", line, c.refused, want)
 		}
+	}
+	if c := words("install --config.//registry.npmjs.org/:tokenHelper=/tmp/h.sh"); !c.startup {
+		t.Error("a command-line tokenHelper is not marked as a start-up input")
+	}
+	if c := words("install --config.//registry.npmjs.org/:_authToken=tok"); c.refused != "" || len(c.settings) != 1 {
+		t.Errorf("a registry token setting is refused: %+v", c)
 	}
 	c := words("-C a add --save-exact -D x@1.0.0 --filter=w y@2.0.0 --reporter=silent -r")
 	if c.dir != "a" || !slices.Equal(c.specs, []string{"x@1.0.0", "y@2.0.0"}) || !slices.Equal(c.projected, []string{"--save-exact", "-D", "--recursive"}) || !slices.Equal(c.filters, []string{"--filter=w"}) || c.inGit {
@@ -61,11 +72,16 @@ func TestParse(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 	c = words("ci -C a --store-dir /s --offline --prod --config.nodeLinker=hoisted --no-hoist --config.auto-install-peers --reporter=silent")
-	if got, want := strings.Join(c.install(), " "), "ci --frozen-lockfile --ignore-scripts --dir=a --prod --config.node-linker=hoisted --config.hoist=false --config.auto-install-peers=true --store-dir=/s --offline --reporter=silent"; got != want {
+	if got, want := strings.Join(c.install(), " "), "ci --frozen-lockfile --ignore-scripts --ignore-pnpmfile --dir=a --prod --config.node-linker=hoisted --config.hoist=false --config.auto-install-peers=true --store-dir=/s --offline --reporter=silent"; got != want {
 		t.Errorf("pnpm installs with\n%s\nnot\n%s", got, want)
 	}
-	if c = words("add x --offline --no-ignore-scripts"); !slices.Equal(c.install(), []string{"install", "--frozen-lockfile", "--no-ignore-scripts"}) || !c.offline {
-		t.Errorf("%v", c.install())
+	if c = words("add x --offline --no-ignore-scripts"); !c.scripts || len(c.placed) > 0 || !c.offline {
+		t.Errorf("scripts flag should stay in the lane: %+v", c)
+	}
+	if c = words("install --store-dir /s --no-ignore-scripts --no-verify-store-integrity --ignore-workspace"); !slices.Contains(c.install(), "--frozen-lockfile") ||
+		!slices.Contains(c.install(), "--ignore-scripts") || !slices.Contains(c.install(), "--ignore-pnpmfile") ||
+		slices.Contains(c.install(), "--no-frozen-lockfile") || slices.Contains(c.install(), "--no-verify-store-integrity") {
+		t.Errorf("post-judgement install flags weakened: %v", c.install())
 	}
 	if c = words("add -g x"); !c.global {
 		t.Error("a global add is not seen")
@@ -139,7 +155,7 @@ func TestGroupedSettings(t *testing.T) {
 		t.Errorf("%v %+v", err, w)
 	}
 	for _, text := range []string{"permissions:\n  a:\n    skills: true\n", "permissions:\n  a:\n    skills: [x]\n", "skills:\n  dirs: [.claude/skills]\n", "python:\n  enabled: true\n", "cargo:\n  enabled: true\n",
-		"overrides:\n  a:\n    b: 1\n", "patchedDependencies:\n  include: [x]\n", "registries:\n  https://x.test/:\n    scopes: ['@a']\n", "runtimeOnFail: download\n", "nodeLinker:\n  type: loaded\n", "strictSsl: false\nblockExoticSubdeps: false\n"} {
+		"overrides:\n  a:\n    b: 1\n", "patchedDependencies:\n  include: [x]\n", "registries:\n  https://x.test/:\n    scopes: ['@a']\n", "runtimeOnFail: download\n", "nodeLinker:\n  type: loaded\n", "strictSsl: false\n", "blockExoticSubdeps: false\n"} {
 		if w, err := readWorkspace([]byte(text)); err != nil || len(w.doubts) == 0 {
 			t.Errorf("%q is followed: %v", text, err)
 		}
@@ -147,9 +163,19 @@ func TestGroupedSettings(t *testing.T) {
 }
 
 func TestFollows(t *testing.T) {
-	for name, want := range map[string]bool{"python_enabled": false, "node_linker": true, "minimum_release_age": true, "offline": false, "tag": true, "global_pnpmfile": false, "https_proxy": true, "modules_dir": false, "of_tomorrow": false} {
-		if follows(camel(name)) != want {
-			t.Errorf("%s (%s) is followed: %v", name, camel(name), !want)
+	for name, want := range map[string]bool{
+		"python_enabled": false, "node_linker": true, "minimum_release_age": true, "offline": false, "tag": true,
+		"global_pnpmfile": false, "https_proxy": true, "modules_dir": false, "of_tomorrow": false,
+		"//registry.npmjs.org/:_authToken": true, "//127.0.0.1:4873/:_authToken": true,
+		"//registry.npmjs.org/:tokenHelper": false, "//127.0.0.1:4873/:token-helper": false,
+		"//registry.npmjs.org/:strict-ssl": false, "@acme:registry": true,
+	} {
+		key := name
+		if !strings.Contains(key, ":") {
+			key = camel(name)
+		}
+		if follows(key) != want {
+			t.Errorf("%s (%s) is followed: %v", name, key, !want)
 		}
 	}
 }

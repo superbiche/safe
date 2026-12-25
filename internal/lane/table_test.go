@@ -27,3 +27,16 @@ func TestTheRefusalTableNamesTheKindsOfTheLane(t *testing.T) {
 		t.Errorf("the kinds of the code %v, the bold rows of the table %v", code, table)
 	}
 }
+
+func TestSteers(t *testing.T) {
+	for _, name := range []string{"OPENSSL_CONF", "SSL_CERT_FILE", "GLIBC_TUNABLES", "MISE_DATA_DIR", "CLAUDECODE", "CODEX_CI", "PNPM_CONFIG_STORE_DIR", "XDG_CONFIG_HOME"} {
+		if !Steers(name) {
+			t.Errorf("%s is not treated as a steering variable", name)
+		}
+	}
+	for _, name := range []string{"ACME_TOKEN", "NPM_TOKEN", "NODE_AUTH_TOKEN", "YARN_AUTH_TOKEN", "BUN_AUTH_TOKEN", "GITHUB_TOKEN"} {
+		if Steers(name) {
+			t.Errorf("%s is wrongly treated as a steering variable", name)
+		}
+	}
+}

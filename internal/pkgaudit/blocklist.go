@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/jsonfile"
+	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
@@ -53,19 +54,39 @@ func readBlocklist(path string) (map[string]any, bool) {
 }
 
 // reason is why a package is blocked, empty when it is not. An entry names a
-// package, or every package of a scope.
-func (b *blocklist) reason(name string) string {
+// package, or every package of a scope. Python names compare under PEP 503
+// normalization and Packagist names in lower case.
+func (b *blocklist) reason(ecosystem, name string) string {
 	keys := []string{name}
 	if scope, _, ok := strings.Cut(name, "/"); ok && strings.HasPrefix(name, "@") {
 		keys = append(keys, scope+"/*")
 	}
 	for _, key := range keys {
 		if entry, ok := b.packages[key]; ok {
-			if reason := text(member(entry, "reason")); strings.TrimSpace(reason) != "" {
-				return reason
-			}
-			return "blocked"
+			return blockReason(entry)
+		}
+	}
+	var normal func(string) string
+	switch ecosystemName(ecosystem) {
+	case "python":
+		normal = func(s string) string { return privtrust.NormalizeName("python", s) }
+	case "php":
+		normal = strings.ToLower
+	default:
+		return ""
+	}
+	want := normal(name)
+	for _, key := range sortedKeys(b.packages) {
+		if normal(key) == want {
+			return blockReason(b.packages[key])
 		}
 	}
 	return ""
+}
+
+func blockReason(entry any) string {
+	if reason := text(member(entry, "reason")); strings.TrimSpace(reason) != "" {
+		return reason
+	}
+	return "blocked"
 }

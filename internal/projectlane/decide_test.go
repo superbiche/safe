@@ -7,6 +7,9 @@ import (
 )
 
 func hit(id, severity string) AdvisoryHit { return AdvisoryHit{ID: id, Severity: severity} }
+func lowImpact(id, severity string) AdvisoryHit {
+	return AdvisoryHit{ID: id, Severity: severity, LowImpact: true}
+}
 func mal(id string) AdvisoryHit {
 	return AdvisoryHit{ID: id, Severity: SeverityCritical, Malware: true}
 }
@@ -130,6 +133,39 @@ func TestDecide(t *testing.T) {
 			evidence:   evidenceOf(read("p", "1.0.0", hit("GHSA-a", "unknown"))),
 			noBaseline: true,
 			want:       outcomeWant{"stopped", ClassAdverseAdvisory, ExitPolicy}},
+		{name: "low impact on a development dependency informs, whatever the severity",
+			target:     map[string]map[string]any{"node_modules/p": with(entry("p", "1.0.0"), map[string]any{"dev": true})},
+			evidence:   evidenceOf(read("p", "1.0.0", lowImpact("GHSA-a", "critical"), lowImpact("GHSA-b", "high"), hit("GHSA-c", "low"))),
+			noBaseline: true,
+			want:       outcomeWant{"clear", "", 0},
+			check: func(t *testing.T, r Report) {
+				var classes []string
+				for _, item := range r.Advisories.Introduced {
+					classes = append(classes, item.ID+" "+item.Class)
+				}
+				if !reflect.DeepEqual(classes, []string{"GHSA-a development", "GHSA-b development", "GHSA-c below_high"}) {
+					t.Fatalf("introduced = %v", classes)
+				}
+			}},
+		{name: "another weakness on a development dependency gates",
+			target:   map[string]map[string]any{"node_modules/p": with(entry("p", "1.0.0"), map[string]any{"dev": true})},
+			evidence: evidenceOf(read("p", "1.0.0", lowImpact("GHSA-a", "high"), hit("GHSA-b", "high"))), noBaseline: true,
+			want: outcomeWant{"stopped", ClassAdverseAdvisory, ExitPolicy}},
+		{name: "low impact on a dependency that ships gates",
+			target: pkgs("p", "1.0.0"), evidence: evidenceOf(read("p", "1.0.0", lowImpact("GHSA-a", "critical"))), noBaseline: true,
+			want: outcomeWant{"stopped", ClassBlockingAdvisory, ExitBlock}},
+		{name: "low impact on a version that ships elsewhere in the tree gates",
+			target: map[string]map[string]any{
+				"node_modules/q":                entry("q", "1.0.0"),
+				"node_modules/q/node_modules/p": entry("p", "1.0.0"),
+				"node_modules/p":                with(entry("p", "1.0.0"), map[string]any{"dev": true}),
+			},
+			evidence: evidenceOf(read("q", "1.0.0"), read("p", "1.0.0", lowImpact("GHSA-a", "high"))), noBaseline: true,
+			want: outcomeWant{"stopped", ClassAdverseAdvisory, ExitPolicy}},
+		{name: "a known-malware record on a development dependency blocks",
+			target:   map[string]map[string]any{"node_modules/p": with(entry("p", "1.0.0"), map[string]any{"dev": true})},
+			evidence: evidenceOf(read("p", "1.0.0", mal("MAL-1"))), noBaseline: true,
+			want: outcomeWant{"stopped", ClassMalice, ExitBlock}},
 		{name: "a new moderate informs and never gates",
 			target: pkgs("p", "1.0.0"), noBaseline: true,
 			evidence: evidenceOf(read("p", "1.0.0", hit("GHSA-a", "moderate"), hit("GHSA-b", "low"))),

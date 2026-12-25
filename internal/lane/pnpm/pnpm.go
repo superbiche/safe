@@ -75,16 +75,16 @@ type command struct {
 	exempt   []string
 	excludes []string
 	// age holds the project's settings of that filter as pnpm says them.
-	age      map[string]json.RawMessage
-	linker   string
-	noBuilds bool // the settings in effect keep scripts off
-	ownStore bool // a setting of the user or the project chooses the store
-	from     registries
+	age            map[string]json.RawMessage
+	linker         string
+	userScriptsOff bool // the operator's own pnpm configuration keeps scripts off
+	noBuilds       bool // the settings in effect keep scripts off
+	rebuilt        bool // Finish ran pnpm rebuild on the verified tree
+	ownStore       bool // a setting of the user or the project chooses the store
+	from           registries
 
 	plan    *lockfile
 	changed []string
-	// inPlace: pnpm finds nothing to install for this command.
-	inPlace bool
 	// at is where each package of the plan is in the installed tree.
 	at map[string][]string
 	// rebuilds are the names of the packages the scripts report lists.
@@ -100,7 +100,20 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 	c := &command{line: line}
 	result := lane.Do(g, c, line.verb)
 	if c.hands && !result.HandOver && result.Code == 0 {
-		result.Code = g.Exec("pnpm", line.install()...)
+		h := *g.Host
+		caller := h.Caller.Clone()
+		if options, dropped := gate.NodeOptions(caller.Get("NODE_OPTIONS")); dropped {
+			if options == "" {
+				caller.Unset("NODE_OPTIONS")
+			} else {
+				caller.Set("NODE_OPTIONS", options)
+			}
+		}
+		caller.Set("pnpm_config_ignore_pnpmfile", "true")
+		h.Caller = caller
+		next := *g
+		next.Host = &h
+		result.Code = next.Exec("pnpm", line.install()...)
 	}
 	return result
 }
@@ -143,7 +156,7 @@ func (*command) CoveredProject() string {
 // can look at it.
 func (c *command) StartupInput(r *lane.Run) bool {
 	_, dropped := gate.NodeOptions(r.Gate.Host.Caller.Get("NODE_OPTIONS"))
-	return dropped || len(c.chosen(r)) > 0
+	return c.line.startup || c.rt.startup || dropped || len(c.chosen(r)) > 0
 }
 
 // chosen are the files of credentials and registries the caller names in place
@@ -303,7 +316,7 @@ func (c *command) pin(r *lane.Run, m manifest) {
 	}
 	major := c.rt.major
 	if exact.MatchString(m.pin) && m.pin != c.rt.version {
-		found := c.rt.adopt(m.pin, r.Scratch+"/neutral")
+		found := c.rt.adopt(m.pin, r.Scratch+"/neutral", r.Project)
 		if major = majorOf(m.pin); !found && major >= oldest && major <= newest && c.rt.major >= oldest && c.rt.major <= newest {
 			r.Say("the project names pnpm %s, which is not on this machine; pnpm %s runs in its place and nothing fetches the other one", m.pin, c.rt.version)
 		} else if !found {

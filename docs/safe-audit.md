@@ -512,16 +512,10 @@ not constrained by the operating system's per-argument size limit. If the scanne
 cache entry supplies no summary, the report says so and still shows the ID;
 `--no-cache` refreshes old results with any descriptions supplied by the scanners.
 
-An OSV finding counts in the band of the severity it shows. The advisory
-database's label decides when it names a band. With an empty or unreadable
-label, the most severe entry of `severity[].score` decides: a plain CVSS score
-(9.0 and above is critical, 7.0 high, 4.0 medium, above 0 low) or a CVSS v3
-vector, which safe scores. The vector must be a valid one of version 3.0 or 3.1:
-all eight base metrics, no unknown value and no metric twice. Any other text, a
-number outside 0 to 10, a score of 0 and a CVSS v4 vector have no readable band
-here and count as medium. This is
-the project report's rule. Package verdicts use the
-advisory severity ladder, which also scores CVSS v4.
+An OSV finding counts in the band that the package gate's severity ladder gives
+it (see below), and shows the label or the CVSS vector that agrees with that
+band. One whose severity cannot be read is shown as `unknown` and counts as
+medium: this is the project report's rule.
 
 Notes taken from a scanner's stderr, the directories beside them and the lines
 of the source scan are printed on one line, without control characters and
@@ -1002,7 +996,10 @@ decides when the record has one; the ecosystem's label
 (`ecosystem_specific.severity` of the matching affected entries, the most
 severe of them) comes next; the CVSS v3 and v4 vectors decide only when the
 record has no label, the most severe of them (an invalid v4 vector counts as
-high); with none of these the severity is `unknown`. A CVE (the record's id or
+high). With none of these, the label of GitHub's record of the same vulnerability
+(a `GHSA-` alias) decides: Go's database labels nothing, and RustSec's little.
+A RustSec record that is no vulnerability (`unmaintained`, `notice`) is low;
+an `unsound` one is not. Otherwise the severity is `unknown`. A CVE (the record's id or
 one of its aliases) listed in CISA's Known Exploited Vulnerabilities catalog
 makes the advisory at least high, whatever its label. The catalog is the one
 `safe audit ioc --update` stores under the audit data directory
@@ -1348,7 +1345,7 @@ The structured response has the following shape.
 {"schema_version": 1,
  "policy": {"block_severities": ["critical"]},
  "identities": [{"name": "p", "version": "1.0.0", "coverage": "complete", "gap": "",
-                 "advisories": [{"id": "GHSA-…", "severity": "high", "malware": false}]}],
+                 "advisories": [{"id": "GHSA-…", "severity": "high", "malware": false, "low_impact": true}]}],
  "blocklist": [{"name": "evil", "reason": "…"}]}
 ```
 
@@ -1361,7 +1358,11 @@ batch answer's and of every page read, so a failure on page two keeps what page
 one carried. A malformed answer (`NaN` is not JSON), or one that repeats a member, is a gap,
 never an empty reading; a repeated member inside one result costs that result
 only, one in the envelope costs the whole chunk. A `MAL-` record keeps the
-name and version it affects (`malware: true`). The blocklist is reported by
+name and version it affects (`malware: true`). `low_impact` is there, and true, for
+npm, Composer and Python when every weakness (CWE) of the record is on GitHub's
+list for its Dependabot preset for development dependencies, the KEV catalog was
+read and it does not list the vulnerability. It lowers no severity: the lane
+decides where it counts. The blocklist is reported by
 name, independently of every OSV outcome. The input may also carry `"blocklist_names": [...]`: names checked against the
 blocklist and reported in `blocklist` exactly like the packages' names, but never
 sent to OSV (the project lane gives it every name of the target graph, whatever

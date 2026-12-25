@@ -20,7 +20,7 @@ import (
 // blocklist entry: those are asked of the service and read from the blocklist on every command.
 const (
 	// AdvisoryCacheSchema is the version of an entry.
-	AdvisoryCacheSchema = 1
+	AdvisoryCacheSchema = 2
 	// AdvisoryMaxAge is how long a reading is trusted at most: one day, a constant (the bound the scan cache sets for a reading).
 	AdvisoryMaxAge = 24 * time.Hour
 	// AdvisoryCap is the number of entries the store keeps.
@@ -35,16 +35,17 @@ type AdvisoryKey struct {
 }
 
 // AdvisoryReading is one stored reading: the classification of the record for the package, or the fact that the record
-// is withdrawn (it is then no advisory of anything, and carries no band). Fetched is when the record was fetched, in
+// is withdrawn (it is then no advisory of anything, and carries no band). LowImpact is AdvisoryHit's. Fetched is when the record was fetched, in
 // seconds since the epoch.
 type AdvisoryReading struct {
 	AdvisoryKey
 	Severity  string `json:"severity"`
+	LowImpact bool   `json:"low_impact"`
 	Withdrawn bool   `json:"withdrawn"`
 	Fetched   int64  `json:"fetched"`
 }
 
-var readingMembers = []string{"id", "modified", "package", "severity", "withdrawn", "fetched"}
+var readingMembers = []string{"id", "modified", "package", "severity", "low_impact", "withdrawn", "fetched"}
 
 // A classification safe stores: the four bands. "unknown" (a record that could not be classified) is never stored.
 func storableSeverity(severity string) bool {
@@ -72,7 +73,7 @@ func validReading(reading AdvisoryReading) bool {
 		return false
 	}
 	if reading.Withdrawn {
-		return reading.Severity == ""
+		return reading.Severity == "" && !reading.LowImpact
 	}
 	return storableSeverity(reading.Severity)
 }

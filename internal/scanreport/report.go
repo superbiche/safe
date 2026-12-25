@@ -10,6 +10,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/superbiche/safe/internal/kev"
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
@@ -177,6 +178,7 @@ func decode(raw []byte, dst any) error {
 type Artifacts struct {
 	SBOM, OSV, Grype, Audits, Source []byte
 	Previous                         *Previous
+	KEV                              *kev.Catalog
 	HasNPMLock                       bool
 	Private                          *PrivateFilter
 	PrivateOmitted                   map[string]int
@@ -208,7 +210,7 @@ func Build(meta Metadata, in Artifacts) (Report, error) {
 	r.Tools = Tools{osv.status(), sbom.status(), grype.status()}
 	r.Totals.ByEcosystem = make(map[string]Counts)
 	r.Totals.Ecosystem = []Audit{}
-	r.collect(osv, grype)
+	r.collect(osv, grype, in.KEV)
 	r.Totals.CVE = r.CVE.Bands
 	r.Totals.Bands = r.CVE.Bands
 	if len(r.Tools.degraded()) > 0 || source.Total > 0 {
@@ -223,7 +225,7 @@ func Build(meta Metadata, in Artifacts) (Report, error) {
 		if row.Status != "ok" {
 			note := strings.ToLower(row.Note)
 			if row.Status == "error" || row.Status == "partial" || strings.Contains(note, "unavailable") || strings.Contains(note, "missing") ||
-				row.Scanner == "npm-audit" && row.Status == "unsupported" && !in.HasNPMLock {
+				row.Scanner == "npm-audit" && row.Status == "unsupported" && (!in.HasNPMLock || strings.Contains(note, "not audited")) {
 				r.Verdict = "WARN"
 			}
 		}

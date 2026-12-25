@@ -11,7 +11,9 @@ import (
 	"github.com/superbiche/safe/internal/auditcli"
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/strictjson"
 )
 
 const closureOverride = "CLOSURE_TTY_OVERRIDE"
@@ -42,6 +44,9 @@ func (a *Auditor) Record(args []string) int {
 	}
 	raw, err := os.ReadFile(values["--result"])
 	if err != nil {
+		return fail("cannot read result document")
+	}
+	if err := strictjson.ExactDocument(raw); err != nil {
 		return fail("cannot read result document")
 	}
 	result, err := decode(raw)
@@ -214,5 +219,5 @@ func (one installApproval) line() string {
 	if one.source != implicitDefault {
 		line += " --source " + one.source
 	}
-	return audittool.Clean(line)
+	return laneredact.Text(redactCredentials(line))
 }

@@ -253,9 +253,14 @@ STUB
   run_scan CARGO_CALLS="$CASE_DIR/cargo.calls"
   mv "$CASE_DIR/cargo-audit.saved" "$MOCKBIN/cargo-audit"
   [[ ! -e "$CASE_PROJECT/Cargo.lock" ]] || { printf 'cargo-audit created a lockfile\n' >&2; fail "$FUNCNAME"; return; }
-  [[ "$(cat "$CASE_DIR/cargo.calls")" == "$CASE_PROJECT/locked"$'\t''audit --json --file Cargo.lock' \
+  local cargo_line
+  cargo_line="$(cat "$CASE_DIR/cargo.calls")"
+  [[ "$(wc -l < "$CASE_DIR/cargo.calls")" -eq 1 \
+    && "$cargo_line" == *$'\t''audit --json --file Cargo.lock' \
+    && "${cargo_line%%$'\t'*}" != "$CASE_PROJECT" \
+    && "${cargo_line%%$'\t'*}" != "$CASE_PROJECT/locked" \
     && "$(sha256sum "$CASE_PROJECT/locked/Cargo.lock")" == "$before" ]] || {
-    printf 'unexpected cargo calls or lockfile mutation: %s\n' "$(cat "$CASE_DIR/cargo.calls")" >&2
+    printf 'unexpected cargo calls or lockfile mutation: %s\n' "$cargo_line" >&2
     fail "$FUNCNAME"; return
   }
   assert_jq "$FUNCNAME" '

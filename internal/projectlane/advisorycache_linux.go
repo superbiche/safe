@@ -59,12 +59,13 @@ type advisoryEntry struct {
 	Classifier    string `json:"classifier"`
 	AdvisoryKey
 	Severity  string `json:"severity"`
+	LowImpact bool   `json:"low_impact"`
 	Withdrawn bool   `json:"withdrawn"`
 	Fetched   int64  `json:"fetched"`
 }
 
 func advisoryEntryName(classifier string, key AdvisoryKey) string {
-	sum := sha256.Sum256([]byte("1\x00" + classifier + "\x00" + key.ID + "\x00" + key.Modified + "\x00" + key.Package))
+	sum := sha256.Sum256([]byte("2\x00" + classifier + "\x00" + key.ID + "\x00" + key.Modified + "\x00" + key.Package))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -114,7 +115,7 @@ func (c AdvisoryCache) read(dir *dirHandle, classifier string, key AdvisoryKey, 
 	if entry.SchemaVersion != AdvisoryCacheSchema || entry.Classifier != classifier || entry.AdvisoryKey != key {
 		return AdvisoryReading{}, false
 	}
-	reading := AdvisoryReading{AdvisoryKey: entry.AdvisoryKey, Severity: entry.Severity, Withdrawn: entry.Withdrawn, Fetched: entry.Fetched}
+	reading := AdvisoryReading{AdvisoryKey: entry.AdvisoryKey, Severity: entry.Severity, LowImpact: entry.LowImpact, Withdrawn: entry.Withdrawn, Fetched: entry.Fetched}
 	// what the entry says must be something Put writes: a withdrawn record has no band, any other reading has one
 	if !validReading(reading) {
 		return AdvisoryReading{}, false
@@ -208,7 +209,7 @@ func (c AdvisoryCache) Put(classifier string, readings []AdvisoryReading, now ti
 	advisoryHook("room")
 	for _, reading := range keep {
 		advisoryHook("write")
-		raw, err := json.Marshal(advisoryEntry{AdvisoryCacheSchema, classifier, reading.AdvisoryKey, reading.Severity, reading.Withdrawn, reading.Fetched})
+		raw, err := json.Marshal(advisoryEntry{AdvisoryCacheSchema, classifier, reading.AdvisoryKey, reading.Severity, reading.LowImpact, reading.Withdrawn, reading.Fetched})
 		if err != nil {
 			continue
 		}

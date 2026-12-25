@@ -96,8 +96,14 @@ func (o *remote) stage(j job, dest string) error {
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
+	mode := j.mode
+	if j.inventory != "" && mode == "full" {
+		// The SBOM was already built on the remote host; stage only the
+		// first-party files that scanTree actually inspects locally.
+		mode = "first-party"
+	}
 	// The archive is read once its sender is done without an error.
-	if err := o.Call(o.r.ctx, order{Op: "stage", Verbose: o.r.h.Verbose(), Target: j.target, Mode: j.mode, Fallback: j.fallback}, file); err != nil {
+	if err := o.Call(o.r.ctx, order{Op: "stage", Verbose: o.r.h.Verbose(), Target: j.target, Mode: mode, Fallback: j.fallback}, file); err != nil {
 		return err
 	}
 	if _, err := file.Seek(0, 0); err != nil {
@@ -198,6 +204,12 @@ func (r *run) inventoryThere(o *remote, j job) (string, error) {
 	var sbom json.RawMessage
 	if err := o.ask(order{Op: "sbom", Target: j.target, Mode: j.mode, Fallback: j.fallback, File: there}, &sbom); err != nil {
 		return "", err
+	}
+	var doc struct {
+		Components []json.RawMessage `json:"components"`
+	}
+	if json.Unmarshal(sbom, &doc) != nil || doc.Components == nil {
+		return "", errors.New("remote syft output missing components array")
 	}
 	file, err := os.CreateTemp(r.work, "sbom.")
 	if err != nil {
