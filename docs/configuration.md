@@ -1478,6 +1478,79 @@ which serves plain project commands, not a workspace selection or a global comma
 An agent session gets the same exits and the same line and is never asked. **Refusals of today's gate** (the one-shot route, the lane
 switched off, every other tool) keep their own words and their own ways out ([install wrappers](install-wrappers.md)).
 
+### The Composer project lane
+
+`composer install`, `update`, `require`, `remove` and `reinstall` in a project go through the project lane, on the same switch as npm's
+(`install.project_lane`). They are judged by what they introduce: `composer update` is not stopped by the critical advisory it repairs, nor by
+one that was there before and stays. The report names both. The baseline, the evidence, the cooldown, the questions at the operator's terminal
+and the standing decision per project (`safe run one-shot-project add`) are the ones described above.
+
+**Plan and installation.** Composer writes the plan in a copy of the project, with `--no-install`, `--no-plugins` and `--no-scripts`. `composer
+install` with a lockfile keeps that lockfile, byte for byte. The judged plan is then installed in a staging directory and the whole `vendor/`
+takes the place of the old one, with `composer.lock` and `composer.json`. PHP and Composer are found once, by absolute path; a Composer that lies
+in the project, or that is not a PHP file, is not followed. The archives go in a cache of safe's own.
+
+Composer 2.9 and later can leave out versions with an advisory, and 2.11 versions of the last days. The lane keeps both on. When Composer makes no
+plan with them, it tries again without, says so, and judges the result.
+
+**What holds `vendor/` to the plan.** A `composer.lock` names a commit, and almost never a digest. So before the tree is published:
+
+- every entry of Packagist that is not in the baseline is compared with Packagist's own record: address, commit and digest for a release, the
+  repository for a branch;
+- `vendor/composer/installed.json` must list exactly the packages of the plan, each with its version, address and commit, and `vendor/` must have
+  no other package;
+- every file of a package must be the one in the archive Composer fetched;
+- the content of an archive is recorded the first time it is installed on this machine (`project-lane/composer-archives` in the data directory). The
+  same version and commit with another content is refused, and the refusal names the record.
+
+Not proved: that the archive the forge served the first time holds that commit, since that rests on TLS and on the forge; and the files Composer
+generates (the autoloader, `vendor/bin`).
+
+**Packages without a public record.** No advisory and no publish time speaks for a package that is not a release of Packagist. The lane names each
+one in its report (`not judged: ...`) and holds it to its source:
+
+| The package | What the lane does |
+| --- | --- |
+| a branch on Packagist (`dev-main`, `1.x-dev`) | The commit is the version. Only records of malware are asked for: advisories name releases. |
+| from another repository (`composer`, `vcs`, `package`) | Its name goes to no public service, neither for evidence nor in the project scan. Its archive is held to the content recorded the first time. |
+| cloned, because it has no archive | The clone must be at the commit of `composer.lock`, with no other and no changed file. |
+| from a directory of the project (`path`) | It is the project's own code and is not judged. What it requires is. |
+
+What the project already takes from the same repository, at any commit, does not gate, and neither does a package of a repository that the
+committed `composer.json` declares. A package from a new source is missing evidence: 102 in a session without an operator, one question at the
+operator's terminal. So is an entry that only an uncommitted `composer.lock` has: a forge serves the commits of any fork under the address of the
+repository. An origin registered with `safe run private-registry add <id> --ecosystem composer` is trusted like a private npm registry, and a registered name from
+another origin is blocked ([private registries](private-registries.md)).
+
+**Scripts and plugins.** No script and no plugin runs during the command. The report ends with what to run for them (`composer dump-autoload`,
+`composer run-script post-update-cmd`). A project whose active plugins are all on this list stays on the lane. Their sources were read:
+
+| Plugin | Condition |
+| --- | --- |
+| `pestphp/pest-plugin`, `phpstan/extension-installer`, `dealerdirect/phpcodesniffer-composer-installer`, `composer/package-versions-deprecated`, `tbachert/spi`, `symfony/runtime`, `ergebnis/composer-normalize` | none |
+| `neronmoon/scriptsdev` | none; the scripts of its section are named with the others |
+| `php-http/discovery` | it has nothing to add to the plan |
+| `composer/installers` | no package has a type that it installs outside `vendor/` |
+| `wikimedia/composer-merge-plugin` | it has no configuration, or the command installs the lockfile there is |
+| `bamarni/composer-bin-plugin` | it does not forward the command |
+| `cweagans/composer-patches` | it has no patch, or it is 2.0 and every patch of `patches.lock.json` is a file of the project |
+
+The lane puts such patches in itself, as the plugin does. The package is compared with its archive before, and what the patches make of it is
+recorded and must be the same every time. When a patch adds, removes or renames a file, the report names `composer dump-autoload`.
+
+**Not covered.** These take today's gate when the shape is committed, after one line that says why:
+
+- another active plugin, or one of the list whose condition does not hold;
+- a repository of another type, without TLS or SSH, or a `path` repository outside the project;
+- another `vendor-dir`, or a setting the lane does not know;
+- a `composer` that is not a PHP file (a shell wrapper), a Composer before 2.2, or a `vendor` that is a link.
+
+When only an uncommitted change brings the shape, the command is refused, and the operator can confirm that one command at their terminal. So can they for an option
+the lane cannot carry (`--prefer-source`, `--repository`), which never chooses the weaker route by itself. `composer global`, `create-project` and
+`bump` are not project installs of the lane.
+
+**Credentials.** `auth.json` of the project and of the operator, and `COMPOSER_AUTH`, are carried to Composer and never printed.
+
 ### The pnpm project lane
 
 `internal/lane/pnpm` is the project lane for pnpm 11 and 12, on the same engine and the same rules as npm's: a command is judged on what it

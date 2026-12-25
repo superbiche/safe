@@ -105,6 +105,9 @@ Flow:
 
 Equivalent gate routing exists for pnpm (`pn`), pnpx (`pnx`), yarn (`yarnpkg`), corepack, bun, vp (`vpx`), uv, pip, pip3, cargo, go, composer, and mise (Volta is retired).
 
+`composer install`, `update`, `require`, `remove` and `reinstall` in a project take the project lane too: judged on what they introduce, and
+`vendor/` published only when it is the judged plan ([configuration](configuration.md)).
+
 On the project lane (the default for npm project commands unless the operator switched it off), `npm install`, `update`, `dedupe` and `prune` in a
 project are judged on what they introduce over an established baseline (the committed
 lockfile, or the one safe stored after its own last command) and installed
