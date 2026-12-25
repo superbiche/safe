@@ -310,3 +310,31 @@ func TestATreeIsKnownByItsPackages(t *testing.T) {
 		t.Errorf("a tree that somebody changed is kept: %+v", report)
 	}
 }
+
+func TestFreshAndNoSeedControlReuseOfKnownTrees(t *testing.T) {
+	f := keptFx(t)
+	f.req.Layout.NoSeed = true
+	wantOutcome(t, f.bind(), OutcomePublished, ExitPublished)
+	f.judged()
+	os.Remove(f.mark)
+	if report := f.bind(); report.Reason != ReasonKept || f.ran() {
+		t.Errorf("NoSeed prevented keeping an unchanged tree: %+v", report)
+	}
+	put(t, f.project+"/vendor/one/built", "by a script", 0o755)
+	f.req.Layout.Key = "next"
+	if report := f.bind(); report.Outcome != OutcomePublished || f.built() || !f.ran() {
+		t.Errorf("NoSeed seeded from the earlier tree: %+v (built=%v)", report, f.built())
+	}
+	f.judged()
+	os.Remove(f.mark)
+	f.req.Layout.Fresh = true
+	if report := f.bind(); report.Outcome != OutcomePublished || report.Reason == ReasonKept || !f.ran() {
+		t.Errorf("Fresh kept the earlier tree instead of installing anew: %+v", report)
+	}
+	f.judged()
+	os.Remove(f.mark)
+	f.req.Layout.Fresh = false
+	if report := f.bind(); report.Reason != ReasonKept || f.ran() {
+		t.Errorf("tree installed with Fresh was not recorded for the next install: %+v", report)
+	}
+}

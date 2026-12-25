@@ -186,7 +186,7 @@ func ReadAnswer(state, project, name, asked string) []byte {
 // with the same key, which the manager's check still accepts.
 func (t *transaction) keeps() (BindReport, bool) {
 	layout := t.req.Layout
-	if layout == nil || layout.Key == "" || t.liveTree == nil {
+	if layout == nil || layout.Key == "" || layout.Fresh || t.liveTree == nil {
 		return BindReport{}, false
 	}
 	for _, file := range t.req.Publish {
