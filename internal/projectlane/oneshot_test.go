@@ -779,7 +779,18 @@ func TestCheckDirIsOneDirectoryAndNoOther(t *testing.T) {
 	if _, err := Resolve([]string{project}, true); err == nil {
 		t.Error("a directory without a manifest is accepted")
 	}
-	if err := os.WriteFile(project+"/composer.json", []byte("{}"), 0o600); err != nil {
+	for _, name := range []string{"pyproject.toml", "composer.json"} {
+		if err := os.WriteFile(project+"/"+name, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Resolve([]string{project}, true); err != nil {
+			t.Errorf("a project with a %s: %v", name, err)
+		}
+		if err := os.Remove(project + "/" + name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(project+"/pyproject.toml", nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	plans, err := Resolve([]string{project}, true)

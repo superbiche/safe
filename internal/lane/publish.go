@@ -87,9 +87,12 @@ func (r *Run) publish() *Stop {
 	if kept {
 		r.Say("%s is the one an earlier command installed for this %s: it was kept, and its files were not read again (remove it to have it installed anew)", r.Manager.TreeDir(), r.Manager.Lockfile())
 	}
+	if last, ok := r.Manager.(Finisher); ok {
+		stop = last.Finish(r)
+	}
 	// The scripts of a tree that stays were reported when it was installed.
 	r.sayScripts(!kept, previous, r.Plan.OwnScripts)
-	return nil
+	return stop
 }
 
 // recordPlan keeps the judged lockfile as a baseline before anything is
