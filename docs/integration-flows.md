@@ -105,6 +105,9 @@ Flow:
 
 Equivalent gate routing exists for pnpm (`pn`), pnpx (`pnx`), yarn (`yarnpkg`), corepack, bun, vp (`vpx`), uv, pip, pip3, cargo, go, composer, and mise (Volta is retired).
 
+`composer install`, `update`, `require`, `remove` and `reinstall` in a project take the project lane too: judged on what they introduce, and
+`vendor/` published only when it is the judged plan ([configuration](configuration.md)).
+
 On the project lane (the default for npm project commands unless the operator switched it off), `npm install`, `update`, `dedupe` and `prune` in a
 project are judged on what they introduce over an established baseline (the committed
 lockfile, or the one safe stored after its own last command) and installed
@@ -123,10 +126,10 @@ The same lane runs in front of the pnpm gate for pnpm 11 and 12 (`internal/lane/
 The same lane runs in front of the yarn gate for Yarn 3.3 to 4 (`internal/lane/yarn`). See [configuration](configuration.md#the-yarn-berry-project-lane),
 also for what it does with a `node_modules` that is already there.
 
-The same lane exists for Bun 1.4 and 1.5 with a text lockfile (`internal/lane/bun`), in front of the compiled gate only: `safe gate bun` keeps the
-gate above. See [configuration](configuration.md#the-bun-project-lane).
+The same lane runs in front of the bun gate for Bun 1.4 and 1.5 with a text lockfile (`internal/lane/bun`). See
+[configuration](configuration.md#the-bun-project-lane).
 
-Go and Cargo have it too (`internal/lane/golang`, `internal/lane/cargo`), also in front of the compiled gate only. A build whose lockfile was
+Go and Cargo have it too (`internal/lane/golang`, `internal/lane/cargo`). A build whose lockfile was
 judged before starts at once, with no scan and no network; one that brings new modules or crates is judged before anything compiles. See
 [configuration](configuration.md#the-go-project-lane).
 
@@ -136,6 +139,9 @@ The same lane runs in front of the bun gate for Bun 1.4 and 1.5 with a text lock
 Go and Cargo have it too (`internal/lane/golang`, `internal/lane/cargo`), in front of their gates. A build whose lockfile was
 judged before starts at once, with no scan and no network; one that brings new modules or crates is judged before anything compiles. See
 [configuration](configuration.md#the-go-project-lane).
+
+And uv (`internal/lane/uv`: `uv sync`, `add`, `remove`, `lock` and `run` in a project), on the same terms: dependencies are installed from
+wheels, and `.venv` is published only when it is the judged plan. See [configuration](configuration.md#the-uv-project-lane).
 
 ## Release Binaries
 

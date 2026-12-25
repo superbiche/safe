@@ -115,7 +115,7 @@ func TestTrustProblems(t *testing.T) {
 		{[]string{"host-allow", "follow-signer", "rm", "private-marker"}, "usage: safe run host-allow follow-signer add|remove <primary-key-fingerprint>"},
 		{[]string{"scripts-allow", "add"}, "usage: safe run scripts-allow add <pkg>@<x.y.z>"},
 		{[]string{"scripts-allow", "remove"}, "usage: safe run scripts-allow remove <pkg>"},
-		{[]string{"private-registry", "add", "--origin", "private-marker"}, "usage: safe run private-registry add <id> --ecosystem npm|go|python --origin <https-url> --namespace <ns> [--namespace <ns>]... [--owner <owner>]"},
+		{[]string{"private-registry", "add", "--origin", "private-marker"}, "usage: safe run private-registry add <id> --ecosystem npm|go|python|composer --origin <https-url> --namespace <ns> [--namespace <ns>]... [--owner <owner>]"},
 		{[]string{"private-registry", "forget-origin"}, "usage: safe run private-registry forget-origin <host>"},
 		{[]string{"private-registry", "rm"}, "usage: safe run private-registry remove <id>"},
 		{[]string{"private-registry", "import"}, "unknown private-registry subcommand: import (add|remove|list|export|follow|forget-origin)"},

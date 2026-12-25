@@ -33,6 +33,14 @@ func (r *Run) publish() *Stop {
 		r.sayScripts(false, previous, false)
 		return nil
 	}
+	if m, ok := r.Manager.(Settler); ok && !r.Plan.LockOnly && len(r.Plan.Roots) == 0 && m.Settled(r) {
+		if stop := r.recordPlan(); stop != nil {
+			return stop
+		}
+		r.facts.published = "unchanged"
+		r.Say("the installed tree is already the one of the judged %s: nothing was installed", r.Manager.Lockfile())
+		return nil
+	}
 	request, stop := r.Manager.Publication(r)
 	if stop != nil {
 		return stop
@@ -67,6 +75,10 @@ func (r *Run) publish() *Stop {
 	// What a signal had to wait for is done.
 	r.deferred = false
 	r.checkpoint()
+	if r.Plan.InstalledBy != "" {
+		r.Say("the judged %s and %s are in the project; %s", r.Manager.Manifest(), r.Manager.Lockfile(), r.Plan.InstalledBy)
+		return nil
+	}
 	if r.Plan.LockOnly {
 		r.Say("%s: the judged %s and %s were published; no tree was installed", r.Plan.LockOnlyOption, r.Manager.Manifest(), r.Manager.Lockfile())
 		r.sayScripts(false, previous, false)
@@ -75,9 +87,12 @@ func (r *Run) publish() *Stop {
 	if kept {
 		r.Say("%s is the one an earlier command installed for this %s: it was kept, and its files were not read again (remove it to have it installed anew)", r.Manager.TreeDir(), r.Manager.Lockfile())
 	}
+	if last, ok := r.Manager.(Finisher); ok {
+		stop = last.Finish(r)
+	}
 	// The scripts of a tree that stays were reported when it was installed.
 	r.sayScripts(!kept, previous, r.Plan.OwnScripts)
-	return nil
+	return stop
 }
 
 // recordPlan keeps the judged lockfile as a baseline before anything is

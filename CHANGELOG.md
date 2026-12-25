@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Project lane: when the auditor cannot answer, a project whose packages all come from a private registry is no longer cleared without its blocklist check. The command ends as with any missing evidence: 102 for an agent, one question at the operator's terminal.
 - `safe-audit` is now part of the compiled `safe-core`. `install.sh` installs it as a link to that program, in place of the Bash script. The commands, their options and the files they keep are the same.
 
 - `safe audit machine-audit`, `setup`, `diff` and `ioc` refuse a machine name that `machines.json` does not have, and list the names it has. The name was taken for an SSH host, so a mistyped one said "host unreachable; skipping scan" and ended with status 0. To scan another host, add it to `machines.json`.
@@ -45,6 +46,10 @@
 
 - `safe doctor --json` no longer has `dependencies.core.jq`, `dependencies.core.zsh`, `dependencies.audit.tar`, `dependencies.verify`, `dependencies.sandbox.timeout`, `paths.safe.argv0` and `environment.install_wrappers.script_present`: safe does not use those tools, and the file the last one spoke of is gone.
 
+- `composer install`, `update`, `require`, `remove` and `reinstall` go through the project lane: a command is judged by what it introduces, so `composer update` is no longer stopped by the critical advisory it repairs. The report names the advisories it fixed and the ones that stay. The installed `vendor/` is compared with the judged plan, file by file, before it replaces the old one. Scripts and plugins do not run during the command, and the report gives the commands that run them. Branches, `vcs`, private and `path` repositories, aliases and local patches of `cweagans/composer-patches` are covered: a package that no public record speaks for is named in the report, its name goes to no public service, and only a new one asks. `safe run private-registry add` takes `--ecosystem composer`, with `vendor/*` or `vendor/project` as namespace; update the machines that follow this one first, since an older safe refuses a signed statement that carries a Composer registry. A project with a plugin or a setting outside the lists in the configuration page keeps today's gate.
+
+- Go and Cargo have the project lane, on by default and under the same `install.project_lane` switch as npm's. `go build` and `cargo build`, with the other commands that compile, start at once when their lockfile was judged before: no scan, no question, no network. When a module or a crate is new, it is judged before anything compiles. `go get`, `go mod tidy`, `cargo add` and `cargo update` are judged on what they introduce.
+
 - Security: commands that fetched packages with no audit are now gated: `pip download`, `pip wheel` and `pip lock`, `uv tool upgrade`, the dependencies that a Python script declares in its own text (`uv run`, `uv sync --script`, pip's `--requirements-from-script`, which was refused), and the files and packages that the environment names for pip and uv (`PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `UV_CONSTRAINT`...). `uv run -` works again: the gate refused it.
 
 - Security: the release of a package manager is audited when a command fetches it: `pnpm self-update`, `pnpm with <version>`, `yarn set version`, `yarn policies set-version`, and everything corepack downloads.
@@ -64,8 +69,7 @@
 - The reports of the npm project lane keep the host of a private registry on an IPv6 address (`[::1]`); it was left out. The half-written file of a report whose command was killed is removed by a later command.
 - The timers of `install.sh --review-timer` and `--tools-scan-timer` start when safe is installed under a path with a space. The units named the program and its `PATH` without quotes, so systemd cut the path at the space.
 
-- `safe run private-registry add` accepts `--ecosystem composer`, with `vendor/*` or `vendor/project` as namespace. Only the project lane for Composer uses such a registry, and no installed command uses that lane yet. Update the machines that follow this one first: an older safe refuses a signed statement that carries a Composer registry.
-- pnpm 11 and 12 have the project lane, on by default and under the same `install.project_lane` switch as npm's. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. What it does not cover keeps the ordinary gate.
+- pnpm 11 and 12 have the project lane, on by default and under the same `install.project_lane` switch as npm's. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. An option or a setting that says only where or how packages are put down (`--store-dir`, `--offline`, `enableGlobalVirtualStore`) keeps the judgement, and pnpm itself then installs the judged lockfile. What it does not cover keeps the ordinary gate.
 - Yarn 3.3 to 4 has the project lane, on by default and under the same switch. It judges `yarn install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus` on what they introduce, and installs from the lockfile it judged. Yarn Classic keeps the ordinary gate. An install on an unchanged lockfile keeps the `node_modules` that the lane installed before, and another one starts from it: seconds, where a second whole tree took a minute on a large project.
 
 - Security: a package audit sees the registry that `CARGO_REGISTRY_DEFAULT` and `CARGO_REGISTRIES_<NAME>_INDEX` choose. The installed audit dropped both variables with the rest of the environment, so a crate that Cargo takes from another registry was judged by the crate of the same name on crates.io.
@@ -91,9 +95,10 @@
 - `safe audit package-audit torch==2.4.1 --ecosystem python` reads the version. The whole text was taken for the name of the package.
 
 - Bun 1.4 and 1.5 have the project lane, on by default and under the same switch. It judges `bun install`, `ci`, `add`, `update` and `remove` on what they introduce, for a project with a text `bun.lock`. Bun does not compare a package of its cache with the lockfile, so the lane installs from packages it keeps by their hash. A project with `bun.lockb` keeps the ordinary gate.
-- Go and Cargo have a project lane, on by default and under the same `install.project_lane` switch as npm's. `go build` and `cargo build`, with the other commands that compile, start at once when their lockfile was judged before: no scan, no question, no network. When a module or a crate is new, it is judged before anything compiles. `go get`, `go mod tidy`, `cargo add` and `cargo update` are judged on what they introduce.
 
 - Security: packages that pnpm, yarn and bun install through a longer spelling of a command are now audited: `pnpm add -w <package>` (the gate took the package for the value of `-w`), `pnpm recursive add` with its aliases, `pnpm with <version> add`, `yarn workspace <name> add`, `yarn workspaces foreach add`, `yarn global` with an option before `add`, and `bun a`. A command inside another one counts too (`pnpm with <version> recursive add`, `yarn workspaces foreach dlx`). `pnpm fetch`, `pnpm deploy`, `yarn workspaces focus` and the other names of `pnpm ci` now take the project scan. pnpm's `--config.registry=` counts as a source, and the project scan follows `--dir` and `--cwd`.
+
+- uv 0.11 and later has the project lane, on by default and under the same `install.project_lane` switch as npm's. It judges `uv sync`, `add`, `remove`, `lock` and `run` by what they introduce, installs dependencies from wheels only, and compares the new `.venv` with the judged plan, file by file. The project's own packages are built last, with build requirements that were judged. `uv run` starts at once when nothing is missing. `uv pip`, `uv tool` and `pip` stay with the ordinary gate. `safe run one-shot-project add` takes a directory with a `pyproject.toml`.
 
 - Security: `pnpm create`, `yarn create` and `bun create` (with `bun c`) ran a `create-<name>` package from the registry without an audit. The gate now audits it, as it does for `npm create`. A template of Bun that is already on this machine is not a package.
 
@@ -120,6 +125,8 @@
 - Tests: the acceptance script of the npm project lane (`tests/live/lane_acceptance.sh`) reports a refusal in a way the operator can act on. A failed story carries the gate's final line whole, in its own line and in the summary: it was cut at 200 characters, before the part that says what to do. A gate that cannot run the lane on the machine (an npm configuration it does not carry, for example) is found by one `npm ci` in a project that installs nothing and said once, and no story starts; every story used to fail with errors about files that were never built. The summary and the plan name what story 4 or 5 leaves only when the run has that story.
 
 - The report document of the npm project lane says when a named package has no Socket result because your settings leave it out of scope: its `unscored` member names the setting (a release older than the fresh window, `install.socket.mode` set to `never`, or an ecosystem that is not listed). Such a package was recorded as `clear`, like one Socket had looked at.
+
+- `safe install --reuse` reuses what has a source. In a project with `vendor/` and `node_modules/`, a tree that no other checkout holds stopped the whole command, and the other tree was not copied. It is now named in a `not reused:` line, and the command ends 0. A tree refused for another reason no longer holds the other one back either; the command still ends with that refusal.
 
 - `safe install --reuse` copies `vendor/pestphp/pest/.temp` as an empty directory. It left the directory out with the files a test run writes in it, and Pest, which expects it, then passed an empty cache directory to PHPUnit.
 

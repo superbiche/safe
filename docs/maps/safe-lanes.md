@@ -132,7 +132,7 @@ Socket's simple form before the proxies, the proxies' order. The rest is the
 coordinator's order, from what each slice needs from the ones before it.
 
 **Shipped state at 1.80.0:** only slice 1's npm projection has shipped (the
-project lane, on by default since 1.78.0). Composer is next. The existing Composer audit and dependency reuse do not implement a differential project lane. Steps 2 to 7 describe the roadmap.
+project lane, on by default since 1.78.0). Composer's projection is written in Go and takes effect with the Go gate; projects with a plugin outside the closed list, or a plugin that moves packages or fetches patches, keep today's gate. Steps 2 to 7 describe the roadmap.
 
 The Yarn Berry lane (`internal/lane/yarn`) is in front of the yarn gate. Its acceptance is
 `tests/install/project_lane_yarn.sh`.
@@ -142,6 +142,9 @@ So is the Bun lane (`internal/lane/bun`), for a text `bun.lock`. Its acceptance 
 The same goes for the Go and Cargo lanes (`internal/lane/golang`, `internal/lane/cargo`),
 with `tests/install/project_lane_go.sh` and
 `tests/install/project_lane_cargo.sh`.
+
+The uv lane (`internal/lane/uv`) is in front of the compiled gate and serves no
+installed command yet. Its acceptance is `tests/install/project_lane_uv.sh`.
 
 ### pnpm acceptance tests for slice 1
 

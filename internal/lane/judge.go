@@ -226,6 +226,9 @@ func (r *Run) readAdvisories(d *decision) {
 	for _, id := range d.asked {
 		d.evidence.Identities = append(d.evidence.Identities, projectlane.IdentityEvidence{Name: id.Name, Version: id.Version, Coverage: "missing", Gap: why})
 	}
+	if len(names) > 0 {
+		d.evidence.Unread = why
+	}
 	r.Say("%s: advisory coverage and the blocklist were not read", said)
 }
 

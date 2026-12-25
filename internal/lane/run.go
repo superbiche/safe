@@ -85,6 +85,19 @@ type Manager interface {
 	StartupInput(*Run) bool
 }
 
+// Finisher is a manager with work left in the project once the judged tree is
+// there, such as the build of the project's own package. It runs under the
+// project's lock. A Stop says what failed: the judged tree stays.
+type Finisher interface {
+	Finish(*Run) *Stop
+}
+
+// Settler is a manager that can tell that the installed tree is already the
+// one of the plan. The lane then installs nothing.
+type Settler interface {
+	Settled(*Run) bool
+}
+
 // Plan is what a manager established about the command.
 type Plan struct {
 	// Frozen: the command installs the lockfile as it is and introduces nothing
@@ -94,6 +107,9 @@ type Plan struct {
 	// the option the manager has for it asked.
 	DryRun, LockOnly bool
 	LockOnlyOption   string
+	// InstalledBy says what installs the published lockfile after a lane that
+	// only judges it.
+	InstalledBy string
 	// Roots are the packages the command names with an exact version.
 	Roots []projectlane.NamedRoot
 	// Targets are the workspaces the named packages go to, "" for the root.
@@ -107,6 +123,9 @@ type Plan struct {
 	AgeFilter bool
 	// OwnScripts: the manager would run the project's own scripts here.
 	OwnScripts bool
+	// Then are the words of what the command does once the judged tree is there
+	// (uv run). The ordinary gate gets them, for what else they fetch.
+	Then []string
 	// Lockfile is the judged plan and Manifest the manifest that goes with it.
 	Lockfile, Manifest string
 	// Before is the copy of the lockfile on disk, empty without one.
@@ -385,3 +404,13 @@ func (r *Run) bounded(cmd *exec.Cmd, limit time.Duration) int {
 // Child runs a command of the manager to its end and returns its status. Its
 // input and its output are the command's own.
 func (r *Run) Child(cmd *exec.Cmd, limit time.Duration) int { return r.bounded(cmd, limit) }
+
+// Converse runs a command of the manager that asks at the terminal. It stays
+// in the lane's process group, or it could not read there, and has no limit: a
+// person answers.
+func (r *Run) Converse(cmd *exec.Cmd) int {
+	r.checkpoint()
+	code := host.ExitCode(cmd.Run())
+	r.checkpoint()
+	return code
+}

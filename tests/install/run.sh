@@ -1363,6 +1363,9 @@ harness_tools_dir() {
 put_auditor() {
   [[ "${SAFE_CORE_TEST_AVAILABLE}" != 1 ]] || install -m 0755 "${SAFE_CORE_TEST_BIN}" "$1/safe-audit"
 }
+put_runner() {
+  [[ "${SAFE_CORE_TEST_AVAILABLE}" != 1 ]] || install -m 0755 "${SAFE_CORE_TEST_BIN}" "$1/safe-run"
+}
 harness_lower_floor() {
   local f
   for f in "$@"; do
@@ -1565,9 +1568,10 @@ run_zsh() {
   fi
   # The one-shot cases ask about eligible refusals: an environment that names a configuration file is a start-up input and makes a
   # refusal never confirmable (a case for it sets one itself), so the suite's own hermetic configuration variables are left out here.
+  # env by its path: a case can put a program of that name first on the caller's PATH.
   local -a clean_env=()
   if [[ " ${FUNCNAME[*]} " == *" case_project_lane_oneshot_"* || " ${FUNCNAME[*]} " == *" oneshot_"* ]]; then
-    clean_env=(env -u npm_config_globalconfig -u npm_config_userconfig -u NPM_CONFIG_GLOBALCONFIG -u NPM_CONFIG_USERCONFIG)
+    clean_env=(/usr/bin/env -u npm_config_globalconfig -u npm_config_userconfig -u NPM_CONFIG_GLOBALCONFIG -u NPM_CONFIG_USERCONFIG)
   fi
   if [[ -r /proc/self/environ ]]; then
     local _ev _en
@@ -1576,7 +1580,7 @@ run_zsh() {
       _en="${_ev%%=*}"
       case "${_en}" in
         ''|[0-9]*|*[!A-Za-z0-9_]*)
-          (( ${#clean_env[@]} )) || clean_env=(env)
+          (( ${#clean_env[@]} )) || clean_env=(/usr/bin/env)
           clean_env+=(-u "${_en}")
           ;;
       esac
@@ -2382,6 +2386,7 @@ case_pip_use_feature_takes_value() {
 
 case_bun_equals_only_flag_not_space_value() {
   prepare_case "bun-equals-only-flag-not-space-value"
+  lane_off
   # bun --config/--cwd/-c are equals-only; the space form must not be treated
   # as a value flag (it would eat the subcommand). =form still works; bare
   # space form fails closed (review round 2 High).
@@ -2851,6 +2856,7 @@ case_non_npm_abbreviations_stay_passthrough() {
 
 case_composer_canonical_or_refuse() {
   prepare_case "composer-canonical-or-refuse"
+  lane_off   # the ordinary gate; the lane has a suite of its own (project_lane_composer.sh)
   touch "${WORK_DIR}/composer.json"
   local token command args
 
@@ -2895,7 +2901,7 @@ case_composer_canonical_or_refuse() {
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="composer ${token} vendor/okpkg:^1" run_zsh
     assert_status 100 "$FUNCNAME" || return
-    [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
+    [[ "$(grep -vc '^safe: project lane: ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
     assert_err_contains_fragment 'spell it canonically (composer' "$FUNCNAME" || return
     assert_err_contains_fragment "or, if '${token}' is a project script, run it via composer run-script ${token}" "$FUNCNAME" || return
     assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME" || return
@@ -2908,7 +2914,7 @@ case_composer_canonical_or_refuse() {
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="composer global ${token} vendor/okpkg:^1" run_zsh
     assert_status 100 "$FUNCNAME" || return
-    [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
+    [[ "$(grep -vc '^safe: project lane: ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
     assert_err_contains_fragment 'spell it canonically (composer global' "$FUNCNAME" || return
     assert_err_contains_fragment "composer global run-script ${token}" "$FUNCNAME" || return
     assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME" || return
@@ -2922,7 +2928,7 @@ case_composer_canonical_or_refuse() {
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="composer ${token} vendor/okpkg:^1" run_zsh
     assert_status 100 "$FUNCNAME" || return
-    [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
+    [[ "$(grep -vc '^safe: project lane: ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
     assert_err_contains_fragment "or, if '${token}' is a project script, run it via composer run-script ${token}" "$FUNCNAME" || return
     assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME" || return
     assert_log_not_contains_fragment $'REAL\tcomposer' "$FUNCNAME" || return
@@ -2946,7 +2952,7 @@ case_composer_canonical_or_refuse() {
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="composer ${args}" run_zsh
     assert_status 100 "$FUNCNAME" || return
-    [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
+    [[ "$(grep -vc '^safe: project lane: ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
     assert_err_contains_fragment 'specify at least one package explicitly' "$FUNCNAME" || return
     assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME" || return
     assert_log_not_contains_fragment $'REAL\tcomposer' "$FUNCNAME" || return
@@ -2959,7 +2965,7 @@ case_composer_canonical_or_refuse() {
       : > "${LOG_FILE}"
       SAFE_INSTALL_TEST_SCRIPT="composer ${command} ${option} vendor/okpkg:^1" run_zsh
       assert_status 100 "$FUNCNAME" || return
-      [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
+      [[ "$(grep -vc '^safe: project lane: ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
       assert_err_contains_fragment 'specify at least one package explicitly' "$FUNCNAME" || return
       assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME" || return
       assert_log_not_contains_fragment $'REAL\tcomposer' "$FUNCNAME" || return
@@ -2988,6 +2994,7 @@ case_composer_canonical_or_refuse() {
 
 case_composer_reinstall_create_project() {
   prepare_case "composer-reinstall-create-project"
+  lane_off   # the ordinary gate; the lane has a suite of its own (project_lane_composer.sh)
 
   # reinstall re-fetches the locked tree, so it audits as an install-class
   # project scan and never treats a targeted package as a new install.
@@ -3150,6 +3157,7 @@ case_composer_reinstall_create_project() {
 
 case_composer_nonglobal_working_dir() {
   prepare_case "composer-nonglobal-working-dir"
+  lane_off   # the ordinary gate; the lane has a suite of its own (project_lane_composer.sh)
   local wd="${CASE_DIR}/wd-project"
   mkdir -p "${wd}"
   touch "${wd}/composer.json"
@@ -3213,7 +3221,7 @@ case_composer_nonglobal_working_dir() {
   SAFE_INSTALL_TEST_SCRIPT="composer install -d ${unreadable}" run_zsh
   chmod 755 "${unreadable}"
   assert_status 100 "$FUNCNAME (unreadable)" || return
-  [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (unreadable)"; return 1; }
+  [[ "$(grep -vc '^safe: project lane: ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (unreadable)"; return 1; }
   assert_err_contains_fragment 'cannot enter the --working-dir project' "$FUNCNAME (unreadable)" || return
   assert_log_not_contains_fragment $'REAL\tcomposer' "$FUNCNAME (unreadable)" || return
 
@@ -3269,6 +3277,7 @@ case_composer_nonglobal_working_dir() {
 
 case_composer_working_dir_missing_audit_warns_once() {
   prepare_case "composer-missing-audit-warns-once" no
+  lane_off   # the ordinary gate; the lane has a suite of its own (project_lane_composer.sh)
   # a wrappers-only installation (the operator's choice, ticket 1949): the components record says there is no auditor, so the notice is the answer
   printf 'schema=1\ncomponents=wrappers\n' > "${BIN_DIR}/safe-components"
   touch "${WORK_DIR}/composer.json"
@@ -6368,6 +6377,7 @@ case_mise_wrapper_gates_a_gated_argv0() {
   [[ -x "${wrapper}" ]] || { fail "$FUNCNAME"; return; }
 
   # the wrapper names the dispatcher by the absolute path the installer wrote: the stub takes that place
+  unlink "${dir}/home/.local/bin/safe"
   cat > "${dir}/home/.local/bin/safe" <<STUB
 #!/usr/bin/env bash
 printf 'SAFEARGV\t%s\n' "\$*" >> "${dir}/argv.log"
@@ -6420,6 +6430,7 @@ case_mise_shims_ahead_of_the_gate_still_audit() {
   ln -s "${dir}/home/.local/bin/mise" "${dir}/shims/npm"
 
   # the wrapper names the dispatcher by the absolute path the installer wrote: the stub takes that place
+  unlink "${dir}/home/.local/bin/safe"
   cat > "${dir}/home/.local/bin/safe" <<STUB
 #!/usr/bin/env bash
 printf 'SAFEARGV\t%s\n' "\$*" >> "${dir}/argv.log"
@@ -6771,6 +6782,7 @@ YAML
   assert_log_has $'AUDIT\tpackage-audit\tmissing@catalog\t' "$FUNCNAME unresolved" || return
 
   prepare_case "catalog-bun-$((++CASE_SEQ))"
+  lane_off
   cat > "${WORK_DIR}/package.json" <<'JSON'
 {"name":"root","workspaces":{"packages":["packages/*"],"catalog":{"okpkg":"^4.0.0"},"catalogs":{"native":{"@opentui/core":"0.1.5"}}}}
 JSON
@@ -17719,9 +17731,9 @@ case_project_lane_tty2_a_failed_read_authorises_nothing_at_every_prompt() {
       malice) SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"clean","reason":"operator blocklist"}]' ;;
       gap) SAFE_AUDIT_EVIDENCE_MISSING='["clean@2.0.0"]' ;;
     esac
-    export SAFE_AUDIT_EVIDENCE_HITS SAFE_AUDIT_EVIDENCE_BLOCKLIST SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_SOCKET_OUTCOMES
+    export SAFE_AUDIT_EVIDENCE_HITS SAFE_AUDIT_EVIDENCE_BLOCKLIST SAFE_AUDIT_EVIDENCE_MISSING
     LANE_PTY=1 LANE_PTY_ANSWERS=$'\004' NPM_LOCK_MUTATION_JSON="${lock}" lane_run 'npm install clean@2.0.0'
-    unset SAFE_AUDIT_EVIDENCE_HITS SAFE_AUDIT_EVIDENCE_BLOCKLIST SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_SOCKET_OUTCOMES
+    unset SAFE_AUDIT_EVIDENCE_HITS SAFE_AUDIT_EVIDENCE_BLOCKLIST SAFE_AUDIT_EVIDENCE_MISSING
     assert_status 102 "$FUNCNAME: ${label}: end of input" || return
     assert_lane_final_line install "$FUNCNAME: ${label}" || return
     assert_err_contains_fragment 'end of input' "$FUNCNAME: ${label}" || return
@@ -17763,11 +17775,11 @@ case_project_lane_tty2_a_confirmed_gap_or_malice_override_leaves_no_receipt() {
       gap) SAFE_AUDIT_EVIDENCE_MISSING='["other@1.0.0"]' ;;
       malice) SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"other","reason":"operator blocklist"}]'; answers=$'other@1.0.0\ny\n' ;;
     esac
-    export SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_SOCKET_OUTCOMES SAFE_AUDIT_EVIDENCE_BLOCKLIST
+    export SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_EVIDENCE_BLOCKLIST
     LANE_PTY=1 LANE_PTY_ANSWERS="${answers}" SAFE_AUDIT_EVIDENCE_HITS="{\"risky@3.0.0\":${LANE_HIT_HIGH}}" \
       NPM_PROJECTION_MANIFEST_JSON='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","risky":"^3.0.0","other":"^1.0.0"}}' \
       NPM_LOCK_MUTATION_JSON="${lock}" lane_run 'npm install risky@3.0.0 other@1.0.0'
-    unset SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_SOCKET_OUTCOMES SAFE_AUDIT_EVIDENCE_BLOCKLIST
+    unset SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_EVIDENCE_BLOCKLIST
     assert_status 0 "$FUNCNAME: ${label}" || return
     [[ -z "$(lane_known risky)" && -z "$(lane_known other)" ]] || { fail "$FUNCNAME: ${label}: a receipt was written in a command with a command-wide exclusion: $(lane_known_all)"; return; }
     [[ "$(lane_approvals)" == *'npm:risky'* ]] || { fail "$FUNCNAME: ${label}: the acceptance given was not kept: $(lane_approvals)"; return; }

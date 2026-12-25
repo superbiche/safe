@@ -835,12 +835,13 @@ pass and warnings under `environment.release_follow`.
   it is null or `unreadable`, never a value that looks like a reading (`entries` is null, not 0, when the graph was lost). A document whose
   year is 9999 is not treated.
   Members (schema 1): `schema_version`, `written_at` (UTC), `safe_version`, `command` (`verb`, `dry_run`, `package_lock_only`; the
-  arguments are not kept), `end` (one of `published`, `published_lockfile`, `dry_run`, `refused`, `declined`, `unread_answer`,
+  arguments are not kept), `end` (one of `published`, `published_lockfile`, `unchanged` (the tree in place was already the judged one),
+  `dry_run`, `refused`, `declined`, `unread_answer`,
   `stopped`, `bind_refused`, `install_failed`, `verification_failed`, `inputs_changed`, `interrupted`, `publication_failed`,
   `install_unsettled`, `bind_unreadable`; `interrupted` is also a signal that came in after the publication, while the scan ran or the
   scripts were read), `status` (the command's PUBLIC status, the reserved statuses already normalised; an end that
-  reads as a pass, `published`, `published_lockfile` or `dry_run`, exists only with status 0, and every other end only with a status
-  that is not 0: a dry run that ends in a refusal is `refused`), `passed` (true only for a publication with status 0), `lockfiles` (the
+  reads as a pass, `published`, `published_lockfile`, `unchanged` or `dry_run`, exists only with status 0, and every other end only with a status
+  that is not 0: a dry run that ends in a refusal is `refused`), `passed` (true only for a publication or an unchanged tree, with status 0), `lockfiles` (the
   digests of the judged target and of the baseline, taken from the pieces the decision was made from while the lane held them),
   `decision` (the baseline source, the outcome, each class of the decision table and what it came to, `entries`, the differential as
   identities — added, removed and changed with their versions, and what was introduced with name, version, the host its bytes come
@@ -1478,6 +1479,79 @@ which serves plain project commands, not a workspace selection or a global comma
 An agent session gets the same exits and the same line and is never asked. **Refusals of today's gate** (the one-shot route, the lane
 switched off, every other tool) keep their own words and their own ways out ([install wrappers](install-wrappers.md)).
 
+### The Composer project lane
+
+`composer install`, `update`, `require`, `remove` and `reinstall` in a project go through the project lane, on the same switch as npm's
+(`install.project_lane`). They are judged by what they introduce: `composer update` is not stopped by the critical advisory it repairs, nor by
+one that was there before and stays. The report names both. The baseline, the evidence, the cooldown, the questions at the operator's terminal
+and the standing decision per project (`safe run one-shot-project add`) are the ones described above.
+
+**Plan and installation.** Composer writes the plan in a copy of the project, with `--no-install`, `--no-plugins` and `--no-scripts`. `composer
+install` with a lockfile keeps that lockfile, byte for byte. The judged plan is then installed in a staging directory and the whole `vendor/`
+takes the place of the old one, with `composer.lock` and `composer.json`. PHP and Composer are found once, by absolute path; a Composer that lies
+in the project, or that is not a PHP file, is not followed. The archives go in a cache of safe's own.
+
+Composer 2.9 and later can leave out versions with an advisory, and 2.11 versions of the last days. The lane keeps both on. When Composer makes no
+plan with them, it tries again without, says so, and judges the result.
+
+**What holds `vendor/` to the plan.** A `composer.lock` names a commit, and almost never a digest. So before the tree is published:
+
+- every entry of Packagist that is not in the baseline is compared with Packagist's own record: address, commit and digest for a release, the
+  repository for a branch;
+- `vendor/composer/installed.json` must list exactly the packages of the plan, each with its version, address and commit, and `vendor/` must have
+  no other package;
+- every file of a package must be the one in the archive Composer fetched;
+- the content of an archive is recorded the first time it is installed on this machine (`project-lane/composer-archives` in the data directory). The
+  same version and commit with another content is refused, and the refusal names the record.
+
+Not proved: that the archive the forge served the first time holds that commit, since that rests on TLS and on the forge; and the files Composer
+generates (the autoloader, `vendor/bin`).
+
+**Packages without a public record.** No advisory and no publish time speaks for a package that is not a release of Packagist. The lane names each
+one in its report (`not judged: ...`) and holds it to its source:
+
+| The package | What the lane does |
+| --- | --- |
+| a branch on Packagist (`dev-main`, `1.x-dev`) | The commit is the version. Only records of malware are asked for: advisories name releases. |
+| from another repository (`composer`, `vcs`, `package`) | Its name goes to no public service, neither for evidence nor in the project scan. Its archive is held to the content recorded the first time. |
+| cloned, because it has no archive | The clone must be at the commit of `composer.lock`, with no other and no changed file. |
+| from a directory of the project (`path`) | It is the project's own code and is not judged. What it requires is. |
+
+What the project already takes from the same repository, at any commit, does not gate, and neither does a package of a repository that the
+committed `composer.json` declares. A package from a new source is missing evidence: 102 in a session without an operator, one question at the
+operator's terminal. So is an entry that only an uncommitted `composer.lock` has: a forge serves the commits of any fork under the address of the
+repository. An origin registered with `safe run private-registry add <id> --ecosystem composer` is trusted like a private npm registry, and a registered name from
+another origin is blocked ([private registries](private-registries.md)).
+
+**Scripts and plugins.** No script and no plugin runs during the command. The report ends with what to run for them (`composer dump-autoload`,
+`composer run-script post-update-cmd`). A project whose active plugins are all on this list stays on the lane. Their sources were read:
+
+| Plugin | Condition |
+| --- | --- |
+| `pestphp/pest-plugin`, `phpstan/extension-installer`, `dealerdirect/phpcodesniffer-composer-installer`, `composer/package-versions-deprecated`, `tbachert/spi`, `symfony/runtime`, `ergebnis/composer-normalize` | none |
+| `neronmoon/scriptsdev` | none; the scripts of its section are named with the others |
+| `php-http/discovery` | it has nothing to add to the plan |
+| `composer/installers` | no package has a type that it installs outside `vendor/` |
+| `wikimedia/composer-merge-plugin` | it has no configuration, or the command installs the lockfile there is |
+| `bamarni/composer-bin-plugin` | it does not forward the command |
+| `cweagans/composer-patches` | it has no patch, or it is 2.0 and every patch of `patches.lock.json` is a file of the project |
+
+The lane puts such patches in itself, as the plugin does. The package is compared with its archive before, and what the patches make of it is
+recorded and must be the same every time. When a patch adds, removes or renames a file, the report names `composer dump-autoload`.
+
+**Not covered.** These take today's gate when the shape is committed, after one line that says why:
+
+- another active plugin, or one of the list whose condition does not hold;
+- a repository of another type, without TLS or SSH, or a `path` repository outside the project;
+- another `vendor-dir`, or a setting the lane does not know;
+- a `composer` that is not a PHP file (a shell wrapper), a Composer before 2.2, or a `vendor` that is a link.
+
+When only an uncommitted change brings the shape, the command is refused, and the operator can confirm that one command at their terminal. So can they for an option
+the lane cannot carry (`--prefer-source`, `--repository`), which never chooses the weaker route by itself. `composer global`, `create-project` and
+`bump` are not project installs of the lane.
+
+**Credentials.** `auth.json` of the project and of the operator, and `COMPOSER_AUTH`, are carried to Composer and never printed.
+
 ### The pnpm project lane
 
 `internal/lane/pnpm` is the project lane for pnpm 11 and 12, on the same engine and the same rules as npm's: a command is judged on what it
@@ -1485,12 +1559,26 @@ introduces, an advisory already there is reported, malice gates wherever it is. 
 `tests/install/project_lane_pnpm.sh`, which runs the real pnpm 11 and 12 of the machine.
 
 **What it judges.** `install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci`, with their aliases, in a project or a workspace, with
-`--filter`, `-r`, `-w` and `-C`. An `install` or `ci` of a selection installs the whole workspace and says so. A range or a tag is accepted: the
-version it resolves to is judged, and that one is installed. `pnpm import` and a global command are not the lane's,
-and `pnpm install-test` takes the one-shot route.
+`--filter` (by what changed in git too), `-r`, `-w` and `-C`. A range or a tag is accepted: the version it resolves to is judged, and that one is
+installed. An `add`, `update` or `remove` of a selection installs the whole workspace, a selection of an `install` that selection.
+`pnpm import`, `fetch`, `deploy`, a global command and one that asks for help are not the lane's, and `pnpm install-test` takes the one-shot route.
+
+**Options and settings.** An option that changes what is resolved or from where is given to pnpm in the lane, and what comes out is judged: `--registry`,
+`--config.<setting>=<value>` for the settings the lane follows, `--allow-build`, `--interactive`. One that says only where or how packages are put
+down, or which part of the lockfile, does not take the command out of the judgement either: the lane judges and publishes the
+lockfile, and then **pnpm itself installs that lockfile** (`--frozen-lockfile`, scripts off unless the command has `--ignore-scripts=false`), and
+the output says so. No check of the tree follows on that route. `--ignore-workspace` in a workspace takes it without `--frozen-lockfile`, which pnpm refuses there. It is the one for `--store-dir`, `--virtual-store-dir`, `--modules-dir`, `--offline`, `--cpu`, `--os`,
+`--libc`, `--filter` on an install, the settings of the same names, `enableGlobalVirtualStore`, `nodeLinker: pnp`, `symlink: false`, and a
+`node_modules` that is a symbolic link. `pnpm remove` is never refused for its form: what the lane cannot carry goes to the ordinary gate.
+
+The lane refuses these, and says why: `--lockfile-dir`, `--no-lockfile`, `--env-file`, `--pnpr-server`, `--workspace-packages`,
+`--merge-git-branch-lockfiles`, `--changeset`, `--include-github-actions`, `add --config`, an `add` of a crate or a Python package, and an option or a variable for a setting it does not know. Each can
+change what is installed with nothing to judge it by. At their terminal the operator can confirm the one-shot route.
 
 **How.** pnpm resolves in a copy of the manifests with `--lockfile-only`, with scripts and hooks off and an environment built from nothing.
 The judged lockfile is then installed with `--frozen-lockfile` in a staging directory. A lockfile that fits the manifests keeps its bytes.
+An `install` whose tree is already in place installs nothing: the lockfile is judged as always, pnpm's own check says that the tree is up to
+date with the manifests, the lockfile and the settings, and the lane looks every package up. The report's `end` is then `unchanged`.
 
 **What the installed tree is held to.** pnpm takes a file of its store by its date, not by its content, so the lane has a store that only it writes to
 and copies out of it; an archive enters it against the hash of the judged lockfile. Before the tree is published, every package is looked up
@@ -1504,15 +1592,16 @@ not judged either: the lane never fetches a pnpm, and runs the one at hand, or t
 **What leaves the lane.** These take the one-shot route from a committed state, and are refused from an uncommitted one: a `.pnpmfile.cjs` or
 `.pnpmfile.mjs`, `configDependencies`, injected workspaces, a dependency installed as a tool, a runtime that pnpm installs, approved agent skills,
 Python or Cargo projects, a source that is no registry package, a lockfile that is not of version 9, another package manager or major
-version, a workspace with an `.npmrc` of its own, and any setting of `pnpm-workspace.yaml` the lane does not know. The first two are code
-that pnpm loads to resolve: with one of them, no pnpm of the lane runs. A setting the lane does not know in the environment or in the user's
-configuration is refused, with the operator's confirmation as the way out.
+version, a workspace with an `.npmrc` of its own, a directory of a workspace that is no member of it, and any setting of `pnpm-workspace.yaml` or of the
+user's own pnpm configuration that the lane does not know. The first two are code that pnpm loads to resolve: with one of them, no pnpm of the lane runs.
 
 **Release age.** The project's own `minimumReleaseAge` is pnpm's to enforce and stays in force. `install.cooldown_days` is judged by safe on what
 the command introduces.
 
 **Credentials.** A `${NAME}` reaches pnpm when the user's own `~/.npmrc`, `pnpm/auth.ini` or `pnpm/rc` takes a registry credential from it, through
-the environment of pnpm alone. A project file never makes a variable carried.
+the environment of pnpm alone. A project file never makes a variable carried, nor does a file that `--userconfig`, `--npmrc-auth-file` or
+`npm_config_userconfig` names: such a file is read as pnpm reads it, and refused when it takes a variable or names a `tokenHelper`. An option of `NODE_OPTIONS` that
+can load code does not reach the pnpm of the lane, which says so.
 
 ### The Yarn Berry project lane
 
@@ -1658,6 +1747,66 @@ When `install.sh` installs wrappers and the lane is on, it runs the same bounded
 | `setting`, `parity`, `projection_parity`, `frozen_parity` | `user` / `global` / `env` | unsupported npm setting (`legacy-peer-deps`, `install-strategy`, `global`, `workspace`, `before`, `save`, `package-lock`, `dry-run`, etc.) or PWD/phase parity drift | remove the setting (pass `-g` / `-w` / `--workspaces` on the command line instead) |
 | `non_canonical_registry` | `config` | `registry` — default registry is not `https://registry.npmjs.org/` | remove the default registry override (scope private registries via `safe run private-registry add`) |
 | `private_store_unreadable`, `invariant`, `changed_config`, `config_discover_failed`, `config_audit_failed`, `config_probe_unknown`, `cooldown_policy` | `config` | config/store key (`private-registries`, `install.cooldown_days`, `npmrc`, etc.) that cannot be read or held across runs | fix the store or configuration, update npm, or rerun `install.sh` |
+
+### The uv project lane
+
+This lane is in front of the compiled gate, which no release runs yet: until then `safe gate uv` keeps the ordinary gate.
+
+`uv sync`, `add`, `remove`, `lock` and `run` in a project go through the project lane, on the same switch as npm's (`install.project_lane`).
+They are judged by what they introduce: an advisory that was there before the command is reported and does not stop it. The baseline, the
+evidence, the cooldown, the questions at the operator's terminal and the standing decision per project (`safe run one-shot-project add`) are the
+ones described above. `uv pip`, `uv tool` and `pip` keep the ordinary gate, and so do `uv run --no-project` and a script with its own list of
+dependencies.
+
+**Plan and installation.** A `uv.lock` that still fits the project is kept, byte for byte. Otherwise uv writes the plan in a copy of the project,
+with builds off. The judged plan is installed in a new `.venv` that takes the place of the old one, with `uv.lock` and `pyproject.toml`. Because
+the environment is new each time, packages added to it by hand (`uv pip install`) are not in it any more, and the report names them. The groups
+and extras that `uv sync --inexact`, `uv add` and `uv run` would leave there are installed again. uv 0.11 is the oldest release the lane follows.
+uv is found once, by absolute path, and one that lies in the project is not followed. Its cache is one of safe's own.
+
+**`uv run`.** When `uv.lock` fits the project and `.venv` fits `uv.lock`, by uv's own offline checks, there is nothing to judge and the program
+starts at once. Otherwise the missing packages are judged and installed first. In both cases the command then goes on with `--no-sync`, through
+the ordinary gate, which audits the packages of `--with`.
+
+**Wheels first, builds last.** No code of a package runs before the plan is judged, and none is built from source: every package the machine needs
+must have a wheel. The project's own packages (and those of the workspace, or of a directory named in `[tool.uv.sources]`) are built after the
+judged environment is in place, offline, with build requirements that were judged with the plan. That works for the backends hatchling,
+setuptools, flit, poetry-core, uv_build and pdm, whose demands are known without a run.
+
+**The interpreter.** The lane takes one that is on the machine: the one of `--python`, of `.python-version`, of your own configuration, or of the
+environment that is there. It downloads none itself.
+
+**Cooldown.** uv leaves out versions younger than your window when it writes the plan (`exclude-newer`), and that filter does not stay in
+`uv.lock`. It only helps uv choose. What decides is safe's own reading of PyPI, by the newest file of a release, since a file can be added to an
+old version.
+
+**What holds `.venv` to the plan.** Before it is published:
+
+- uv has checked each wheel it downloaded against the sha256 in the judged `uv.lock`;
+- the environment has exactly the packages, by name and version, that the plan installs on this machine;
+- every file is one that the `RECORD` of a wheel lists, with its digest, or one of the few a virtual environment consists of.
+
+Not proved: that a wheel already in the lane's cache still has the digest it had when uv fetched it; the programs in `.venv/bin`; the files
+`--compile-bytecode` writes; and what the build backend of the project's own packages does. A `.pth` file of a package runs whenever Python starts,
+so a package that has one runs code at the first `uv run`.
+
+**Not covered.** The ordinary gate takes the command, after one line that says so, when the project is an established one and the lane cannot
+carry one of these:
+
+- in the project: a package from git, from an address or from a file; a package without a wheel for this machine; another build backend (maturin,
+  for example); an index that you did not register; a `[tool.uv]` setting the lane does not know; an interpreter that is not on this machine;
+- in the command or the environment: `uv add` of a path, a git address or with `--editable`; `--find-links`, `--no-binary`, `--active`,
+  `--isolated`, `--offline`, `--no-build-isolation`; `UV_CONSTRAINT` (with `uv add`), `UV_FIND_LINKS`, `UV_PROJECT_ENVIRONMENT` and the like.
+
+What the project has counts as established when the committed files had the very same thing, whatever else was edited since. For the command and
+the environment, `pyproject.toml`, `uv.lock` and `uv.toml` must be the committed ones. Otherwise the command is refused, and the operator can
+confirm that one command at their terminal. `uv remove` is never refused for such a cause.
+A uv older than 0.11 and a `.venv` that is a link go to the ordinary gate in any case: they belong to the machine, not to a change.
+
+**Private indexes and credentials.** An index registered with `safe run private-registry add` is followed. `UV_INDEX_<NAME>_USERNAME` and
+`_PASSWORD` are given to uv only for an index that you registered or that your own `uv.toml` defines, so a project cannot name one to receive
+them. A keyring is asked when your configuration, the project or the command turns it on; it answers for the address a password was stored under.
+None of these values is printed or written.
 
 ## Audit Machine Config
 

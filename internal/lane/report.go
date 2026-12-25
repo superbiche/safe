@@ -34,7 +34,11 @@ func (r *Run) sayReport(d *decision) {
 			complete++
 		}
 	}
-	r.Say("evidence: %d of %d identities read completely; blocklist checked by name (%d hits)", complete, len(d.evidence.Identities), len(d.evidence.Blocklist))
+	blocklist := fmt.Sprintf("blocklist checked by name (%d hits)", len(d.evidence.Blocklist))
+	if d.evidence.Unread != "" {
+		blocklist = "the blocklist was not read"
+	}
+	r.Say("evidence: %d of %d identities read completely; %s", complete, len(d.evidence.Identities), blocklist)
 	for _, line := range r.cooldownLines(*report.Cooldown) {
 		r.Say("%s", laneredact.Text(line))
 	}
