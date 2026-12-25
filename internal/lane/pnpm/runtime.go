@@ -116,18 +116,36 @@ func (rt *runtime) ask(dir string) error {
 	return nil
 }
 
+// underHome reports whether path resolves to home or a directory below it.
+func underHome(path, home string) bool {
+	realPath, realHome := lane.Physical(path), lane.Physical(home)
+	return realPath != "" && realHome != "" && (realPath == realHome || strings.HasPrefix(realPath, strings.TrimSuffix(realHome, "/")+"/"))
+}
+
 // adopt takes the pnpm of another version that pnpm fetched before for a
-// project that names it.
-func (rt *runtime) adopt(version, scratch string) bool {
+// project that names it. Only binaries inside the operator's own home
+// directory and outside the project are ever started.
+func (rt *runtime) adopt(version, scratch, project string) bool {
+	realHome := lane.Physical(rt.gate.Host.Roots.Home)
+	if realHome == "" {
+		return false
+	}
 	caller := rt.gate.Host.Caller
-	data := caller.Get("XDG_DATA_HOME")
-	if !filepath.IsAbs(data) {
-		data = caller.Get("HOME") + "/.local/share"
+	data := realHome + "/.local/share"
+	if xdg := caller.Get("XDG_DATA_HOME"); xdg != "" {
+		if !underHome(xdg, realHome) || lane.Inside(xdg, project) {
+			return false
+		}
+		data = xdg
 	}
 	arch := map[string]string{"amd64": "x64", "arm64": "arm64"}[goruntime.GOARCH]
 	for _, name := range []string{"exe", "exe.linux-" + arch, "linux-" + arch} {
 		found, _ := filepath.Glob(data + "/pnpm/package-manager-store/v*/links/@pnpm/" + name + "/" + version + "/*/node_modules/@pnpm/" + name + "/pnpm")
 		for _, path := range found {
+			real, err := filepath.EvalSymlinks(path)
+			if err != nil || !underHome(real, realHome) || lane.Inside(real, project) {
+				continue
+			}
 			other := *rt
 			other.settings = nil
 			if other.path = path; host.Executable(path) && other.ask(scratch) == nil && other.version == version {
@@ -243,26 +261,35 @@ func elsewhere(env *callerenv.Env) (files []string) {
 var (
 	reference  = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)[^}]*\}`)
 	credential = regexp.MustCompile(`\A//[^=\s]+:(_authToken|_auth|_password|username|keyfile|certfile|cafile)\z`)
-	// control are the names that steer a program and are no credential.
-	control = regexp.MustCompile(`(?i)\A(PATH|HOME|PWD|SHELL|IFS|ENV|BASH_ENV|CI|NODE_(OPTIONS|PATH|ENV|EXTRA_CA_CERTS|TLS_REJECT_UNAUTHORIZED|REPL_.*|V8_COVERAGE|DEBUG)|LD_.*|DYLD_.*|XDG_.*|npm_config_.*|pnpm_.*|SAFE_.*|GIT_.*|.*_PROXY)\z`)
 )
 
 // credentials carries the variables that the operator's own files take a
-// registry credential from. Only pnpm's expansion of those files makes a
-// variable carried: never a file of the project, nor one of chosen, the files
-// the caller names. text is a setting the lane cannot carry, by its name.
+// registry credential from. Only pnpm's expansion of files anchored to the
+// operator's home (Roots.Home) makes a variable carried: never a file of the
+// project, nor one of chosen or a caller-chosen HOME/XDG_CONFIG_HOME. text is
+// a setting the lane cannot carry, by its name.
 func (rt *runtime) credentials(chosen []string) (text string) {
+	realHome := lane.Physical(rt.gate.Host.Roots.Home)
 	home := rt.gate.Host.Caller.Get("HOME")
 	config := rt.gate.Host.Caller.Get("XDG_CONFIG_HOME")
 	if !filepath.IsAbs(config) {
 		config = home + "/.config"
 	}
-	own := []string{home + "/.npmrc", config + "/pnpm/auth.ini", config + "/pnpm/rc"}
-	for _, file := range slices.Concat(own, chosen) {
+	homeFiles := []string{home + "/.npmrc", config + "/pnpm/auth.ini", config + "/pnpm/rc"}
+	var own []string
+	if realHome != "" && lane.Physical(home) == realHome {
+		own = append(own, home+"/.npmrc")
+	}
+	if underHome(config, realHome) {
+		own = append(own, config+"/pnpm/auth.ini", config+"/pnpm/rc")
+	}
+	for _, file := range slices.Concat(homeFiles, chosen) {
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			continue
 		}
+		isOwn := slices.Contains(own, file) && !slices.Contains(chosen, file)
+		fromCallerHome := !isOwn && !slices.Contains(chosen, file)
 		for line := range strings.Lines(string(raw)) {
 			line = strings.TrimSpace(line)
 			if line == "" || line[0] == '#' || line[0] == ';' {
@@ -273,8 +300,8 @@ func (rt *runtime) credentials(chosen []string) (text string) {
 			if found := reference.FindStringSubmatch(key); found != nil {
 				return "a setting of " + filepath.Base(file) + " whose name expands ${" + found[1] + "}"
 			}
-			if !slices.Contains(own, file) {
-				if isTokenHelper(key) || reference.MatchString(value) && takes(key) {
+			if !isOwn {
+				if isTokenHelper(key) || reference.MatchString(value) && takes(key) || fromCallerHome && networkSetting(key) {
 					return "the setting " + key + " of " + filepath.Base(file) + ", a file the command or the environment names in place of the user's own: the lane takes a variable or a program from the user's own files only; put the setting in ~/.npmrc, or unset what names that file"
 				}
 				continue
@@ -284,7 +311,7 @@ func (rt *runtime) credentials(chosen []string) (text string) {
 				continue
 			}
 			for _, found := range reference.FindAllStringSubmatch(value, -1) {
-				if !credential.MatchString(key) || control.MatchString(found[1]) {
+				if !credential.MatchString(key) || lane.Steers(found[1]) {
 					return "the setting " + key + " of the user's " + filepath.Base(file) + ", which expands ${" + found[1] + "}: the lane carries a variable for a registry credential only"
 				}
 				rt.carry(found[1])
@@ -295,6 +322,21 @@ func (rt *runtime) credentials(chosen []string) (text string) {
 		}
 	}
 	return ""
+}
+
+// networkSetting reports whether an npmrc key sets TLS, certificates or proxy
+// transport, which a caller-chosen HOME or XDG_CONFIG_HOME may never supply.
+func networkSetting(key string) bool {
+	lower := strings.ToLower(key)
+	if slices.Contains([]string{"ca", "cafile", "cert", "key", "strict-ssl", "proxy", "http-proxy", "https-proxy", "no-proxy", "noproxy", "local-address"}, lower) {
+		return true
+	}
+	if strings.HasPrefix(lower, "//") {
+		if at := strings.LastIndexByte(lower, ':'); at >= 0 {
+			return slices.Contains([]string{"cafile", "certfile", "keyfile"}, lower[at+1:])
+		}
+	}
+	return false
 }
 
 // takes reports whether pnpm reads a setting from an npmrc: registries,

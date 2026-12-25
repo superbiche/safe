@@ -565,7 +565,7 @@ func (c *command) settings(r *lane.Run) *lane.Stop {
 func (c *command) operatorKeepsScriptsOff(r *lane.Run) bool {
 	home := r.Gate.Host.Roots.Home
 	config := home + "/.config"
-	if xdg := r.Gate.Host.Caller.Get("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) && (lane.Inside(xdg, home) || lane.Physical(xdg) == lane.Physical(home)) {
+	if xdg := r.Gate.Host.Caller.Get("XDG_CONFIG_HOME"); underHome(xdg, home) {
 		config = xdg
 	}
 	raw, err := os.ReadFile(config + "/pnpm/config.yaml")

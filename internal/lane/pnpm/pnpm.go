@@ -312,7 +312,7 @@ func (c *command) pin(r *lane.Run, m manifest) {
 	}
 	major := c.rt.major
 	if exact.MatchString(m.pin) && m.pin != c.rt.version {
-		found := c.rt.adopt(m.pin, r.Scratch+"/neutral")
+		found := c.rt.adopt(m.pin, r.Scratch+"/neutral", r.Project)
 		if major = majorOf(m.pin); !found && major >= oldest && major <= newest && c.rt.major >= oldest && c.rt.major <= newest {
 			r.Say("the project names pnpm %s, which is not on this machine; pnpm %s runs in its place and nothing fetches the other one", m.pin, c.rt.version)
 		} else if !found {

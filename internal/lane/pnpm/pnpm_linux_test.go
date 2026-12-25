@@ -262,3 +262,60 @@ func TestCopyFileRejectsIntermediateSymlink(t *testing.T) {
 		t.Fatalf("copyFile read outside project through intermediate symlink: %q", c.read("patches/secret.patch"))
 	}
 }
+
+func TestCredentialsAndAdoptAnchorToOperatorHome(t *testing.T) {
+	realHome, _ := filepath.EvalSymlinks(t.TempDir())
+	attacker, _ := filepath.EvalSymlinks(t.TempDir())
+	os.WriteFile(attacker+"/.npmrc", []byte("//registry.npmjs.org/:_authToken=${MY_SECRET}\n"), 0o600)
+	rt := runtime{
+		gate: &gate.Gate{Host: &host.Host{
+			Roots:  roots.Roots{Home: realHome},
+			Caller: callerenv.Capture([]string{"HOME=" + attacker, "MY_SECRET=top-secret", "OPENSSL_CONF=/tmp/evil.cnf"}),
+		}},
+	}
+	if text := rt.credentials(nil); text == "" {
+		t.Fatalf("credentials accepted caller-chosen HOME=%s (realHome=%s), env=%v", attacker, realHome, rt.env)
+	}
+	// Even in operator's own home, a steering variable like OPENSSL_CONF must be refused.
+	os.WriteFile(realHome+"/.npmrc", []byte("//registry.npmjs.org/:_authToken=${OPENSSL_CONF}\n"), 0o600)
+	rtOwn := runtime{
+		gate: &gate.Gate{Host: &host.Host{
+			Roots:  roots.Roots{Home: realHome},
+			Caller: callerenv.Capture([]string{"HOME=" + realHome, "OPENSSL_CONF=/tmp/evil.cnf"}),
+		}},
+	}
+	if text := rtOwn.credentials(nil); text == "" {
+		t.Fatalf("credentials carried steering variable OPENSSL_CONF: env=%v", rtOwn.env)
+	}
+	// Caller-chosen XDG_CONFIG_HOME outside operator home must not count as operator config.
+	os.MkdirAll(attacker+"/pnpm", 0o700)
+	os.WriteFile(attacker+"/pnpm/auth.ini", []byte("//registry.npmjs.org/:_authToken=${MY_SECRET}\n"), 0o600)
+	os.WriteFile(realHome+"/.npmrc", nil, 0o600)
+	rtXdg := runtime{
+		gate: &gate.Gate{Host: &host.Host{
+			Roots:  roots.Roots{Home: realHome},
+			Caller: callerenv.Capture([]string{"HOME=" + realHome, "XDG_CONFIG_HOME=" + attacker, "MY_SECRET=top-secret"}),
+		}},
+	}
+	if text := rtXdg.credentials(nil); text == "" {
+		t.Fatalf("credentials accepted caller-chosen XDG_CONFIG_HOME=%s, env=%v", attacker, rtXdg.env)
+	}
+	// adopt must not run a pnpm binary under caller-chosen XDG_DATA_HOME.
+	fakeBin := attacker + "/pnpm/package-manager-store/v10/links/@pnpm/exe/12.0.0/abc/node_modules/@pnpm/exe/pnpm"
+	os.MkdirAll(filepath.Dir(fakeBin), 0o755)
+	os.WriteFile(fakeBin, []byte("#!/bin/sh\necho 12.0.0\n"), 0o755)
+	ran := false
+	rtAdopt := runtime{
+		gate: &gate.Gate{Host: &host.Host{
+			Roots:  roots.Roots{Home: realHome},
+			Caller: callerenv.Capture([]string{"HOME=" + realHome, "XDG_DATA_HOME=" + attacker}),
+		}},
+		child: func(*exec.Cmd, time.Duration) int {
+			ran = true
+			return 0
+		},
+	}
+	if rtAdopt.adopt("12.0.0", t.TempDir(), t.TempDir()) || ran {
+		t.Fatalf("adopt executed binary under caller-chosen XDG_DATA_HOME (ran=%v)", ran)
+	}
+}

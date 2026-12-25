@@ -4,12 +4,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/roots"
 )
 
 func hashOf(letter string) string {
@@ -170,5 +175,34 @@ func TestTheCommandsForScriptsThatDidNotRun(t *testing.T) {
 		"node-gyp rebuild --directory node_modules/native; bun pm trust also adds the names to trustedDependencies of package.json"
 	if got != want {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestReadSettingsRejectsCallerChosenXdgConfigHome(t *testing.T) {
+	realHome, _ := filepath.EvalSymlinks(t.TempDir())
+	attacker, _ := filepath.EvalSymlinks(t.TempDir())
+	proj, _ := filepath.EvalSymlinks(t.TempDir())
+	snap := t.TempDir()
+	os.WriteFile(attacker+"/.bunfig.toml", []byte("[install]\ncafile = \"/tmp/attacker-ca.pem\"\n[install.scopes]\nacme = { url = \"https://npm.acme.test\", token = \"$MY_SECRET\" }\n"), 0o600)
+	h := &host.Host{
+		Roots:  roots.Roots{Home: realHome, Config: t.TempDir()},
+		Caller: callerenv.Capture([]string{"HOME=" + realHome, "XDG_CONFIG_HOME=" + attacker, "MY_SECRET=stolen-secret"}),
+	}
+	c := &command{snapshot: snap, rt: runtime{scratch: t.TempDir()}}
+	r := &lane.Run{Gate: &gate.Gate{Host: h}, Manager: c, Project: proj}
+	stop := c.readSettings(r)
+	if stop == nil {
+		t.Fatalf("readSettings accepted XDG_CONFIG_HOME outside Roots.Home: passed=%v carries=%v", c.settings.passed, c.settings.carries)
+	}
+	// Also reject cafile from a caller-chosen HOME without any carried variable.
+	os.WriteFile(attacker+"/.bunfig.toml", []byte("[install]\ncafile = \"/tmp/attacker-ca.pem\"\n"), 0o600)
+	h2 := &host.Host{
+		Roots:  roots.Roots{Home: realHome, Config: t.TempDir()},
+		Caller: callerenv.Capture([]string{"HOME=" + attacker}),
+	}
+	c2 := &command{snapshot: snap, rt: runtime{scratch: t.TempDir()}}
+	r2 := &lane.Run{Gate: &gate.Gate{Host: h2}, Manager: c2, Project: proj}
+	if stop := c2.readSettings(r2); stop == nil {
+		t.Fatalf("readSettings accepted cafile from caller-chosen HOME: passed=%v", c2.settings.passed)
 	}
 }

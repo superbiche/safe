@@ -150,19 +150,25 @@ func (c *command) readSettings(r *lane.Run) *lane.Stop {
 		}
 	}
 	env := r.Gate.Host.Caller
+	realHome := lane.Physical(r.Gate.Host.Roots.Home)
+	underHome := func(dir string) bool {
+		realDir := lane.Physical(dir)
+		return realDir != "" && realHome != "" && (realDir == realHome || strings.HasPrefix(realDir, strings.TrimSuffix(realHome, "/")+"/"))
+	}
 	home, all := env.Get("HOME"), noSettings()
-	bunfigHome := home + "/.bunfig.toml"
+	homeOwn := realHome != "" && lane.Physical(home) == realHome
+	bunfigHome, bunfigOwn := home+"/.bunfig.toml", homeOwn
 	if at := env.Get("XDG_CONFIG_HOME"); at != "" && lane.Exists(at+"/.bunfig.toml") {
-		bunfigHome = at + "/.bunfig.toml"
+		bunfigHome, bunfigOwn = at+"/.bunfig.toml", underHome(at)
 	}
 	operator := noSettings()
 	if raw, err := os.ReadFile(home + "/.npmrc"); err == nil {
-		operator = readNpmrc(raw, true)
+		operator = readNpmrc(raw, homeOwn)
 	}
 	npmrc := readNpmrc(c.read(".npmrc"), false)
 	all = npmrc.over(operator)
 	if raw, err := os.ReadFile(bunfigHome); err == nil {
-		own, err := readBunfig(raw, true)
+		own, err := readBunfig(raw, bunfigOwn)
 		if err != nil {
 			return lane.Refuse(host.Policy, "the .bunfig.toml of the home directory cannot be read ("+laneredact.Text(err.Error())+")", "repair that file and retry")
 		}
@@ -170,10 +176,10 @@ func (c *command) readSettings(r *lane.Run) *lane.Stop {
 		all = own.over(all)
 	}
 	if len(operator.doubts) > 0 {
+		if !homeOwn || !bunfigOwn {
+			return r.Unsupported(laneredact.Text(operator.doubts[0]) + ", in a home directory the caller chose")
+		}
 		return r.Unsupported(laneredact.Text(operator.doubts[0]) + ", in the home directory").As(lane.ManagerSetting)
-	}
-	if len(operator.carries) > 0 && lane.Physical(home) != lane.Physical(r.Gate.Host.Roots.Home) {
-		return r.Unsupported("a credential that comes from the environment, in a home directory the caller chose")
 	}
 	project, err := readBunfig(c.read(bunfig), false)
 	if err != nil {

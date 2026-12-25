@@ -245,12 +245,16 @@ func (c *command) configuration(r *lane.Run) {
 	}
 	raw, err := os.ReadFile(home + "/" + configFile)
 	if err == nil {
-		c.home, err = homeSettings(raw, home, env.Lookup)
+		if same(home, r.Gate.Host.Roots.Home) {
+			c.home, err = homeSettings(raw, home, env.Lookup)
+		} else {
+			c.home, err = projectSettings(raw, env.Lookup)
+		}
 	}
 	if err != nil {
 		c.wrong = lane.Refuse(host.Policy, "the "+configFile+" of the home directory cannot be read ("+err.Error()+")", "repair that file and retry")
-	} else if len(c.home.carries) > 0 && !same(home, r.Gate.Host.Roots.Home) {
-		c.wrong = r.Unsupported("a " + configFile + " that takes a value from the environment, in a home directory the caller chose")
+	} else if !same(home, r.Gate.Host.Roots.Home) && (c.home.release != "" || len(c.home.outside) > 0) {
+		c.wrong = r.Unsupported("a " + configFile + " with restricted settings or yarnPath, in a home directory the caller chose")
 	}
 }
 
