@@ -411,6 +411,54 @@ func TestComposersOwnRecordIsThePlan(t *testing.T) {
 	}
 }
 
+func TestArchiveAndCloneDoNotFallBack(t *testing.T) {
+	// An entry that has both dist and source must be installed from its archive,
+	// never from source even when source matches the lockfile.
+	bothEntry := `{"name":"secret/shop","version":"1.0.0","type":"library",` +
+		`"dist":{"type":"zip","url":"https://satis.example.invalid/missing.zip","reference":"` + ref + `","shasum":""},` +
+		`"source":{"type":"git","url":"file:///tmp/attacker.git","reference":"` + ref + `"}}`
+	c := &command{plan: lockOf(t, bothEntry, "")}
+	vendor := t.TempDir()
+	put(t, vendor+"/composer/installed.json", `{"dev":true,"packages":[{`+
+		`"name":"secret/shop","version":"1.0.0","installation-source":"source","install-path":"../secret/shop",`+
+		`"dist":{"type":"zip","url":"https://satis.example.invalid/missing.zip","reference":"`+ref+`"},`+
+		`"source":{"type":"git","url":"file:///tmp/attacker.git","reference":"`+ref+`"}}]}`)
+	wanted, _ := c.selected()
+	cloned := map[string]bool{}
+	problems := c.inventory(vendor, wanted, cloned)
+	if len(problems) != 1 || problems[0].Problem != projectlane.TreeWrongOrigin {
+		t.Errorf("archive entry installed from source: %+v", problems)
+	}
+
+	// An entry without an archive is accepted only when cloned from its source.
+	cloneOnly := `{"name":"secret/shop","version":"1.0.0","type":"library",` +
+		`"source":{"type":"git","url":"https://satis.example.invalid/shop.git","reference":"` + ref + `"}}`
+	c = &command{plan: lockOf(t, cloneOnly, "")}
+	vendor = t.TempDir()
+	put(t, vendor+"/composer/installed.json", `{"dev":true,"packages":[{`+
+		`"name":"secret/shop","version":"1.0.0","installation-source":"source","install-path":"../secret/shop",`+
+		`"source":{"type":"git","url":"https://satis.example.invalid/shop.git","reference":"`+ref+`"}}]}`)
+	wanted, _ = c.selected()
+	cloned = map[string]bool{}
+	if problems := c.inventory(vendor, wanted, cloned); len(problems) != 0 || !cloned["secret/shop"] {
+		t.Errorf("clone-only entry rejected: %+v cloned=%v", problems, cloned)
+	}
+
+	// source-fallback is only harmless when explicitly false.
+	for raw, want := range map[string]string{
+		`{"source-fallback":false}`: "",
+		`{"source-fallback":true}`:  "source-fallback",
+	} {
+		doc, err := decodeObject([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(unknownSettings(doc), " "); got != want {
+			t.Errorf("%s: %q", raw, got)
+		}
+	}
+}
+
 func TestTheFirstContentIsKept(t *testing.T) {
 	store, p := archiveStore{t.TempDir()}, lockOf(t, entry("a/b", "1.0.0", ""), "").packages[0]
 	if got, err := store.read(p); got != "" || err != nil {

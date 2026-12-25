@@ -1528,7 +1528,7 @@ another origin is blocked ([private registries](private-registries.md)).
 | `pestphp/pest-plugin`, `phpstan/extension-installer`, `dealerdirect/phpcodesniffer-composer-installer`, `composer/package-versions-deprecated`, `tbachert/spi`, `symfony/runtime`, `ergebnis/composer-normalize` | none |
 | `neronmoon/scriptsdev` | none; the scripts of its section are named with the others |
 | `php-http/discovery` | it has nothing to add to the plan |
-| `composer/installers` | no package has a type that it installs outside `vendor/` |
+| `composer/installers` | no package is installed outside `vendor/` by its type or by `extra.installer-paths` |
 | `wikimedia/composer-merge-plugin` | it has no configuration, or the command installs the lockfile there is |
 | `bamarni/composer-bin-plugin` | it does not forward the command |
 | `cweagans/composer-patches` | it has no patch, or it is 2.0 and every patch of `patches.lock.json` is a file of the project |

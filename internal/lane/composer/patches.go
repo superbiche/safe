@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/linkpath"
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
@@ -39,9 +40,9 @@ const (
 )
 
 type patch struct {
-	rel, digest string
-	depth       int
-	content     []byte
+	rel, liveRel, digest string
+	depth                int
+	content              []byte
 }
 
 // patchesOf reads what the plugin would apply. why says what of it the lane
@@ -96,7 +97,7 @@ func (c *command) patchesOf(r *lane.Run, own manifest, lock *lockfile, plugin pk
 				}
 				return nil, why, files
 			}
-			c.live[one.rel] = "sha256:" + one.digest
+			c.live[one.liveRel] = "sha256:" + one.digest
 			all[strings.ToLower(name)] = append(all[strings.ToLower(name)], one)
 		}
 	}
@@ -142,7 +143,18 @@ func (c *command) readPatch(project, name string, item object) (one patch, why s
 		}
 		one.depth = depth
 	}
-	raw, err := lane.ReadFile(project + "/" + one.rel)
+	root, err := linkpath.New(nil).Follow(project)
+	if err != nil {
+		return one, "applies a patch that cannot be read (" + one.rel + ")"
+	}
+	real, err := projectPath(root, one.rel)
+	if err != nil {
+		if errors.Is(err, errOutsideProject) {
+			return one, "applies a patch that is not a file of the project"
+		}
+		return one, "applies a patch that cannot be read (" + one.rel + ")"
+	}
+	raw, err := lane.ReadFile(real)
 	if err != nil {
 		return one, "applies a patch that cannot be read (" + one.rel + ")"
 	}
@@ -150,6 +162,7 @@ func (c *command) readPatch(project, name string, item object) (one patch, why s
 	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != one.digest {
 		return one, "applies a patch that is not the one of " + patchesLock + " (" + one.rel + ")"
 	}
+	one.liveRel = strings.TrimPrefix(real, strings.TrimSuffix(root, "/")+"/")
 	one.content = raw
 	return one, ""
 }

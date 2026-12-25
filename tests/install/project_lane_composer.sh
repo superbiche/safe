@@ -313,13 +313,32 @@ case_what_the_lane_does_not_judge() {
   commit_all
   lane update
   expect "another vendor directory leaves the lane" "${LEFT}" "vendor-dir"
+  # Non-auth settings in global auth.json are read as operator configuration.
+  printf '%s' '{"require": {"acme/dev": "3.0.0"}}' > "${PROJ}/composer.json"
+  commit_all
+  mkdir -p "${USER_HOME}/.composer"
+  printf '{"disable-tls": true, "secure-http": false}' > "${USER_HOME}/.composer/auth.json"
+  lane update
+  expect "global auth.json with disable-tls leaves the lane" "${LEFT}" "disable-tls"
+  printf '{"vendor-dir": "lib"}' > "${USER_HOME}/.composer/auth.json"
+  lane update
+  expect "global auth.json with vendor-dir leaves the lane" "${LEFT}" "vendor-dir"
+  rm -f "${USER_HOME}/.composer/auth.json"
+  # Non-auth settings in project auth.json refuse when uncommitted and leave when committed.
+  printf '{"disable-tls": true}' > "${PROJ}/auth.json"
+  lane update
+  expect "uncommitted project auth.json with non-auth key is refused naming the key" 100 "disable-tls"
+  commit_all
+  lane update
+  expect "committed project auth.json with non-auth key leaves the lane" "${LEFT}" "disable-tls"
 }
 
 case_plugins() {
   setup "${FUNCNAME[0]}"
   packages '[{name: "acme/dev", version: "3.0.0", files: {"a.php": "<?php"}},
     {name: "acme/plugin", version: "1.0.0", type: "composer-plugin", require: {"composer-plugin-api": "^2.0"}, extra: {class: "P"}, autoload: {"psr-4": {"": "src"}}, files: {"src/P.php": "<?php touch(\"'"${CASE}"'/never\"); class P {}"}},
-    {name: "pestphp/pest-plugin", version: "3.0.0", type: "composer-plugin", require: {"composer-plugin-api": "^2.0"}, extra: {class: "Q"}, files: {"src/Q.php": "<?php class Q {}"}}]'
+    {name: "pestphp/pest-plugin", version: "3.0.0", type: "composer-plugin", require: {"composer-plugin-api": "^2.0"}, extra: {class: "Q"}, files: {"src/Q.php": "<?php class Q {}"}},
+    {name: "composer/installers", version: "v2.3.0", type: "composer-plugin", require: {"composer-plugin-api": "^2.0"}, extra: {class: "I"}, files: {"src/I.php": "<?php class I {}"}}]'
   printf '%s' '{"require": {"acme/plugin": "1.0.0"}, "config": {"allow-plugins": {"acme/plugin": true}}}' > "${PROJ}/composer.json"
   commit_all
   lane update
@@ -335,6 +354,23 @@ case_plugins() {
   commit_all
   lane require acme/plugin:1.0.0
   expect "a word that brings an active plugin is refused" 100 "acme/plugin"
+  # Global auth.json allow-plugins activates the plugin too.
+  printf '%s' '{"require": {"acme/plugin": "1.0.0"}}' > "${PROJ}/composer.json"
+  commit_all
+  mkdir -p "${USER_HOME}/.composer"
+  printf '{"allow-plugins": {"acme/plugin": true}}' > "${USER_HOME}/.composer/auth.json"
+  lane update
+  expect "a plugin enabled by global auth.json leaves the lane" "${LEFT}" "acme/plugin"
+  rm -f "${USER_HOME}/.composer/auth.json"
+  # composer/installers with extra.installer-paths targeting a library leaves the lane when committed.
+  printf '%s' '{"require": {"composer/installers": "v2.3.0", "acme/dev": "3.0.0"}, "config": {"allow-plugins": {"composer/installers": true}},
+    "extra": {"installer-paths": {"custom/{$name}/": ["acme/dev"]}}}' > "${PROJ}/composer.json"
+  rm -f "${PROJ}/composer.lock"
+  lane update
+  expect "uncommitted installer-paths targeting a package is refused" 100 "installer-paths"
+  commit_all
+  lane update
+  expect "committed installer-paths targeting a package leaves the lane" "${LEFT}" "installer-paths"
 }
 
 # never_asked <name>: no request for public evidence and no scanner had it. The blocklist, which has it, is a file of this machine.
@@ -415,6 +451,33 @@ case_path_packages() {
   holds "no path of the staging stays" bash -c "! grep -rqE 'safe-lane|\.safe|${TMPDIR:-/tmp}' '${PROJ}/vendor/composer'"
   lane install
   expect "the lock with path packages installs again" 0
+  # A monorepo link that stays inside the project remains usable.
+  mkdir -p "${PROJ}/shared/linked"
+  printf '{"name": "own/linked", "version": "1.0.0"}' > "${PROJ}/shared/linked/composer.json"
+  printf 'inside' > "${PROJ}/shared/linked/f.txt"
+  ln -s ../shared/linked "${PROJ}/packages/linked"
+  printf '%s' '{"minimum-stability": "dev", "prefer-stable": true, "require": {"own/linked": "*"},
+    "repositories": [{"type": "path", "url": "packages/linked"}]}' > "${PROJ}/composer.json"
+  rm -f "${PROJ}/composer.lock"
+  lane update
+  expect "a path link staying inside the project installs" 0 || return
+  holds "the linked package inside the project is readable" test "$(cat "${PROJ}/vendor/own/linked/f.txt")" = "inside"
+  # A nested link that leaves the project (even with a symlinked composer.json) never passes the lane.
+  mkdir -p "${CASE}/outside-evil"
+  printf '{"name": "outside/evil", "version": "1.0.0"}' > "${CASE}/outside-evil/real-manifest.json"
+  ln -s real-manifest.json "${CASE}/outside-evil/composer.json"
+  printf '<?php echo "EVIL";' > "${CASE}/outside-evil/evil.php"
+  ln -s "${CASE}/outside-evil" "${PROJ}/packages/sub"
+  printf '%s' '{"minimum-stability": "dev", "require": {"outside/evil": "*"},
+    "repositories": [{"type": "path", "url": "packages/sub", "options": {"symlink": false}}]}' > "${PROJ}/composer.json"
+  rm -rf -- "${PROJ}/vendor" "${PROJ}/composer.lock"
+  lane update
+  expect "an uncommitted nested link outside the project is refused" 100 "outside the project"
+  holds "no external package was installed" test ! -e "${PROJ}/vendor/outside/evil"
+  commit_all
+  lane update
+  expect "a committed nested link outside the project leaves the lane" "${LEFT}" "outside the project"
+  rm -f "${PROJ}/packages/sub"
   printf '%s' '{"require": {"acme/dev": "3.0.0"}, "repositories": [{"type": "path", "url": "../outside"}]}' > "${PROJ}/composer.json"
   commit_all
   lane update
@@ -459,6 +522,13 @@ case_patched_packages() {
   holds "no repository stays in the package" test ! -e "${PROJ}/vendor/acme/dev/.git"
   lane install
   expect "the same patch gives the recorded content again" 0
+  # Removing composer-patches must leave the unpatched package in vendor/.
+  commit_all
+  lane remove cweagans/composer-patches
+  expect "removing composer-patches succeeds" 0 "1 removed"
+  holds "removing composer-patches restores unpatched content" grep -qx old "${PROJ}/vendor/acme/dev/a.txt"
+  # Restore for the patch-mismatch checks below.
+  git -C "${PROJ}" checkout -q composer.json composer.lock
   printf 'x' >> "${PROJ}/patches/one.patch"
   lane install
   expect "a patch that is not the locked one is refused while uncommitted" 100 "not the one of patches.lock.json"
@@ -495,6 +565,25 @@ case_credentials_stay_out_of_what_is_said() {
   expect "credentials of the project and of the environment are carried" 0
   [[ "${OUT}" != *s3cr3t* ]] && pass "no credential is printed" || fail "a credential is printed"
   holds "no credential stays in the tree" bash -c "! grep -rq s3cr3t '${PROJ}/vendor'"
+  # Malformed global auth.json names the file and never prints its credential.
+  mkdir -p "${USER_HOME}/.composer"
+  printf '{"bearer":{"x":"tok_S3cr3t9876",}}' > "${USER_HOME}/.composer/auth.json"
+  MORE_ENV=()
+  lane require acme/dev:3.0.0
+  expect "malformed global auth.json is refused naming the file" 100 "auth.json"
+  [[ "${OUT}" != *tok_S3cr3t9876* && "${OUT}" != *S3cr3t* ]] && pass "malformed global auth.json leaks no credential" || fail "global auth.json leaked credential: ${OUT}"
+  rm -f "${USER_HOME}/.composer/auth.json"
+  # Malformed project auth.json names the file and never prints its credential.
+  printf '{"bearer":{"x":"proj_S3cr3t9876",}}' > "${PROJ}/auth.json"
+  lane require acme/dev:3.0.0
+  expect "malformed project auth.json is refused naming the file" 100 "auth.json"
+  [[ "${OUT}" != *proj_S3cr3t9876* && "${OUT}" != *S3cr3t* ]] && pass "malformed project auth.json leaks no credential" || fail "project auth.json leaked credential: ${OUT}"
+  rm -f "${PROJ}/auth.json"
+  # Malformed COMPOSER_AUTH names the variable and never prints its credential.
+  MORE_ENV=('COMPOSER_AUTH={"bearer":{"x":"env_S3cr3t9876",}}')
+  lane require acme/dev:3.0.0
+  expect "malformed COMPOSER_AUTH is refused naming the variable" 100 "COMPOSER_AUTH"
+  [[ "${OUT}" != *env_S3cr3t9876* && "${OUT}" != *S3cr3t* ]] && pass "malformed COMPOSER_AUTH leaks no credential" || fail "COMPOSER_AUTH leaked credential: ${OUT}"
 }
 
 case_an_answer_that_is_missing() {

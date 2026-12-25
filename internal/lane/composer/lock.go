@@ -91,10 +91,11 @@ type pkg struct {
 	dev           bool
 
 	archive, url, reference, sha1 string
-	// clone is the repository to clone, for an entry without an archive or when
-	// the archive cannot be had, and cloneRef its commit.
+	// clone is the repository to clone, for an entry without an archive, and
+	// cloneRef its commit.
 	clone, cloneRef    string
 	packagist, patches bool // Packagist listed it; it brings patches for others
+	installerName      string
 	requires, provides []string
 	bins               []string
 	// odd says what about the entry has no place in the lane's reading of it.
@@ -146,6 +147,7 @@ func readPackage(entry object) (pkg, error) {
 		}
 	}
 	p.packagist, p.patches = entry.text("notification-url") == packagistNotify, len(entry.object("extra").object("patches")) > 0
+	p.installerName = entry.object("extra").text("installer-name")
 	for name := range entry.object("require") {
 		p.requires = append(p.requires, strings.ToLower(name))
 	}
