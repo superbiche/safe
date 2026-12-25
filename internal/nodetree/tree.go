@@ -698,7 +698,7 @@ func misplaced(entries []Entry, found []installed) []string {
 		f, there := at[place]
 		switch {
 		case looseVersion(e.Version):
-		case there && f.version != e.Version && known[f.name+"@"+f.version]:
+		case there && (f.name != e.Name || f.version != e.Version) && known[f.name+"@"+f.version]:
 			out = append(out, fmt.Sprintf("%s holds %s@%s, and the lockfile puts %s@%s there", place, f.name, f.version, e.Name, e.Version))
 		case !there && !e.Optional && have[e.Name+"@"+e.Version]:
 			out = append(out, fmt.Sprintf("missing %s@%s in %s", e.Name, e.Version, place))

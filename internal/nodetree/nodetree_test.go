@@ -747,3 +747,23 @@ func TestNpmPlacement(t *testing.T) {
 		}
 	}
 }
+
+// An alias is a folder of another name than its package's.
+func TestNpmPlacementOfAliases(t *testing.T) {
+	for name, c := range map[string]struct{ left, right, want string }{
+		"as locked": {"foo", "bar", ""},
+		"exchanged": {"bar", "foo", "node_modules/left holds bar@1.0.0, and the lockfile puts foo@1.0.0 there"},
+	} {
+		dir := t.TempDir()
+		write(t, dir, map[string]string{
+			"package.json":                    `{"name":"app","dependencies":{"left":"npm:foo@1.0.0","right":"npm:bar@1.0.0"}}`,
+			"package-lock.json":               `{"lockfileVersion":3,"packages":{"":{"name":"app"},"node_modules/left":{"name":"foo","version":"1.0.0"},"node_modules/right":{"name":"bar","version":"1.0.0"}}}`,
+			"node_modules/left/package.json":  pkg(c.left, "1.0.0"),
+			"node_modules/right/package.json": pkg(c.right, "1.0.0"),
+		})
+		problems := strings.Join(check(t, dir, "package-lock.json").Problems, "; ")
+		if (problems == "") != (c.want == "") || !strings.Contains(problems, c.want) {
+			t.Errorf("%s: %q", name, problems)
+		}
+	}
+}
