@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -311,36 +312,45 @@ func (b *batch) classify(state string) {
 			}
 		}
 	}
-	var fresh []projectlane.AdvisoryReading
+	bandsOf := map[string]map[string]string{}
+	var unread []string
 	for _, id := range sortedKeys(carriers) {
-		if b.stopped() {
-			return
-		}
 		bands, stamp := map[string]string{}, b.stamp(id)
 		for _, name := range names(carriers[id]) {
 			if band, ok := stored[projectlane.AdvisoryKey{ID: id, Modified: stamp, Package: name}]; ok {
 				bands[name] = band
 			}
 		}
-		if len(bands) < len(names(carriers[id])) {
-			at := b.now().Unix()
-			var gap string
-			if bands, gap = b.fetchBands(id, names(carriers[id])); gap != "" {
-				b.lose(id+": "+gap, carriers[id]...)
-				continue
-			}
-			for name, band := range bands {
-				reading := projectlane.AdvisoryReading{
-					AdvisoryKey: projectlane.AdvisoryKey{ID: id, Modified: stamp, Package: name}, Severity: band, Fetched: at,
-				}
-				if band == withdrawnBand {
-					reading.Severity, reading.Withdrawn = "", true
-				}
-				fresh = append(fresh, reading)
-			}
+		if bandsOf[id] = bands; len(bands) < len(names(carriers[id])) {
+			unread = append(unread, id)
 		}
-		for _, p := range carriers[id] {
-			if band := bands[p.Name]; band != withdrawnBand {
+	}
+	var fresh []projectlane.AdvisoryReading
+	at := b.now().Unix()
+	for i, answer := range b.fetchAll(unread, carriers) {
+		id := unread[i]
+		if answer.gap != "" {
+			b.lose(id+": "+answer.gap, carriers[id]...)
+			delete(carriers, id)
+			continue
+		}
+		bandsOf[id] = answer.bands
+		for name, band := range answer.bands {
+			reading := projectlane.AdvisoryReading{
+				AdvisoryKey: projectlane.AdvisoryKey{ID: id, Modified: b.stamp(id), Package: name}, Severity: band, Fetched: at,
+			}
+			if band == withdrawnBand {
+				reading.Severity, reading.Withdrawn = "", true
+			}
+			fresh = append(fresh, reading)
+		}
+	}
+	if b.stopped() {
+		return
+	}
+	for id, packages := range carriers {
+		for _, p := range packages {
+			if band := bandsOf[id][p.Name]; band != withdrawnBand {
 				p.bands[id] = band
 			}
 		}
@@ -358,6 +368,28 @@ func names(packages []*batchPackage) []string {
 	}
 	slices.Sort(all)
 	return slices.Compact(all)
+}
+
+type bandsRead struct {
+	bands map[string]string
+	gap   string
+}
+
+// fetchAll reads the records of several advisories side by side: the database
+// gives one record for each request.
+func (b *batch) fetchAll(ids []string, carriers map[string][]*batchPackage) []bandsRead {
+	answers := make([]bandsRead, len(ids))
+	slots := make(chan struct{}, 8)
+	var all sync.WaitGroup
+	for i, id := range ids {
+		slots <- struct{}{}
+		all.Go(func() {
+			defer func() { <-slots }()
+			answers[i].bands, answers[i].gap = b.fetchBands(id, names(carriers[id]))
+		})
+	}
+	all.Wait()
+	return answers
 }
 
 // fetchBands reads the record of an advisory, and gives its band for each

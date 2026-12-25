@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -192,6 +193,27 @@ func TestALargeBatchKeepsItsOrder(t *testing.T) {
 	}
 	if len(d.asked) != 2 {
 		t.Errorf("%d requests", len(d.asked))
+	}
+}
+
+func TestTheRecordsOfAdvisoriesAreReadSideBySide(t *testing.T) {
+	d := newDesk(t)
+	d.answers["querybatch"] = `{"results":[{"vulns":[{"id":"GHSA-1","modified":"m"},{"id":"GHSA-2","modified":"m"}]}]}`
+	var both sync.WaitGroup
+	both.Add(2)
+	d.request = func(errOut io.Writer, args ...string) ([]byte, error) {
+		for _, arg := range args {
+			if id, ok := strings.CutPrefix(arg, osvAPI+"vulns/"); ok {
+				both.Done()
+				both.Wait() // for ever, one at a time
+				return []byte(`{"id":"` + id + `","database_specific":{"severity":"HIGH"},"affected":[{"package":{"ecosystem":"npm","name":"a"}}]}`), nil
+			}
+		}
+		return d.answer(errOut, args...)
+	}
+	code, document, errOut := d.evidence(t, packages("a"))
+	if code != exitGO || len(document.Identities) != 1 || len(document.Identities[0].Advisories) != 2 || document.Identities[0].Advisories[1].Severity != "high" {
+		t.Errorf("exit %d, %+v\n%s", code, document, errOut)
 	}
 }
 
