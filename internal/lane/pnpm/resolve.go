@@ -159,6 +159,37 @@ const heldBackLimit = 20
 // young is a version that pnpm's filter names, with its date.
 var young = regexp.MustCompile(`(?m)(@?[A-Za-z0-9~][^\s@]*)@([0-9]+\.[0-9]+\.[0-9]+\S*) was published at ([0-9TZ:.+-]+)`)
 
+// Up to 11.1 pnpm says how long ago a version came out, or that no version
+// fits, which it also says of one that does not exist.
+var (
+	recent  = regexp.MustCompile(`Version ([0-9]+\.[0-9]+\.[0-9]+\S*) \(released [^)]*\) of (\S+) does not meet the minimumReleaseAge constraint`)
+	noneFit = regexp.MustCompile(`\[ERR_PNPM_NO_MATCHING_VERSION\] No matching version found for ((?:@[A-Za-z0-9~][\w.~-]*/)?[A-Za-z0-9~][\w.~-]*)@`)
+)
+
+// heldBack are the versions, or for want of one the packages, that pnpm's
+// filter keeps back in what it said and that the project's own window does not.
+func (c *command) heldBack(said []byte) []string {
+	var names []string
+	for _, found := range young.FindAllSubmatch(said, -1) {
+		at, err := time.Parse(time.RFC3339, string(found[3]))
+		if name := string(found[1]) + "@" + string(found[2]); err == nil && time.Since(at) >= time.Duration(c.window)*time.Minute && projectlane.ExactArg(name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 && c.window == 0 {
+		// Neither form gives a date to hold against a window of the project.
+		for _, found := range recent.FindAllSubmatch(said, -1) {
+			if name := string(found[2]) + "@" + string(found[1]); projectlane.ExactArg(name) {
+				names = append(names, name)
+			}
+		}
+		for _, found := range noneFit.FindAllSubmatch(said, -1) {
+			names = append(names, string(found[1]))
+		}
+	}
+	return slices.DeleteFunc(names, func(name string) bool { return slices.Contains(c.excludes, name) })
+}
+
 // write has pnpm resolve. A version inside the operator's window alone goes
 // through pnpm's filter by its exact name, and safe's own reading judges it
 // and says until when to wait. One inside the project's own window does not:
@@ -189,15 +220,13 @@ func (c *command) write(r *lane.Run) *lane.Stop {
 		if code == 0 {
 			return c.settle(r)
 		}
-		var names []string
-		for _, found := range young.FindAllSubmatch(said, -1) {
-			at, err := time.Parse(time.RFC3339, string(found[3]))
-			if name := string(found[1]) + "@" + string(found[2]); err == nil && time.Since(at) >= time.Duration(c.window)*time.Minute && !slices.Contains(c.excludes, name) && projectlane.ExactArg(name) {
-				names = append(names, name)
-			}
-		}
+		names := c.heldBack(said)
 		if len(names) == 0 || try > heldBackLimit {
-			return failed(r, "the resolution failed", said, code, "fix the cause pnpm printed and retry")
+			todo := "fix the cause pnpm printed and retry"
+			if c.window > 0 && noneFit.Match(said) {
+				todo += "; a version younger than the project's minimumReleaseAge does not fit for pnpm"
+			}
+			return failed(r, "the resolution failed", said, code, todo)
 		}
 		c.exclude(names...)
 		if stop := c.project(r); stop != nil {

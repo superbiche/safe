@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The pnpm project lane reads the refusal of pnpm 11.1 for a version that is too recent. That version words it in another way, without a date, and the command ended with pnpm's own text ("No matching version found for …") and its status 1. It ends as with a later pnpm: safe names the version and the date from which it can be installed.
+
 ## 2.0.2 - 2026-12-25
 
 - Security: no build runs before the uv project lane has judged the plan, whatever the version of uv. Since 0.12.20 uv builds the packages of the project itself in spite of `--no-build` when it needs their metadata. For a project with a `dynamic` version or `dynamic` dependencies, `uv add`, `uv lock`, `uv sync` and `uv run` could then download its build requirements and run them before safe looked at them, a known malware included. uv now plans with an interpreter that runs nothing. A command whose plan needs such a build goes to the ordinary gate or is refused, as with an older uv.

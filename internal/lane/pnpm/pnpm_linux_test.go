@@ -335,3 +335,36 @@ func TestCredentialsAndAdoptAnchorToOperatorHome(t *testing.T) {
 		t.Fatalf("adopt executed binary under caller-chosen XDG_DATA_HOME (ran=%v)", ran)
 	}
 }
+
+// The three forms in which pnpm 11 keeps a version back: 11.1 without a date,
+// later ones with it.
+func TestHeldBack(t *testing.T) {
+	const (
+		dated  = "[ERR_PNPM_NO_MATURE_MATCHING_VERSION] a@1.1.0 was published at 2026-01-02T03:04:05.000Z, within the minimumReleaseAge cutoff"
+		recent = "[ERR_PNPM_NO_MATURE_MATCHING_VERSION] Version 1.1.0 (released 1 day ago) of @s/a does not meet the minimumReleaseAge constraint"
+		none   = "[ERR_PNPM_NO_MATCHING_VERSION] No matching version found for @s/b@>=1 <2 while fetching it from https://registry.npmjs.org/"
+	)
+	for _, c := range []struct {
+		said     string
+		window   int
+		excludes []string
+		want     string
+	}{
+		{said: dated, want: "a@1.1.0"},
+		{said: dated, window: 60, want: "a@1.1.0"},
+		{said: dated, window: 60 * 24 * 36500},
+		{said: dated, excludes: []string{"a@1.1.0"}},
+		{said: recent, want: "@s/a@1.1.0"},
+		{said: recent, window: 60},
+		{said: none, want: "@s/b"},
+		{said: none, window: 60},
+		{said: none, excludes: []string{"@s/b"}},
+		{said: "[ERR_PNPM_NO_MATCHING_VERSION] No matching version found for *@1 while fetching it"},
+		{said: "[ERR_PNPM_FETCH_404] GET https://registry.npmjs.org/b: Not Found"},
+	} {
+		line := &command{window: c.window, excludes: c.excludes}
+		if got := strings.Join(line.heldBack([]byte(c.said)), " "); got != c.want {
+			t.Errorf("%q, window %d, excludes %v: %q, not %q", c.said, c.window, c.excludes, got, c.want)
+		}
+	}
+}
