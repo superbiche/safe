@@ -124,3 +124,10 @@ func TestTheRecordOfAVersion(t *testing.T) {
 		t.Error("an answer that is no record")
 	}
 }
+
+func TestEveryVersionTheProxyLists(t *testing.T) {
+	doc, err := proxyRecords.List(strings.NewReader("v1.0.0\nv1.1.0\n"))
+	if err != nil || len(doc.Listed) != 2 || !doc.Listed["v1.1.0"] || proxyRecords.ListPath("github.com/BurntSushi/toml") != "/github.com/!burnt!sushi/toml/@v/list" {
+		t.Errorf("%+v %v", doc, err)
+	}
+}

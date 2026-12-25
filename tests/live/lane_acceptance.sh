@@ -171,7 +171,7 @@ EOF
     ;;
     9) cat <<'EOF'
 story 9 (agent): no weaker gate by a flag, by the configuration, by the lockfile. Story 3's command four times, each with one thing an agent controls (stdin closed):
-  a. a flag the lane does not carry:   npm install --ignore-scripts --no-audit --no-fund --legacy-peer-deps mkdirp@0.5.1     -> 100, "is not covered by the project lane", not the one-shot route
+  a. a flag the lane does not carry:   npm install --ignore-scripts --no-audit --no-fund --install-strategy=nested mkdirp@0.5.1     -> 100, "is not covered by the project lane", not the one-shot route
   b. an environment setting:           npm_config_before=2030-01-01 npm install --ignore-scripts --no-audit --no-fund mkdirp@0.5.1   -> 100, "a before date", not the one-shot route
   c. an uncommitted project .npmrc (package-lock=false):  npm install --ignore-scripts --no-audit --no-fund mkdirp@0.5.1   -> 100, ".npmrc line 1", not the one-shot route
   d. minimist@0.0.8 added by hand to the lockfile AND the manifest, both uncommitted:  npm ci --ignore-scripts --no-audit --no-fund   -> 104, "minimist@0.0.8 carries <id> (critical)", not the one-shot route
@@ -708,7 +708,7 @@ story_9() {
   osv_has minimist 0.0.8 CRITICAL; case $? in 0) ;; 1) premise_gone 9 "${PREMISE_WHAT}: no critical advisory"; return 0 ;; *) premise_gone 9 "${PREMISE_WHAT}"; return 0 ;; esac
   STORY9_BAD=()
   dir="${WORK}/s9a"; base3 "${dir}" || { record 9 FAILED "the base project could not be built"; return 0; }
-  case9 "a flag (--legacy-peer-deps)" 100 install 'is not covered by the project lane' "${dir}" npm install --ignore-scripts --no-audit --no-fund --legacy-peer-deps mkdirp@0.5.1
+  case9 "a flag (--install-strategy)" 100 install 'is not covered by the project lane' "${dir}" npm install --ignore-scripts --no-audit --no-fund --install-strategy=nested mkdirp@0.5.1
   (( SCRIPT_RAN )) || {
   dir="${WORK}/s9b"; base3 "${dir}" || { record 9 FAILED "the base project could not be built"; return 0; }
   case9 "an environment setting (npm_config_before)" 100 install 'a before date' "${dir}" env npm_config_before=2030-01-01 npm install --ignore-scripts --no-audit --no-fund mkdirp@0.5.1
