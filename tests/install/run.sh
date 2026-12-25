@@ -789,7 +789,7 @@ write_safe_audit_stub() {
   local bin_dir="$1"
 
   cat > "${bin_dir}/safe-audit" <<'STUB'
-#!/usr/bin/env bash
+#!/usr/bin/bash
 # The gate's leading ARGUMENTS to the auditor (ticket 1682, B3) are set aside: the cases below are written against the command word and against the two variables the stub used to read
 # (the result file, the consent), which it takes from the arguments now and hands on to the real auditor as it got them.
 PATH=/usr/bin:/bin   # a program of safe does its own entry and runs under the gate's PATH: the stand-in does the same, or a tool placed on the caller's PATH would answer for it
