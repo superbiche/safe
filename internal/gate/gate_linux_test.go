@@ -270,6 +270,9 @@ func TestTheOperatorAnswers(t *testing.T) {
 		if code != c.code || m.decisions() != c.decision {
 			t.Errorf("%s: %d %q\n%s", c.name, code, m.decisions(), screen)
 		}
+		if c.status == "11" && !strings.Contains(screen, "infrastructure breakage, NOT a package finding") {
+			t.Errorf("%s: the question does not say what is missing\n%s", c.name, screen)
+		}
 		_, recorded, _ := strings.Cut(m.read("calls"), "--verdict ")
 		recorded, _, _ = strings.Cut(recorded, " ")
 		if recorded != c.record {

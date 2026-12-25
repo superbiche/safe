@@ -1050,57 +1050,6 @@ else
   fail "c11_shrinkwrap: rc=${sw_rc} res=$(cat "${CASE}/sw.json" 2>/dev/null) log=$(cat "${LOG}")"
 fi
 
-# --- Case 12 (Q3): safe_gate_project_lane_private_names defense-in-depth guard ---
-# The stand-in edits what one program of the Bash lane answers to another. The compiled lane has no such answer.
-if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
-  printf '# c12_private_names_guard: held by TestAPrivateNameNeverReachesAPublicRequest (internal/lane)\n'
-else
-setup_case c12_private_names_guard || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
-# Stand-in safe-core wrapper (quoted here-doc, builtins + abs paths) injecting a private name into project-diff's evidence_request
-mv "${LAYOUT}/safe-core" "${LAYOUT}/safe-core.real"
-cat > "${LAYOUT}/safe-core" <<'STUB'
-#!/usr/bin/env bash
-set -u
-if [[ "${1:-}" == "project-diff" ]]; then
-  out="$("${0}.real" "$@")"
-  rc=$?
-  if (( rc == 0 )); then
-    /usr/bin/jq -c '.evidence_request += [{"name":"@corp/lib","version":"1.0.0"}]' <<<"${out}"
-    exit 0
-  fi
-  exit "${rc}"
-fi
-exec "${0}.real" "$@"
-STUB
-chmod +x "${LAYOUT}/safe-core"
-printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${PROJ}/.npmrc"
-printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0","pub":"1.0.0"}}\n' > "${PROJ}/package.json"
-cat > "${PROJ}/package-lock.json" <<JSON
-{
-  "name": "app", "version": "1.0.0", "lockfileVersion": 3,
-  "packages": {
-    "": {"name": "app", "version": "1.0.0", "dependencies": {"@corp/lib": "1.0.0", "pub": "1.0.0"}},
-    "node_modules/@corp/lib": {"version": "1.0.0", "resolved": "https://npm.corp.example/api/npm/@corp/lib/-/lib-1.0.0.tgz", "integrity": "${SRI_CORP}"},
-    "node_modules/pub": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/pub/-/pub-1.0.0.tgz", "integrity": "${SRI_PUB}"}
-  }
-}
-JSON
-commit_proj
-run_gate ci
-if (( LAST_RC == 100 )) \
-  && grep -q 'private name @corp/lib reached the public evidence request' "${CASE}/stderr" \
-  && grep -q 'audit-infrastructure breakage' "${CASE}/stderr" \
-  && ! grep -q '^EVIDENCE_INPUT' "${LOG}" \
-  && ! grep -q '^SOCKET_INPUT' "${LOG}" \
-  && [[ ! -d "${PROJ}/node_modules" ]]; then
-  pass "c12_private_names_guard: defense-in-depth guard refuses 100 on leaked private name before any public evidence call or write"
-else
-  fail "c12_private_names_guard: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr") log=$(cat "${LOG}")"
-fi
-fi
-
 # --- Case 13: a namespace query that fails, or answers another shape, fails the filtered scan ---
 # Read as "nothing is registered", either would hand the unfiltered lockfile, @corp/lib included,
 # to osv-scanner and npm audit.

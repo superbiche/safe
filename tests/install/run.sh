@@ -125,15 +125,6 @@ if [[ "${1:-}" == */lane-probe.cjs ]]; then
       safe_test_lane_config_reply "$1" "$2" "$3" "$(/usr/bin/cat)"
       exit $?
       ;;
-    config-lockdiff)
-      if [[ -f "${HOME}/.stub-lockdiff-raw" ]]; then
-        /usr/bin/cat "${HOME}/.stub-lockdiff-raw"
-        exit 0
-      fi
-      source "${0%/*}/lane-config-stub.sh"
-      safe_test_lane_config_reply "$1" "$2" "$3" "$(/usr/bin/cat)"
-      exit $?
-      ;;
   esac
 fi
 if [[ -n "${HOME:-}" && -r "${HOME}/.stub-env0" ]]; then
