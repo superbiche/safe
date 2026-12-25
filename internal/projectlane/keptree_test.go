@@ -281,3 +281,32 @@ func TestAFailedInstallationIsRepairedOnce(t *testing.T) {
 		}
 	}
 }
+
+// A manager that writes no record of its tree: the lane knows the tree by the
+// manifests in it.
+func TestATreeIsKnownByItsPackages(t *testing.T) {
+	f := keptFx(t)
+	f.req.Layout.Key, f.req.Layout.Mark = "files", ""
+	f.req.Layout.Files = func() []string { return []string{"vendor/one/package.json", "vendor/two/package.json"} }
+	wantOutcome(t, f.bind(), OutcomePublished, ExitPublished)
+	f.judged()
+	os.Remove(f.mark)
+	if report := f.bind(); report.Reason != ReasonKept || f.ran() {
+		t.Errorf("the tree is not kept: %+v", report)
+	}
+	put(t, f.project+"/vendor/one/built", "by a script", 0o755)
+	f.plan("one three two", map[string]string{"one": "1", "two": "2", "three": "3"})
+	f.req.Layout.Key = "another"
+	if report := f.bind(); report.Outcome != OutcomePublished || !f.built() || !f.ran() {
+		t.Errorf("an installation does not start from it: %+v", report)
+	}
+	f.judged()
+	os.Remove(f.mark)
+	// The same bytes, written by somebody else.
+	raw, _ := os.ReadFile(f.project + "/vendor/two/package.json")
+	os.Remove(f.project + "/vendor/two/package.json")
+	put(t, f.project+"/vendor/two/package.json", string(raw), 0o644)
+	if report := f.bind(); report.Reason == ReasonKept || !f.ran() {
+		t.Errorf("a tree that somebody changed is kept: %+v", report)
+	}
+}
