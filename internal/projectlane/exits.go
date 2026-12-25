@@ -56,4 +56,7 @@ const (
 	ReasonInputsChanged        = "inputs_changed"
 	ReasonSignal               = "signal"
 	ReasonPublication          = "publication_error"
+	// ReasonKept goes with "published": nothing was installed, because the tree
+	// of an earlier command is the one the plan installs.
+	ReasonKept = "tree_kept"
 )
