@@ -374,6 +374,11 @@ func (c *command) focusPlugin(r *lane.Run) *lane.Stop {
 	if !projectlane.ValidWorkspaceRel(rel) || !lane.Regular(r.Project+"/"+rel) {
 		return r.Unsupported("a plugin that is no file of the project")
 	}
+	if head, why := c.committedConfig(r); why != "" {
+		return lane.Refuse(host.Policy, "yarn workspaces focus runs the plugin "+rel+", and "+why, "commit "+configFile+" once you trust it, then retry").As(lane.ProjectShape)
+	} else if !slices.ContainsFunc(head.plugins, func(p plugin) bool { return p.name() == "workspace-tools" && path.Clean(p.path) == rel }) {
+		return lane.Refuse(host.Policy, "yarn workspaces focus runs the plugin "+rel+", and "+configFile+" does not commit that plugin", "commit "+configFile+" once you trust it, then retry").As(lane.ProjectShape)
+	}
 	if why := c.committed(r, rel); why != "" {
 		return lane.Refuse(host.Policy, "yarn workspaces focus runs the plugin "+rel+", and "+why, "commit the file once you trust it, then retry").As(lane.ProjectShape)
 	}
@@ -414,10 +419,34 @@ func (c *command) chosen(r *lane.Run) (string, *lane.Stop) {
 	if !lane.Regular(file) {
 		return "", lane.Refuse(host.Policy, "the project's yarnPath names "+rel+", which is not there", "restore the file, or remove yarnPath from "+configFile+", then retry")
 	}
+	if head, why := c.committedConfig(r); why != "" {
+		return "", lane.Refuse(host.Policy, "the project's yarnPath runs "+rel+", and "+why+": it is code that would run before anything is judged", "commit "+configFile+" once you trust it, then retry").As(lane.ProjectShape)
+	} else if head.release == "" || path.Clean(strings.TrimPrefix(head.release, r.Project+"/")) != rel {
+		return "", lane.Refuse(host.Policy, "the project's yarnPath runs "+rel+", and "+configFile+" does not commit that yarnPath: it is code that would run before anything is judged", "commit "+configFile+" once you trust it, then retry").As(lane.ProjectShape)
+	}
 	if why := c.committed(r, rel); why != "" {
 		return "", lane.Refuse(host.Policy, "the project's yarnPath runs "+rel+", and "+why+": it is code that would run before anything is judged", "commit the file once you trust it, then retry").As(lane.ProjectShape)
 	}
 	return file, nil
+}
+
+// committedConfig reads the committed .yarnrc.yml at HEAD so a yarnPath or
+// workspace-tools plugin cannot be introduced by an uncommitted edit.
+func (c *command) committedConfig(r *lane.Run) (settings, string) {
+	head, err := lane.ReadCommitted(r.Gate.Host, r.Project, configFile)
+	switch {
+	case err != nil:
+		return settings{}, "the committed " + configFile + " cannot be read (" + err.Error() + ")"
+	case !head.Repository:
+		return settings{}, "the project is not in a git work tree, so nothing says that " + configFile + " was there before"
+	case !head.Found:
+		return settings{}, configFile + " is not committed"
+	}
+	parsed, err := projectSettings(head.Raw, r.Gate.Host.Caller.Lookup)
+	if err != nil {
+		return settings{}, "the committed " + configFile + " cannot be read (" + err.Error() + ")"
+	}
+	return parsed, ""
 }
 
 // committed says why a file of the project is not the one of the head commit,

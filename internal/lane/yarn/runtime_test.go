@@ -15,6 +15,7 @@ import (
 	"github.com/superbiche/safe/internal/callerenv"
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/roots"
 )
 
@@ -193,5 +194,39 @@ func TestOnlySettingsThisYarnKnowsAreImposed(t *testing.T) {
 	rt.impose(known, map[string]string{"globalFolder": "/b"})
 	if want := []string{"YARN_ENABLE_SCRIPTS=false", "YARN_GLOBAL_FOLDER=/b"}; !reflect.DeepEqual(rt.imposed, want) {
 		t.Errorf("%q", rt.imposed)
+	}
+}
+
+func TestYarnPathMustBeCommittedInYarnrc(t *testing.T) {
+	proj, _ := filepath.EvalSymlinks(t.TempDir())
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("/usr/bin/git", append([]string{"-C", proj}, args...)...)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + proj, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	put(t, proj+"/scripts/existing.js", "console.log('hi')\n", 0o644)
+	git("add", "scripts/existing.js")
+	git("commit", "-qm", "init")
+	// Uncommitted .yarnrc.yml pointing yarnPath at an already-committed JS file.
+	put(t, proj+"/"+configFile, "yarnPath: scripts/existing.js\n", 0o644)
+	h := &host.Host{Caller: callerenv.Capture(nil)}
+	c := &command{
+		project: settings{release: "scripts/existing.js"},
+		raw:     map[string][]byte{},
+		live:    map[string]string{},
+	}
+	r := &lane.Run{Gate: &gate.Gate{Host: h}, Manager: c, Project: proj}
+	if file, stop := c.chosen(r); stop == nil {
+		t.Fatalf("chosen accepted uncommitted yarnPath in %s: %s", configFile, file)
+	}
+	// Once .yarnrc.yml commits that yarnPath, chosen accepts it.
+	git("add", configFile)
+	git("commit", "-qm", "yarnPath")
+	if file, stop := c.chosen(r); stop != nil || file != proj+"/scripts/existing.js" {
+		t.Fatalf("chosen rejected committed yarnPath: file=%q stop=%+v", file, stop)
 	}
 }
