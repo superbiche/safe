@@ -108,7 +108,7 @@ func (c *command) Settled(r *lane.Run) bool {
 // script. The lockfile then fits the manifests as well, and the frozen check,
 // which is slow for a large one, has nothing to add.
 func (c *command) nothingToDo(r *lane.Run) bool {
-	if c.line.verb != "install" || c.line.lockOnly || c.line.dryRun || len(c.placed) > 0 || slices.Contains(c.line.quiet, "--force") ||
+	if c.line.verb != "install" || c.line.lockOnly || c.line.dryRun || c.line.scripts || len(c.placed) > 0 || slices.Contains(c.line.quiet, "--force") ||
 		!lane.Exists(r.Project+"/"+c.TreeRecord()) {
 		return false
 	}
@@ -291,6 +291,9 @@ func (c *command) Scripts(r *lane.Run, manifest string, request projectlane.Scri
 	c.rebuilds = map[string]string{}
 	for pkg, places := range c.at {
 		e := c.plan.packages[pkg]
+		if c.rebuilt && slices.Contains(c.workspace.allowed, e.name) {
+			continue
+		}
 		if old != nil {
 			if was, had := old.packages[pkg]; had && was.integrity == e.integrity {
 				continue
@@ -317,4 +320,32 @@ func (c *command) Scripts(r *lane.Run, manifest string, request projectlane.Scri
 		return report, fmt.Errorf("more than %d packages have scripts", request.Limit)
 	}
 	return report, nil
+}
+
+// Finish runs lifecycle scripts on the verified tree when the command asked
+// for them and the operator's own pnpm configuration does not keep scripts
+// off. It uses pnpm rebuild so nothing resolves or fetches again.
+func (c *command) Finish(r *lane.Run) *lane.Stop {
+	if !c.line.scripts {
+		return nil
+	}
+	if c.userScriptsOff {
+		r.Say("install scripts did not run: the operator's pnpm configuration sets ignoreScripts: true")
+		return nil
+	}
+	rebuild := c.user(r)
+	rebuild.env = slices.DeleteFunc(rebuild.env, func(entry string) bool {
+		return strings.HasPrefix(entry, settingPrefix+"ignore_scripts=")
+	})
+	rebuild.env = append(rebuild.env, settingPrefix+"ignore_scripts=false")
+	args := []string{"rebuild", "--config.ignore-scripts=false"}
+	if len(c.members) > 0 {
+		args = append(args, "-r")
+	}
+	if said, code := rebuild.run(r.Project, c.ages(false), args...); code != 0 {
+		return failed(r, "running install scripts on the verified tree failed", said, code, "fix the failing build script and retry")
+	}
+	c.rebuilt = true
+	r.Say("ran install scripts on the verified tree, with the scripts the project allows")
+	return nil
 }

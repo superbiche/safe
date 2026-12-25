@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -198,7 +199,7 @@ func (c *command) workspaces(r *lane.Run) *lane.Stop {
 	}
 	c.require(r, "pnpm-workspace.yaml", workspace.specs)
 	if c.line.alone {
-		c.place("--ignore-workspace in a project that has workspaces")
+		r.Collect("--ignore-workspace in a project with pnpm-workspace.yaml", "pnpm-workspace.yaml")
 		return nil
 	}
 	list, bad := patterns(workspace.patterns)
@@ -537,7 +538,8 @@ func (c *command) settings(r *lane.Run) *lane.Stop {
 		}
 	}
 	c.age = effective
-	c.noBuilds = c.userKeepsScriptsOff(r)
+	c.userScriptsOff = c.operatorKeepsScriptsOff(r)
+	c.noBuilds = c.userScriptsOff || c.workspace.scriptsOff
 	c.from = registries{normal: text("registry"), scopes: map[string]string{}}
 	document := projectlane.RegistriesConfig{SchemaVersion: projectlane.RegistriesSchema, Registry: c.from.normal, Scoped: map[string]string{}}
 	for key := range effective {
@@ -552,13 +554,14 @@ func (c *command) settings(r *lane.Run) *lane.Stop {
 	return nil
 }
 
-// userKeepsScriptsOff: the command that runs the scripts afterwards then has
-// to say so.
-func (c *command) userKeepsScriptsOff(r *lane.Run) bool {
-	config := r.Gate.Host.Caller.Get("XDG_CONFIG_HOME")
-	if config == "" {
-		config = r.Gate.Host.Caller.Get("HOME") + "/.config"
+// operatorKeepsScriptsOff reports whether the operator's own pnpm
+// configuration keeps scripts off. That configuration wins over a command flag.
+func (c *command) operatorKeepsScriptsOff(r *lane.Run) bool {
+	home := r.Gate.Host.Roots.Home
+	config := home + "/.config"
+	if xdg := r.Gate.Host.Caller.Get("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) && (lane.Inside(xdg, home) || lane.Physical(xdg) == lane.Physical(home)) {
+		config = xdg
 	}
-	raw, _ := os.ReadFile(config + "/pnpm/config.yaml")
-	return strings.Contains(string(raw), "ignoreScripts: true") || strings.Contains(string(c.read("pnpm-workspace.yaml")), "ignoreScripts: true")
+	raw, err := os.ReadFile(config + "/pnpm/config.yaml")
+	return err == nil && configKeepsScriptsOff(raw)
 }

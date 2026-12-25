@@ -85,7 +85,7 @@ var quiet = []string{"--reporter", "--loglevel", "--silent", "-s", "--color", "-
 	"--workspace-concurrency", "--network-concurrency", "--child-concurrency", "--fetch-timeout", "--fetch-retries", "--fetch-warn-timeout-ms", "--fetch-min-speed-ki-bps",
 	"--prefer-offline", "--no-prefer-offline", "--no-offline", "--force", "--ignore-scripts", "--ignore-pnpmfile", "--parallel", "--sort", "--no-sort", "--reverse",
 	"--optimistic-repeat-install", "--no-optimistic-repeat-install", "--side-effects-cache", "--no-side-effects-cache", "--side-effects-cache-readonly",
-	"--verify-store-integrity", "--no-verify-store-integrity", "--package-import-method", "--state-dir", "--cache-dir", "--global-dir", "--global-bin-dir"}
+	"--verify-store-integrity", "--package-import-method", "--state-dir", "--cache-dir", "--global-dir", "--global-bin-dir"}
 
 // placed are the options that say where and how packages are put down, or
 // which part of the lockfile. No version and no source changes with them.
@@ -201,8 +201,10 @@ func parse(args []string) (c commandLine) {
 		case name == "-C" || name == "--dir" || name == "--prefix":
 			c.dir = o.value
 		case name == "--ignore-scripts" && !on, name == "--no-ignore-scripts" && on:
-			c.scripts, c.placed = true, append(c.placed, o.written)
+			c.scripts = true
 		case name == "--no-ignore-scripts":
+		case name == "--no-verify-store-integrity", name == "--verify-store-integrity" && !on:
+			// Never forward a flag that disables store integrity verification.
 		case slices.Contains(quiet, name):
 			c.quiet = append(c.quiet, o.written)
 		case name == "-r" || name == "--recursive":
@@ -332,23 +334,12 @@ func kebab(key string) string {
 }
 
 // install is the command of the pnpm that puts the judged lockfile down after
-// the lane. Scripts stay off, as in the lane, unless the caller asks for them:
-// pnpm then runs those the project allows.
+// the lane. It never resolves again and never runs scripts or pnpmfiles on an
+// unchecked tree.
 func (c commandLine) install() []string {
-	args := []string{"install"}
+	args := []string{"install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile"}
 	if c.verb == "ci" {
 		args[0] = "ci"
-	}
-	if c.alone && c.verb != "ci" && !c.frozen {
-		// The lockfile keeps the catalogs of the workspace, and a frozen
-		// install that ignores the workspace refuses them. The lockfile was
-		// just resolved from the same manifests: it pins every version.
-		args = append(args, "--no-frozen-lockfile")
-	} else {
-		args = append(args, "--frozen-lockfile")
-	}
-	if !c.scripts {
-		args = append(args, "--ignore-scripts")
 	}
 	if c.dir != "" {
 		args = append(args, "--dir="+c.dir)

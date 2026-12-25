@@ -72,11 +72,16 @@ func TestParse(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 	c = words("ci -C a --store-dir /s --offline --prod --config.nodeLinker=hoisted --no-hoist --config.auto-install-peers --reporter=silent")
-	if got, want := strings.Join(c.install(), " "), "ci --frozen-lockfile --ignore-scripts --dir=a --prod --config.node-linker=hoisted --config.hoist=false --config.auto-install-peers=true --store-dir=/s --offline --reporter=silent"; got != want {
+	if got, want := strings.Join(c.install(), " "), "ci --frozen-lockfile --ignore-scripts --ignore-pnpmfile --dir=a --prod --config.node-linker=hoisted --config.hoist=false --config.auto-install-peers=true --store-dir=/s --offline --reporter=silent"; got != want {
 		t.Errorf("pnpm installs with\n%s\nnot\n%s", got, want)
 	}
-	if c = words("add x --offline --no-ignore-scripts"); !slices.Equal(c.install(), []string{"install", "--frozen-lockfile", "--no-ignore-scripts"}) || !c.offline {
-		t.Errorf("%v", c.install())
+	if c = words("add x --offline --no-ignore-scripts"); !c.scripts || len(c.placed) > 0 || !c.offline {
+		t.Errorf("scripts flag should stay in the lane: %+v", c)
+	}
+	if c = words("install --store-dir /s --no-ignore-scripts --no-verify-store-integrity --ignore-workspace"); !slices.Contains(c.install(), "--frozen-lockfile") ||
+		!slices.Contains(c.install(), "--ignore-scripts") || !slices.Contains(c.install(), "--ignore-pnpmfile") ||
+		slices.Contains(c.install(), "--no-frozen-lockfile") || slices.Contains(c.install(), "--no-verify-store-integrity") {
+		t.Errorf("post-judgement install flags weakened: %v", c.install())
 	}
 	if c = words("add -g x"); !c.global {
 		t.Error("a global add is not seen")

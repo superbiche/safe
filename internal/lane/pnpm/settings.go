@@ -111,6 +111,8 @@ type workspaceFile struct {
 	allowed []string
 	// foreign: supportedArchitectures asks for other machines' packages.
 	foreign bool
+	// scriptsOff: pnpm-workspace.yaml sets ignoreScripts: true.
+	scriptsOff bool
 	// placed are the settings that leave the installation to pnpm.
 	placed []string
 	// doubts are what keeps the lane from judging the project.
@@ -262,7 +264,22 @@ func readWorkspace(raw []byte) (w workspaceFile, err error) {
 		}
 	}
 	w.foreign = !doc.Get("supportedArchitectures").Empty()
+	w.scriptsOff, _ = doc.Get("ignoreScripts").Bool()
 	return w, nil
+}
+
+// configKeepsScriptsOff reports whether a pnpm config.yaml keeps scripts off.
+func configKeepsScriptsOff(raw []byte) bool {
+	docs, err := yamlsubset.Parse(raw)
+	if err != nil || len(docs) == 0 {
+		return false
+	}
+	for _, key := range []string{"ignoreScripts", "ignore-scripts"} {
+		if yes, _ := docs[0].Get(key).Bool(); yes {
+			return true
+		}
+	}
+	return false
 }
 
 func insideProject(file string) bool {

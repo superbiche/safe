@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/superbiche/safe/internal/callerenv"
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
@@ -137,5 +141,74 @@ func TestProjectNpmrcFollowsAllowList(t *testing.T) {
 	}
 	if stop := r.Decide(snap, ".npmrc"); stop != nil {
 		t.Errorf("canonical registry was refused: %+v", stop)
+	}
+}
+
+func TestFinishRespectsOperatorIgnoreScripts(t *testing.T) {
+	dir := t.TempDir()
+	stderr, err := os.Create(dir + "/stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderr.Close()
+	h := &host.Host{
+		Roots:  roots.Roots{Config: dir + "/config", Data: dir + "/data", Home: dir + "/home"},
+		Caller: callerenv.Capture(nil),
+		Stderr: stderr,
+	}
+	called := 0
+	var gotArgs, gotEnv []string
+	rt := runtime{
+		gate: &gate.Gate{Host: h},
+		path: "/usr/bin/pnpm",
+		env:  []string{"pnpm_config_ignore_scripts=true", "pnpm_config_ignore_pnpmfile=true", "pnpm_config_store_dir=/lane/store"},
+		child: func(cmd *exec.Cmd, _ time.Duration) int {
+			called++
+			gotArgs = slices.Clone(cmd.Args)
+			gotEnv = slices.Clone(cmd.Env)
+			return 0
+		},
+	}
+	c := &command{line: commandLine{scripts: true}, rt: rt, userScriptsOff: true}
+	r := &lane.Run{Gate: &gate.Gate{Host: h}, Manager: c, Project: dir}
+	if stop := c.Finish(r); stop != nil {
+		t.Fatalf("unexpected stop: %+v", stop)
+	}
+	if called != 0 || c.rebuilt {
+		t.Fatalf("operator ignoreScripts: true was overridden (called=%d rebuilt=%v)", called, c.rebuilt)
+	}
+	c.userScriptsOff = false
+	if stop := c.Finish(r); stop != nil {
+		t.Fatalf("unexpected stop when operator allows scripts: %+v", stop)
+	}
+	if called != 1 || !c.rebuilt {
+		t.Fatalf("expected one rebuild call, got called=%d rebuilt=%v", called, c.rebuilt)
+	}
+	if len(gotArgs) < 2 || gotArgs[1] != "rebuild" {
+		t.Errorf("Finish ran %v, expected rebuild", gotArgs)
+	}
+	if !slices.Contains(gotEnv, "pnpm_config_ignore_pnpmfile=true") || !slices.Contains(gotEnv, "pnpm_config_ignore_scripts=false") {
+		t.Errorf("unexpected rebuild env: %v", gotEnv)
+	}
+}
+
+func TestIgnoreWorkspaceWithWorkspaceFileIsCollected(t *testing.T) {
+	snap := t.TempDir()
+	os.WriteFile(snap+"/pnpm-workspace.yaml", []byte("packages:\n  - packages/*\n"), 0o600)
+	h := &host.Host{Roots: roots.Roots{Home: t.TempDir()}}
+	c := &command{
+		line:     commandLine{alone: true},
+		snapshot: snap,
+		live:     map[string]string{"pnpm-workspace.yaml": "present"},
+	}
+	r := &lane.Run{Gate: &gate.Gate{Host: h}, Manager: c, Project: t.TempDir()}
+	if stop := c.workspaces(r); stop != nil {
+		t.Fatalf("unexpected stop: %+v", stop)
+	}
+	if len(c.placed) != 0 {
+		t.Errorf("--ignore-workspace was placed instead of collected: %v", c.placed)
+	}
+	if stop := r.Decide(snap, ".npmrc"); stop == nil || !strings.Contains(stop.Stake, "--ignore-workspace") {
+		t.Errorf("expected --ignore-workspace decision, got %+v", stop)
 	}
 }

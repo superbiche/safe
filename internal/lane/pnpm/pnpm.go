@@ -75,11 +75,13 @@ type command struct {
 	exempt   []string
 	excludes []string
 	// age holds the project's settings of that filter as pnpm says them.
-	age      map[string]json.RawMessage
-	linker   string
-	noBuilds bool // the settings in effect keep scripts off
-	ownStore bool // a setting of the user or the project chooses the store
-	from     registries
+	age            map[string]json.RawMessage
+	linker         string
+	userScriptsOff bool // the operator's own pnpm configuration keeps scripts off
+	noBuilds       bool // the settings in effect keep scripts off
+	rebuilt        bool // Finish ran pnpm rebuild on the verified tree
+	ownStore       bool // a setting of the user or the project chooses the store
+	from           registries
 
 	plan    *lockfile
 	changed []string
@@ -100,7 +102,16 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 	c := &command{line: line}
 	result := lane.Do(g, c, line.verb)
 	if c.hands && !result.HandOver && result.Code == 0 {
-		result.Code = g.Exec("pnpm", line.install()...)
+		caller := g.Host.Caller.Clone()
+		if options, dropped := gate.NodeOptions(caller.Get("NODE_OPTIONS")); dropped {
+			if options == "" {
+				caller.Unset("NODE_OPTIONS")
+			} else {
+				caller.Set("NODE_OPTIONS", options)
+			}
+		}
+		caller.Set("pnpm_config_ignore_pnpmfile", "true")
+		result.Code = g.In(g.Dir, caller).Exec("pnpm", line.install()...)
 	}
 	return result
 }

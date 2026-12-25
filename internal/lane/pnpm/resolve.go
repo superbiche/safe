@@ -25,11 +25,7 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 	if len(c.placed) > 0 && !r.Plan.LockOnly && !r.Plan.DryRun {
 		// The plan is judged and published, and pnpm itself puts it down.
 		c.hands, r.Plan.LockOnly = true, true
-		scripts := "with scripts off (pnpm rebuild runs those the project allows)"
-		if c.line.scripts {
-			scripts = "with the scripts the project allows"
-		}
-		r.Plan.InstalledBy = "pnpm itself installs that lockfile now, " + scripts + ", and safe does not check the tree: " + laneredact.Text(strings.Join(c.placed, "; "))
+		r.Plan.InstalledBy = "pnpm itself installs that lockfile now, with scripts off (pnpm rebuild runs those the project allows), and safe does not check the tree: " + laneredact.Text(strings.Join(c.placed, "; "))
 	}
 	installs := slices.Contains([]string{"install", "ci"}, c.line.verb)
 	r.Plan.Frozen, r.Plan.AgeFilter = c.line.verb == "ci" || c.line.frozen, true
