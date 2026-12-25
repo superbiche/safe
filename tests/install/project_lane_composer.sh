@@ -45,7 +45,7 @@ if ! safe_core_test_prepare "${ROOT}" "${WORK}/safe-core"; then
 fi
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=safe-test -keyout "${WORK}/key.pem" -out "${WORK}/cert.pem" \
-  -addext "subjectAltName=DNS:repo.packagist.org,DNS:packagist.org,DNS:api.github.com" >/dev/null 2>&1 || { fail "no certificate"; exit 1; }
+  -addext "subjectAltName=DNS:repo.packagist.org,DNS:packagist.org,DNS:api.github.com,DNS:satis.example.invalid,DNS:git.example.invalid" >/dev/null 2>&1 || { fail "no certificate"; exit 1; }
 
 # setup <case>: a layout, a registry and an empty project. Sets CASE, LAYOUT, REG, PROJ, USER_HOME, CONFIG.
 setup() {
@@ -58,11 +58,12 @@ setup() {
   install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-composer-lane"
   : > "${LAYOUT}/safe-composer-lane.bash"
   printf '[]' > "${REG}/packages.json"
+  printf '[http]\n\tsslCAInfo = %s\n' "${WORK}/cert.pem" > "${USER_HOME}/.gitconfig"
   printf '{}' > "${CASE}/advisories"
   cat > "${LAYOUT}/safe-audit" <<STUB
 #!/usr/bin/bash
 known='${CASE}/advisories'
-log='${CASE}/audit.log'
+log='${CASE}/audit.log' asked='${CASE}/asked.log' scanned='${CASE}/scanned'
 STUB
   cat >> "${LAYOUT}/safe-audit" <<'STUB'
 while :; do case "${1:-}" in --no-init|--socket-consent) shift ;; --result-out|--artifact-lockfile|--scratch|--socket-budget|--fresh-budget) shift 2 ;; *) break ;; esac; done
@@ -70,10 +71,11 @@ printf '%s\n' "$*" >> "${log}"
 case "$1" in
   scanner-batch)
     [[ "$2 $3" == "--ecosystem composer" ]] || exit 9
-    /usr/bin/jq -c --slurpfile known "${known}" '{schema_version: 1, policy: {block_severities: ["critical"]}, blocklist: [],
+    /usr/bin/tee -a "${asked}" | /usr/bin/jq -c --slurpfile known "${known}" '{schema_version: 1, policy: {block_severities: ["critical"]}, blocklist: [],
       identities: [.packages[] | {name, version, coverage: "complete", gap: "", advisories: ($known[0][.name + "@" + .version] // [])}]}' ;;
+  repo-audit) /usr/bin/cp composer.lock "${scanned}" ;;
   package-audit)
-    /usr/bin/jq -c '{schema_version: 1, roots: [.roots[] | {name, version, outcome: "clear", gate_exit: 0, line: "PASS (score=95)", causes: [], cached: false}], cached_blocks: [], cache_gap: ""}' ;;
+    /usr/bin/tee -a "${asked}" | /usr/bin/jq -c '{schema_version: 1, roots: [.roots[] | {name, version, outcome: "clear", gate_exit: 0, line: "PASS (score=95)", causes: [], cached: false}], cached_blocks: [], cache_gap: ""}' ;;
   lane-acceptances) printf '{"schema_version":1,"acceptances":[]}\n' ;;
   lane-revoke) printf '{"revoked":[]}\n' ;;
 esac
@@ -299,14 +301,13 @@ case_the_autoloader_reads_the_project() {
 case_what_the_lane_does_not_judge() {
   setup "${FUNCNAME[0]}"
   packages "${TWO}"
-  mkdir -p "${PROJ}/local/pkg"
-  printf '{"name": "acme/local", "version": "1.0.0"}' > "${PROJ}/local/pkg/composer.json"
-  printf '%s' '{"require": {"acme/local": "1.0.0"}, "repositories": [{"type": "path", "url": "local/pkg"}]}' > "${PROJ}/composer.json"
+  mkdir -p "${PROJ}/zips"
+  printf '%s' '{"require": {"acme/dev": "3.0.0"}, "repositories": [{"type": "artifact", "url": "zips"}]}' > "${PROJ}/composer.json"
   lane update
-  expect "a path repository that is not committed is refused" 100 "path"
+  expect "a repository of an unknown kind that is not committed is refused" 100 "artifact"
   commit_all
   lane update
-  expect "a committed path repository leaves the lane" "${LEFT}" "path"
+  expect "a committed one leaves the lane" "${LEFT}" "artifact" "one-shot"
   printf '%s' '{"require": {"acme/dev": "3.0.0"}, "config": {"vendor-dir": "lib"}}' > "${PROJ}/composer.json"
   commit_all
   lane update
@@ -333,6 +334,154 @@ case_plugins() {
   commit_all
   lane require acme/plugin:1.0.0
   expect "a word that brings an active plugin is refused" 100 "acme/plugin"
+}
+
+# never_asked <name>: no request for public evidence and no scanner had it. The blocklist, which has it, is a file of this machine.
+never_asked() { ! jq -c '[.packages, .roots, .cached]' "${CASE}/asked.log" | grep -q "$1" && [[ -f "${CASE}/scanned" ]] && ! grep -q "$1" "${CASE}/scanned"; }
+
+case_branches() {
+  setup "${FUNCNAME[0]}"
+  packages '[{name: "acme/next", version: "dev-main", files: {"a.php": "<?php //1"}}, {name: "acme/more", version: "dev-main", files: {"a.php": "<?php"}}, {name: "acme/dev", version: "3.0.0", files: {"a.php": "<?php"}}]'
+  printf '{"minimum-stability": "dev", "require": {"acme/next": "dev-main as 1.0.0"}}' > "${PROJ}/composer.json"
+  plain update --no-install || { fail "no lock"; return; }
+  printf 'vendor/\n' > "${PROJ}/.gitignore"
+  commit_all
+  lane install
+  expect "a branch of the committed lock installs, and is named" 0 "not judged" "acme/next@dev-main (a branch)" || return
+  jq 'map(if .name == "acme/next" then .commit = "later" else . end)' "${REG}/packages.json" > "${CASE}/p" && cp "${CASE}/p" "${REG}/packages.json"
+  lane update
+  expect "the same branch at a later commit passes" 0 "1 changed"
+  lane require acme/more:dev-main
+  expect "a new branch is evidence that is missing" 102 "acme/more" "development branch"
+  lane require acme/dev:3.0.0
+  expect "a release beside a branch passes" 0
+  printf '{"acme/next@dev-main": [{"id": "MAL-2026-2", "severity": "critical", "malware": true}]}' > "${CASE}/advisories"
+  lane update
+  expect "a malware record of the package blocks its branch" 104 "MAL-2026-2"
+}
+
+SATIS='"repositories": [{"type": "composer", "url": "https://satis.example.invalid"}]'
+case_another_registry() {
+  setup "${FUNCNAME[0]}"
+  packages '[{name: "secret/shop", version: "1.0.0", registry: "satis.example.invalid", require: {"acme/dev": "^3.0"}, files: {"a.php": "<?php //1"}},
+    {name: "acme/dev", version: "3.0.0", files: {"a.php": "<?php"}}]'
+  printf '{"require": {"secret/shop": "^1.0"}, %s}' "${SATIS}" > "${PROJ}/composer.json"
+  lane update
+  expect "a package of a registry that nothing established asks" 102 "secret/shop" "satis.example.invalid"
+  commit_all
+  lane update
+  expect "the committed registry is the project's shape" 0 "secret/shop@1.0.0 (from https://satis.example.invalid" "left out of it" || return
+  holds "the package is in the tree" installed secret/shop 1.0.0
+  holds "its name went to no service" never_asked secret/shop
+  holds "the package it needs was judged" grep -q acme/dev "${CASE}/asked.log"
+  jq '. + [.[0] | .version = "1.1.0" | .files["a.php"] = "<?php //2"]' "${REG}/packages.json" > "${CASE}/p" && cp "${CASE}/p" "${REG}/packages.json"
+  commit_all
+  lane update
+  expect "a later version of it passes" 0 "1 changed"
+  jq '.packages |= map(if .name == "secret/shop" then .dist.url = "https://git.example.invalid/x/y.zip" else . end)' "${PROJ}/composer.lock" > "${CASE}/l" && cp "${CASE}/l" "${PROJ}/composer.lock"
+  lane install
+  expect "another source in an uncommitted lock asks" 102 "git.example.invalid"
+  plain update --no-install
+  printf '{"schema": "safe-private-registries/2", "registries": {"ours": {"ecosystem": "composer", "origin": "https://satis.example.invalid", "namespace": ["secret/*"]}}}' > "${CONFIG%/*}/private-registries.json"
+  chmod 600 "${CONFIG%/*}/private-registries.json"
+  lane install
+  expect "a registered one is private" 0 "secret/shop" "private"
+  printf '{"schema": "safe-private-registries/2", "registries": {"ours": {"ecosystem": "composer", "origin": "https://other.example.invalid", "namespace": ["secret/*"]}}}' > "${CONFIG%/*}/private-registries.json"
+  lane install
+  expect "a registered name from another origin is blocked" 104 "secret/shop" "registered origin"
+  holds "no service heard of it all along" never_asked secret/shop
+}
+
+case_path_packages() {
+  setup "${FUNCNAME[0]}"
+  packages "${TWO}"
+  mkdir -p "${PROJ}/packages/shop/src" "${PROJ}/packages/copy"
+  printf '{"name": "own/shop", "require": {"acme/base": "^1.0"}, "autoload": {"psr-4": {"Shop\\\\": "src/"}}, "bin": ["tool"]}' > "${PROJ}/packages/shop/composer.json"
+  printf '#!/usr/bin/env php\n<?php echo "tool ran";' > "${PROJ}/packages/shop/tool"
+  printf '<?php namespace Shop; class Cart { const V = "cart"; }' > "${PROJ}/packages/shop/src/Cart.php"
+  printf '{"name": "own/copy", "version": "1.0.0"}' > "${PROJ}/packages/copy/composer.json"
+  printf 'x' > "${PROJ}/packages/copy/f.txt"
+  printf '%s' '{"minimum-stability": "dev", "prefer-stable": true, "require": {"own/shop": "*", "own/copy": "*"}, "config": {"optimize-autoloader": true},
+    "repositories": [{"type": "path", "url": "./packages/shop"}, {"type": "path", "url": "packages/cop*", "options": {"symlink": false}}]}' > "${PROJ}/composer.json"
+  lane update
+  expect "packages of the project's own directories install" 0 "own/shop" "this project's own code" || return
+  holds "one is a link to its directory" test "$(readlink "${PROJ}/vendor/own/shop")" = "../../packages/shop/"
+  holds "its class loads" runs 'Shop\Cart::V' cart
+  holds "its program runs" test "$(php "${PROJ}/vendor/bin/tool")" = "tool ran"
+  holds "the other is a copy" test -f "${PROJ}/vendor/own/copy/f.txt" -a ! -L "${PROJ}/vendor/own/copy"
+  holds "what it needs was judged" grep -q acme/base "${CASE}/asked.log"
+  holds "its own name went to no service" never_asked own/shop
+  holds "no path of the staging stays" bash -c "! grep -rqE 'safe-lane|\.safe|${TMPDIR:-/tmp}' '${PROJ}/vendor/composer'"
+  lane install
+  expect "the lock with path packages installs again" 0
+  printf '%s' '{"require": {"acme/dev": "3.0.0"}, "repositories": [{"type": "path", "url": "../outside"}]}' > "${PROJ}/composer.json"
+  commit_all
+  lane update
+  expect "a directory outside the project leaves the lane" "${LEFT}" "outside the project"
+}
+
+case_a_git_repository() {
+  setup "${FUNCNAME[0]}"
+  packages "${TWO}"
+  local git=(git -C "${CASE}/shop" -c user.name=t -c user.email=t@example.invalid)
+  git init -q -b main "${CASE}/shop"
+  printf '{"name": "own/shop", "require": {"acme/base": "^1.0"}}' > "${CASE}/shop/composer.json"
+  "${git[@]}" add -A && "${git[@]}" commit -qm one && "${git[@]}" tag v1.0.0
+  mkdir -p "${REG}/git"
+  publish() { rm -rf -- "${REG}/git/shop.git"; git clone -q --bare "${CASE}/shop" "${REG}/git/shop.git" && git -C "${REG}/git/shop.git" update-server-info; }
+  publish
+  printf '%s' '{"require": {"own/shop": "^1.0"}, "repositories": [{"type": "vcs", "url": "https://git.example.invalid/shop.git"}]}' > "${PROJ}/composer.json"
+  commit_all
+  lane update
+  expect "a package of a git repository of the project's is cloned" 0 "own/shop@v1.0.0 (from https://git.example.invalid/shop)" || return
+  holds "it is at its commit" test "$(git -C "${PROJ}/vendor/own/shop" rev-parse HEAD)" = "$("${git[@]}" rev-parse HEAD)"
+  holds "its name went to no service" never_asked own/shop
+  commit_all
+  "${git[@]}" commit -q --allow-empty -m two && "${git[@]}" tag v1.1.0 && publish
+  lane update own/shop
+  expect "its next release passes" 0 "1 changed"
+}
+
+case_patched_packages() {
+  setup "${FUNCNAME[0]}"
+  packages '[{name: "acme/dev", version: "3.0.0", files: {"a.txt": "old\n"}},
+    {name: "cweagans/composer-patches", version: "2.0.0", type: "composer-plugin", require: {"composer-plugin-api": "^2.0"}, extra: {class: "Q"}, files: {"src/Q.php": "<?php class Q {}"}}]'
+  mkdir -p "${PROJ}/patches"
+  printf -- '--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n' > "${PROJ}/patches/one.patch"
+  printf '{"_hash": "x", "patches": {"acme/dev": [{"package": "acme/dev", "description": "d", "url": "patches/one.patch", "sha256": "%s", "depth": 1, "extra": {"provenance": "root"}}]}}' \
+    "$(sha256sum "${PROJ}/patches/one.patch" | cut -d' ' -f1)" > "${PROJ}/patches.lock.json"
+  printf '%s' '{"require": {"acme/dev": "3.0.0", "cweagans/composer-patches": "2.0.0"}, "config": {"allow-plugins": {"cweagans/composer-patches": true}},
+    "extra": {"patches": {"acme/dev": {"d": "patches/one.patch"}}}}' > "${PROJ}/composer.json"
+  lane update
+  expect "a patched package is compared, patched and named" 0 "patched acme/dev@3.0.0" "patches/one.patch" || return
+  holds "the patch is in the tree" grep -qx new "${PROJ}/vendor/acme/dev/a.txt"
+  holds "no repository stays in the package" test ! -e "${PROJ}/vendor/acme/dev/.git"
+  lane install
+  expect "the same patch gives the recorded content again" 0
+  printf 'x' >> "${PROJ}/patches/one.patch"
+  lane install
+  expect "a patch that is not the locked one is refused while uncommitted" 100 "not the one of patches.lock.json"
+  commit_all
+  lane install
+  expect "and leaves the lane once it is committed" "${LEFT}" "patches/one.patch"
+}
+
+case_a_composer_that_is_a_wrapper() {
+  setup "${FUNCNAME[0]}"
+  base_project '{"require": {"acme/dev": "3.0.0"}}' || return
+  rm -f "${CASE}/bin/composer"
+  printf '#!/usr/bin/bash\nexec %s "$@"\n' "${REAL_COMPOSER}" > "${CASE}/bin/composer"
+  chmod +x "${CASE}/bin/composer"
+  lane install
+  expect "an established project keeps the ordinary gate" "${LEFT}" "one-shot" "not a PHP file"
+  printf '{"require": {"acme/base": "1.0.0"}}' > "${PROJ}/composer.json"
+  lane update
+  expect "a project with uncommitted changes is refused" 100 "not a PHP file" "uncommitted"
+  git -C "${PROJ}" checkout -q composer.json
+  rm -f "${CASE}/bin/composer"; ln -s "${REAL_COMPOSER}" "${CASE}/bin/composer"
+  ln -s "${CASE}/bin" "${PROJ}/vendor"
+  lane install
+  expect "a linked vendor of an established project keeps the ordinary gate" "${LEFT}" "symbolic link"
 }
 
 case_credentials_stay_out_of_what_is_said() {
