@@ -23,6 +23,7 @@ func init() {
 	add("scanner-batch", (*pkgaudit.Auditor).Batch)
 	add("effective-sources", (*pkgaudit.Auditor).Sources)
 	add("record-installed", (*pkgaudit.Auditor).Record)
+	add("socket-prefetch", (*pkgaudit.Auditor).Prefetch)
 	add("approvals", (*pkgaudit.Auditor).Approvals)
 	add("lane-acceptances", func(a *pkgaudit.Auditor, _ []string) int { return a.Acceptances() })
 	add("lane-revoke", func(a *pkgaudit.Auditor, _ []string) int { return a.Revoke() })

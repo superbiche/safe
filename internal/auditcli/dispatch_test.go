@@ -8,7 +8,7 @@ import (
 func TestDispatch(t *testing.T) {
 	for startup, names := range map[string]string{
 		"probe":   "help capabilities effective-sources record-installed approvals lockfile-support lane-acceptances lane-revoke",
-		"normal":  "--version setup status tools-scan tools-report",
+		"normal":  "--version setup socket-prefetch status tools-scan tools-report",
 		"scratch": "package-audit repo-audit machine-audit private-go private-npm-project private-python-project diff ioc",
 		"batch":   "scanner-batch",
 	} {

@@ -397,5 +397,41 @@ for mode in reflect-error reflect-success; do
   if [[ "$RC" == 0 ]] && ! grep -rqF "$MARKER" "$CASE" && [[ "$OUT$ERRTXT" != *"$MARKER"* ]]; then pass "batch, $mode: the credential is in no output, argument or file"; else fail "batch, $mode: the credential is somewhere"; fi
 done
 
+# --- the prefetch: the same call for what a project's lockfile holds, within a quota ------------------------------------
+prefetch() { # <mock mode> <units left>
+  RC=0
+  OUT="$(env HOME="$CASE_HOME" PATH="$MOCKBIN:/usr/bin:/bin" MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_BATCH_LOG="$CASE/batch.log" MOCK_SOCKET_MODE="$1" MOCK_SOCKET_QUOTA="$2" \
+    SOCKET_SECURITY_API_TOKEN="$MARKER" "$SAFE_AUDIT" socket-prefetch "$CASE/project" </dev/null 2>&1)" || RC=$?
+}
+prefetch_case() {
+  prepare_case "$1"
+  printf '{"schema":"safe-private-registries/2","registries":{"corp":{"ecosystem":"npm","origin":"https://npm.corp.example","namespace":["@corp/*"]}}}\n' > "$CASE_RUN_CONFIG/private-registries.json"
+  mkdir -p "$CASE/project"
+  printf '{"name":"p","version":"1.0.0"}\n' > "$CASE/project/package.json"
+  jq -n '{name: "p", version: "1.0.0", lockfileVersion: 3, packages: ({"": {name: "p", version: "1.0.0"}}
+    + ([["fixture","1.0.0"],["other","2.0.0"],["@corp/inner","1.0.0"]] | map({key: "node_modules/\(.[0])", value: {version: .[1],
+        resolved: "https://registry.npmjs.org/\(.[0])/-/x-\(.[1]).tgz", integrity: "sha512-AAAA"}}) | from_entries))}' > "$CASE/project/package-lock.json"
+}
+prefetch_case prefetch
+prefetch clean 500
+if [[ "$RC" == 0 && "$OUT" == *'2 public package(s) in 1 lockfile(s)'*'2 scored now (100 of today'* && "$(cat "$CASE/batch.log")" == 'package shallow pkg:npm/fixture@1.0.0 pkg:npm/other@2.0.0 --json' ]]; then
+  pass 'prefetch: one call for the public packages of the lockfile, the private name stays here'
+else fail "prefetch: rc=$RC $OUT asked=$(cat "$CASE/batch.log" 2>/dev/null || true)"; fi
+prefetch clean 500
+[[ "$RC" == 0 && "$OUT" == *'2 had a score or none to expect, 0 scored now'* && "$(wc -l < "$CASE/batch.log")" == 1 ]] && pass 'prefetch: a second run asks nothing' || fail "prefetch, again: rc=$RC $OUT"
+: > "$CASE_LOG"
+audit clean - fixture@1.0.0 --ecosystem npm --gate install --op install MOCK_RELEASE_FRESH=1
+[[ "$RC" == 0 && "$(calls)" == 0 ]] && pass 'prefetch: a fresh release it scored passes the install gate with no question and no call' || fail "gate after the prefetch: rc=$RC calls=$(calls) $ERRTXT"
+! grep -rqF "$MARKER" "$CASE" && [[ "$OUT" != *"$MARKER"* ]] && pass 'prefetch: the credential is in no output, argument or file' || fail 'prefetch: the credential is somewhere'
+prefetch_case prefetch-quota
+prefetch clean 250
+[[ "$RC" == 0 && ! -e "$CASE/batch.log" && "$OUT" == *'250 units are left of the Socket quota'* ]] && pass 'prefetch: it leaves the quota of the commands alone, and that is no failure' || fail "prefetch, little quota: rc=$RC $OUT"
+prefetch_case prefetch-malware
+prefetch malware 500
+[[ "$RC" == 20 && "$OUT" == *'Socket knows fixture@1.0.0 (npm) as malware'* ]] && pass 'prefetch: known malware in a lockfile is named, and is the only failure (20)' || fail "prefetch, malware: rc=$RC $OUT"
+prefetch_case prefetch-outage
+prefetch other 500
+[[ "$RC" == 0 && "$OUT" == *'it stopped, and the next run goes on from there'* ]] && pass 'prefetch: an outage is one line and no failure' || fail "prefetch, outage: rc=$RC $OUT"
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

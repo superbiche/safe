@@ -39,6 +39,10 @@ if [[ "${1:-} ${2:-}" == "package shallow" ]]; then
       exit 0 ;;
   esac
 fi
+if [[ "${1:-} ${2:-}" == "organization quota" ]]; then
+  printf '{"ok":true,"data":{"quota":%s,"maxQuota":500,"nextWindowRefresh":""}}\n' "${MOCK_SOCKET_QUOTA:-500}"
+  exit 0
+fi
 # The scored purl is the last non-flag argument: `... score npm name@version --json`.
 scored_version=""
 for arg in "$@"; do

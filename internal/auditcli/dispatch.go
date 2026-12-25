@@ -40,6 +40,7 @@ var commands = map[string]string{
 	"diff":                   "scratch",
 	"scanner-batch":          "batch",
 	"setup":                  "normal",
+	"socket-prefetch":        "normal",
 	"tools-scan":             "normal",
 	"tools-report":           "normal",
 	"status":                 "normal",

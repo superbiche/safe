@@ -18,8 +18,10 @@ arguments. Repeated flags use their last value.
 With `--publish` the command is silent unless it fails: the report is read
 where Vigie surfaces it, not on a terminal. `install.sh --tools-scan-timer`
 installs and enables `safe-tools-scan.timer`, a daily systemd user timer that
-runs `safe audit tools-scan --publish`; `safe release follow` keeps the flag on
-later installs.
+runs `safe audit tools-scan --publish`, then
+[`safe audit socket-prefetch`](safe-audit.md#scores-ahead-of-the-installs);
+`safe release follow` keeps the flag on later installs. A scan that fails stops
+the unit before the prefetch, which then waits for the next day.
 
 ## What is scanned
 

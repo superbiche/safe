@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily safe tools-scan
+Description=Daily safe tools-scan and Socket prefetch
 
 [Timer]
 OnCalendar=*-*-* 10:23

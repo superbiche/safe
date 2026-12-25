@@ -21,6 +21,9 @@ USAGE
   tools-scan — High/Critical advisories in the mise tools installed here
   safe audit tools-scan [--publish [--out <file>]] [--host <name>]
 
+  socket-prefetch — Socket scores, ahead of the installs, of what the lockfiles of this machine hold
+  safe audit socket-prefetch [<project>...]
+
   safe audit scanner-batch   (stdin: {"packages":[{"name","version"},…]} — Bun scanner API backend)
   safe audit scanner-batch --evidence   (same stdin — per-identity advisory evidence with coverage, for the project lane)
   safe audit lockfile-support [--json]   (which lockfile formats the installed osv-scanner still reads)
