@@ -205,7 +205,7 @@ func (c *command) planShape(r *lane.Run) *lane.Stop {
 		return stop
 	}
 	known := func(p pkg) bool { return view.Match(ecosystem, p.name).Lane != "none" }
-	for _, one := range c.plan.outside(known) {
+	for _, one := range c.plan.outside(known, func(index string) bool { return registered(view, index) }) {
 		before := !slices.ContainsFunc(one.packages, func(p pkg) bool { return !c.hadLocked(r, p) })
 		c.collect(r, one.text(), before, "pyproject.toml", "uv.lock")
 	}

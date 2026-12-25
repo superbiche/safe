@@ -1795,8 +1795,6 @@ When `install.sh` installs wrappers, the lane is on and the `PATH` it runs with 
 
 ### The uv project lane
 
-This lane is in front of the compiled gate, which no release runs yet: until then `safe gate uv` keeps the ordinary gate.
-
 `uv sync`, `add`, `remove`, `lock` and `run` in a project go through the project lane, on the same switch as npm's (`install.project_lane`).
 They are judged by what they introduce: an advisory that was there before the command is reported and does not stop it. The baseline, the
 evidence, the cooldown, the questions at the operator's terminal and the standing decision per project (`safe run one-shot-project add`) are the
