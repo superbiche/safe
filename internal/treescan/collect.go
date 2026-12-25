@@ -507,7 +507,7 @@ func (c *collector) npm(dir string) ecoaudit.Row {
 		}
 		return notRun(scanner, "unsupported", "no lockfile: these npm dependencies are not audited")
 	}
-	registry, ok := npmRegistry(dir)
+	registry, ok := npmRegistry(dir, c.private.view)
 	if !ok {
 		return notRun(scanner, "unsupported", "the project's .npmrc names a registry of its own, which this audit does not ask; osv-scanner covers the lockfile")
 	}

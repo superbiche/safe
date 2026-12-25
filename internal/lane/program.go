@@ -23,10 +23,10 @@ func Program(g *gate.Gate, child func(*exec.Cmd, time.Duration) int, name, proje
 	if err != nil {
 		return "", ""
 	}
+	if !filepath.IsAbs(path) || Inside(path, project) {
+		return "", "a " + name + " that PATH finds in the project or through a relative entry"
+	}
 	if !shim {
-		if !filepath.IsAbs(path) || Inside(path, project) {
-			return "", "a " + name + " that PATH finds in the project or through a relative entry"
-		}
 		return path, ""
 	}
 	installs, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(path), "../installs"))

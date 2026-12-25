@@ -647,7 +647,9 @@ holds the lockfile and the manifest only, under the operator's npm
 configuration. The project's `.npmrc` is read for one thing, the registry it
 names. When that is a registry of its own, `npm audit` is recorded as
 `unsupported` and asks nobody: npm would expand a `${VARIABLE}` in that address and
-send it there. osv-scanner still covers the lockfile. The audit always covers
+send it there. osv-scanner still covers the lockfile. A scope that is registered as
+private as a whole (`@scope/*`) may have its registry named there: none of its
+packages is in the lockfile that `npm audit` reads. The audit always covers
 development, optional and peer dependencies, whatever the project's
 or the operator's configuration omits from an install.
 

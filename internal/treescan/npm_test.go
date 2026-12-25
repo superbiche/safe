@@ -31,15 +31,52 @@ func TestTheProjectsNpmrcSaysOnlyThatItsRegistryIsThePublicOne(t *testing.T) {
 		if tc.npmrc != "" {
 			write(t, dir+"/.npmrc", tc.npmrc)
 		}
-		if flags, ok := npmRegistry(dir); ok != tc.ok || !slices.Equal(flags, tc.flags) {
+		if flags, ok := npmRegistry(dir, nil); ok != tc.ok || !slices.Equal(flags, tc.flags) {
 			t.Errorf("%q: %q %v", tc.npmrc, flags, ok)
 		}
 	}
 	dir := t.TempDir()
 	write(t, dir+"/.npmrc/file", "")
-	if _, ok := npmRegistry(dir); ok {
+	if _, ok := npmRegistry(dir, nil); ok {
 		t.Error("an .npmrc that cannot be read")
 	}
+}
+
+// A scope of the operator's private registry is left out of what npm reads, so
+// the project may name that registry for it.
+func TestAPrivateScopeKeepsTheAuditOfTheRest(t *testing.T) {
+	const own = "@acme:registry=https://npm.corp.example/\n"
+	for _, tc := range []struct {
+		npmrc string
+		names []string
+		ok    bool
+	}{
+		{own, []string{"@acme/*"}, true},
+		{own + "registry=https://registry.npmjs.org/\n", []string{"@acme/*"}, true},
+		{own, []string{"@acme/core"}, false}, // its other names would be asked about
+		{own, []string{"@other/*"}, false},
+		{"@acme:registry=https://elsewhere.example/\n", []string{"@acme/*"}, false},
+		{"registry=https://npm.corp.example/\n", []string{"@acme/*"}, false},
+	} {
+		dir := t.TempDir()
+		write(t, dir+"/.npmrc", tc.npmrc)
+		if _, ok := npmRegistry(dir, registered(map[string][]string{"npm": tc.names})); ok != tc.ok {
+			t.Errorf("%q with %q registered: %v", tc.npmrc, tc.names, ok)
+		}
+	}
+
+	m := newMachine(t)
+	m.stub(t, "npm", `cat package-lock.json package.json > "$seen.input"
+printf '{"metadata":{"vulnerabilities":{"critical":0,"high":0,"moderate":0,"low":0,"info":0,"total":0}}}'`)
+	project := m.dir + "/project"
+	write(t, project+"/package-lock.json", privateLockfiles["package-lock.json"])
+	write(t, project+"/package.json", `{"name":"app","dependencies":{"@acme/core":"1.0.0","left-pad":"1.3.0"}}`)
+	write(t, project+"/.npmrc", own)
+	if row := m.collector(t, acme).npm(project); row.Status != "ok" {
+		t.Errorf("%+v", row)
+	}
+	hasAll(t, "what npm read", m.seen(t, "npm.input"), "left-pad")
+	hasNone(t, "what npm read", m.seen(t, "npm.input"), "acme", "corp.example")
 }
 
 const npmLock = `{"name":"app","lockfileVersion":3,"packages":{"":{"name":"app","dependencies":{"left-pad":"1.3.0"}},"node_modules/left-pad":{"version":"1.3.0"}}}`
