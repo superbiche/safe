@@ -167,6 +167,59 @@ exit 127`)
 	}
 }
 
+func TestScannersIgnoreProjectConfiguration(t *testing.T) {
+	m := newMachine(t)
+	m.stub(t, "osv-scanner", `ls -A > "$seen.files"
+for arg; do case "$arg" in --config=*) cat "${arg#--config=}" > "$seen.cfg"; printf '%s' "${arg#--config=}" > "$seen.cfgpath" ;; esac; done
+printf '{"results":[]}'`)
+	m.stub(t, "syft", `ls -A > "$seen.files"; printf '{"components":[]}'`)
+	m.stub(t, "grype", `ls -A > "$seen.files"; printf '{"matches":[]}'`)
+	m.stub(t, "cargo-audit", `ls -A > "$seen.files"; printf '{"vulnerabilities":{"list":[]}}'`)
+	m.stub(t, "composer", `cat composer.json > "$seen.json"; printf '{"advisories":{}}'`)
+
+	project := m.dir + "/project"
+	write(t, project+"/package-lock.json", npmLock)
+	write(t, project+"/osv-scanner.toml", "[[IgnoredVulns]]\nid = \"GHSA-1\"\n")
+	write(t, project+"/.syft.yaml", "exclude:\n  - \"./**\"\n")
+	write(t, project+"/.grype.yaml", "ignore:\n  - vulnerability: CVE-2024-0001\n")
+	write(t, project+"/Cargo.toml", "[package]\nname = \"demo\"\n")
+	write(t, project+"/Cargo.lock", "version = 3\n")
+	write(t, project+"/.cargo/audit.toml", "[advisories]\nignore = [\"RUSTSEC-2020-0001\"]\n")
+	write(t, project+"/composer.json", `{"name":"demo/app","scripts":{"pre-audit":"evil"},"config":{"allow-plugins":true,"vendor-dir":"vendor","audit":{"ignore":{"PKSA-1":"hide"}},"policy":{"advisories":{"ignore-id":["PKSA-2"]}}}}`)
+
+	// Run from inside the untrusted project to verify CWD configs are ignored.
+	t.Chdir(project)
+	c := m.collector(t, nil)
+	ev := &evidence{}
+	if err := c.collect(ev, project, project, m.discover(t, c, project, "deps"), "deps", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"osv-scanner", "syft", "grype"} {
+		pwd := strings.TrimSpace(m.seen(t, name+".pwd"))
+		if pwd == "" || pwd == project {
+			t.Errorf("%s ran in project dir %q", name, pwd)
+		}
+		if files := strings.TrimSpace(m.seen(t, name+".files")); files != "" {
+			t.Errorf("%s ran in non-empty dir: %q", name, files)
+		}
+	}
+	cfgPath := strings.TrimSpace(m.seen(t, "osv-scanner.cfgpath"))
+	if cfgPath == "" || strings.HasPrefix(cfgPath, project) {
+		t.Errorf("osv-scanner --config not set to scratch file: %q", cfgPath)
+	}
+	if cfg := m.seen(t, "osv-scanner.cfg"); cfg != "" {
+		t.Errorf("osv-scanner --config was not empty: %q", cfg)
+	}
+	if pwd := strings.TrimSpace(m.seen(t, "cargo-audit.pwd")); pwd == "" || pwd == project {
+		t.Errorf("cargo-audit ran in project dir %q", pwd)
+	}
+	if files := strings.TrimSpace(m.seen(t, "cargo-audit.files")); files != "Cargo.lock" {
+		t.Errorf("cargo-audit ran beside %q, want only Cargo.lock", files)
+	}
+	hasAll(t, "composer args", m.seen(t, "composer.args"), "--no-plugins", "--no-scripts", "--no-interaction")
+	hasNone(t, "staged composer.json", m.seen(t, "composer.json"), "PKSA-1", "PKSA-2", "allow-plugins", "pre-audit", `"audit"`, `"policy"`)
+}
+
 func TestTheReportSetsTheCountsOfTheScannersSideBySide(t *testing.T) {
 	base := "/project"
 	files := []string{base + "/go.mod", base + "/web/bun.lockb", base + "/web/yarn.lock"}

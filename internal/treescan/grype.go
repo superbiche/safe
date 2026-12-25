@@ -23,11 +23,13 @@ type databaseState struct {
 	Detail  string `json:"detail"`
 }
 
-func grypeState(ctx context.Context, tools *audittool.Finder, grype string) databaseState {
+func grypeState(ctx context.Context, tools *audittool.Finder, cwd, grype string) databaseState {
 	if grype == "" {
 		return databaseState{Status: "unavailable", Detail: "grype unavailable"}
 	}
-	out, _, _ := output(tools.Probed(ctx, grype, "db", "status", "-o", "json", "-q"))
+	cmd := tools.Probed(ctx, grype, "db", "status", "-o", "json", "-q")
+	cmd.Dir = cwd
+	out, _, _ := output(cmd)
 	var db *struct {
 		Valid        bool
 		Built, Error string
@@ -51,11 +53,13 @@ func grypeState(ctx context.Context, tools *audittool.Finder, grype string) data
 	return state
 }
 
-func grypeUpdate(ctx context.Context, h *host.Host, tools *audittool.Finder, grype string) error {
+func grypeUpdate(ctx context.Context, h *host.Host, tools *audittool.Finder, cwd, grype string) error {
 	if grypedb.Clean(h.Roots.Home, time.Now()) != nil {
 		audittool.Warnf(h, "could not clean old Grype downloads under the operator home")
 	}
-	_, stderr, code := output(tools.Probed(ctx, grype, "db", "update"))
+	cmd := tools.Probed(ctx, grype, "db", "update")
+	cmd.Dir = cwd
+	_, stderr, code := output(cmd)
 	if code != 0 {
 		return errors.New("grype db update failed: " + audittool.Clean(extract(stderr, 240)))
 	}
@@ -77,7 +81,12 @@ func (r *run) grypeHealthy(m auditmachine.Machine) bool {
 			state = databaseState{Status: "error", Detail: err.Error()}
 		}
 	} else {
-		state = grypeState(r.ctx, r.tools, r.tools.Resolve("grype"))
+		cwd, err := r.scratch("cwd.")
+		if err != nil {
+			state = databaseState{Status: "error", Detail: err.Error()}
+		} else {
+			state = grypeState(r.ctx, r.tools, cwd, r.tools.Resolve("grype"))
+		}
 	}
 	if !state.Healthy {
 		audittool.Warnf(r.h, "%s: grype db health check failed (%s, %s)", m.Name, state.Status, state.Detail)
@@ -103,7 +112,10 @@ func (r *run) grypeDatabase(m auditmachine.Machine) error {
 			err = o.ask(order{Op: "grype-update", Grype: entry.Path("grype")}, &done)
 		}
 	} else {
-		err = grypeUpdate(r.ctx, r.h, r.tools, r.tools.Resolve("grype"))
+		var cwd string
+		if cwd, err = r.scratch("cwd."); err == nil {
+			err = grypeUpdate(r.ctx, r.h, r.tools, cwd, r.tools.Resolve("grype"))
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("%s: Grype DB update failed (%v)", m.Name, err)

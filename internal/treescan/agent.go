@@ -108,9 +108,19 @@ func obey(ctx context.Context, h *host.Host, o order, out io.Writer) error {
 	case "detect":
 		return reply(tools.Detect(), nil)
 	case "grype-health":
-		return reply(grypeState(ctx, tools, o.Grype), nil)
+		cwd, err := h.MkdirTemp("cwd.")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(cwd)
+		return reply(grypeState(ctx, tools, cwd, o.Grype), nil)
 	case "grype-update":
-		return reply(true, grypeUpdate(ctx, h, tools, o.Grype))
+		cwd, err := h.MkdirTemp("cwd.")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(cwd)
+		return reply(true, grypeUpdate(ctx, h, tools, cwd, o.Grype))
 	case "install":
 		return reply(installScanners(ctx, tools, o.File, h.Roots.Home+"/.local/bin"))
 	case "indicators":

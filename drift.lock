@@ -153,7 +153,7 @@ sig = "deddf936688a3fb8"
 [[bindings]]
 doc = "docs/tools-scan.md"
 target = "internal/toolscan/toolscan.go"
-sig = "5ea2d2d21de6c0d4"
+sig = "5c6609a5dee23990"
 
 [[bindings]]
 doc = "docs/tools-scan.md"
