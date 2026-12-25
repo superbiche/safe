@@ -499,7 +499,7 @@ func checkLinks(o Options, rel string, exclude map[string]bool, optional, known 
 			resolved := filepath.Join(o.Source, filepath.Dir(where), dest)
 			pkg := storePackage(resolved)
 			hoistOrphan := pkg != "" && !known[pkg] && inHoistDir(where)
-			if _, err := os.Stat(resolved); err != nil && !optional[pkg] && !hoistOrphan {
+			if _, err := os.Stat(p); err != nil && !optional[pkg] && !hoistOrphan {
 				problems = append(problems, fmt.Sprintf("symlink %s -> %s dangles in the installed tree", where, dest))
 			} else if outside && !systemPath(physical) {
 				problems = append(problems, fmt.Sprintf("symlink %s -> %s leads outside the project through another link", where, dest))

@@ -39,8 +39,14 @@ func TestFollow(t *testing.T) {
 			t.Errorf("%s leads to %s (%v), not %s", path, got, err, want)
 		}
 	}
-	if got, err := r.Follow(root + "/project/tree/gone"); !errors.Is(err, fs.ErrNotExist) || got != root+"/project/packages/none" {
-		t.Errorf("%s %v", got, err)
+	for path, want := range map[string]string{
+		"project/tree/gone":                      root + "/project/packages/none/x",
+		"project/tree/ws/dist/../../../..":       root,
+		"project/tree/ws/dist/../../../tree/abs": "/usr",
+	} {
+		if got, err := r.Follow(root + "/" + path); !errors.Is(err, fs.ErrNotExist) || got != want {
+			t.Errorf("%s leads to %s (%v), not %s", path, got, err, want)
+		}
 	}
 	if _, err := r.Follow(root + "/project/tree/round"); !errors.Is(err, syscall.ELOOP) {
 		t.Error(err)

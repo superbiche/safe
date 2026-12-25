@@ -194,6 +194,12 @@ func TestVendorLinks(t *testing.T) {
 	check("symlink vendor/foo/bar/steal -> ../../acme/local/out leads outside the project through another link")
 	link("../../acme/local/deep/../../..", source+"/vendor/foo/bar/steal")
 	check("symlink vendor/foo/bar/steal -> ../../acme/local/deep/../../.. leads outside the project through another link")
+	if err := errors.Join(os.MkdirAll(source+"/packages/local/build", 0o755), os.MkdirAll(source+"/vendor/foo/bar/a/b/c/d", 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	link("../../../../../../acme/local", source+"/vendor/foo/bar/a/b/c/d/ws")
+	link("a/b/c/d/ws/build/../../../..", source+"/vendor/foo/bar/steal")
+	check("symlink vendor/foo/bar/steal -> a/b/c/d/ws/build/../../../.. leads outside the project through another link")
 	os.Remove(source + "/vendor/foo/bar/steal")
 	link(outside, source+"/vendor/foo")
 	check("package directory ../foo/bar is reached through a link")

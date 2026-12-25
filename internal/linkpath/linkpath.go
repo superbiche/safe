@@ -34,10 +34,12 @@ func New(trees map[string]string) *Resolver {
 
 // Follow resolves an absolute path as the kernel does: a ".." after a link
 // leaves the directory that the link leads to, whatever the text of the path
-// suggests. It returns where the path ends, without a link in it. A path that
-// ends nowhere gives the first name that is missing, and fs.ErrNotExist.
+// suggests. It returns where the path ends, without a link in it. When a name
+// on the way is missing, a build can still create it: the answer is where the
+// path ends once that name is a directory, with fs.ErrNotExist.
 func (r *Resolver) Follow(path string) (string, error) {
 	at, rest := "/", path
+	var missing error
 	for links := 0; rest != ""; {
 		var name string
 		name, rest, _ = strings.Cut(rest, "/")
@@ -56,7 +58,7 @@ func (r *Resolver) Follow(path string) (string, error) {
 		info, err := os.Lstat(r.now(next))
 		switch {
 		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
-			return next, fs.ErrNotExist
+			missing = fs.ErrNotExist
 		case err != nil:
 			return next, err
 		case info.IsDir():
@@ -77,7 +79,7 @@ func (r *Resolver) Follow(path string) (string, error) {
 		}
 		at = next
 	}
-	return at, nil
+	return at, missing
 }
 
 func (r *Resolver) now(path string) string {

@@ -1,6 +1,7 @@
 package nodetree
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -443,6 +444,20 @@ func TestALinkThroughAnotherLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantProblems(t, r, "symlink node_modules/pkg/escape -> a/b/c/ws/../../.. leads outside the project through another link")
+	// packages/ws/dist is built in the source only, and the target can build it
+	// later. packages/ws/none is nowhere.
+	for text, why := range map[string]string{
+		"a/b/c/ws/dist/../../../..":            "leads outside the project through another link",
+		"a/b/c/ws/none/../../../node_modules/": "dangles in the installed tree",
+	} {
+		if err := errors.Join(os.Remove(src+"/node_modules/pkg/escape"), os.Symlink(text, src+"/node_modules/pkg/escape")); err != nil {
+			t.Fatal(err)
+		}
+		if r, err = Check(opts); err != nil {
+			t.Fatal(err)
+		}
+		wantProblems(t, r, "symlink node_modules/pkg/escape -> "+text+" "+why)
+	}
 }
 
 func TestSymlinkedModulesDirectory(t *testing.T) {
