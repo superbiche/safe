@@ -70,6 +70,17 @@ func affectedEntries(record map[string]any, ecosystem, name string) ([]map[strin
 	return own, nil
 }
 
+// OSVSeverity returns the band of an OSV record for one package under the
+// severity source order (database label, ecosystem label, CVSS vectors, KEV
+// floor; without the catalog, the most severe of every source).
+func OSVSeverity(record map[string]any, ecosystem, name string, catalog *kev.Catalog) (string, error) {
+	affected, err := affectedEntries(record, ecosystem, name)
+	if err != nil {
+		return "", err
+	}
+	return severity(record, affected, catalog)
+}
+
 // severity is the band of an OSV record for one package, whose entries are
 // affected. Each source is a general score, not the severity in a project, so
 // they do not add up: the database's own label decides, the ecosystem's comes
