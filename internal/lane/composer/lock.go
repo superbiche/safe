@@ -95,6 +95,7 @@ type pkg struct {
 	// cloneRef its commit.
 	clone, cloneRef    string
 	packagist, patches bool // Packagist listed it; it brings patches for others
+	installerName      string
 	requires, provides []string
 	bins               []string
 	// odd says what about the entry has no place in the lane's reading of it.
@@ -146,6 +147,7 @@ func readPackage(entry object) (pkg, error) {
 		}
 	}
 	p.packagist, p.patches = entry.text("notification-url") == packagistNotify, len(entry.object("extra").object("patches")) > 0
+	p.installerName = entry.object("extra").text("installer-name")
 	for name := range entry.object("require") {
 		p.requires = append(p.requires, strings.ToLower(name))
 	}

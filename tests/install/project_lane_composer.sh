@@ -337,7 +337,8 @@ case_plugins() {
   setup "${FUNCNAME[0]}"
   packages '[{name: "acme/dev", version: "3.0.0", files: {"a.php": "<?php"}},
     {name: "acme/plugin", version: "1.0.0", type: "composer-plugin", require: {"composer-plugin-api": "^2.0"}, extra: {class: "P"}, autoload: {"psr-4": {"": "src"}}, files: {"src/P.php": "<?php touch(\"'"${CASE}"'/never\"); class P {}"}},
-    {name: "pestphp/pest-plugin", version: "3.0.0", type: "composer-plugin", require: {"composer-plugin-api": "^2.0"}, extra: {class: "Q"}, files: {"src/Q.php": "<?php class Q {}"}}]'
+    {name: "pestphp/pest-plugin", version: "3.0.0", type: "composer-plugin", require: {"composer-plugin-api": "^2.0"}, extra: {class: "Q"}, files: {"src/Q.php": "<?php class Q {}"}},
+    {name: "composer/installers", version: "v2.3.0", type: "composer-plugin", require: {"composer-plugin-api": "^2.0"}, extra: {class: "I"}, files: {"src/I.php": "<?php class I {}"}}]'
   printf '%s' '{"require": {"acme/plugin": "1.0.0"}, "config": {"allow-plugins": {"acme/plugin": true}}}' > "${PROJ}/composer.json"
   commit_all
   lane update
@@ -360,6 +361,16 @@ case_plugins() {
   printf '{"allow-plugins": {"acme/plugin": true}}' > "${USER_HOME}/.composer/auth.json"
   lane update
   expect "a plugin enabled by global auth.json leaves the lane" "${LEFT}" "acme/plugin"
+  rm -f "${USER_HOME}/.composer/auth.json"
+  # composer/installers with extra.installer-paths targeting a library leaves the lane when committed.
+  printf '%s' '{"require": {"composer/installers": "v2.3.0", "acme/dev": "3.0.0"}, "config": {"allow-plugins": {"composer/installers": true}},
+    "extra": {"installer-paths": {"custom/{$name}/": ["acme/dev"]}}}' > "${PROJ}/composer.json"
+  rm -f "${PROJ}/composer.lock"
+  lane update
+  expect "uncommitted installer-paths targeting a package is refused" 100 "installer-paths"
+  commit_all
+  lane update
+  expect "committed installer-paths targeting a package leaves the lane" "${LEFT}" "installer-paths"
 }
 
 # never_asked <name>: no request for public evidence and no scanner had it. The blocklist, which has it, is a file of this machine.

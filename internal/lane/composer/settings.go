@@ -248,18 +248,68 @@ var frameworks = strings.Fields(`agl aimeos akaunting annotatecms asgard attogra
 // elsewhere are the prefixes of common types that are no framework's.
 var elsewhere = strings.Fields(`composer- symfony- phpstan- phpcodesniffer- psalm- rector-`)
 
-// movesPackages: the plugin gives the packages of some types a directory
-// outside vendor. A version the lane has not read can know more of them.
-func movesPackages(_ *command, _ *lane.Run, _ manifest, lock *lockfile, plugin pkg) (string, []string) {
+// movesPackages: the plugin gives the packages of some types, or those named
+// by extra.installer-paths, a directory outside vendor. A version or branch
+// the lane has not read can know more of them.
+func movesPackages(_ *command, _ *lane.Run, own manifest, lock *lockfile, plugin pkg) (string, []string) {
+	extra := own.object.object("extra")
+	if paths, given := extra["installer-paths"]; given && paths != nil {
+		custom, ok := paths.(map[string]any)
+		if !ok {
+			return "configures extra.installer-paths", []string{"composer.json"}
+		}
+		if len(custom) > 0 {
+			if why := matchesInstallerPaths(custom, lock); why != "" {
+				return why, []string{"composer.lock", "composer.json"}
+			}
+		}
+	}
 	for _, p := range lock.packages {
+		if p.installerName != "" {
+			return "installs " + p.name + " outside vendor (extra.installer-name)", []string{"composer.lock", "composer.json"}
+		}
 		framework := slices.ContainsFunc(frameworks, func(name string) bool { return strings.HasPrefix(p.kind, name+"-") })
-		later := plugin.atLeast(2, 4) && strings.Contains(p.kind, "-") &&
+		later := (plugin.atLeast(2, 4) || plugin.branch()) && strings.Contains(p.kind, "-") &&
 			!slices.ContainsFunc(elsewhere, func(prefix string) bool { return strings.HasPrefix(p.kind, prefix) })
 		if framework || later {
 			return "installs " + p.name + " outside vendor (its type is " + p.kind + ")", []string{"composer.lock", "composer.json"}
 		}
 	}
 	return "", nil
+}
+
+func matchesInstallerPaths(custom map[string]any, lock *lockfile) string {
+	var matchers []string
+	for _, value := range custom {
+		switch v := value.(type) {
+		case string:
+			matchers = append(matchers, v)
+		case []any:
+			for _, item := range v {
+				s, ok := item.(string)
+				if !ok {
+					return "configures extra.installer-paths"
+				}
+				matchers = append(matchers, s)
+			}
+		default:
+			return "configures extra.installer-paths"
+		}
+	}
+	for _, p := range lock.packages {
+		vendor, _, _ := strings.Cut(p.name, "/")
+		for _, m := range matchers {
+			switch {
+			case strings.HasPrefix(m, "type:") && strings.EqualFold(p.kind, strings.TrimPrefix(m, "type:")):
+				return "installs " + p.name + " outside vendor (extra.installer-paths)"
+			case strings.HasPrefix(m, "vendor:") && strings.EqualFold(vendor, strings.TrimPrefix(m, "vendor:")):
+				return "installs " + p.name + " outside vendor (extra.installer-paths)"
+			case strings.EqualFold(p.name, m):
+				return "installs " + p.name + " outside vendor (extra.installer-paths)"
+			}
+		}
+	}
+	return ""
 }
 
 // mergesFiles: the plugin adds the requirements of other files to the ones of
