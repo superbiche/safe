@@ -181,7 +181,7 @@ func TestDecodeRefusesUnicodeFoldedRepeats(t *testing.T) {
 func TestTheSummarySaysWhatWasNotAsked(t *testing.T) {
 	zero, two := 0, 2
 	r, err := Build(Metadata{Date: "2026-01-01"}, Artifacts{SBOM: []byte(`{"components":[]}`), OSV: []byte(`{"results":[]}`), Grype: []byte(`{"matches":[]}`),
-		Audits: []byte(`[]`), Source: []byte(`{"scanned_files":0,"total":0,"findings":[]}`), PrivateOmitted: map[string]int{"npm": 4, "python": 1, "go": 2},
+		Audits: []byte(`[]`), Source: []byte(`{"scanned_files":0,"total":0,"findings":[]}`), PrivateOmitted: map[string]int{"npm": 4, "python": 1, "go": 2, "composer": 3},
 		Lockfiles: []LockfileCount{{Path: "a/bun.lock", OSV: &zero, Syft: &two}, {Path: "b/uv.lock", OSV: &two, Syft: &two}, {Path: "c/go.mod", Syft: &two}}})
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +190,7 @@ func TestTheSummarySaysWhatWasNotAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"left out of the public advisory questions: python: 1, go: 2\n", "  a/bun.lock: osv-scanner read no package, the inventory has 2\n"} {
+	for _, want := range []string{"left out of the public advisory questions: python: 1, go: 2, composer: 3\n", "  a/bun.lock: osv-scanner read no package, the inventory has 2\n"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q in\n%s", want, text)
 		}

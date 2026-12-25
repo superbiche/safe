@@ -38,17 +38,19 @@ func TestAScanAsksNoPublicServiceAboutAPrivatePackage(t *testing.T) {
 	m := newMachine(t)
 	m.stub(t, "osv-scanner", readsLocks)
 	m.stub(t, "syft", `cat "${1#dir:}"/*lock* "${1#dir:}/go.mod" > "$seen.input"
-printf '{"components":[{"name":"core","purl":"pkg:npm/%%40acme/core@1.0.0"},{"name":"left-pad","purl":"pkg:npm/left-pad@1.3.0"}]}'`)
+printf '{"components":[{"name":"core","purl":"pkg:npm/%%40acme/core@1.0.0"},{"name":"acme/core","purl":"pkg:composer/acme/core@1.0.0"},{"name":"left-pad","purl":"pkg:npm/left-pad@1.3.0"}]}'`)
 	m.stub(t, "grype", `cat "${1#sbom:}" > "$seen.input"; printf '{"matches":[]}'`)
 	m.stub(t, "npm", "cat ./* > \"$seen.input\"\n"+noAdvisories)
+	m.stub(t, "composer", `case "$*" in *--locked*) cat composer.json composer.lock >> "$seen.input"; printf '{"advisories":{}}' ;; *) echo "No installed packages found" >&2; exit 1 ;; esac`)
 	m.stub(t, "pip-audit", `for arg; do [ ! -f "$arg" ] || cat "$arg" >> "$seen.input"; done; printf '{"dependencies":[]}'`)
 	m.stub(t, "govulncheck", `printf '%s %s %s' "$GOPRIVATE" "$GONOPROXY" "$GONOSUMDB" > "$seen.input"; printf '{"config":{}}'`)
 
 	base := m.dir + "/project"
-	for _, name := range []string{"package-lock.json", "uv.lock", "go.mod"} {
+	for _, name := range []string{"package-lock.json", "uv.lock", "go.mod", "composer.lock"} {
 		write(t, filepath.Join(base, name), privateLockfiles[name])
 	}
 	write(t, base+"/package.json", `{"name":"app","dependencies":{"@acme/core":"1.0.0","left-pad":"1.3.0"}}`)
+	write(t, base+"/composer.json", `{"name":"demo/app","require":{"acme/core":"^1.0","left-pad/pkg":"^1.3"}}`)
 	write(t, base+"/requirements.txt", "acme-core==1.0.0\nleft-pad==1.3.0\n")
 	write(t, base+"/go.sum", "")
 	c := m.collector(t, acme)
@@ -56,13 +58,13 @@ printf '{"components":[{"name":"core","purl":"pkg:npm/%%40acme/core@1.0.0"},{"na
 	if err := c.collect(ev, base, base, m.discover(t, c, base, "deps"), "deps", nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"osv-scanner", "npm", "pip-audit", "grype"} {
+	for _, name := range []string{"osv-scanner", "npm", "composer", "pip-audit", "grype"} {
 		input := strings.ToLower(m.seen(t, name+".input") + m.seen(t, name+".args"))
 		hasAll(t, name, input, "left-pad")
-		hasNone(t, name, input, "@acme", "%40acme", "acme-core==", `"acme-core"`, "git.acme.example/team/core")
+		hasNone(t, name, input, "@acme", "%40acme", "acme-core==", `"acme-core"`, "git.acme.example/team/core", "acme/core", "acme/dev", "acme/other")
 	}
-	hasAll(t, "syft", m.seen(t, "syft.input"), "@acme/core", "acme-core", "git.acme.example/team/core", "left-pad")
-	hasAll(t, "the inventory", string(ev.SBOM), "%40acme/core")
+	hasAll(t, "syft", m.seen(t, "syft.input"), "@acme/core", "acme-core", "git.acme.example/team/core", "acme/core", "left-pad")
+	hasAll(t, "the inventory", string(ev.SBOM), "%40acme/core", "composer/acme/core")
 	if got := m.seen(t, "govulncheck.input"); got != strings.Repeat(" git.acme.example/team", 3)[1:] {
 		t.Errorf("Go would ask the public proxy: %q", got)
 	}
@@ -71,8 +73,15 @@ printf '{"components":[{"name":"core","purl":"pkg:npm/%%40acme/core@1.0.0"},{"na
 			t.Errorf("%s: %+v", name, row)
 		}
 	}
-	if ev.Omitted["npm"] == 0 || ev.Omitted["python"] == 0 || ev.Omitted["go"] == 0 {
+	if ev.Omitted["npm"] == 0 || ev.Omitted["python"] == 0 || ev.Omitted["go"] == 0 || ev.Omitted["composer"] == 0 {
 		t.Errorf("omitted: %v", ev.Omitted)
+	}
+
+	// An installed vendor/ tree carrying a private Composer package must not
+	// be handed to composer audit.
+	write(t, base+"/vendor/composer/installed.json", `{"packages":[{"name":"acme/core","version":"1.0.0"}]}`)
+	if row := c.composer(base); row.Status != "error" || row.Note == nil || !strings.Contains(*row.Note, "private package") {
+		t.Errorf("installed vendor with private composer package: %+v", row)
 	}
 }
 

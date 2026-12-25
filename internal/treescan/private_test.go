@@ -122,6 +122,12 @@ require (
 
 replace git.acme.example/team/core => ../core
 `,
+	"composer.lock": `{"content-hash":"abc","packages":[
+  {"name":"acme/core","version":"1.0.0","dist":{"url":"https://satis.corp.example/acme/core.zip"},"require":{"left-pad/pkg":"^1.3"}},
+  {"name":"left-pad/pkg","version":"1.3.0","require":{"acme/core":"^1.0","acme/other":"^1.0"}}
+],"packages-dev":[
+  {"name":"acme/dev","version":"0.1.0"}
+]}`,
 }
 
 func TestAPublicServiceIsNeverGivenAPrivateName(t *testing.T) {
@@ -138,7 +144,7 @@ func TestAPublicServiceIsNeverGivenAPrivateName(t *testing.T) {
 				t.Fatalf("%+v %v", file, ok)
 			}
 			public := strings.ToLower(read(t, file.path))
-			hasNone(t, name, public, "@acme/", "@acme%2f", "acme-core", "acme_core", "acme.core", "git.acme.example/team")
+			hasNone(t, name, public, "@acme/", "@acme%2f", "acme-core", "acme_core", "acme.core", "git.acme.example/team", "acme/core", "acme/dev", "acme/other")
 			hasAll(t, name, public, "left-pad", "1.3.0")
 			if n := p.omitted[lockfileEcosystem(name)]; n == 0 {
 				t.Error("the report would not say that something was left out")
@@ -156,7 +162,7 @@ func TestAPublicServiceIsNeverGivenAPrivateName(t *testing.T) {
 func TestALockfileWithoutPrivateNamesIsGivenAsItIs(t *testing.T) {
 	for name, text := range privateLockfiles {
 		lock := write(t, filepath.Join(t.TempDir(), name), text)
-		other := map[string][]string{"npm": {"@other/*"}, "python": {"other"}, "go": {"other.example/x"}}
+		other := map[string][]string{"npm": {"@other/*"}, "python": {"other"}, "go": {"other.example/x"}, "composer": {"other/*"}}
 		for _, names := range []map[string][]string{nil, other} {
 			if file, ok := filterFor(t, names).lockfile(lock); !ok || file.path != lock {
 				t.Errorf("%s, %v: %+v %v", name, names, file, ok)
@@ -166,7 +172,7 @@ func TestALockfileWithoutPrivateNamesIsGivenAsItIs(t *testing.T) {
 }
 
 func TestAPrivateNameIsAWholeName(t *testing.T) {
-	p := filterFor(t, map[string][]string{"npm": {"@acme/core", "@wide/*"}, "python": {"acme-core"}, "go": {"git.acme.example/team"}})
+	p := filterFor(t, map[string][]string{"npm": {"@acme/core", "@wide/*"}, "python": {"acme-core"}, "go": {"git.acme.example/team"}, "composer": {"acme/core", "wide/*"}})
 	for _, tc := range []struct {
 		eco, text string
 		want      bool
@@ -177,6 +183,8 @@ func TestAPrivateNameIsAWholeName(t *testing.T) {
 		{"python", "acme-core-extra", false}, {"python", "my-acme-core", false}, {"python", "acmecore", false},
 		{"go", "git.acme.example/team", true}, {"go", "git.acme.example/team/app/v2 v2.0.0", true},
 		{"go", "git.acme.example/teams", false}, {"go", "mirror.example/git.acme.example/team", false},
+		{"composer", "acme/core", true}, {"composer", "https://satis.example/acme/core/1.0.0.zip", true},
+		{"composer", "acme/core-utils", false}, {"composer", "myacme/core", false}, {"composer", "wide/pkg", true}, {"composer", "wider/pkg", false},
 	} {
 		if got := p.mentions(tc.eco, tc.text); got != tc.want {
 			t.Errorf("%s %q: %v", tc.eco, tc.text, got)
@@ -192,9 +200,10 @@ func TestTheInventoryOfGrypeHasNoPrivateComponent(t *testing.T) {
 	const sbom = `{"bomFormat":"CycloneDX","components":[
 	  {"name":"core","purl":"pkg:npm/%40acme/core@1.0.0"},{"name":"acme-core","purl":"pkg:pypi/acme-core@1.0.0"},
 	  {"name":"git.acme.example/team/x","purl":"pkg:golang/git.acme.example/team/x@v1.0.0?type=module"},
+	  {"name":"acme/core","purl":"pkg:composer/acme/core@1.0.0"},
 	  {"name":"left-pad","purl":"pkg:npm/left-pad@1.3.0"},{"name":"acme-core","purl":"pkg:deb/acme-core@1.0.0"}]}`
 	got := string(filterFor(t, acme).inventory([]byte(sbom)))
-	hasNone(t, "inventory", got, "%40acme", "pypi/acme-core", "git.acme.example")
+	hasNone(t, "inventory", got, "%40acme", "pypi/acme-core", "git.acme.example", "composer/acme/core")
 	hasAll(t, "inventory", got, "CycloneDX", "left-pad", "pkg:deb/acme-core")
 	for _, text := range []string{"not json", `{"components":{}}`} {
 		if got := string(filterFor(t, acme).inventory([]byte(text))); got != text {

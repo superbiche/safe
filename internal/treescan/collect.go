@@ -501,7 +501,7 @@ func (c *collector) npm(dir string) ecoaudit.Row {
 // and scripts on the command line.
 func (c *collector) composer(dir string) ecoaudit.Row {
 	const scanner = "composer-audit"
-	stage, vendor, err := c.stageComposer(dir)
+	stage, vendor, lockHidden, err := c.stageComposer(dir)
 	if err != nil {
 		return notRun(scanner, "error", err.Error())
 	}
@@ -516,6 +516,9 @@ func (c *collector) composer(dir string) ecoaudit.Row {
 		!regular(filepath.Join(dir, "composer.lock")) {
 		return ecoaudit.Normalize(scanner, out, "installed", "")
 	}
+	if lockHidden {
+		return notRun(scanner, "error", "composer audit was not given the lockfile: a private package could not be left out")
+	}
 	out = c.in(stage, "composer", env, "audit", "--locked", "--no-plugins", "--no-scripts", "--no-interaction", "--format=json")
 	evidence := "lock"
 	// Composer gives the same refusal when it read an installed tree whose
@@ -526,17 +529,18 @@ func (c *collector) composer(dir string) ecoaudit.Row {
 	return ecoaudit.Normalize(scanner, out, evidence, "audited composer.lock (no installed packages)")
 }
 
-// stageComposer copies a sanitized composer.json and any composer.lock into a
-// private directory so project audit ignores, plugins and scripts cannot
-// suppress findings or run code.
-func (c *collector) stageComposer(dir string) (stage, vendor string, err error) {
+// stageComposer copies a sanitized composer.json and any filtered composer.lock
+// into a private directory so project audit ignores, plugins and scripts cannot
+// suppress findings or run code, and registered private Composer packages never
+// reach public Packagist.
+func (c *collector) stageComposer(dir string) (stage, vendor string, lockHidden bool, err error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "composer.json"))
 	if err != nil {
-		return "", "", errors.New("composer.json could not be read")
+		return "", "", false, errors.New("composer.json could not be read")
 	}
 	var doc map[string]any
 	if json.Unmarshal(raw, &doc) != nil || doc == nil {
-		return "", "", errors.New("composer.json could not be parsed")
+		return "", "", false, errors.New("composer.json could not be parsed")
 	}
 	vendor = c.h.Caller.Get("COMPOSER_VENDOR_DIR")
 	cfg, _ := doc["config"].(map[string]any)
@@ -551,6 +555,27 @@ func (c *collector) stageComposer(dir string) (stage, vendor string, err error) 
 	if !filepath.IsAbs(vendor) {
 		vendor = filepath.Join(dir, vendor)
 	}
+	if c.private.names["composer"] != nil {
+		installed := filepath.Join(vendor, "composer", "installed.json")
+		if regular(installed) {
+			installedRaw, readErr := os.ReadFile(installed)
+			if readErr != nil || c.private.mentions("composer", string(installedRaw)) {
+				return "", "", false, errors.New("composer audit was not given the installed tree: a private package could not be left out")
+			}
+		}
+		for _, depKey := range []string{"require", "require-dev", "replace", "provide", "conflict", "suggest"} {
+			if deps, ok := doc[depKey].(map[string]any); ok {
+				for k := range deps {
+					if c.private.starts("composer", k) {
+						delete(deps, k)
+					}
+				}
+			}
+		}
+		if name, ok := doc["name"].(string); ok && c.private.starts("composer", name) {
+			doc["name"] = "safe/private-omitted"
+		}
+	}
 	delete(doc, "scripts")
 	delete(doc, "plugins")
 	cleanCfg := map[string]any{}
@@ -564,23 +589,28 @@ func (c *collector) stageComposer(dir string) (stage, vendor string, err error) 
 	doc["config"] = cleanCfg
 	stagedJSON, err := json.Marshal(doc)
 	if err != nil {
-		return "", "", errors.New("composer.json could not be staged")
+		return "", "", false, errors.New("composer.json could not be staged")
 	}
 	stage, err = os.MkdirTemp(c.work, "composer.")
 	if err != nil {
-		return "", "", errors.New("composer audit scratch directory failed")
+		return "", "", false, errors.New("composer audit scratch directory failed")
 	}
 	if err := os.WriteFile(filepath.Join(stage, "composer.json"), stagedJSON, 0o600); err != nil {
-		return "", "", errors.New("composer.json could not be staged")
+		return "", "", false, errors.New("composer.json could not be staged")
 	}
 	lockPath := filepath.Join(dir, "composer.lock")
 	if regular(lockPath) {
-		lockRaw, err := os.ReadFile(lockPath)
-		if err != nil || os.WriteFile(filepath.Join(stage, "composer.lock"), lockRaw, 0o600) != nil {
-			return "", "", errors.New("composer.lock could not be staged")
+		file, ok := c.private.lockfile(lockPath)
+		if !ok {
+			lockHidden = true
+		} else {
+			lockRaw, err := os.ReadFile(file.path)
+			if err != nil || os.WriteFile(filepath.Join(stage, "composer.lock"), lockRaw, 0o600) != nil {
+				return "", "", false, errors.New("composer.lock could not be staged")
+			}
 		}
 	}
-	return stage, vendor, nil
+	return stage, vendor, lockHidden, nil
 }
 
 // cargo names the lockfile: without one, cargo-audit would write it. The
