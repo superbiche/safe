@@ -280,7 +280,7 @@ var calls = map[string]struct {
 	"scan_report": {2, 0, func(r *Run, a []string) (int, error) {
 		r.Project = a[1]
 		r.Plan.Lockfile = filepath.Join(r.Project, r.Manager.Lockfile())
-		r.startScan()
+		r.startScan(scanLimit)
 		r.scan()
 		return 0, nil
 	}},

@@ -46,6 +46,14 @@ func (r *Run) readPreviousTree() *previousTree {
 	return &previousTree{raw: raw}
 }
 
+// Carried reports whether the package folder at a path of the project was in the
+// tree before this command and is the same one: its scripts were reported when
+// it was installed, and what they built is still there.
+func (r *Run) Carried(at string) bool {
+	before := r.facts.carried[at+"/package.json"]
+	return before != "" && before == projectlane.FileIdentity(r.Project+"/"+at+"/package.json")
+}
+
 // listedScripts is how many packages a line names.
 const listedScripts = 25
 
