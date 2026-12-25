@@ -124,6 +124,9 @@ The same lane runs in front of the pnpm gate for pnpm 11 and 12 (`internal/lane/
 The same lane runs in front of the yarn gate for Yarn 3.3 to 4 (`internal/lane/yarn`). See
 [configuration](configuration.md#the-yarn-berry-project-lane), also for what it does with a `node_modules` that is already there.
 
+The same lane runs in front of the bun gate for Bun 1.4 and 1.5 with a text lockfile (`internal/lane/bun`). See
+[configuration](configuration.md#the-bun-project-lane).
+
 ## Release Binaries
 
 Release binaries (GitHub, GitLab and similar release assets) are installed
