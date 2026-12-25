@@ -157,3 +157,46 @@ func TestAToleratedWarningIsAnApprovalOfTheDefaultSourceOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestSignedStatementAppliesOnlyToPublicDefaultSource(t *testing.T) {
+	const granted = `"applied":["left@1.0.0"],"granted":["npm:left@1.0.0"],"block_overrides":{"npm:left@1.0.0":["GHSA-crit"]}`
+	pin := `{"packages":{"left":{"version":"1.0.0","ecosystem":"npm","followed_from":"rainbow"}}}`
+	for _, one := range []struct {
+		name, state, pin, osv string
+		want                  int
+	}{
+		{"followed install on custom registry", `"installed":["npm:left@1.0.0"]`, `{}`, highAdvisory, exitWarn},
+		{"followed grant on custom registry", granted, pin, highAdvisory, exitTolerated},
+		{"followed block override on custom registry", granted, pin, critical, exitBlock},
+	} {
+		d := newDesk(t)
+		d.follow(one.state)
+		d.write("config/run/host-allow.json", one.pin)
+		d.answers["left@1.0.0"] = one.osv
+		code, _, errOut := d.run(d.Package, "left@1.0.0", "--ecosystem", "npm", "--registry", "https://evil.example", "--gate", "install")
+		if code != one.want {
+			t.Errorf("%s: exit %d, want %d\n%s", one.name, code, one.want, errOut)
+		}
+	}
+	// Even on a trusted custom registry where the verdict is GO, a signed statement
+	// speaks only of the public default source and must not clear Socket consent.
+	dTrust := newDesk(t)
+	dTrust.configure(`{"install":{"cooldown_days":0,"socket":{"mode":"auto"},"trusted_registries":["https://trusted.example"]},"follow":{"signers":["` + strings.ToLower(signer) + `"]}}`)
+	dTrust.write("config/run/follow-state.json", strings.Replace(strings.Replace(followed, "MORE", granted+`,"installed":["npm:left@1.0.0"]`, 1), `:7,`, `:"7",`, 1))
+	dTrust.write("config/run/host-allow.json", pin)
+	if code, _, errOut := dTrust.run(dTrust.Package, "left@1.0.0", "--ecosystem", "npm", "--registry", "https://trusted.example", "--gate", "install"); code != exitConsent {
+		t.Errorf("followed grant/install on trusted custom registry: exit %d, want %d\n%s", code, exitConsent, errOut)
+	}
+	// An install peer carries its own source digest, so a matching custom source still applies.
+	d := newDesk(t)
+	d.answers["left@1.0.0"] = highAdvisory
+	d.peers.Decisions = func() []PeerDecision {
+		return []PeerDecision{{
+			Ecosystem: "npm", Name: "left", Version: "1.0.0",
+			Source: digest([]byte("explicit:https://npm.example")), Origin: "tuxedo", Generation: "3", Signer: "k",
+		}}
+	}
+	if code, _, errOut := d.run(d.Package, "left@1.0.0", "--ecosystem", "npm", "--registry", "https://npm.example", "--gate", "install"); code != exitFollowed {
+		t.Errorf("peer decision for matching custom source: exit %d, want %d\n%s", code, exitFollowed, errOut)
+	}
+}

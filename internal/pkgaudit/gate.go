@@ -139,13 +139,14 @@ func (g *gateRun) followed(code int, s statement, version, covered string, cause
 
 // elsewhere is the statement of a machine that installed this version.
 func (g *gateRun) elsewhere(version string) (statement, bool) {
-	if s, ok := g.followedInstall(g.q.ecosystem, g.q.name, version); ok {
+	id := g.artifact(version)
+	if s, ok := g.followedInstall(id); ok {
 		return s, true
 	}
 	if !g.single {
 		return statement{}, false
 	}
-	return g.peerInstall(g.artifact(version), nil)
+	return g.peerInstall(id, nil)
 }
 
 func (g *gateRun) clean() (int, error) {
@@ -158,7 +159,7 @@ func (g *gateRun) clean() (int, error) {
 			covered = "socket_consent"
 		}
 		if pin, ok := g.hostGrant(g.q.ecosystem, g.q.name, g.resolved.versions...); ok {
-			if s, ok := g.followedGrant(g.q.ecosystem, g.q.name, pin); ok {
+			if s, ok := g.followedGrant(g.artifact(pin.version), pin); ok {
 				return g.followed(exitFollowedGrant, s, pin.version, covered, g.Causes)
 			}
 		}
@@ -230,7 +231,7 @@ func (g *gateRun) warned() (int, error) {
 	warned := g.warnedVersions()
 	if pin, ok := g.hostGrant(g.q.ecosystem, g.q.name, warned...); ok && g.resolved.ok {
 		g.say("host-allow entry %s@%s matches every warned resolved version; allowing", g.q.name, pin.version)
-		if s, ok := g.followedGrant(g.q.ecosystem, g.q.name, pin); ok {
+		if s, ok := g.followedGrant(g.artifact(pin.version), pin); ok {
 			return g.followed(exitFollowedGrant, s, pin.version, "warn", g.Causes)
 		}
 		if g.approved || pin.followed == "" && g.id.source == implicitDefault {
@@ -294,7 +295,7 @@ func (g *gateRun) blocked() (int, error) {
 		}
 		var found bool
 		if pin, found = g.hostGrant(g.q.ecosystem, g.q.name, g.version); found {
-			if s, ok := g.followedGrant(g.q.ecosystem, g.q.name, pin); ok && s.overridesBlock(g.q.ecosystem, g.q.name, pin, ids) {
+			if s, ok := g.followedGrant(g.id, pin); ok && s.overridesBlock(g.q.ecosystem, g.q.name, pin, ids) {
 				return g.followed(exitFollowedGrant, s, pin.version, "block_override", causes)
 			}
 			covered = covers(pin.overrides, ids)
