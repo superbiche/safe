@@ -114,10 +114,11 @@ through two steps in this order:
    `~/go/bin`, `~/.cargo/bin`, `~/.local/share/mise/shims` — for a scanner
    installed since the last detection. They are the OPERATOR's own (the passwd entry of the user the program runs as, never `HOME`).
 
-A scanner that starts another program by its name (`govulncheck` starts `go`, a scanner written for Node starts `node`)
+A scanner that starts another program by its name (`govulncheck` and `osv-scanner` start `go`, a scanner written for Node starts `node`)
 finds it in the same install directories, the system directories, `/usr/local/bin` and `/usr/local/go/bin`, in that order. The caller's PATH is not
-searched: a `go` that a project puts first on PATH would otherwise answer for the check. `safe audit tools-report` and `safe doctor`
-name a program that a scanner needs and that only the caller's PATH holds: install it, or link it, into `~/.local/bin`.
+searched: a `go` that a project puts first on PATH would otherwise answer for the check. A wrapper of safe is passed over: the scanner gets the next
+program of that name, the one mise names for your user when it is a mise shim, or the one safe moved aside for its wrapper. `safe audit tools-report` and `safe doctor`
+name a program that a scanner needs and that only the caller's PATH holds: install it, or link it, into one of these directories.
 A package manager the audit runs keeps the caller's PATH first.
 
 No directory comes from the environment: `SAFE_AUDIT_SCANNER_DIR`, which used to be looked in first (and put on the PATH of a command, and handed to the remote copy of a

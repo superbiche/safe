@@ -174,3 +174,113 @@ func TestTheCallersManagerIsNeverAWrapper(t *testing.T) {
 		}
 	}
 }
+
+// What a scanner starts by name is not a wrapper of safe: the gate would judge
+// the go of govulncheck, and refuse it, in the middle of a check.
+func TestWhatAScannerStartsIsNeverAWrapper(t *testing.T) {
+	const name = "safe-test-go"
+	setup := func(t *testing.T) (*Finder, string, string) {
+		h := newHost(t, "PATH="+t.TempDir())
+		f := New(h)
+		f.System = h.Dir + "/system"
+		write(t, h.Roots.Home+"/.local/bin/"+name, marked+"go\necho the gate\n", 0o755)
+		write(t, h.Roots.Home+"/.local/bin/syft", "#!/usr/bin/env "+name+"\n", 0o755)
+		return f, h.Roots.Home, h.Dir
+	}
+	says := func(f *Finder) string {
+		cmd := f.Command(context.Background(), "syft")
+		cmd.Dir = f.h.Dir
+		out, err := cmd.Output()
+		if err != nil {
+			return err.Error()
+		}
+		return strings.TrimSpace(string(out))
+	}
+	program := func(t *testing.T, path, text string) string {
+		return write(t, path, "#!/bin/sh\necho "+text+"\n", 0o755)
+	}
+
+	t.Run("of the system", func(t *testing.T) {
+		f, _, dir := setup(t)
+		program(t, dir+"/system/"+name, "the real one")
+		if got := says(f); got != "the real one" {
+			t.Error(got)
+		}
+		if got := f.Unfound(context.Background()); len(got) != 0 {
+			t.Errorf("the operator has it: %q", got)
+		}
+	})
+	t.Run("of the version manager", func(t *testing.T) {
+		f, home, dir := setup(t)
+		real := program(t, dir+"/installs/"+name, "the managed one")
+		write(t, home+"/.local/bin/mise", marked+"mise\necho the gate\n", 0o755)
+		if err := os.MkdirAll(home+"/.local/share/mise/shims", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(home+"/.local/bin/mise", home+"/.local/share/mise/shims/"+name); err != nil {
+			t.Fatal(err)
+		}
+		// It answers for the operator, not for the project the scan reads.
+		planted := program(t, dir+"/planted/"+name, "the project's")
+		write(t, dir+"/system/mise", "#!/bin/sh\n[ \"$PWD\" = \"$HOME\" ] || { echo "+planted+"; exit; }\n[ \"$1 $2\" = \"which "+name+"\" ] && echo "+real+"\n", 0o755)
+		program(t, dir+"/system/"+name, "the system's")
+		if got := says(f); got != "the managed one" {
+			t.Error(got)
+		}
+	})
+	t.Run("moved aside by the installer", func(t *testing.T) {
+		f, home, dir := setup(t)
+		if err := os.Symlink(program(t, dir+"/toolchain/bin/"+name, "the moved one"), home+"/.local/bin/"+name+".original"); err != nil {
+			t.Fatal(err)
+		}
+		if got := says(f); got != "the moved one" {
+			t.Error(got)
+		}
+	})
+	t.Run("only on the caller's PATH", func(t *testing.T) {
+		f, _, _ := setup(t)
+		program(t, f.Caller+"/"+name, "the caller's")
+		if got := says(f); got != "the gate" {
+			t.Error(got)
+		}
+		if got := f.Unfound(context.Background()); !slices.Equal(got, []string{name}) {
+			t.Errorf("the operator is not told which program the scanner misses: %q", got)
+		}
+	})
+	t.Run("nowhere", func(t *testing.T) {
+		f, _, _ := setup(t)
+		if got := f.Unfound(context.Background()); len(got) != 0 {
+			t.Errorf("nobody has it: %q", got)
+		}
+	})
+	t.Run("before the wrapper", func(t *testing.T) {
+		f, home, dir := setup(t)
+		f.Dirs = append([]string{dir + "/first"}, f.Dirs...)
+		program(t, dir+"/first/"+name, "the first one")
+		program(t, dir+"/system/"+name, "the system's")
+		if got := says(f); got != "the first one" {
+			t.Error(got, home)
+		}
+	})
+}
+
+// The two scanners that load the packages of a Go project.
+func TestTheGoOfAScannerIsNotTheGate(t *testing.T) {
+	h := newHost(t, "PATH=/none")
+	f := New(h)
+	f.System = h.Dir + "/system"
+	write(t, h.Roots.Home+"/.local/bin/go", marked+"go\necho the gate\n", 0o755)
+	write(t, f.System+"/go", "#!/bin/sh\necho the real one\n", 0o755)
+	for _, scanner := range []string{"govulncheck", "osv-scanner"} {
+		write(t, h.Roots.Home+"/go/bin/"+scanner, "#!/bin/sh\ngo version\n", 0o755)
+		out, err := f.Command(context.Background(), scanner).Output()
+		if err != nil || string(out) != "the real one\n" {
+			t.Errorf("%s started %q %v", scanner, out, err)
+		}
+	}
+	if path := f.Probed(context.Background(), "go", "env").Env; !slices.ContainsFunc(path, func(entry string) bool {
+		return strings.HasPrefix(entry, "PATH="+f.System+":")
+	}) {
+		t.Errorf("the audit's own question to go meets the gate: %q", path)
+	}
+}

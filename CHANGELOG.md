@@ -2,8 +2,11 @@
 
 ## Unreleased
 
+## 2.0.1 - 2026-12-25
+
 - The refusal of a Python package named with its extras (`urllib3[secure]==1.24.1`) gives a `safe run host-allow add` command that works. It named the package with its extras, and an entry under that name covers nothing.
 - `safe doctor` finds a tool whose only installation safe moved aside for its wrapper, such as `~/.local/bin/uv.original`. It said `MISSING`, though the gate starts it.
+- The scan of a Go project gets the answers of `govulncheck` and `osv-scanner` again on a machine with a registered private Go registry. Both start `go`, and found safe's own wrapper first: its gate refused their `go list`, and the scan reported an error for each of the two checks, never a clean result. A scanner now passes over the wrappers of safe.
 - `safe release follow` no longer warns that the npm project lane is not ready when it installs a release. The PATH of its service says nothing of the operator's npm.
 
 ## 2.0.0 - 2026-12-25
