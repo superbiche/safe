@@ -1809,9 +1809,10 @@ the environment is new each time, packages added to it by hand (`uv pip install`
 and extras that `uv sync --inexact`, `uv add` and `uv run` would leave there are installed again. uv 0.11 is the oldest release the lane follows.
 uv is found once, by absolute path, and one that lies in the project is not followed. Its cache is one of safe's own.
 
-**`uv run`.** When `uv.lock` fits the project and `.venv` fits `uv.lock`, by uv's own offline checks, there is nothing to judge and the program
-starts at once. Otherwise the missing packages are judged and installed first. In both cases the command then goes on with `--no-sync`, through
-the ordinary gate, which audits the packages of `--with`.
+**`uv run`.** When safe has a record that this `uv.lock` was judged, and the lockfile fits the project and `.venv` fits the lockfile, by uv's own
+offline checks, there is nothing to judge and the program starts at once. Otherwise (the first `uv run` in a checkout that came with its `.venv`
+included) the lane judges the lockfile, and installs what is missing, first. In both cases the command then goes on with `--no-sync`, through the
+ordinary gate, which audits the packages of `--with`.
 
 **Wheels first, builds last.** No code of a package runs before the plan is judged, and none is built from source: every package the machine needs
 must have a wheel. The project's own packages (and those of the workspace, or of a directory named in `[tool.uv.sources]`) are built after the

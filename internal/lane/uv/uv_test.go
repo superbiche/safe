@@ -17,7 +17,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/roots"
 	"github.com/superbiche/safe/internal/tomlread"
 )
 
@@ -342,6 +347,41 @@ func TestSettings(t *testing.T) {
 	if got := indexVariable("my-index.1"); got != "MY_INDEX_1" {
 		t.Error(got)
 	}
+	if idx, ok := namedIndex("corp=https://packages.example/simple"); !ok || idx.name != "corp" || idx.url != "https://packages.example/simple" {
+		t.Errorf("namedIndex: %+v %v", idx, ok)
+	}
+	if _, ok := namedIndex("https://packages.example/simple?a=b"); ok {
+		t.Error("plain URL parsed as named index")
+	}
+}
+
+func TestAllowCredential(t *testing.T) {
+	reg := func(address string) bool { return strings.HasPrefix(address, "https://packages.example/") }
+	corpOwn := []index{{name: "corp", url: "https://packages.example/simple"}}
+	otherOwn := []index{{name: "corp", url: "https://real.example/simple"}}
+	corpExt := []index{{name: "corp", url: "https://packages.example/simple/"}}
+	evilExt := []index{{name: "corp", url: "https://evil.example/simple"}}
+	secondReg := []index{{name: "corp", url: "https://packages.example/other"}}
+
+	for name, c := range map[string]struct {
+		own, ext   []index
+		unreadable bool
+		want       bool
+	}{
+		"undefined anywhere":           {nil, nil, false, false},
+		"operator index alone":         {corpOwn, nil, false, true},
+		"operator index matched":       {corpOwn, corpExt, false, true},
+		"operator index redirected":    {otherOwn, corpExt, false, false},
+		"registered external":          {nil, corpExt, false, true},
+		"unregistered external":        {nil, evilExt, false, false},
+		"conflicting registered":       {nil, append(slices.Clone(corpExt), secondReg...), false, false},
+		"unreadable alternate uv.toml": {corpOwn, nil, true, false},
+	} {
+		got, _ := allowCredential("CORP", c.own, c.ext, c.unreadable, reg)
+		if got != c.want {
+			t.Errorf("%s: got %v, want %v", name, got, c.want)
+		}
+	}
 }
 
 func TestPyPI(t *testing.T) {
@@ -573,5 +613,62 @@ func TestSwitchesAreGivenOnce(t *testing.T) {
 	}
 	if got := syncWords(nil, "--no-install-local"); !slices.Equal(got, []string{"sync", "--frozen", "--no-install-local"}) {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestCarriedCredentialsAreConcealed(t *testing.T) {
+	dir := t.TempDir()
+	stderr, err := os.CreateTemp(dir, "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stderr.Close() })
+	cache := dir + "/cache"
+	os.MkdirAll(cache, 0o700)
+	project := dir + "/project"
+	os.MkdirAll(project, 0o700)
+	h := &host.Host{
+		Name:    "safe",
+		Version: "1",
+		Dir:     dir,
+		Caller:  callerenv.Capture([]string{"PATH=/usr/bin:/bin", "UV_INDEX_CORP_PASSWORD=top-secret-value-42"}),
+		Roots:   roots.Roots{Home: dir, Data: dir + "/data"},
+		Stdout:  stderr,
+		Stderr:  stderr,
+	}
+	r := &lane.Run{Gate: gate.New(h), Project: project}
+	rt := runtime{run: r}
+	rt.environment(cache, false, []string{"UV_INDEX_CORP_PASSWORD"})
+
+	say(r, []byte("error: server rejected top-secret-value-42\n"))
+	r.SayText("bind failed with top-secret-value-42\n")
+	raw, err := os.ReadFile(stderr.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "top-secret-value-42") {
+		t.Fatalf("carried credential leaked to output: %s", text)
+	}
+	if !strings.Contains(text, "[credential]") {
+		t.Fatalf("expected concealed placeholder in output: %s", text)
+	}
+}
+
+func TestEnclosingWorkspace(t *testing.T) {
+	root := t.TempDir()
+	member := root + "/packages/one"
+	write(t, root+"/pyproject.toml", "[project]\nname = \"demo\"\n[tool.uv.workspace]\nmembers = [\"packages/*\"]\n")
+	write(t, member+"/pyproject.toml", "[project]\nname = \"one\"\n")
+	if got := enclosingWorkspace(member); got != root {
+		t.Errorf("got %q, want %q", got, root)
+	}
+	if got := enclosingWorkspace(root); got != root {
+		t.Errorf("got %q, want %q", got, root)
+	}
+	alone := t.TempDir()
+	write(t, alone+"/pyproject.toml", "[project]\nname = \"alone\"\n")
+	if got := enclosingWorkspace(alone); got != alone {
+		t.Errorf("got %q, want %q", got, alone)
 	}
 }

@@ -279,7 +279,7 @@ func (c *command) choose(r *lane.Run) *lane.Stop {
 		}
 	}
 	// Only a wheel is installed before the build of anything.
-	said, _, code := c.rt.start(c.work(), nil, c.sync("--dry-run", "--no-build", "--no-install-local")...)
+	said, _, code := c.rt.start(c.at(r.Project), nil, c.sync("--dry-run", "--no-build", "--no-install-local")...)
 	if m := hasNoWheel.FindSubmatch(said); code != 0 && m != nil {
 		name := normal(string(m[1]))
 		c.collect(r, "a package without a wheel for this machine, which only a build can install ("+name+")", c.hadLocked(r, pkg{name: name}), "pyproject.toml", "uv.lock")
@@ -291,8 +291,19 @@ func (c *command) choose(r *lane.Run) *lane.Stop {
 	return nil
 }
 
-// sync is an installation of the plan as it is.
-func (c *command) sync(more ...string) []string { return syncWords(c.line.selection, more...) }
+// sync is an installation of the plan as it is for the targeted workspace member.
+func (c *command) sync(more ...string) []string { return c.projectSync(c.line.selection, more...) }
+
+// projectSync prefixes syncWords with --project for the targeted workspace
+// member so that dry run, no-build check, publication and local build select
+// the same package.
+func (c *command) projectSync(selection []string, more ...string) []string {
+	words := syncWords(selection, more...)
+	if inside := strings.Trim(c.member(), "/"); inside != "" {
+		words = append([]string{"--project", inside}, words...)
+	}
+	return words
+}
 
 // syncWords leaves out what the selection says already: uv takes a switch once.
 func syncWords(selection []string, more ...string) []string {
@@ -303,7 +314,7 @@ func syncWords(selection []string, more ...string) []string {
 var wouldInstall = regexp.MustCompile(`(?m)^Would install ([0-9]+) package`)
 
 func (c *command) wouldInstall(r *lane.Run, selection []string) (found []installed, stop *lane.Stop) {
-	said, _, code := c.rt.start(c.work(), nil, syncWords(selection, "--dry-run")...)
+	said, _, code := c.rt.start(c.at(r.Project), nil, c.projectSync(selection, "--dry-run")...)
 	if code != 0 {
 		return nil, failed(r, "uv cannot install the plan", said, code, "fix the cause uv printed and retry")
 	}

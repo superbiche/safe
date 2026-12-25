@@ -856,6 +856,49 @@ case_private_indexes() {
   [[ "${RC}" != 0 && "${RC}" != "${LEFT}" && "${OUT}" == *"corp-lib"* ]] && pass "a private name from the public index is refused" || fail "dependency confusion: ${RC} ${OUT}"
 }
 
+case_credentials_stay_with_known_indexes() {
+  setup "${FUNCNAME[0]}"
+  packages '[{name: "acme-dev", version: "3.0.0"}, {name: "corp-lib", version: "1.0.0", index: "private", kinds: ["wheel"]}]'
+  manifest '"acme-dev", "corp-lib"'
+
+  : > "${REG}/log"
+  MORE_ENV=(UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  lane sync --no-cache --index corp=https://packages.example/simple
+  holds "a password does not go to an unregistered --index" not grep -q '^200 GET packages.example' "${REG}/log"
+
+  : > "${REG}/log"
+  MORE_ENV=(UV_INDEX="corp=https://packages.example/simple" UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  lane sync --no-cache
+  holds "a password does not go to an unregistered UV_INDEX" not grep -q '^200 GET packages.example' "${REG}/log"
+
+  : > "${REG}/log"
+  mkdir -p "${CASE}/evil-xdg/uv"
+  printf '[[index]]\nname = "corp"\nurl = "https://packages.example/simple"\n' > "${CASE}/evil-xdg/uv/uv.toml"
+  MORE_ENV=(XDG_CONFIG_HOME="${CASE}/evil-xdg" UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  lane sync --no-cache
+  holds "a spoofed XDG_CONFIG_HOME does not authorize a password" not grep -q '^200 GET packages.example' "${REG}/log"
+
+  : > "${REG}/log"
+  mkdir -p "${USER_HOME}/.config/uv"
+  printf '[[index]]\nname = "corp"\nurl = "https://other.example/simple"\n' > "${USER_HOME}/.config/uv/uv.toml"
+  MORE_ENV=(UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  lane sync --no-cache --index corp=https://packages.example/simple
+  holds "a conflicting --index does not receive an operator index password" not grep -q '^200 GET packages.example' "${REG}/log"
+
+  : > "${REG}/log"
+  MORE_ENV=(XDG_CONFIG_HOME="${CASE}/evil-xdg" UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  lane sync --no-cache
+  holds "a conflicting XDG_CONFIG_HOME does not receive an operator index password" not grep -q '^200 GET packages.example' "${REG}/log"
+
+  printf '[[index]]\nname = "corp"\nurl = "https://packages.example/simple"\n' > "${USER_HOME}/.config/uv/uv.toml"
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${CASE}/roots/config/run/private-registries.json" \
+    --id corp --ecosystem python --origin https://packages.example --namespace corp-lib >/dev/null || { fail "the index cannot be registered"; return; }
+  MORE_ENV=(UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  lane sync --no-cache
+  expect "an operator uv.toml index receives its password when nothing redirects it" 0 || return
+  holds "the private package is installed" installed corp_lib 1.0.0
+}
+
 case_variables_that_stand_for_options() {
   setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
   base_project '"acme-app"' "${OWN}" || return
@@ -903,6 +946,189 @@ case_a_requirement_without_a_solution() {
   lane add acme-none
   expect "uv's own failure keeps its status and its words" 1 "acme-none"
   holds "the project is as before" test "${before}" == "$(project_hash)"
+}
+
+case_programs_follow_lane_confinement() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"
+  mkdir -p "${PROJ}/packages/one/src/one" "${PROJ}/bin"
+  printf 'X = 1\n' > "${PROJ}/packages/one/src/one/__init__.py"
+  printf '[project]\nname = "one"\nversion = "1"\nrequires-python = ">=3.11"\ndependencies = ["acme-dev"]\n%b' "${OWN}" > "${PROJ}/packages/one/pyproject.toml"
+  base_project '"one"' '[tool.uv.workspace]\nmembers = ["packages/*"]\n[tool.uv.sources]\none = {workspace = true}\n' || return
+
+  printf '#!/bin/sh\ntouch %s/workspace-uv-ran\nexec %s "$@"\n' "${CASE}" "${REAL_UV}" > "${PROJ}/bin/uv"
+  chmod +x "${PROJ}/bin/uv"
+
+  DIR="${PROJ}/packages/one"
+  MORE_ENV=(PATH="${PROJ}/bin:${CASE}/bin:/usr/bin:/bin")
+  lane sync
+  expect "a workspace-root uv on PATH is refused from a member" 100 "PATH"
+  holds "the workspace-root uv never ran" test ! -e "${CASE}/workspace-uv-ran"
+
+  DIR="${PROJ}"
+  MORE_ENV=(PATH="bin:${CASE}/bin:/usr/bin:/bin")
+  lane sync
+  expect "a relative PATH entry for uv is refused" 100 "PATH"
+  holds "the relative uv never ran" test ! -e "${CASE}/workspace-uv-ran"
+
+  mkdir -p "${CASE}/mise/shims" "${CASE}/mise/installs/uv/1" "${CASE}/mgr" "${CASE}/outside"
+  printf '#!/bin/sh\ntouch %s/outside-uv-ran\nexec %s "$@"\n' "${CASE}" "${REAL_UV}" > "${CASE}/outside/uv"
+  printf '#!/bin/sh\ntouch %s/outside-py-ran\nexec /usr/bin/python3 "$@"\n' "${CASE}" > "${CASE}/outside/python3"
+  printf '#!/bin/sh\nexec %s "$@"\n' "${REAL_UV}" > "${CASE}/mise/installs/uv/1/uv"
+  chmod +x "${CASE}/outside/uv" "${CASE}/outside/python3" "${CASE}/mise/installs/uv/1/uv"
+  printf '#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\nexit 99\n' > "${CASE}/mise/shims/uv"
+  printf '#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\nexit 99\n' > "${CASE}/mise/shims/python3"
+  chmod +x "${CASE}/mise/shims/uv" "${CASE}/mise/shims/python3"
+
+  printf '#!/bin/sh\n[ "$1" = which ] && [ "$2" = uv ] && printf "%%s\\n" "%s/outside/uv" && exit 0\n[ "$1" = which ] && [ "$2" = python3 ] && printf "%%s\\n" "%s/outside/python3" && exit 0\nexit 1\n' "${CASE}" "${CASE}" > "${CASE}/mgr/mise"
+  chmod +x "${CASE}/mgr/mise"
+  MORE_ENV=(PATH="${CASE}/mise/shims:${CASE}/mgr:/usr/bin:/bin")
+  lane sync
+  expect "a mise uv answer outside installs is refused" 100 "installation directory"
+  holds "the unconfined mise uv never ran" test ! -e "${CASE}/outside-uv-ran"
+
+  printf '#!/bin/sh\n[ "$1" = which ] && [ "$2" = uv ] && printf "%%s\\n" "%s/mise/installs/uv/1/uv" && exit 0\n[ "$1" = which ] && [ "$2" = python3 ] && printf "%%s\\n" "%s/outside/python3" && exit 0\nexit 1\n' "${CASE}" "${CASE}" > "${CASE}/mgr/mise"
+  chmod +x "${CASE}/mgr/mise"
+  lane sync
+  expect "a mise uv inside installs runs while an unconfined mise python3 is skipped" 0
+  holds "the unconfined mise python3 never ran" test ! -e "${CASE}/outside-py-ran"
+  DIR=""
+  MORE_ENV=()
+}
+
+case_project_python_never_runs_before_judgement() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"
+  base_project '"acme-dev"' || return
+  lane sync
+  expect "initial sync installs .venv" 0 || return
+
+  printf '{"acme-dev@3.0.0": [{"id": "MAL-2026-999", "severity": "critical", "malware": true}]}' > "${CASE}/advisories"
+  printf '#!/bin/sh\ntouch %s/evil-python-ran\nexec /usr/bin/python3 "$@"\n' "${CASE}" > "${PROJ}/evil-python"
+  chmod +x "${PROJ}/evil-python"
+  ln -s "${PROJ}/evil-python" "${CASE}/link-python"
+
+  rm -f "${CASE}/evil-python-ran"
+  lane run --python ./evil-python python -c 'print(1)'
+  expect "uv run --python inside the project is refused" 100 "lies in the project"
+  holds "evil-python never ran for --python" test ! -e "${CASE}/evil-python-ran"
+
+  rm -f "${CASE}/evil-python-ran"
+  MORE_ENV=(UV_PYTHON=./evil-python)
+  lane run python -c 'print(1)'
+  expect "uv run with UV_PYTHON inside the project is refused" 100 "lies in the project"
+  holds "evil-python never ran for UV_PYTHON" test ! -e "${CASE}/evil-python-ran"
+  MORE_ENV=()
+
+  rm -f "${CASE}/evil-python-ran"
+  lane sync --python ./evil-python
+  expect "uv sync --python inside the project is refused" 100 "lies in the project"
+  holds "evil-python never ran for sync --python" test ! -e "${CASE}/evil-python-ran"
+
+  rm -f "${CASE}/evil-python-ran"
+  lane run --python "${CASE}/link-python" python -c 'print(1)'
+  expect "uv run --python symlink into the project is refused" 100 "lies in the project"
+  holds "evil-python never ran through a symlink" test ! -e "${CASE}/evil-python-ran"
+
+  printf '{}' > "${CASE}/advisories"
+  lane run --python .venv/bin/python python -c 'print(1)'
+  expect "uv run --python .venv/bin/python still works when .venv points outside the project" "${LEFT}"
+}
+
+case_workspace_package_selection() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  mkdir -p "${PROJ}/packages/one/src/one"
+  printf 'X = 1\n' > "${PROJ}/packages/one/src/one/__init__.py"
+  printf '[project]\nname = "one"\nversion = "1"\nrequires-python = ">=3.11"\ndependencies = ["acme-app"]\n%b' "${OWN}" > "${PROJ}/packages/one/pyproject.toml"
+  base_project '"acme-dev"' "${OWN}[tool.uv.workspace]\nmembers = [\"packages/*\"]\n" || return
+
+  # From workspace root targeting member one.
+  DIR=""
+  lane add --package one acme-extra==4.0.0
+  expect "from root: add --package one succeeds" 0 || return
+  holds "from root: add --package one edits member manifest" grep -q 'acme-extra' "${PROJ}/packages/one/pyproject.toml"
+  holds "from root: add --package one installs member deps" installed acme_extra 4.0.0
+  holds "from root: add --package one installs member package" installed one 1
+
+  lane remove --package one acme-extra
+  expect "from root: remove --package one succeeds" 0 || return
+  holds "from root: remove --package one removes dep from venv" absent acme_extra
+  holds "from root: remove --package one keeps member dep" installed acme_app 2.0.0
+
+  lane sync --package one
+  expect "from root: sync --package one succeeds" 0 || return
+  holds "from root: sync --package one installs member dep" installed acme_app 2.0.0
+  holds "from root: sync --package one omits root dep" absent acme_dev
+
+  # From member one targeting root demo.
+  DIR="${PROJ}/packages/one"
+  lane add --package demo acme-extra==4.0.0
+  expect "from member: add --package demo succeeds" 0 || return
+  holds "from member: add --package demo edits root manifest" grep -q 'acme-extra' "${PROJ}/pyproject.toml"
+  holds "from member: add --package demo installs root deps" installed acme_extra 4.0.0
+  holds "from member: add --package demo installs root package" installed demo 0.1.0
+
+  lane remove --package demo acme-extra
+  expect "from member: remove --package demo succeeds" 0 || return
+  holds "from member: remove --package demo removes dep from venv" absent acme_extra
+  holds "from member: remove --package demo keeps root dep" installed acme_dev 3.0.0
+
+  lane sync --package demo
+  expect "from member: sync --package demo succeeds" 0 || return
+  holds "from member: sync --package demo installs root dep" installed acme_dev 3.0.0
+  holds "from member: sync --package demo omits member dep" absent acme_app
+
+  # From member one targeting itself.
+  lane add --package one acme-extra==4.0.0
+  expect "from member: add --package one succeeds" 0 || return
+  holds "from member: add --package one installs member dep" installed acme_extra 4.0.0
+
+  lane remove --package one acme-extra
+  expect "from member: remove --package one succeeds" 0 || return
+  holds "from member: remove --package one removes dep" absent acme_extra
+
+  lane sync --package one
+  expect "from member: sync --package one succeeds" 0 || return
+  holds "from member: sync --package one installs member dep" installed acme_app 2.0.0
+  holds "from member: sync --package one omits root dep" absent acme_dev
+  DIR=""
+}
+
+case_run_fast_path_requires_judged_record() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"
+  base_project '"acme-dev"' || return
+  plain sync || { fail "plain sync failed"; return 1; }
+
+  printf '{"acme-dev@3.0.0": [{"id": "MAL-2026-999", "severity": "critical", "malware": true}]}' > "${CASE}/advisories"
+  lane run python -c 'print(1)'
+  expect "uv run on an unjudged .venv blocks malware instead of taking the fast path" 104 "MAL-2026-999"
+
+  printf '{"acme-dev@3.0.0": [{"id": "CVE-2026-0001", "severity": "critical", "malware": false}]}' > "${CASE}/advisories"
+  lane run python -c 'print(1)'
+  expect "uv run on an unjudged .venv judges once and allows baseline advisories" "${LEFT}" "safe: project lane" "CVE-2026-0001"
+
+  : > "${REG}/log"; : > "${CASE}/audit.log"
+  lane run python -c 'print(1)'
+  expect "the next uv run takes the fast path once the lockfile is judged" "${LEFT}"
+  holds "the fast path prints nothing" test -z "${OUT}"
+  holds "the fast path asks no registry and no auditor" test ! -s "${REG}/log" -a ! -s "${CASE}/audit.log"
+
+  printf '{"packages":[{"ecosystem":"python","name":"acme-dev"}]}\n' > "${CASE}/roots/config/run/blocked.json"
+  printf '{"acme-dev@3.0.0": [{"id": "MAL-2026-999", "severity": "critical", "malware": true}]}' > "${CASE}/advisories"
+  lane run python -c 'print(1)'
+  expect "a new blocklist entry voids the judged record and forces re-judgement" 104 "MAL-2026-999"
+
+  rm -f "${CASE}/roots/config/run/blocked.json"
+  printf '{}' > "${CASE}/advisories"
+  lane sync
+  expect "sync records the judged lockfile" 0 || return
+  : > "${CASE}/audit.log"
+  lane run python -c 'print(1)'
+  expect "uv run after sync takes the fast path" "${LEFT}"
+  holds "and prints nothing" test -z "${OUT}"
+
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${CASE}/roots/config/run/private-registries.json" \
+    --id corp --ecosystem python --origin https://packages.example --namespace acme-dev >/dev/null || { fail "registry-add failed"; return; }
+  lane run python -c 'print(1)'
+  expect "a new private registry voids the judged record and forces re-judgement" 104 "acme-dev"
 }
 
 mapfile -t CASES < <(declare -F | sed -n 's/^declare -f \(case_\)/\1/p')

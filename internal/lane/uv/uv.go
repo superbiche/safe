@@ -22,6 +22,7 @@
 package uv
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -128,27 +129,32 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	if c.line.verb == "run" && c.standsAlone() {
 		return &lane.Stop{Route: lane.HandOver}
 	}
-	if name := startup(r.Gate.Host.Caller, r.Project); name != "" {
+	scope := enclosingWorkspace(r.Project)
+	if name := startup(r.Gate.Host.Caller, scope); name != "" {
 		return c.beyond(r, "the environment variable "+name+", which names a place in the project, or a relative one, that uv reads when it starts")
 	}
 	c.rt = runtime{run: r}
-	uv, err := c.rt.find("uv")
-	switch {
-	case err == errNoUV:
-		return &lane.Stop{Code: 127, Line: "safe: gate: uv: command not found (" + err.Error() + ")"}
-	case err != nil:
-		return c.here(r, err.Error())
+	if stop := c.findUV(r, scope); stop != nil {
+		return stop
 	}
-	c.rt.uv = uv
 	if stop := r.Prepare(); stop != nil {
 		return stop
 	}
 	if r.Storage.Prepare("uv-cache", "state") != nil {
 		return lane.Broken("safe's lane storage cannot be established as private", "fix the safe data directory and retry — safe doctor")
 	}
-	c.rt.environment(r.Storage.Dir("uv-cache"), false, nil)
+	c.rt.environmentFor(scope, r.Storage.Dir("uv-cache"), false, nil)
 	if stop := c.findRoot(r); stop != nil {
 		return stop
+	}
+	if r.Project != scope {
+		if name := startup(r.Gate.Host.Caller, r.Project); name != "" {
+			return c.beyond(r, "the environment variable "+name+", which names a place in the project, or a relative one, that uv reads when it starts")
+		}
+		if stop := c.findUV(r, r.Project); stop != nil {
+			return stop
+		}
+		c.rt.environment(r.Storage.Dir("uv-cache"), false, nil)
 	}
 	if oneShot(r) {
 		return r.OneShot("the operator put this project on the one-shot route (safe run one-shot-project list)")
@@ -158,6 +164,11 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	}
 	if what := c.line.foreign(); what != "" {
 		return c.beyond(r, what)
+	}
+	if c.line.python != "" {
+		if stop := c.choosePython(r, "", r.Project); stop != nil {
+			return stop
+		}
 	}
 	if c.line.verb == "run" {
 		r.Plan.Then = slices.Concat(c.args[:c.line.after], []string{"--no-sync"}, c.args[c.line.after:])
@@ -186,6 +197,22 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	return nil
 }
 
+// findUV resolves uv on PATH through lane.Program, rejecting any binary inside
+// scope or outside a version manager's installation directory.
+func (c *command) findUV(r *lane.Run, scope string) *lane.Stop {
+	uv, why := lane.Program(r.Gate, r.Child, "uv", scope)
+	switch {
+	case why != "":
+		return r.Unsupported(why)
+	case uv == "":
+		return &lane.Stop{Code: 127, Line: "safe: gate: uv: command not found (" + errNoUV.Error() + ")"}
+	case lane.Inside(uv, scope):
+		return r.Unsupported("a uv that PATH finds in the project or through a relative entry")
+	}
+	c.rt.uv = uv
+	return nil
+}
+
 // oneShot reports whether the operator put this project on the one-shot route.
 func oneShot(r *lane.Run) bool {
 	roots := r.Gate.Host.Roots
@@ -210,11 +237,14 @@ func (c *command) standsAlone() bool {
 	})
 }
 
-// fresh reports whether uv run has nothing to install: uv.lock still fits the
-// project and the environment that is there fits uv.lock, by uv's own two
-// checks, which reach no network and build nothing. There is nothing to judge
-// then, and the command goes on at once.
+// fresh reports whether uv run has nothing to install: this uv.lock has a
+// current judged record, still fits the project and the environment that is
+// there fits uv.lock, by uv's own two checks, which reach no network and build
+// nothing. There is nothing to judge then, and the command goes on at once.
 func (c *command) fresh(r *lane.Run) bool {
+	if !c.judged(r) {
+		return false
+	}
 	if request, _ := pinned(c.start, r.Project); request != "" && !pin.MatchString(request) {
 		return false // these uv would start what it names
 	}
@@ -223,10 +253,15 @@ func (c *command) fresh(r *lane.Run) bool {
 	if err != nil || lane.Inside(python, r.Project) || len(c.line.upgrades) > 0 {
 		return false
 	}
-	more := []string{"--offline"}
-	if c.line.python != "" {
-		more = append(more, "--python", c.line.python)
+	if python3, err := filepath.EvalSymlinks(tree + "/bin/python3"); err == nil && lane.Inside(python3, r.Project) {
+		return false
 	}
+	if c.rt.python == "" {
+		if c.choosePython(r, c.projectRequires(r), r.Project) != nil {
+			return false
+		}
+	}
+	more := []string{"--offline"}
 	if !c.line.frozen {
 		if _, _, code := c.rt.start(c.start, nil, slices.Concat([]string{"lock", "--check", "--no-build"}, c.line.resolution, more)...); code != 0 {
 			return false
@@ -237,6 +272,66 @@ func (c *command) fresh(r *lane.Run) bool {
 	}
 	_, _, code := c.rt.start(c.start, nil, syncWords(c.line.selection, append(more, "--check")...)...)
 	return code == 0
+}
+
+// judged reports whether uv.lock on disk was already judged under the current
+// blocklist and private registries.
+func (c *command) judged(r *lane.Run) bool {
+	store, err := lane.JudgedStore(r.Gate, ecosystem)
+	if err != nil {
+		return false
+	}
+	raw, err := lane.ReadFile(r.Project + "/" + c.Lockfile())
+	if err != nil {
+		return false
+	}
+	if _, found := store.Find(raw, r.Project); found {
+		return true
+	}
+	if _, found := store.Find(raw, ""); !found {
+		return false
+	}
+	committed, err := lane.ReadCommitted(r.Gate.Host, r.Project, c.Lockfile())
+	if err != nil || !committed.Found || !bytes.Equal(committed.Raw, raw) {
+		return false
+	}
+	_ = store.Keep(raw, r.Project, nil)
+	return true
+}
+
+// keepJudged records that the judged uv.lock now in the project was cleared on
+// complete evidence so a later uv run can take the fast path.
+func (c *command) keepJudged(r *lane.Run) {
+	if !r.Recorded() {
+		return
+	}
+	store, err := lane.JudgedStore(r.Gate, ecosystem)
+	if err != nil {
+		return
+	}
+	raw, err := lane.ReadFile(r.Plan.Lockfile)
+	if err != nil {
+		return
+	}
+	if err := store.Keep(raw, r.Project, nil); err != nil {
+		r.Say("the judgement could not be kept (%v): the next uv run judges uv.lock again", err)
+	}
+}
+
+// projectRequires reads requires-python from the project's manifest or lockfile
+// when choosing the interpreter before Read snapshots them.
+func (c *command) projectRequires(r *lane.Run) string {
+	if m, err := readManifest(r.Project + "/pyproject.toml"); err == nil {
+		if req := m.Table.Table("project").Text("requires-python"); req != "" {
+			return req
+		}
+	}
+	if raw, err := lane.ReadFile(r.Project + "/uv.lock"); err == nil {
+		if lock, err := readLock(raw); err == nil {
+			return lock.python
+		}
+	}
+	return ""
 }
 
 // Read establishes everything the plan rests on: the one copy of the project's
@@ -301,7 +396,7 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 	}
 	c.rt.environment(cache, c.keyring(r, c.args[:c.line.rest]), credentials)
 	c.compiled = c.settings["compile-bytecode"] == true || slices.Contains(c.line.selection, "--compile-bytecode") || r.Gate.Host.Caller.Get("UV_COMPILE_BYTECODE") != ""
-	return c.choosePython(r, requires)
+	return c.choosePython(r, requires, c.snapshot)
 }
 
 // Graph reads a uv.lock. The project's own packages are not in it: they are no
@@ -378,11 +473,7 @@ func (c *command) Publication(r *lane.Run) (projectlane.BindRequest, *lane.Stop)
 	if stop := c.fetchBuilds(r); stop != nil {
 		return request, stop
 	}
-	inside, _ := rel(r.Project, r.Project+"/"+c.member())
 	words := c.sync("--no-build", "--no-install-local")
-	if inside = strings.Trim(inside, "/"); inside != "" {
-		words = append([]string{"--project", inside}, words...)
-	}
 	// uv makes an environment that can be moved only when it is asked to by
 	// name. The staging directory then gives way to the project's.
 	request.Argv = append([]string{"/bin/sh", "-c", `"$0" venv --quiet --relocatable --no-project ` + treeName + ` && exec "$0" "$@"`, c.rt.uv}, words...)

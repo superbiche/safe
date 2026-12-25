@@ -4,7 +4,6 @@ package uv
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/laneredact"
@@ -41,53 +41,6 @@ type runtime struct {
 }
 
 var errNoUV = errors.New("no non-wrapper uv on PATH, or none that answers in this project")
-
-// unfit is a uv that is there and that the lane cannot follow.
-type unfit struct{ why string }
-
-func (u unfit) Error() string { return u.why }
-
-// find is the real file behind a name on the caller's PATH. Behind a version
-// manager's shim, the manager says which one it runs in the project. A program
-// that lies in the project is the project's, and nothing of that is judged
-// yet.
-func (rt *runtime) find(tool string) (string, error) {
-	g := rt.run.Gate
-	path, managed, err := g.Lookup(tool)
-	if err != nil {
-		return "", errNoUV
-	}
-	if managed {
-		manager, found, refusal := g.FindManager()
-		if refusal != nil {
-			return "", unfit{refusal.Reason}
-		}
-		if !found {
-			return "", errNoUV
-		}
-		cmd := g.Host.AsCaller(context.Background(), manager, "which", tool)
-		var answer bytes.Buffer
-		cmd.Dir, cmd.Stdout = rt.run.Project, &answer
-		if rt.run.Child(cmd, managerLimit) != 0 {
-			return "", errNoUV
-		}
-		path = strings.TrimRight(answer.String(), "\n")
-	}
-	real, err := filepath.EvalSymlinks(g.Path(path))
-	if err == nil {
-		real, err = filepath.Abs(real)
-	}
-	if err != nil || !plainProgram(real) {
-		return "", errNoUV
-	}
-	if lane.Inside(real, rt.run.Project) {
-		return "", unfit{"a " + tool + " that lies in the project"}
-	}
-	return real, nil
-}
-
-// managerLimit ends a manager that waits for something.
-const managerLimit = time.Minute
 
 func plainProgram(path string) bool {
 	info, err := os.Stat(path)
@@ -157,25 +110,36 @@ func (c *command) StartupInput(r *lane.Run) bool {
 // decides are decided here, so that the project's own cannot move uv's cache
 // or have it fetch an interpreter.
 func (rt *runtime) environment(cache string, keyring bool, credentials []string) {
+	rt.environmentFor(rt.run.Project, cache, keyring, credentials)
+}
+
+func (rt *runtime) environmentFor(project, cache string, keyring bool, credentials []string) {
 	caller := rt.run.Gate.Host.Caller
-	rt.cache, rt.env = cache, []string{"PATH=" + rt.path()}
+	rt.cache, rt.env = cache, []string{"PATH=" + rt.path(project)}
 	for _, name := range caller.Names() {
 		if slices.Contains(carriedNames, name) || strings.HasPrefix(name, "LC_") || slices.Contains(credentials, name) ||
 			keyring && slices.Contains(keyringNames, name) {
-			rt.env = append(rt.env, name+"="+caller.Get(name))
+			value := caller.Get(name)
+			rt.env = append(rt.env, name+"="+value)
+			if value != "" && slices.Contains(credentials, name) {
+				rt.run.Conceal(value)
+			}
 		}
 	}
-	rt.env = append(rt.env, "UV_CACHE_DIR="+cache, "UV_PYTHON_DOWNLOADS=never", "UV_NO_PROGRESS=1", "UV_LINK_MODE="+linkMode(cache, rt.run.Project),
+	rt.env = append(rt.env, "UV_CACHE_DIR="+cache, "UV_PYTHON_DOWNLOADS=never", "UV_NO_PROGRESS=1", "UV_LINK_MODE="+linkMode(cache, project),
 		"NO_COLOR=1", "UV_NO_WRAP=1",
 		// A clone is no way to a package of the lane, and git never asks.
 		"GIT_ALLOW_PROTOCOL=https", "GIT_TERMINAL_PROMPT=0")
+	if rt.python != "" {
+		rt.env = append(rt.env, "UV_PYTHON="+rt.python)
+	}
 }
 
 // path is where uv looks for interpreters and for the keyring: the caller's
 // PATH, without what lies in the project. A version manager's shims answer by
 // the directory they are started in, so the interpreter the manager has for
 // the project takes their place.
-func (rt *runtime) path() string {
+func (rt *runtime) path(project string) string {
 	var dirs []string
 	add := func(dir string) {
 		if !slices.Contains(dirs, dir) {
@@ -184,12 +148,14 @@ func (rt *runtime) path() string {
 	}
 	for _, dir := range filepath.SplitList(rt.run.Gate.Host.Caller.Get("PATH")) {
 		real := lane.Physical(dir)
-		if !filepath.IsAbs(dir) || real == "" || lane.Inside(real, rt.run.Project) {
+		if !filepath.IsAbs(dir) || real == "" || lane.Inside(real, project) {
 			continue
 		}
-		if target, err := filepath.EvalSymlinks(real + "/python3"); err == nil && filepath.Base(target) == "mise" {
-			if python, err := rt.find("python3"); err == nil {
-				add(filepath.Dir(python))
+		if isMiseShimDir(rt.run.Gate, real) {
+			if python, why := lane.Program(rt.run.Gate, rt.run.Child, "python3", project); why == "" && python != "" && !lane.Inside(python, project) {
+				if target, err := filepath.EvalSymlinks(python); err == nil && filepath.Base(target) != "mise" {
+					add(filepath.Dir(python))
+				}
 			}
 			continue
 		}
@@ -199,6 +165,19 @@ func (rt *runtime) path() string {
 		add(dir)
 	}
 	return strings.Join(dirs, ":")
+}
+
+func isMiseShimDir(g *gate.Gate, dir string) bool {
+	for _, name := range []string{"python3", "python"} {
+		p := dir + "/" + name
+		if target, err := filepath.EvalSymlinks(p); err == nil && filepath.Base(target) == "mise" {
+			return true
+		}
+		if g.Wrapped(p) {
+			return true
+		}
+	}
+	return false
 }
 
 // linkMode is how uv brings files from the cache into a tree. A hard link
@@ -287,14 +266,15 @@ const maxDiagnostic = 40
 func say(r *lane.Run, said []byte) bool {
 	var lines []string
 	for line := range strings.Lines(string(said)) {
-		if text := laneredact.Text(strings.TrimRight(line, "\r\n")); strings.TrimSpace(text) != "" {
-			lines = append(lines, text)
+		if text := strings.TrimRight(line, "\r\n"); strings.TrimSpace(laneredact.Text(text)) != "" {
+			lines = append(lines, "uv: "+text)
 		}
 	}
-	for _, line := range lines[max(0, len(lines)-maxDiagnostic):] {
-		r.Gate.Host.Errorf("uv: %s", line)
+	if len(lines) == 0 {
+		return false
 	}
-	return len(lines) > 0
+	r.SayText(strings.Join(lines[max(0, len(lines)-maxDiagnostic):], "\n"))
+	return true
 }
 
 // failed says why and stops with uv's status.
@@ -334,22 +314,51 @@ func pinned(from, root string) (request, name string) {
 	}
 }
 
+// isPathRequest reports whether a --python / UV_PYTHON value names a file path
+// rather than a version or bare executable name.
+func isPathRequest(request string) bool {
+	return strings.Contains(request, "/") || request == "." || request == ".."
+}
+
 // choosePython finds the interpreter of the environment as uv would: what the
 // command asks for, then the project's .python-version, then the operator's
 // global one, then the version of the environment that is there, always within
-// the project's requires-python. None is ever downloaded.
-func (c *command) choosePython(r *lane.Run, requires string) *lane.Stop {
+// the project's requires-python. None is ever downloaded, and no path below
+// the project is ever handed to uv.
+func (c *command) choosePython(r *lane.Run, requires, snapshot string) *lane.Stop {
+	if c.rt.python != "" {
+		return nil
+	}
 	request, from := c.line.python, "the command"
 	if request == "" {
 		request, from = pinned(c.start, r.Project)
 	}
 	if request == "" {
-		request, from = pinned(c.rt.config(), c.rt.config())
+		if dir := c.rt.config(); dir != "" {
+			request, from = pinned(dir, dir)
+		}
 	}
 	var asks []string
 	if request != "" {
-		if strings.Contains(request, "/") {
-			request = join(c.directory, request)
+		if from == "the command" {
+			if isPathRequest(request) {
+				candidate := join(c.directory, request)
+				if lane.Inside(candidate, r.Project) {
+					return r.Unsupported("a Python interpreter that lies in the project").As(lane.CommandForm)
+				}
+				request = candidate
+			}
+		} else if inside, own := rel(r.Project, from); own {
+			if !pin.MatchString(request) {
+				r.Collect("a "+filepath.Base(from)+" that names a program instead of a version, which uv would start", inside)
+				return c.decide(r, snapshot)
+			}
+		} else if isPathRequest(request) {
+			candidate := join(c.rt.config(), request)
+			if lane.Inside(candidate, r.Project) {
+				return r.Unsupported("a Python interpreter that lies in the project").As(lane.CommandForm)
+			}
+			request = candidate
 		}
 		asks = []string{request}
 	} else {
@@ -365,7 +374,7 @@ func (c *command) choosePython(r *lane.Run, requires string) *lane.Stop {
 		if ask != "" {
 			words = append(words, "--", ask)
 		}
-		if _, out, code = c.rt.start(r.Scratch+"/neutral", nil, words...); code == 0 {
+		if _, out, code = c.rt.start("/", nil, words...); code == 0 {
 			break
 		}
 	}
@@ -377,7 +386,7 @@ func (c *command) choosePython(r *lane.Run, requires string) *lane.Stop {
 		if base := filepath.Base(from); request != "" && strings.HasPrefix(base, ".python-version") {
 			if inside, own := rel(r.Project, from); own {
 				r.Collect(what, inside)
-				return c.decide(r, c.snapshot)
+				return c.decide(r, snapshot)
 			}
 		}
 		if c.line.python == "" && (request != "" || c.headManifest(r, r.Project).Table.Table("project").Text("requires-python") == c.root.Table.Table("project").Text("requires-python")) {
@@ -385,17 +394,18 @@ func (c *command) choosePython(r *lane.Run, requires string) *lane.Stop {
 		}
 		return c.beyond(r, what)
 	}
-	c.rt.python = strings.TrimSpace(string(out))
-	real, err := filepath.EvalSymlinks(c.rt.python)
+	chosen := strings.TrimSpace(string(out))
+	real, err := filepath.EvalSymlinks(chosen)
 	if err != nil || !plainProgram(real) || lane.Inside(real, r.Project) {
-		return c.beyond(r, "a Python interpreter that lies in the project")
+		return r.Unsupported("a Python interpreter that lies in the project").As(lane.CommandForm)
 	}
-	_, out, code = c.rt.start(r.Scratch+"/neutral", nil, "python", "find", "--system", "--show-version", "--", c.rt.python)
+	_, out, code = c.rt.start("/", nil, "python", "find", "--system", "--show-version", "--", chosen)
 	if m := pythonNumber.FindStringSubmatch(string(out)); code == 0 && m != nil {
 		c.rt.version = m[1]
 	} else {
-		return lane.Broken("the version of the interpreter "+c.rt.python+" cannot be read", "repair it and retry")
+		return lane.Broken("the version of the interpreter "+chosen+" cannot be read", "repair it and retry")
 	}
+	c.rt.python = chosen
 	c.rt.env = append(c.rt.env, "UV_PYTHON="+c.rt.python)
 	return nil
 }
@@ -420,13 +430,13 @@ func environmentVersion(tree string) string {
 	return ""
 }
 
-// config is the operator's directory of uv settings.
+// config is the operator's directory of uv settings, from the roots record
+// rather than the caller's environment.
 func (rt *runtime) config() string {
-	caller := rt.run.Gate.Host.Caller
-	if dir := caller.Get("XDG_CONFIG_HOME"); filepath.IsAbs(dir) {
-		return dir + "/uv"
+	if home := rt.run.Gate.Host.Roots.Home; home != "" {
+		return home + "/.config/uv"
 	}
-	return caller.Get("HOME") + "/.config/uv"
+	return ""
 }
 
 // join is a path the caller wrote, from the directory uv works in.
