@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 const (
@@ -56,11 +58,11 @@ func TestTheDelegateIsTheFirstProgramThatIsNotAWrapper(t *testing.T) {
 
 func TestAFileThatCannotBeReadIsNeitherUsedNorPassedOver(t *testing.T) {
 	m := newMachine(t)
-	read := readHeader
-	t.Cleanup(func() { readHeader = read })
-	readHeader = func(path string) ([][]byte, error) {
+	read := readWrapper
+	t.Cleanup(func() { readWrapper = read })
+	readWrapper = func(path string) (wrapper.Header, error) {
 		if strings.Contains(path, "closed") || strings.HasSuffix(path, ".original") {
-			return nil, os.ErrInvalid
+			return wrapper.Header{}, os.ErrInvalid
 		}
 		return read(path)
 	}

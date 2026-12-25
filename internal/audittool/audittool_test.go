@@ -133,14 +133,14 @@ func TestNodeOptionsKeepOnlyWhatLoadsNoCode(t *testing.T) {
 	}
 }
 
-const wrapper = "#!/usr/bin/bash\n# safe-gate-wrapper v1 tool="
+const marked = "#!/usr/bin/bash\n# safe-gate-wrapper v1 tool="
 
 func TestTheCallersManagerIsNeverAWrapper(t *testing.T) {
 	dir := t.TempDir()
-	write(t, dir+"/gate/npm", wrapper+"npm\n", 0o755)
+	write(t, dir+"/gate/npm", marked+"npm\n", 0o755)
 	real := write(t, dir+"/real/npm", "#!/usr/bin/env node\n", 0o755)
 	shims, node := dir+"/shims", write(t, dir+"/node/npm", "node", 0o755)
-	write(t, shims+"/npm", wrapper+"mise\n", 0o755)
+	write(t, shims+"/npm", marked+"mise\n", 0o755)
 	mise := func(path, answer string) string {
 		write(t, path+"/mise", "#!/bin/sh\necho noise\necho "+answer+"\n", 0o755)
 		return path
@@ -164,33 +164,5 @@ func TestTheCallersManagerIsNeverAWrapper(t *testing.T) {
 		if got != tc.want || !errors.Is(err, tc.err) {
 			t.Errorf("%s: %q %v, want %q %v", tc.name, got, err, tc.want, tc.err)
 		}
-	}
-}
-
-func TestTheMarkIsReadInTheFirstTwoLines(t *testing.T) {
-	dir := t.TempDir()
-	for text, want := range map[string]string{
-		"# safe-gate-wrapper v1 tool=npm":           "# safe-gate-wrapper v1 tool=npm",
-		"#!/bin/bash\n# safe-gate-wrapper a\nb":     "# safe-gate-wrapper a",
-		"a\nb\n# safe-gate-wrapper v1 tool=npm":     "",
-		"\x7fELF\x00\n# safe-gate-wrapper v1":       "",
-		strings.Repeat("x", 4096) + wrapper + "npm": "",
-		"": "",
-	} {
-		got, err := WrapperMark(write(t, dir+"/f", text, 0o755))
-		if err != nil || got != want {
-			t.Errorf("mark of %.40q = %q %v, want %q", text, got, err, want)
-		}
-	}
-	if os.Getuid() != 0 {
-		if mark, err := WrapperMark(write(t, dir+"/execute-only", wrapper, 0o111)); mark != "" || err != nil {
-			t.Errorf("execute-only file: %q %v", mark, err)
-		}
-		if _, err := WrapperMark(write(t, dir+"/closed", wrapper, 0o000)); err == nil {
-			t.Error("a file that cannot be read was classified")
-		}
-	}
-	if _, err := WrapperMark(dir + "/absent"); err == nil {
-		t.Error("an absent file was classified")
 	}
 }

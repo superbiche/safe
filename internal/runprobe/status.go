@@ -5,7 +5,6 @@ package runprobe
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -19,6 +18,7 @@ import (
 	"github.com/superbiche/safe/internal/roots"
 	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/runhistory"
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 const Version = "0.2.0"
@@ -97,48 +97,6 @@ func executable(path string) bool {
 	return err == nil && info.Mode().IsRegular() && syscall.Access(path, 1) == nil
 }
 
-const wrapperHeaderLimit = 4096
-
-// Match safe_run_is_wrapper: only the first two lines of the first
-// 4096 bytes, stopping at NUL. An execute-only binary cannot be a script.
-func wrapperHeader(path string) ([][]byte, error) {
-	if err := syscall.Access(path, 4); err != nil {
-		if errors.Is(err, syscall.EACCES) && executable(path) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, os.ErrInvalid
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, wrapperHeaderLimit))
-	if err != nil || (len(raw) == 0 && info.Size() > 0) {
-		return nil, os.ErrInvalid
-	}
-	header, _, _ := bytes.Cut(raw, []byte{0})
-	lines := bytes.SplitN(header, []byte{'\n'}, 3)
-	return lines[:min(2, len(lines))], nil
-}
-
-func wrapper(path string) (bool, error) {
-	lines, err := wrapperHeader(path)
-	if err != nil {
-		return false, err
-	}
-	for _, line := range lines {
-		if bytes.Contains(line, []byte("# safe-gate-wrapper")) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 // Only wrappers are skipped. A relative or unclassifiable candidate
 // stops the search even when another manager appears later on PATH.
 func manager(path string) (string, string) {
@@ -150,11 +108,11 @@ func manager(path string) (string, string) {
 		if !executable(p) {
 			continue
 		}
-		skip, err := wrapper(p)
+		header, err := wrapper.Read(p)
 		if err != nil {
 			return "unreadable", strconv.QuoteToASCII(p)
 		}
-		if skip {
+		if header.Wrapper {
 			continue
 		}
 		if !filepath.IsAbs(p) {

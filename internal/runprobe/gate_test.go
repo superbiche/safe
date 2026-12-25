@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	gates "github.com/superbiche/safe/internal/wrapper"
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 func TestGateTarget(t *testing.T) {
@@ -30,7 +30,7 @@ func TestGateTarget(t *testing.T) {
 			t.Errorf("%q on %q: got %q %q, want %q %q", tool, path, got, status, want, reason)
 		}
 	}
-	for _, name := range gates.Tools {
+	for _, name := range wrapper.Tools {
 		write(t, d+"/tools/"+name, "#!/bin/sh\n# safe-gate-wrapper v1 tool="+name+"\n")
 		check(name, "tools/", "tools/"+name, "GATE_DELEGATION")
 	}
@@ -41,7 +41,7 @@ func TestGateTarget(t *testing.T) {
 	for _, path := range []string{":last", "missing::last", "missing:"} {
 		check("npm", path, "./npm", "GATE_DELEGATION")
 	}
-	cut := strings.Repeat("x", wrapperHeaderLimit-1-len(marker)) + "\n" + marker + "x\n"
+	cut := strings.Repeat("x", wrapper.Probe-1-len(marker)) + "\n" + marker + "x\n"
 	for _, bad := range []string{"", cut, marker + "\n", "#!/bin/sh\n" + marker + "x\n", "#!/bin/sh\n" + marker + "\r\n",
 		"#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\n", "#!/bin/sh\n\n" + marker, "x\x00\n" + marker, strings.Repeat("x", 4096) + "\n" + marker} {
 		write(t, d+"/first/npm", bad)
