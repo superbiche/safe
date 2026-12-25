@@ -201,7 +201,7 @@ func (a *Auditor) readSocket(ecosystem, name, version string, age int) socketRea
 	case a.lead.SocketConsent || p.socketMode == "always":
 		reading = a.askSocket(ecosystem, name+"@"+version, a.socketBudget())
 		if reading.Status == "ok" {
-			a.storeScore(ecosystem, name, version, reading.Result)
+			a.keepScore(ecosystem, name, version, reading.Result)
 			return reading
 		}
 		reading.staleScore, reading.staleDays = own.staleScore, own.staleDays
@@ -256,7 +256,7 @@ func (a *Auditor) retryFresh(ecosystem, name, version string, age int) socketRea
 	budget := a.freshBudget()
 	reading := a.askSocket(ecosystem, name+"@"+version, budget)
 	if reading.Status == "ok" {
-		a.storeScore(ecosystem, name, version, reading.Result)
+		a.keepScore(ecosystem, name, version, reading.Result)
 	}
 	if !reading.Timeout {
 		return reading
@@ -267,18 +267,33 @@ func (a *Auditor) retryFresh(ecosystem, name, version string, age int) socketRea
 	}
 }
 
-// askSocket has the Socket tool score a package. The tool runs as the
-// operator: with the operator's own login, never a token the caller gives,
-// since a wrong one would turn the score into an outage.
+// askSocket has the Socket tool score a package.
 func (a *Auditor) askSocket(ecosystem, spec string, budget int) socketReading {
 	if ecosystem == "java" {
 		return socketReading{Status: "skipped", Note: "Socket has no Maven tier"}
 	}
+	out, failed := a.runSocket(budget, "package", "score", purlType(ecosystem), spec, "--json")
+	if failed.Status != "" {
+		return failed
+	}
+	result, err := parseEnvelope(out)
+	if err != nil {
+		return failedReading("malformed", "socket returned an unrecognized result shape")
+	}
+	return socketReading{Status: "ok", Available: true, Result: result}
+}
+
+// runSocket runs the Socket tool and gives what it printed. failed has a
+// status when there is nothing to read. The tool runs as the operator: with
+// the operator's own login, never a token the caller gives, since a wrong one
+// would turn the score into an outage. The login reaches it through its
+// environment alone.
+func (a *Auditor) runSocket(seconds int, args ...string) (out []byte, failed socketReading) {
 	tool := a.tools.Resolve("socket")
 	if tool == "" {
-		return socketReading{Status: "error", Note: "socket CLI not available"}
+		return nil, socketReading{Status: "error", Note: "socket CLI not available"}
 	}
-	words := []string{tool, "package", "score", purlType(ecosystem), spec, "--json"}
+	words := append([]string{tool}, args...)
 	mapping := a.host.Roots.Home + "/.config/setup-new-machines/bw-env.d/socket.env"
 	if isFile(mapping) {
 		helper := a.tools.Resolve("bw-env-run")
@@ -292,31 +307,27 @@ func (a *Auditor) askSocket(ecosystem, spec string, budget int) socketReading {
 				}
 			}
 			if helper == "" {
-				return failedReading("helper", "socket credential helper not found in the operator's locations")
+				return nil, failedReading("helper", "socket credential helper not found in the operator's locations")
 			}
 		}
 		if helper != "" {
 			words = append([]string{helper, "--file", mapping, "--"}, words...)
 		}
 	}
-	ctx, cancel := context.WithTimeout(a.ctx, time.Duration(budget)*time.Second)
+	ctx, cancel := context.WithTimeout(a.ctx, time.Duration(seconds)*time.Second)
 	defer cancel()
 	// No terminal: a tool that asks for a password must fail, not wait.
 	cmd := a.tools.Probed(ctx, words[0], words[1:]...)
-	var out, errOut bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errOut
+	var said, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &said, &errOut
 	err := runLimited(cmd)
 	switch {
 	case ctx.Err() != nil, host.ExitCode(err) == 124, host.ExitCode(err) == 137:
-		return failedReading("timeout", fmt.Sprintf("socket score timed out after %ds", budget))
+		return nil, failedReading("timeout", fmt.Sprintf("socket score timed out after %ds", seconds))
 	case err != nil:
-		return socketFailure(out.Bytes(), errOut.String())
+		return nil, socketFailure(said.Bytes(), errOut.String())
 	}
-	result, err := parseEnvelope(out.Bytes())
-	if err != nil {
-		return failedReading("malformed", "socket returned an unrecognized result shape")
-	}
-	return socketReading{Status: "ok", Available: true, Result: result}
+	return said.Bytes(), socketReading{}
 }
 
 func isFile(path string) bool {
@@ -333,17 +344,17 @@ func socketFailure(out []byte, errOut string) socketReading {
 		strings.Contains(strings.ToLower(text(member(answer, "data"))), "socket login") {
 		said += "token "
 	}
-	said = strings.ReplaceAll(said+errOut, "\n", " ")
+	said = strings.ToLower(strings.ReplaceAll(said+errOut, "\n", " "))
 	contains := func(parts ...string) bool {
 		return slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(said, part) })
 	}
 	switch {
 	// The limit comes first: its text never speaks of a login.
-	case contains("Too Many Requests", " 429", "rate limit"):
+	case contains("too many requests", " 429", "(429)", "rate limit"):
 		return failedReading("rate_limited", "socket rate-limited")
-	case contains("Unauthorized", " 401", "token", "Token", "api key", "API key"):
+	case contains("unauthorized", " 401", "(401)", "token", "api key"):
 		return failedReading("auth", "socket authentication required")
-	case contains("Not Found", " 404"):
+	case contains("not found", " 404", "(404)"):
 		return failedReading("not_found", "socket has no record of this package version")
 	}
 	return failedReading("error", "socket command failed")

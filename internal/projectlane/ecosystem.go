@@ -50,6 +50,10 @@ var ecosystems = map[string]Ecosystem{
 		under: privtrust.UnderComposerOrigin, home: privtrust.ComposerHome,
 		verbs:  setOf("install", "update", "require", "remove", "reinstall", "bump"),
 		events: setOf("pre-install-cmd", "post-install-cmd", "pre-update-cmd", "post-update-cmd", "pre-autoload-dump", "post-autoload-dump", "post-root-package-install", "post-create-project-cmd")},
+	"go": {Name: "go", Receipts: "go", Registry: "proxy.golang.org", name: validModulePath, version: validModuleVersion, hash: validModuleHash,
+		verbs: setOf("get", "build", "test", "vet", "run", "install", "tool", "mod download", "mod tidy", "mod vendor")},
+	"cargo": {Name: "cargo", Receipts: "rust", Registry: "index.crates.io", name: validCrateName, version: validVersion, hash: validCrateHash,
+		verbs: setOf("add", "update", "remove", "fetch", "build", "check", "test", "run", "clippy", "bench", "doc", "rustc", "rustdoc", "fix", "vendor", "generate-lockfile")},
 }
 
 // yarnChecksum is what a yarn.lock holds an archive to: the digest of the
@@ -135,6 +139,28 @@ func ComposerBranch(version string) bool { return composerBranch.MatchString(ver
 // commit an archive is made from, the digest of an archive, or, where the
 // repository gives neither, the digest of what the lockfile says of it.
 func validComposerHash(hash string) bool { return composerHash.MatchString(hash) }
+
+// Go's identities. A module path starts with a domain, and a version has its
+// "v". The hash is the one of go.sum. A vendored module has none there when
+// go.sum does not name it: its place is taken by a word.
+var (
+	modulePath    = regexp.MustCompile(`\A[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*\z`)
+	moduleHash    = regexp.MustCompile(`\A(?:h1:[A-Za-z0-9+/]{43}=|vendored)\z`)
+	crateName     = regexp.MustCompile(`\A[A-Za-z][A-Za-z0-9_-]{0,63}\z`)
+	crateChecksum = regexp.MustCompile(`\A(?:sha256:[0-9a-f]{64}|git:[0-9a-f]{40}(?:[0-9a-f]{24})?)\z`)
+)
+
+func validModulePath(name string) bool { return len(name) <= 214 && modulePath.MatchString(name) }
+func validModuleVersion(version string) bool {
+	bare, marked := strings.CutPrefix(version, "v")
+	return marked && len(version) <= 128 && validVersion(bare)
+}
+func validModuleHash(hash string) bool { return moduleHash.MatchString(hash) }
+
+// Cargo's identities: a crate's name, a version without a "v", and the
+// checksum of its archive or, from a git repository, the commit.
+func validCrateName(name string) bool { return crateName.MatchString(name) }
+func validCrateHash(hash string) bool { return crateChecksum.MatchString(hash) }
 
 // Artifact is one package of a plan, as the manager that read it states it.
 type Artifact struct {

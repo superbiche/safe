@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -650,4 +651,41 @@ func TestPnpmHoistOrphanLinkMayDangle(t *testing.T) {
 	})
 	wantProblems(t, check(t, dir, "pnpm-lock.yaml"),
 		"symlink node_modules/.pnpm/a@1.0.0/node_modules/b -> ../../b@9.9.9/node_modules/b dangles in the installed tree")
+}
+
+func TestTheSourceALockfileStates(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"classic/yarn.lock": "# yarn lockfile v1\n\n\nplain@^1.0.0:\n  version \"1.0.0\"\n  resolved \"https://registry.yarnpkg.com/plain/-/plain-1.0.0.tgz#abc\"\n\n" +
+			"unsaid@^1.0.0:\n  version \"1.0.0\"\n",
+		"berry/yarn.lock": "__metadata:\n  version: 8\n\n\"plain@npm:^1.0.0\":\n  version: 1.0.0\n  resolution: \"plain@npm:1.0.0\"\n  languageName: node\n  linkType: hard\n\n" +
+			"\"archive@npm:^1.0.0\":\n  version: 1.0.0\n  resolution: \"archive@npm:1.0.0::__archiveUrl=https%3A%2F%2Fnpm.corp.example%2Fa.tgz\"\n  languageName: node\n  linkType: hard\n\n" +
+			"\"git@https://git.example/x.git\":\n  version: 1.0.0\n  resolution: \"git@https://git.example/x.git#commit=abc\"\n  languageName: node\n  linkType: hard\n",
+		"pnpm/pnpm-lock.yaml": "lockfileVersion: '9.0'\n\npackages:\n\n  plain@1.0.0:\n    resolution: {integrity: sha512-x}\n\n" +
+			"  archive@1.0.0:\n    resolution: {integrity: sha512-x, tarball: https://npm.corp.example/a.tgz}\n\nsnapshots:\n\n  plain@1.0.0: {}\n\n  archive@1.0.0: {}\n",
+		"bun/bun.lock": `{"lockfileVersion": 1, "workspaces": {"": {"name": "x"}}, "packages": {
+			"plain": ["plain@1.0.0", "", {}, "sha512-x"],
+			"archive": ["archive@1.0.0", "https://npm.corp.example/", {}, "sha512-x"],
+			"git": ["git@github:a/b#abc", {}, "a-b-abc"]}}`,
+	})
+	for file, want := range map[string]string{
+		"classic/yarn.lock":   "plain=https://registry.yarnpkg.com/plain/-/plain-1.0.0.tgz#abc unsaid=",
+		"berry/yarn.lock":     "archive=__archiveUrl=https%3A%2F%2Fnpm.corp.example%2Fa.tgz git=https://git.example/x.git#commit=abc plain=",
+		"pnpm/pnpm-lock.yaml": "archive=tarball: https://npm.corp.example/a.tgz plain=",
+		"bun/bun.lock":        "archive=https://npm.corp.example/ git= plain=",
+	} {
+		lock, err := Load(filepath.Join(dir, file))
+		if err != nil {
+			t.Errorf("%s: %v", file, err)
+			continue
+		}
+		var got []string
+		for _, e := range lock.Entries {
+			got = append(got, e.Name+"="+e.Source)
+		}
+		slices.Sort(got)
+		if strings.Join(got, " ") != want {
+			t.Errorf("%s:\n got %s\nwant %s", file, strings.Join(got, " "), want)
+		}
+	}
 }

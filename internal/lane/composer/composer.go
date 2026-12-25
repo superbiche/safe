@@ -116,8 +116,7 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 		return stop
 	}
 	if r.Gate.AuditOnly {
-		return lane.Refuse(host.Policy, "mise exec -- composer "+r.Verb+" is not covered by the project lane: mise would run the original command after an audit that binds nothing",
-			"run composer in the project directory instead (the mise shims select the same tools), then retry").As(lane.CommandForm)
+		return r.StartedElsewhere()
 	}
 	if pinned(r) {
 		return r.OneShot("the operator put this project on the one-shot route (safe run one-shot-project list)")
