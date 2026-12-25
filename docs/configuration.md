@@ -1690,8 +1690,13 @@ of the go gate, under the same `install.project_lane` switch. It covers `go buil
 
 `internal/lane/cargo` is the project lane for Cargo, in front of the cargo gate with the same switch. It covers
 `cargo build`, `check`, `test`, `run`, `bench`, `doc`, `clippy`, `fix`, `rustc`, `rustdoc`, `fetch` and `vendor`, and `cargo add`, `update`,
-`remove` and `generate-lockfile`. `cargo install` keeps the ordinary gate. The suite is `tests/install/project_lane_cargo.sh`, with the real
-cargo of the machine.
+`remove` and `generate-lockfile`. It also covers `cargo package`, `cargo publish` and `cargo install --path`, which compile the same crates.
+`cargo install <crate>` keeps the ordinary gate. The suite is `tests/install/project_lane_cargo.sh`, with the real cargo of the machine.
+
+- **Aliases and programs.** An alias of cargo's configuration is the command it stands for, for every gate: `i = "install"` is audited as
+  `cargo install`, and cargo is started with the words of that command. A program that extends cargo (`cargo nextest`, `cargo miri`) can start
+  builds that no gate sees, so the project is judged before it starts, as for `cargo build`. Those that compile nothing of the project
+  (`cargo fmt`, `cargo audit`, `cargo deny` and the like, listed in `readers`) start at once.
 
 - **Nothing is compiled before the judgement**, because build scripts and procedural macros run in a build. A `Cargo.lock` that was judged with
   these manifests starts at once, as for Go. Otherwise cargo works out the crates in a copy of the manifests, where it fetches the index and

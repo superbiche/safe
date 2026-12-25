@@ -12,7 +12,9 @@ func TestTheCommandsTheLaneCovers(t *testing.T) {
 		"--config net.offline=true check": "check", "-C sub --color never c": "check", "fetch": "fetch", "vendor": "vendor", "doc --open": "doc",
 		"add serde": "add", "rm serde": "remove", "update -p serde --precise 1.0.0": "update", "generate-lockfile": "generate-lockfile",
 		"update --dry-run": "", "add serde -n": "", "build --help": "", "--list": "", "--version": "", "": "", "+nightly": "",
-		"install ripgrep": "", "tree": "", "metadata": "", "publish": "", "nextest run": "", "xtask": "", "test -- --help": "test",
+		"install ripgrep": "", "tree": "", "metadata": "", "test -- --help": "test", "publish --dry-run": "publish", "package --list": "", "package": "package",
+		"install --path . --root /x": "install", "install --path . other": "", "install --git https://example.test/x": "",
+		"nextest run -n": "nextest", "+nightly miri test": "miri", "nextest --help": "", "nextest run -- --help": "nextest", "fmt": "", "deny check": "", "n/x": "",
 	} {
 		if got := readLine(strings.Fields(text)).verb; got != want {
 			t.Errorf("cargo %s: %q, not %q", text, got, want)
@@ -37,6 +39,8 @@ func TestABuildStartsOnTheJudgedLockfile(t *testing.T) {
 		"build --locked":                     "build --locked",
 		"build --frozen":                     "build --frozen",
 		"--locked build":                     "--locked build",
+		"--color never nextest run -- -x":    "--color never nextest run -- -x",
+		"install --path sub":                 "install --locked --path sub",
 	} {
 		if got := strings.Join(readLine(strings.Fields(text)).start(), " "); got != want {
 			t.Errorf("cargo %s: %q, not %q", text, got, want)

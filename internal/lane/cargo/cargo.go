@@ -100,17 +100,11 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 
 // look finds the project. false: there is none, or cargo refuses it.
 func (c *command) look() bool {
-	c.home = c.gate.Host.Caller.Get("CARGO_HOME")
-	if c.home == "" {
-		c.home = c.gate.Host.Caller.Get("HOME") + "/.cargo"
-	}
 	dir := c.gate.Path(".")
 	if c.line.dir != "" {
 		dir = c.gate.Path(c.line.dir)
 	}
-	if !filepath.IsAbs(c.home) {
-		c.home = join(dir, c.home)
-	}
+	c.home = homeOf(c.gate, dir)
 	found, err := findProject(dir, c.line.manifest, c.home)
 	if errors.Is(err, errNone) {
 		return false

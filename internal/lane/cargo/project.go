@@ -66,18 +66,8 @@ func findProject(dir, manifest, home string) (*project, error) {
 	if err := p.gather(p.root, p.at); err != nil {
 		return nil, err
 	}
-	for above := p.dir; ; above = filepath.Dir(above) {
-		// cargo reads the older name when it is alone.
-		for _, name := range []string{"config", "config.toml"} {
-			if file := above + "/.cargo/" + name; lane.Exists(file) && above+"/.cargo" != home {
-				p.configs = append(p.configs, file)
-				break
-			}
-		}
-		if above == "/" {
-			return p, nil
-		}
-	}
+	p.configs = configsOf(p.dir, home)
+	return p, nil
 }
 
 func physical(dir string) (string, error) {

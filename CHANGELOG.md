@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `cargo` aliases (`cargo xtask`, `cargo i`) are gated as the command they stand for, and a program that extends cargo (`cargo nextest`, `cargo miri`) starts once the project's `Cargo.lock` is judged. `cargo package`, `cargo publish` and `cargo install --path` are judged too: they compile the same crates. Neither was gated before.
 - Security: `safe release follow` starts no hook, filter, file monitor or helper that the Git configuration of the checkout names. They ran before the signature of the release was checked.
 - Security: `safe install --reuse` follows a link to where it leads. A link that goes through another one could leave the project while its text stayed inside.
 - Security: a blocked Python package stays blocked under every spelling PyPI accepts (`evil-pkg`, `Evil_Pkg`, `evil.pkg`), for the Python runners too.

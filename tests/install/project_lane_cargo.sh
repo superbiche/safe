@@ -370,6 +370,46 @@ case_no_lockfile_yet() {
   holds "the next run asks nothing" asked_nothing
 }
 
+case_aliases_and_programs() {
+  setup "${FUNCNAME[0]}" && project acme-app 1.0.0 'acme_app::v()' forget || return
+  mkdir -p "${PROJ}/.cargo"
+  printf '[alias]\ngo = "run --quiet"\nplus = ["add", "acme-small"]\nget = "install"\n' > "${PROJ}/.cargo/config.toml"
+  printf '#!/usr/bin/bash\nprintf "program %%s\\n" "$*"\ncargo run --quiet\n' > "${CASE}/bin/cargo-nextest"
+  cp "${CASE}/bin/cargo-nextest" "${CASE}/bin/cargo-fmt"; chmod +x "${CASE}/bin/cargo-nextest" "${CASE}/bin/cargo-fmt"
+  commit_all
+  advise acme-base@1.1.0 GHSA-new critical
+  git -C "${PROJ}" rm -q --cached Cargo.lock; rm "${PROJ}/Cargo.lock"; commit_all
+  local word
+  for word in go nextest; do
+    lane "${word}" run
+    expect "cargo ${word}: a critical advisory stops it before anything runs" 104 GHSA-new
+    holds "cargo ${word}: nothing ran" test "${OUT}" = "${OUT/ran app/}" -a "${OUT}" = "${OUT/program/}"
+  done
+  audit '.advisories = {}'
+  lane nextest run --all
+  expect "a judged project starts the program with its own words" 0 "program nextest run --all" "ran app 1.1.0"
+  silent
+  lane go
+  expect "an alias builds the judged Cargo.lock" 0 "ran app 1.1.0" && holds "it asks nothing" asked_nothing
+  lane fmt
+  expect "a program that builds nothing is not the lane's" 0 "program fmt" && holds "it asks nothing" asked_nothing
+  lane plus
+  expect "an alias of add goes through the lane" 0 && holds "it is judged" judged && holds "the crate is there" locked acme-small 0.1.0
+  lane get acme-script@1.0.0
+  holds "an alias of install reaches the audit of install" grep -q acme-script "${CASE}/audit.log"
+}
+
+case_install_from_a_path() {
+  setup "${FUNCNAME[0]}" && project acme-app 1.0.0 'acme_app::v()' || return
+  advise acme-base@1.1.0 GHSA-new critical
+  git -C "${PROJ}" rm -q --cached Cargo.lock; rm "${PROJ}/Cargo.lock"; commit_all
+  lane install --path . --root "${CASE}/installed"
+  expect "the crates of a package at a path are judged first" 104 GHSA-new && holds "nothing is installed" test ! -e "${CASE}/installed/bin/own"
+  audit '.advisories = {}'
+  lane install --path . --root "${CASE}/installed"
+  expect "then it installs" 0 && holds "it is there" test -x "${CASE}/installed/bin/own"
+}
+
 case_what_the_ordinary_gate_keeps() {
   setup "${FUNCNAME[0]}" && project acme-app 1.0.0 'acme_app::v()' || return
   lane --version; expect "cargo --version" 0 "cargo 1."

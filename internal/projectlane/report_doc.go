@@ -1011,7 +1011,7 @@ func ValidateReportDocument(d ReportDocument) error {
 		!digestGrammar.MatchString(d.Lockfiles.BaselineSHA256) {
 		return bad("written_at, safe_version or a lockfile digest")
 	}
-	if !e.verbs[d.Command.Verb] || !reportEnds[d.End] || d.Status < 0 || d.Status > 255 {
+	if !e.validVerb(d.Command.Verb) || !reportEnds[d.End] || d.Status < 0 || d.Status > 255 {
 		return bad("verb, end or status")
 	}
 	if d.Passed != (doneEnds[d.End] && d.Status == 0) {
