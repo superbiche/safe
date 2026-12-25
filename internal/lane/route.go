@@ -86,10 +86,8 @@ func (r *Run) Standing(stop *Stop, files []string, above ...string) *Stop {
 	if r.judging || r.Manager.StartupInput(r) {
 		return stop
 	}
-	for _, file := range append([]string{r.Manager.Manifest(), r.Manager.Lockfile()}, files...) {
-		if r.unestablished(r.Project, file) != "" {
-			return stop
-		}
+	if r.unsettled(files) != "" {
+		return stop
 	}
 	for _, dir := range above {
 		if r.unestablishedIn(dir, dir, r.Manager.Manifest()) != "" {
@@ -97,6 +95,17 @@ func (r *Run) Standing(stop *Stop, files []string, above ...string) *Stop {
 		}
 	}
 	return r.OneShot(strings.TrimSuffix(stop.Stake, notCovered))
+}
+
+// unsettled is unestablished for the manifest, the lockfile and these files, as
+// they are on the disk.
+func (r *Run) unsettled(files []string) string {
+	for _, file := range append([]string{r.Manager.Manifest(), r.Manager.Lockfile()}, files...) {
+		if why := r.unestablished(r.Project, file); why != "" {
+			return why
+		}
+	}
+	return ""
 }
 
 // unestablished says why a file is not what the head commit holds, and nothing
@@ -122,6 +131,20 @@ func (r *Run) unestablishedIn(dir, snapshot, file string) string {
 		return file + " differs from the committed one: it exists only in uncommitted changes"
 	}
 	return file + " is not committed: it exists only in uncommitted changes"
+}
+
+// OutOfReach ends a command for something of the machine or of the project's
+// directory that the lane cannot follow: a wrapper in place of the manager, a
+// linked tree. An established project keeps the ordinary gate then, as with a
+// shape of its own files; one with uncommitted changes to its manifest, its
+// lockfile or one of the files that the cause lies in is refused.
+func (r *Run) OutOfReach(what string, files ...string) *Stop {
+	if why := r.unsettled(files); why != "" {
+		stop := r.Unsupported(what).As(ManagerCapability)
+		stop.Stake += ", and " + laneredact.Text(why)
+		return stop
+	}
+	return r.OneShot(what)
 }
 
 // OneShot gives the command to the ordinary gate and says why.
@@ -163,14 +186,10 @@ func (r *Run) conclude(stop *Stop) *Stop {
 	return stop
 }
 
-// StartedElsewhere refuses a command that another program starts after the
-// gate (mise exec, corepack): what the lane judged would bind nothing there.
+// StartedElsewhere refuses a command that another program (corepack) starts
+// after the gate: what the lane judged would bind nothing there.
 func (r *Run) StartedElsewhere() *Stop {
-	tool := r.Manager.Tool()
-	via, line, way := "mise", "mise exec -- "+tool, "the mise shims select the same tools"
-	if r.Gate.Via != "" && r.Gate.Via != via {
-		via, line, way = r.Gate.Via, r.Gate.Via+" "+tool, "the lane follows the release the project pins"
-	}
-	return Refuse(host.Policy, line+" "+r.Verb+" is not covered by the project lane: "+via+" would run the original command after an audit that binds nothing",
-		"run "+tool+" in the project directory instead ("+way+"), then retry").As(CommandForm)
+	tool, via := r.Manager.Tool(), r.Gate.Via
+	return Refuse(host.Policy, via+" "+tool+" "+r.Verb+" is not covered by the project lane: "+via+" would run the original command after an audit that binds nothing",
+		"run "+tool+" in the project directory instead (the lane follows the release the project pins), then retry").As(CommandForm)
 }

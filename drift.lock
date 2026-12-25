@@ -3,7 +3,7 @@ version = 1
 [[bindings]]
 doc = "docs/agents.md"
 target = "docs/contract/agent-contract.json"
-sig = "eeca6fc6f454167d"
+sig = "caf618e5183063b9"
 
 [[bindings]]
 doc = "docs/agents.md"
@@ -92,8 +92,13 @@ sig = "d2fb42bd31a9d268"
 
 [[bindings]]
 doc = "docs/private-registries.md"
+target = "internal/privtrust/composer.go"
+sig = "f219eb8f18670895"
+
+[[bindings]]
+doc = "docs/private-registries.md"
 target = "internal/privtrust/privtrust.go"
-sig = "83a36f3f3822c4ff"
+sig = "ffdc710733312fc8"
 
 [[bindings]]
 doc = "docs/private-registries.md"

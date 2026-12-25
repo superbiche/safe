@@ -8,13 +8,17 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/superbiche/safe/internal/discovery"
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/staging"
 )
 
 // The scan of the whole project is a report: it decides nothing, and no
@@ -30,7 +34,7 @@ const ScanCommand = "scan-after-command"
 const scanLimit = 30 * 60
 
 func scanStore(h *host.Host) projectlane.ScanStore {
-	return projectlane.ScanStore{Dir: Storage{Physical(h.Roots.Data)}.Dir("scans"), Data: h.Roots.Data}
+	return projectlane.Scans(Physical(h.Roots.Data))
 }
 
 // scan says what is known of the project and starts the scan that is due. It
@@ -114,6 +118,11 @@ func (r *Run) startScan(store projectlane.ScanStore) (started bool, why string) 
 		return false, ""
 	}
 	defer claim.Close()
+	copied := store.Copy(r.Project)
+	if !r.readable(copied) {
+		os.RemoveAll(copied)
+		return false, "failed"
+	}
 	step := *h
 	step.Caller = gate.StepEnv(h.Caller)
 	// The session is its own and has no terminal: neither the end of the
@@ -122,9 +131,64 @@ func (r *Run) startScan(store projectlane.ScanStore) (started bool, why string) 
 	cmd.Dir, cmd.ExtraFiles = "/", []*os.File{claim}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if cmd.Start() != nil {
+		os.RemoveAll(copied)
 		return false, "failed"
 	}
 	return true, ""
+}
+
+// scanFilter is a manager whose lockfile can name packages that no public
+// service may hear of. ForScan gives the scan a lockfile without them, and how
+// many it left out; nil: it could make none.
+type scanFilter interface {
+	ForScan(r *Run, name string, lockfile []byte) (filtered []byte, hidden int)
+}
+
+// readable makes what the scan reads when that is not the project itself: a
+// copy of its lockfiles and manifests with fewer names in it. The scanners send
+// what they read to public services.
+func (r *Run) readable(copied string) (ok bool) {
+	if os.RemoveAll(copied) != nil {
+		return false
+	}
+	filter, ok := r.Manager.(scanFilter)
+	if !ok {
+		return true
+	}
+	inventory, err := discovery.Discover(r.Project, discovery.Options{Home: r.Gate.Host.Roots.Home, Fallback: true})
+	if err != nil {
+		return false
+	}
+	replaced, hidden := map[string][]byte{}, 0
+	for _, file := range inventory.Lockfiles {
+		raw, err := ReadFile(file)
+		if err != nil {
+			return false
+		}
+		filtered, left := filter.ForScan(r, filepath.Base(file), raw)
+		if left > 0 && filtered == nil {
+			return false
+		}
+		if left > 0 {
+			replaced[file], hidden = filtered, hidden+left
+		}
+	}
+	if hidden == 0 {
+		return true
+	}
+	files := slices.DeleteFunc(slices.Concat(inventory.Lockfiles, inventory.Manifests), func(file string) bool { return replaced[file] != nil })
+	slices.Sort(files)
+	if staging.Local(r.Project, copied, slices.Compact(files), nil) != nil {
+		return false
+	}
+	for file, raw := range replaced {
+		at := filepath.Join(copied, strings.TrimPrefix(file, r.Project))
+		if os.MkdirAll(filepath.Dir(at), 0o700) != nil || WriteFile(at, raw) != nil {
+			return false
+		}
+	}
+	r.Say("project scan: %d package(s) are left out of it, so that no scanner sends their names to a public service", hidden)
+	return true
 }
 
 // ScanProject is that process: ScanCommand, the project, the digest of its
@@ -137,6 +201,10 @@ func ScanProject(h *host.Host, args []string) int {
 	syscall.Setpriority(syscall.PRIO_PGRP, 0, 19)
 	ctx, stop := host.Stoppable()
 	defer stop()
+	return scanProject(h, args, ctx.Done())
+}
+
+func scanProject(h *host.Host, args []string, halt <-chan struct{}) int {
 	project, digest, files := args[0], args[1], args[2:]
 	store, began := scanStore(h), time.Now().UTC()
 	at := began.Format(time.RFC3339)
@@ -145,9 +213,14 @@ func ScanProject(h *host.Host, args []string) int {
 	if store.Save(kept) != nil {
 		return 1
 	}
+	dir, copied := project, store.Copy(project)
+	if Exists(copied) {
+		dir = copied
+		defer os.RemoveAll(copied)
+	}
 	g := gate.New(h)
-	g.Dir = project
-	doc := scanNow(g, project, ctx.Done())
+	g.Dir = dir
+	doc := scanNow(g, dir, halt)
 	doc.ReadAt = at
 	if doc.Summary == nil {
 		kept.Failed = &doc
@@ -185,22 +258,22 @@ func keepOnly(last int) {
 	}
 }
 
-// scanNow runs the auditor on a project and reads what it says.
-func scanNow(g *gate.Gate, project string, halt <-chan struct{}) projectlane.ReportScan {
+// scanNow runs the auditor on a directory and reads what it says.
+func scanNow(g *gate.Gate, dir string, halt <-chan struct{}) projectlane.ReportScan {
 	failed := func(reason string) projectlane.ReportScan {
 		return projectlane.ReportScan{Status: "not_completed", Reason: reason}
 	}
 	if !host.Executable(g.Host.Dir + "/safe-audit") {
 		return failed("no_audit")
 	}
-	dir, err := g.Host.MkdirTemp("project-scan.")
+	scratch, err := g.Host.MkdirTemp("project-scan.")
 	if err != nil {
 		return failed("failed")
 	}
-	defer os.RemoveAll(dir)
-	result := dir + "/scan-result.json"
+	defer os.RemoveAll(scratch)
+	result := scratch + "/scan-result.json"
 	cmd := g.Auditor(context.Background(), "repo-audit", ".", "--deps-only", "--allow-missing-tools", "--filter-private-npm", "--grype-local-db", "--result-out", result)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = project, io.Discard, io.Discard
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, io.Discard, io.Discard
 	code := runLimited(cmd, g.AtLeast(scanLimit), halt)
 	select {
 	case <-halt:

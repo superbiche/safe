@@ -340,6 +340,38 @@ func TestARefusalAboutAnEstablishedProjectLeavesTheLane(t *testing.T) {
 	}
 }
 
+// What the machine or the project's directory has, the lane cannot follow: an
+// established project keeps the ordinary gate, any other one is refused.
+func TestWhatIsOutOfReachLeavesAnEstablishedProjectTheOrdinaryGate(t *testing.T) {
+	for _, c := range []struct {
+		what   string
+		change func(project string)
+		files  []string
+		route  Route
+		stake  string
+	}{
+		{"committed", func(string) {}, nil, HandOver, ""},
+		{"a lockfile that is gone", func(project string) { os.Remove(project + "/package-lock.json") }, nil, Refused, "package-lock.json differs"},
+		{"a changed manifest", func(project string) { write(t, project+"/package.json", "{ }") }, nil, Refused, "package.json differs from the committed one"},
+		{"a file of the project that is not committed", func(project string) { write(t, project+"/bin/tool", "x") }, []string{"bin/tool"}, Refused, "bin/tool is not committed"},
+	} {
+		r, said := newRun(t, tool{})
+		write(t, r.Project+"/package.json", "{}")
+		write(t, r.Project+"/package-lock.json", "{}")
+		git(t, r.Project, "init", "-q")
+		git(t, r.Project, "add", "-A")
+		git(t, r.Project, "commit", "-qm", "base")
+		c.change(r.Project)
+		stop := r.OutOfReach("a tool that is a wrapper", c.files...)
+		if stop.Route != c.route || !strings.Contains(stop.Stake, c.stake) || c.route == Refused && stop.Kind != ManagerCapability {
+			t.Errorf("%s: %+v", c.what, stop)
+		}
+		if handed := strings.Contains(said(), "one-shot, a tool that is a wrapper"); handed != (c.route == HandOver) {
+			t.Errorf("%s: said %q", c.what, said())
+		}
+	}
+}
+
 func TestARefusalEndsOnOneLineAndOnlySomeCanBeAnswered(t *testing.T) {
 	const hint = "at their terminal the operator can confirm running this one command on the one-shot route"
 	for _, c := range []struct {
@@ -812,14 +844,8 @@ func TestTheReportNamesWhatWasRepairedAndWhatStays(t *testing.T) {
 
 func TestACommandThatAnotherProgramStarts(t *testing.T) {
 	r, _ := newRun(t, tool{})
-	for via, want := range map[string]string{
-		"":         "mise exec -- tool install is not covered by the project lane: mise would",
-		"mise":     "mise exec -- tool install is not covered by the project lane: mise would",
-		"corepack": "corepack tool install is not covered by the project lane: corepack would",
-	} {
-		r.Verb, r.Gate.Via = "install", via
-		if stop := r.StartedElsewhere(); !strings.HasPrefix(stop.Stake, want) || stop.Code != host.Policy {
-			t.Errorf("%q: %+v", via, stop)
-		}
+	r.Verb, r.Gate.Via = "install", "corepack"
+	if stop := r.StartedElsewhere(); !strings.HasPrefix(stop.Stake, "corepack tool install is not covered by the project lane: corepack would") || stop.Code != host.Policy {
+		t.Errorf("%+v", stop)
 	}
 }

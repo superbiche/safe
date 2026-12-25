@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/superbiche/safe/internal/privtrust"
+	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/releases"
 )
 
@@ -20,7 +22,7 @@ const registryHost = "repo.packagist.org"
 // record is one version in a package's record.
 type record struct {
 	version, archive, url, reference, sha1 string
-	published                              string
+	clone, cloneRef, published             string
 }
 
 // packagist reads Packagist's record of a package: its releases, each with the
@@ -31,7 +33,12 @@ type record struct {
 // keep, when it is given, gets each version asked about.
 func packagist(keep func(name string, found record)) releases.Registry {
 	return releases.Registry{
-		Path: func(name, _ string) string { return "/p2/" + name + ".json" },
+		Path: func(name, version string) string {
+			if projectlane.ComposerBranch(version) {
+				name += "~dev"
+			}
+			return "/p2/" + name + ".json"
+		},
 		Parse: func(r io.Reader, wanted []string) (releases.Document, error) {
 			name, records, err := readRecords(r)
 			doc := releases.Document{Name: name, Times: map[string]string{}, Listed: map[string]bool{}}
@@ -44,7 +51,7 @@ func packagist(keep func(name string, found record)) releases.Registry {
 					continue
 				}
 				doc.Listed[version] = true
-				if found.published != "" {
+				if found.published != "" && !projectlane.ComposerBranch(version) {
 					doc.Times[version] = found.published
 				}
 				if keep != nil {
@@ -106,7 +113,14 @@ func readRecords(r io.Reader) (name string, records map[string]record, err error
 			if published == "" {
 				published = whole.text("time")
 			}
-			records[version] = record{version, dist.text("type"), dist.text("url"), dist.text("reference"), dist.text("shasum"), published}
+			found := record{version: version, archive: dist.text("type"), url: dist.text("url"), reference: dist.text("reference"), sha1: dist.text("shasum"), published: published}
+			if source := whole.object("source"); source.text("type") == "git" {
+				found.clone, found.cloneRef = source.text("url"), source.text("reference")
+			}
+			if found.url == "" {
+				found.reference = found.cloneRef
+			}
+			records[version] = found
 		}
 	}
 	return name, records, nil
@@ -134,11 +148,25 @@ func (writeOnly) Get(string, string, string) (time.Time, bool) { return time.Tim
 // differs says how an entry of a composer.lock is not what Packagist records
 // for that release, and nothing when it is.
 func (p pkg) differs(found record) string {
+	at := found.url
+	if at == "" {
+		at = orNone(found.clone)
+	}
+	home := privtrust.ComposerHome(at)
+	switch {
+	case p.branch() && (home != privtrust.ComposerHome(p.address()) || p.clone != "" && home != privtrust.ComposerHome(p.clone)):
+		return "comes from " + p.address() + ", and Packagist has that branch at " + at
+	case p.branch():
+		// The record has a branch as it is now, and a lockfile where it was.
+		return ""
+	}
 	switch {
 	case !strings.EqualFold(p.reference, found.reference):
 		return "names the commit " + p.reference + ", and Packagist has " + orNone(found.reference) + " for that release"
-	case p.url != found.url || p.archive != found.archive:
-		return "is fetched from " + p.url + ", and Packagist has " + orNone(found.url)
+	case p.address() != at || p.archive != found.archive:
+		return "is fetched from " + p.address() + ", and Packagist has " + at
+	case p.clone != "" && (p.clone != found.clone || p.cloneRef != found.cloneRef):
+		return "names another repository to clone than Packagist"
 	case p.sha1 != found.sha1:
 		return "has another digest than Packagist"
 	}

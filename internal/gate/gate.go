@@ -28,9 +28,9 @@
 //   - Log: the audit log.
 //   - Locate, Flags, ExecGate and the spec functions: reading command lines.
 //
-// Everything runs in this process. mise starts a command elsewhere and under
-// another environment: In makes the Gate for that, and AuditOnly keeps it from
-// starting the tool, which mise does itself.
+// Everything runs in this process. mise installs elsewhere and under another
+// environment: In makes the Gate that audits for that, and AuditOnly keeps it
+// from starting a tool.
 package gate
 
 import (

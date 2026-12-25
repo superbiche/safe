@@ -36,6 +36,9 @@ func TestMain(m *testing.M) {
 	})
 	g.Tools["npm"] = npmgate.Run
 	g.Tools["mise"] = Tool
+	if len(os.Args) > 4 && os.Args[1] == "gate" { // bin/safe, as mise starts it
+		os.Exit(g.Dispatch(os.Args[2], os.Args[4:]))
+	}
 	os.Exit(g.Dispatch("mise", os.Args[1:]))
 }
 
@@ -85,7 +88,16 @@ esac
 echo "mise $*"
 [ -z "$MISE_SYSTEM_CONFIG_FILE" ] || echo "with the wrappers first"
 [ ! -f "$root/fail" ] || case "$*" in *true) exit 7 ;; esac
-env | grep -iE '^p?npm_config' | sort
+# A project can take the marks of an agent out of the environment. npm comes
+# from the version of the project.
+if [ "$1" = exec ] || [ "$1" = x ]; then
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done
+  shift
+  case "$*" in *"/safe gate "*) 
+    [ -z "$MISE_ACTIVATE_AGGRESSIVE" ] || PATH=$root/selected:$PATH
+    PATH=$PATH:$root/selected FROM_MISE=yes exec env -u CLAUDECODE "$@" ;; esac
+fi
+env | grep -i '^npm_config' | sort
 exit 0
 `
 
@@ -103,7 +115,8 @@ case "$1 $2" in
   fi
   exit ;;
 esac
-echo "npm started by the gate, not by mise"
+echo "${0#"$root"/} $* mise=$FROM_MISE agent=$CLAUDECODE scripts=$npm_config_ignore_scripts first=$MISE_ACTIVATE_AGGRESSIVE"
+exit 7
 `
 
 func write(t *testing.T, root string, files map[string]string) {
@@ -126,6 +139,7 @@ func play(t *testing.T, root, args string, env []string) (code int, out, said st
 	if err != nil {
 		t.Fatal(err)
 	}
+	write(t, root, map[string]string{"bin/safe": "#!/bin/sh\n" + childVariable + "=" + root + " exec " + exe + " \"$@\"\n"})
 	cmd := exec.Command(exe, strings.Fields(args)...)
 	cmd.Dir = root + "/project"
 	cmd.Env = append([]string{"PATH=" + root + "/tools:/usr/bin:/bin", "HOME=" + root + "/home", childVariable + "=" + root}, env...)
@@ -136,6 +150,8 @@ func play(t *testing.T, root, args string, env []string) (code int, out, said st
 }
 
 func TestTool(t *testing.T) {
+	// Another npm is on the caller's PATH.
+	const first = `/bin/sh -c unset MISE_ACTIVATE_AGGRESSIVE; exec "$@" safe `
 	for _, test := range []struct {
 		name, args, npmrc, miseEnv string
 		env                        []string
@@ -151,22 +167,38 @@ func TestTool(t *testing.T) {
 			out: "mise install npm:cowsay@1.5.0\n", audited: "cowsay@1.5.0\n"},
 		{name: "a command that installs nothing keeps the caller's environment",
 			args: "install --help", env: []string{"npm_config_ignore_scripts=false"}, out: "mise install --help\nnpm_config_ignore_scripts=false\n"},
-		{name: "the operator's ignore-scripts reaches the npm that mise starts",
-			args: "exec -- npm rebuild", npmrc: "ignore-scripts=true\n", out: "mise exec -- npm rebuild\nnpm_config_ignore_scripts=true\n"},
+		{name: "mise starts the gate of npm, which starts the npm mise selected",
+			args: "exec -- npm rebuild", npmrc: "ignore-scripts=true\n", code: 7,
+			out: "mise exec -- " + first + "ROOT/bin/safe gate npm -- rebuild\nselected/npm rebuild mise=yes agent= scripts=true first=\n"},
 		{name: "no hold when the operator lets scripts run",
-			args: "exec -- npm rebuild", npmrc: "fund=false\n", out: "mise exec -- npm rebuild\n"},
-		{name: "the inner command is gated",
-			args: "exec -- npm exec bad@1.0.0", code: 100, audited: "bad@1.0.0\n"},
+			args: "x -- npm rebuild", npmrc: "fund=false\n", code: 7,
+			out: "mise x -- " + first + "ROOT/bin/safe gate npm -- rebuild\nselected/npm rebuild mise=yes agent= scripts= first=\n"},
+		{name: "the agent stays an agent",
+			args: "exec -- npm rebuild", env: []string{"CLAUDECODE=1"}, code: 7,
+			out: "mise exec -- " + first + "/usr/bin/env CLAUDECODE=1 ROOT/bin/safe gate npm -- rebuild\nselected/npm rebuild mise=yes agent=1 scripts= first=\n"},
+		{name: "the caller's own order of programs",
+			args: "exec -- npm rebuild", env: []string{"MISE_ACTIVATE_AGGRESSIVE=1"}, code: 7,
+			out: "mise exec -- ROOT/bin/safe gate npm -- rebuild\nselected/npm rebuild mise=yes agent= scripts= first=1\n"},
+		{name: "the wrappers stay in front",
+			args: "exec -- npm rebuild", env: []string{"PATH=ROOT/bin:ROOT/tools:/usr/bin:/bin"}, code: 7,
+			out: `mise exec -- /bin/sh -c unset MISE_ACTIVATE_AGGRESSIVE; PATH=$1:$PATH; shift; exec "$@" safe ROOT/bin ROOT/bin/safe gate npm -- rebuild` +
+				"\nselected/npm rebuild mise=yes agent= scripts= first=\n"},
+		{name: "a sandbox that hides the files of safe",
+			args: "exec --deny-read -- npm rebuild", code: 102},
+		{name: "a sandbox that does not concern safe",
+			args: "exec --deny-all -- node x", out: "mise exec --deny-all -- node x\n"},
+		{name: "a refusal is the last thing that happens",
+			args: "exec -- npm exec bad@1.0.0", code: 100, out: "mise exec -- " + first + "ROOT/bin/safe gate npm -- exec bad@1.0.0\n", audited: "bad@1.0.0\n"},
 		{name: "an inner command of another manager is gated",
-			args: "exec -- cargo install bad@1.0.0", code: 100, audited: "bad@1.0.0\n"},
+			args: "exec -- cargo install bad@1.0.0", code: 100, out: "mise exec -- " + first + "ROOT/bin/safe gate cargo -- install bad@1.0.0\n", audited: "bad@1.0.0\n"},
 		{name: "a manager's second name is gated",
-			args: "exec -- pnx bad@1.0.0", code: 100, audited: "bad@1.0.0\n"},
+			args: "exec -- pnx bad@1.0.0", code: 100, out: "mise exec -- " + first + "ROOT/bin/safe gate pnx -- bad@1.0.0\n", audited: "bad@1.0.0\n"},
 		{name: "so is a manager behind corepack",
-			args: "exec -- corepack pnpm@9.0.0 dlx bad@1.0.0", code: 100, audited: "pnpm@9.0.0\nbad@1.0.0\n"},
-		{name: "what the gate holds back reaches the pnpm that mise starts",
+			args: "exec -- corepack pnpm@9.0.0 dlx bad@1.0.0", code: 100, audited: "pnpm@9.0.0\nbad@1.0.0\n",
+			out: "mise exec -- " + first + "ROOT/bin/safe gate corepack -- pnpm@9.0.0 dlx bad@1.0.0\n"},
+		{name: "what the gate holds back reaches pnpm",
 			args: "exec -- pnpm add -g cowsay@1.5.0", audited: "cowsay@1.5.0\n",
-			out: "mise exec -- pnpm add -g cowsay@1.5.0\nPNPM_CONFIG_SAVE_TYPES=false\nPNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=warn\n" +
-				"pnpm_config_save_types=false\npnpm_config_verify_deps_before_run=warn\n"},
+			out: "mise exec -- " + first + "ROOT/bin/safe gate pnpm -- add -g cowsay@1.5.0\npnpm save-types=false verify=warn\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -174,11 +206,16 @@ func TestTool(t *testing.T) {
 				test.miseEnv = "{}"
 			}
 			write(t, root, map[string]string{
-				"bin/safe-audit": auditor, "tools/mise": mise, "tools/npm": npm, "home/.npmrc": test.npmrc, "mise-env": test.miseEnv,
+				"bin/safe-audit": auditor, "tools/mise": mise, "tools/npm": npm, "tools/cargo": npm, "tools/pnx": npm, "tools/corepack": npm,
+				"tools/pnpm": "#!/bin/sh\necho \"pnpm save-types=$pnpm_config_save_types verify=$pnpm_config_verify_deps_before_run\"\n", "selected/npm": npm, "home/.npmrc": test.npmrc, "mise-env": test.miseEnv,
 				"config/run/config.json": `{"install":{"project_lane":false}}`, "project/package.json": "{}",
 			})
+			for i := range test.env {
+				test.env[i] = strings.ReplaceAll(test.env[i], "ROOT", root)
+			}
 			code, out, said := play(t, root, test.args, test.env)
 			audited, _ := os.ReadFile(root + "/audited")
+			out = strings.ReplaceAll(out, root, "ROOT")
 			if code != test.code || out != test.out || string(audited) != test.audited {
 				t.Errorf("code %d, want %d\nout %q\nwant %q\naudited %q, want %q\nstderr %s", code, test.code, out, test.out, audited, test.audited, said)
 			}
@@ -276,6 +313,7 @@ func typed(t *testing.T, root, args, answer string) (code int, screen string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	write(t, root, map[string]string{"bin/safe": "#!/bin/sh\n" + childVariable + "=" + root + " exec " + exe + " \"$@\"\n"})
 	cmd := exec.Command(exe, strings.Fields(args)...)
 	cmd.Dir = root + "/project"
 	cmd.Env = []string{"PATH=" + root + "/tools:/usr/bin:/bin", "HOME=" + root + "/home", childVariable + "=" + root}
@@ -312,6 +350,8 @@ func TestTheOperatorDecidesAtTheTerminal(t *testing.T) {
 		{"a plugin, yes", "install", "y\n", "[plugins]\np2 = \"https://x.example/p2\"\n", 0, "fetch and run it, this once?", "mise install\n", "MISE_PLUGIN_TTY_OVERRIDE"},
 		{"a plugin, no", "install", "n\n", "[plugins]\np2 = \"https://x.example/p2\"\n", 100, "you declined", "", "REFUSED_MISE_PLUGIN_DECLINED"},
 		{"providers, yes", "exec -- node x", "y\n", "[deps]\nnpm = { auto = true }\n", 0, "anyway, this once?", "mise exec -- /usr/bin/true\nmise exec --no-deps -- node x\n", "MISE_DEPS_TTY_OVERRIDE"},
+		{"a sandbox, yes", "exec --deny-all -- npm rebuild", "y\n", "", 0, "in the sandbox anyway, this once?", "mise exec --deny-all -- npm rebuild\n", "MISE_SANDBOX_TTY_OVERRIDE"},
+		{"the gate behind mise asks too", "exec -- npm rebuild --ignore-scripts=false", "y\n", "", 7, "[y/N]", "tools/npm rebuild --ignore-scripts=false mise=yes", ""},
 		{"providers, no", "deps", "\n", "[deps]\nnpm = {}\n", 100, "you declined", "", "REFUSED_MISE_DEPS_DECLINED"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

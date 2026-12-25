@@ -33,7 +33,7 @@ type fakeGate struct {
 	queries []string
 	checks  []Check
 	brings  []Check
-	inner   []Inner
+	inner   []string // the words of the command that got its own gate
 	asked   []Approval
 	said    []string
 }
@@ -151,9 +151,9 @@ func (g *fakeGate) Brings(packages []Check) int {
 	return 0
 }
 
-func (g *fakeGate) Inner(i Inner) int {
-	g.inner = append(g.inner, i)
-	return 0
+func (g *fakeGate) Gated(command []string) []string {
+	g.inner = command
+	return append([]string{"GATE"}, command...)
 }
 
 func (g *fakeGate) Approve(a Approval) int {
@@ -412,7 +412,7 @@ func TestACommandThatOnlyPrintsAsksNothing(t *testing.T) {
 	}
 	// A --help behind -- is the inner command's.
 	g := fakeGate{settings: off("exec_auto_install")}
-	if Run(&g, strings.Fields("exec -- npm install x --help")); len(g.inner) != 1 {
+	if Run(&g, strings.Fields("exec -- npm install x --help")); g.inner == nil {
 		t.Error("the inner command was not gated")
 	}
 }
@@ -526,10 +526,9 @@ func TestCargoHomeIsNotVouchedFor(t *testing.T) {
 	for _, c := range []struct{ command, env, caller string }{
 		{"install cargo:okpkg", `{"CARGO_HOME": "/tmp/x"}`, ""},
 		{"install cargo:okpkg", `{}`, "CARGO_HOME=/tmp/x"},
-		{"exec -- cargo install okpkg", `{"CARGO_HOME": "/tmp/x"}`, ""},
 	} {
 		g := fakeGate{miseEnv: c.env, env: []string{c.caller}, settings: off("exec_auto_install")}
-		if out := Run(&g, strings.Fields(c.command)); out.Code != 0 || len(g.checks)+len(g.inner) > 0 || !strings.Contains(strings.Join(g.said, ""), "CARGO_HOME") {
+		if out := Run(&g, strings.Fields(c.command)); out.Code != 0 || len(g.checks) > 0 || !strings.Contains(strings.Join(g.said, ""), "CARGO_HOME") {
 			t.Errorf("mise %s: status %d, %q", c.command, out.Code, g.said)
 		}
 	}
@@ -555,22 +554,27 @@ func TestTheInnerCommandOfExec(t *testing.T) {
 		return g, Run(g, strings.Fields(command))
 	}
 	g, out := run(`{"NPM_CONFIG_REGISTRY": "https://m.example"}`, "exec -- npm install okpkg --mise-flag -c")
-	if out.Code != 0 || len(g.inner) != 1 || strings.Join(g.inner[0].Args, " ") != "npm install okpkg --mise-flag -c" ||
-		g.inner[0].Env.Get("NPM_CONFIG_REGISTRY") != "https://m.example" {
-		t.Errorf("status %d, inner %+v", out.Code, g.inner)
+	if out.Code != 0 || strings.Join(out.Args, " ") != "exec -- GATE npm install okpkg --mise-flag -c" || len(g.checks) > 0 {
+		t.Errorf("status %d, args %q", out.Code, out.Args)
+	}
+	g = &fakeGate{settings: off("exec_auto_install"), configs: []string{"/p/mise.toml", "[deps]\nnpm = { auto = true }\n"}}
+	if out := Run(g, strings.Fields("-q x node@22 -- npm ci")); out.Providers == nil || strings.Join(out.Args, " ") != "-q x --no-deps node@22 -- GATE npm ci" {
+		t.Errorf("with a provider: args %q, said %q", out.Args, g.said)
 	}
 	for _, tool := range []string{"node", "env", "sh"} {
-		if g, out := run("", "exec -- "+tool+" x"); out.Code != 0 || len(g.inner) > 0 {
+		if _, out := run("", "exec -- "+tool+" x"); out.Code != 0 || strings.Contains(strings.Join(out.Args, " "), "GATE") {
 			t.Errorf("%s was gated", tool)
 		}
 	}
 	for _, name := range []string{"npm_config_ignore_scripts", "NPM_CONFIG_IGNORE_SCRIPTS", "npm_config_Allow_Scripts", "npm_config_dangerously_allow_all_scripts"} {
 		env := `{"` + name + `": "false"}`
-		if g, out := run(env, "exec -- npm install okpkg"); out.Code != 100 || !strings.Contains(g.said[0], name) {
+		if g, out := run(env, "exec -- pnpm add okpkg"); out.Code != 100 || !strings.Contains(g.said[0], name) {
 			t.Errorf("%s in the [env] of mise: status %d, %q", name, out.Code, g.said)
 		}
-		if _, out := run(env, "exec -- go install x"); out.Code != 0 {
-			t.Errorf("%s stopped go", name)
+		for _, tool := range []string{"go", "npm"} { // the npm gate drops it itself
+			if _, out := run(env, "exec -- "+tool+" install x"); out.Code != 0 {
+				t.Errorf("%s stopped %s", name, tool)
+			}
 		}
 	}
 }
@@ -598,10 +602,6 @@ func TestTheDirectoryOfMinusC(t *testing.T) {
 		g := fakeGate{}
 		if Run(&g, []string{"-C", dir, "install", "npm:okpkg"}); len(g.checks) != 1 || g.checks[0].Dir != want {
 			t.Errorf("-C %s: %+v, want %s", dir, g.checks, want)
-		}
-		g = fakeGate{settings: off("exec_auto_install")}
-		if Run(&g, []string{"-C", dir, "exec", "--", "npm", "ci"}); len(g.inner) != 1 || g.inner[0].Dir != want {
-			t.Errorf("-C %s exec: %+v, want %s", dir, g.inner, want)
 		}
 	}
 	for _, dir := range []string{"none", "file"} {

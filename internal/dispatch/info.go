@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/releasestate"
 	"github.com/superbiche/safe/internal/roots"
 	"github.com/superbiche/safe/internal/runconfig"
@@ -81,6 +82,10 @@ func Status(h *host.Host, _ []string) int {
 	}
 	line, _, _ := lastFollow(h, time.Now())
 	fmt.Fprintln(h.Stdout, line)
+	// Nobody waits for the scan of a project, so nobody sees one that fails.
+	for _, kept := range projectlane.Scans(h.Roots.Data).Failed() {
+		fmt.Fprintln(h.Stdout, kept.FailedLine())
+	}
 	return 0
 }
 

@@ -31,6 +31,11 @@ const (
 // record, under the project's lock.
 type ScanStore struct{ Dir, Data string }
 
+// Scans is the store below a data root.
+func Scans(data string) ScanStore {
+	return ScanStore{Dir: data + "/project-lane/scans", Data: data}
+}
+
 // KeptScan is the record of one project.
 type KeptScan struct {
 	Project string `json:"project"`
@@ -46,6 +51,13 @@ type KeptScan struct {
 func (s ScanStore) path(project, kind string) (string, error) {
 	key, err := ReportKey(project)
 	return filepath.Join(s.Dir, key+kind), err
+}
+
+// Copy is where the lockfiles are that a scan reads in place of the project's
+// own. It belongs to the one that has the claim.
+func (s ScanStore) Copy(project string) string {
+	path, _ := s.path(project, ".tree")
+	return path
 }
 
 // Known is what there is to say of a project: the record, or a later scan the
@@ -197,8 +209,8 @@ func (s ScanStore) Prune(now time.Time) {
 		if info, err := os.Lstat(path); err != nil || now.Sub(info.ModTime()) <= scanKept {
 			continue
 		}
-		for _, kind := range []string{".json", ".said", ".lock"} {
-			os.Remove(strings.TrimSuffix(path, ".json") + kind)
+		for _, kind := range []string{".json", ".said", ".tree", ".lock"} {
+			os.RemoveAll(strings.TrimSuffix(path, ".json") + kind)
 		}
 	}
 }

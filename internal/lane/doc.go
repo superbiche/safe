@@ -29,7 +29,8 @@
 //     (finish.go), and the words of all of it (report.go).
 //
 // A [Manager] brings what only it knows. npm's is internal/lane/npm,
-// Composer's internal/lane/composer, Yarn's internal/lane/yarn. For another
+// Composer's internal/lane/composer, Yarn's internal/lane/yarn, Go's
+// internal/lane/golang, Cargo's internal/lane/cargo. For another
 // one:
 //
 //  1. Write a package next to it whose Run reads the command word and calls
@@ -73,8 +74,13 @@
 //   - Path is one place for one artifact. A named package is found by NamedBy,
 //     so the path needs no form of its own.
 //   - r.Plan.Roots holds the versions as the lockfile writes them.
-//   - A package the lane has no evidence for, because it comes from no
-//     registry, is refused or takes the one-shot route. It is never silent.
+//   - A package that no public record speaks for (a branch, another
+//     repository, a directory of the project) is refused or takes the one-shot
+//     route, unless the manager can hold it to its source: it then says so in
+//     Unattested, and in Established whether the project already takes it from
+//     there. The report names it, and a new one is missing evidence. Its name
+//     goes to no public service: a manager whose lockfile has such names gives
+//     the project scan one without them (ForScan, finish.go).
 //
 // Every request to the auditor carries the ecosystem, and Releases says how
 // the registry publishes its dates (releases.Registry).
@@ -87,6 +93,13 @@
 // report without a problem. A manager that installs nothing in the project
 // sets r.Plan.LockOnly: the judged files are published alone. A file the
 // install itself writes next to the tree has no way to the project yet.
+//
+// A manager whose packages go to a cache that every project shares (Go, Cargo)
+// is an [Elsewhere]: Install fetches what is new and holds it to the plan, and
+// the project gets the judged files alone. When the plan takes more than one
+// file, [Several] makes one document of them. Its builds run all day, so it
+// keeps what was judged ([Judged]) and starts them without the lane when
+// nothing changed.
 //
 // npm's own reader (projectlane.LoadGraph) and check are older than this
 // interface and stay as they are: a nil Layout is npm's.

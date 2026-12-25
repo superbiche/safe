@@ -14,7 +14,8 @@ import (
 )
 
 // finish is the one end of every command. The lock is released first, so that
-// no question keeps the project from the next command. The last line on stderr is the refusal, when there is one.
+// no question keeps the project from the next command. The last line on stderr
+// is the refusal, when there is one.
 func (r *Run) finish(stop *Stop, ended syscall.Signal) gate.LaneResult {
 	r.unlock()
 	r.deferred = true // nothing below unwinds

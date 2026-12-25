@@ -32,10 +32,9 @@ type Gate interface {
 	// Brings judges what audited packages of npm bring with them. They are
 	// installed from the same place, by npm. 0 lets the command go on.
 	Brings(packages []Check) int
-	// Inner gates the command behind mise exec -- without running it: mise
-	// runs it afterwards. What that gate sets for the command it did not
-	// start (a script hold, pnpm's dependency check) must reach mise.
-	Inner(Inner) int
+	// Gated is the command line that runs a package manager's command
+	// through its own gate.
+	Gated(command []string) []string
 	// Approve puts something no audit covers to the operator. 0 lets the
 	// command go on; anything else is the status it ends with, its line
 	// already printed. Only an operator at a terminal can approve.
@@ -66,13 +65,6 @@ type Check struct {
 	Env *callerenv.Env
 	// Dir is where mise installs from (its -C), "" for the current one.
 	Dir string
-}
-
-// Inner is the command behind mise exec --.
-type Inner struct {
-	Args []string
-	Env  *callerenv.Env
-	Dir  string
 }
 
 // Outcome says what happens after the gate.
@@ -124,5 +116,6 @@ type run struct {
 	taskNames []string // the tasks the command names
 	tools     []string // the tools exec and run --tool name
 	noDeps    bool     // no provider of [deps] runs by itself
+	gated     bool     // the command behind exec -- has a gate of its own
 	runAt     int      // the index after "run", behind "tasks"
 }
