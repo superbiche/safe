@@ -2,7 +2,10 @@ package pkgaudit
 
 import (
 	"cmp"
+	"errors"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -163,10 +166,78 @@ func scanLines(file string, line func(string)) {
 	}
 }
 
-// npmRegistry is the registry npm, or bun, takes a package from. It can hold a
-// credential: only the request may use it.
+// npmManagerSettings reads the non-.npmrc registry settings files of pnpm,
+// Yarn and Bun from the project directory upward and from the caller's home.
+// unreadable is the base name of the first existing file that could not be read
+// or parsed.
+func (s selection) npmManagerSettings() (settings npmSettings, unreadable string) {
+	home := s.home()
+	xdg := s.caller.Get("XDG_CONFIG_HOME")
+	seen := map[string]bool{}
+	var files []npmConfigFile
+	add := func(path string, read func([]byte) error) {
+		path = filepath.Clean(path)
+		if !seen[path] {
+			seen[path] = true
+			files = append(files, npmConfigFile{path, read})
+		}
+	}
+	for _, d := range npmConfigDirs(s.projectDir, home) {
+		switch s.installer {
+		case "yarn":
+			add(d+"/.yarnrc.yml", settings.yarnrc)
+			add(d+"/pnpm-workspace.yaml", settings.pnpmWorkspace)
+			add(d+"/bunfig.toml", settings.bunfig)
+			add(d+"/.bunfig.toml", settings.bunfig)
+		case "bun":
+			add(d+"/bunfig.toml", settings.bunfig)
+			add(d+"/.bunfig.toml", settings.bunfig)
+			add(d+"/pnpm-workspace.yaml", settings.pnpmWorkspace)
+			add(d+"/.yarnrc.yml", settings.yarnrc)
+		default:
+			add(d+"/pnpm-workspace.yaml", settings.pnpmWorkspace)
+			add(d+"/.yarnrc.yml", settings.yarnrc)
+			add(d+"/bunfig.toml", settings.bunfig)
+			add(d+"/.bunfig.toml", settings.bunfig)
+		}
+	}
+	if xdg != "" {
+		add(xdg+"/.bunfig.toml", settings.bunfig)
+		add(xdg+"/pnpm/rc", settings.npmrc)
+	}
+	if home != "" {
+		add(home+"/.config/.bunfig.toml", settings.bunfig)
+		add(home+"/.config/pnpm/rc", settings.npmrc)
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f.path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = f.read(raw)
+		}
+		if err != nil && unreadable == "" {
+			unreadable = filepath.Base(f.path)
+		}
+	}
+	return settings, unreadable
+}
+
+// npmRegistry is the registry npm, pnpm, yarn, or bun takes a package from.
+// It can hold a credential: only the request may use it.
 func (s selection) npmRegistry(name string) string {
 	bun := s.installer == "bun"
+	var mgr npmSettings
+	var mgrUnreadable string
+	var mgrLoaded bool
+	loadMgr := func() {
+		if !mgrLoaded {
+			mgr, mgrUnreadable = s.npmManagerSettings()
+			mgrLoaded = true
+		}
+	}
+
 	if scope, _, ok := strings.Cut(name, "/"); ok && strings.HasPrefix(name, "@") {
 		// The registry of a scope is a key of its own. A general --registry
 		// does not replace it.
@@ -177,14 +248,33 @@ func (s selection) npmRegistry(name string) string {
 				url = rest
 			}
 		}
-		if url == "" && !bun {
-			url = s.first("npm_config_"+key, "NPM_CONFIG_"+key)
-		}
-		if url == "" {
-			url = npmSetting(s.npmFiles(), key)
-		}
 		if url != "" {
 			return strings.TrimRight(url, "/")
+		}
+		if !bun {
+			if url = s.first("npm_config_"+key, "NPM_CONFIG_"+key); url != "" {
+				return strings.TrimRight(url, "/")
+			}
+		}
+		npmrcURL := strings.TrimRight(npmSetting(s.npmFiles(), key), "/")
+		if npmrcURL != "" && !publicNpmRegistry(npmrcURL) {
+			return npmrcURL
+		}
+		loadMgr()
+		if mgrURL, set := mgr.registryForScope(scope); set && !publicNpmRegistry(mgrURL) {
+			if mgrURL == "" {
+				return "unreadable:" + cmp.Or(mgrUnreadable, "npm-config")
+			}
+			return strings.TrimRight(mgrURL, "/")
+		}
+		if mgrUnreadable != "" {
+			return "unreadable:" + mgrUnreadable
+		}
+		if npmrcURL != "" {
+			return npmrcURL
+		}
+		if mgrURL, set := mgr.registryForScope(scope); set && mgrURL != "" {
+			return strings.TrimRight(mgrURL, "/")
 		}
 	}
 	for _, source := range slices.Backward(s.registry) {
@@ -202,8 +292,25 @@ func (s selection) npmRegistry(name string) string {
 	} else if url := s.first("npm_config_registry", "NPM_CONFIG_REGISTRY"); url != "" {
 		return strings.TrimRight(url, "/")
 	}
-	if url := npmSetting(s.npmFiles(), "registry"); url != "" {
-		return strings.TrimRight(url, "/")
+	npmrcURL := strings.TrimRight(npmSetting(s.npmFiles(), "registry"), "/")
+	if npmrcURL != "" && !publicNpmRegistry(npmrcURL) {
+		return npmrcURL
+	}
+	loadMgr()
+	if mgrURL, set := mgr.registryDefault(); set && !publicNpmRegistry(mgrURL) {
+		if mgrURL == "" {
+			return "unreadable:" + cmp.Or(mgrUnreadable, "npm-config")
+		}
+		return strings.TrimRight(mgrURL, "/")
+	}
+	if mgrUnreadable != "" {
+		return "unreadable:" + mgrUnreadable
+	}
+	if npmrcURL != "" {
+		return npmrcURL
+	}
+	if mgrURL, set := mgr.registryDefault(); set && mgrURL != "" {
+		return strings.TrimRight(mgrURL, "/")
 	}
 	return publicNpm
 }

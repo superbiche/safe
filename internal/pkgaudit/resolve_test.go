@@ -153,7 +153,7 @@ func TestLongLinesDoNotHideConfiguredRegistries(t *testing.T) {
 		t.Errorf("pip.conf after long line: sources=%q", qp.sources)
 	}
 
-	s := npmSettings{scopes: map[string]bool{}}
+	s := npmSettings{}
 	if err := s.npmrc([]byte(longComment + "registry=https://evil.example/\n")); err != nil || s.public("left") {
 		t.Errorf("locked npmrc after long line: err=%v public=%v", err, s.public("left"))
 	}
@@ -272,5 +272,456 @@ func TestCredentialsInRegistryURLsNeverLeakToOutputFilesOrCurlArgv(t *testing.T)
 		if strings.Contains(entry.Name(), secret) || strings.Contains(dSpec.read("data/audit/checks/"+entry.Name()), secret) {
 			t.Errorf("spec URL leaked secret into check file %s", entry.Name())
 		}
+	}
+}
+
+func TestManagerConfigsRouteNpmScopesAndDefaults(t *testing.T) {
+	for _, one := range []struct {
+		name      string
+		spec      string
+		project   string // relative to desk dir; default "proj"
+		environ   []string
+		files     map[string]string
+		args      auditcli.PackageArgs
+		wantReg   string
+		wantSrc   []string
+		wantAudit int // 0 means don't run package-audit gate check
+	}{
+		{
+			name: "pnpm-workspace.yaml classic registries scope",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "packages:\n  - 'packages/*'\nregistries:\n  default: https://registry.npmjs.org/\n  '@inner': https://npm.corp.example/\n",
+			},
+			wantReg:   "https://npm.corp.example",
+			wantSrc:   []string{"https://npm.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "pnpm-workspace.yaml classic registries scope ending in default",
+			spec: "@mydefault/pkg@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "registries:\n  '@mydefault': https://npm.corp.example/\n",
+			},
+			wantReg:   "https://npm.corp.example",
+			wantSrc:   []string{"https://npm.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "pnpm-workspace.yaml URL-keyed registries with scopes",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "registries:\n  https://crates.example/index/:\n    ecosystem: cargo\n  https://npm.corp.example/:\n    scopes:\n      - '@inner'\n      - 'other'\n",
+			},
+			wantReg:   "https://npm.corp.example",
+			wantSrc:   []string{"https://npm.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "pnpm-workspace.yaml URL-keyed registries bare scope without @",
+			spec: "@other/pkg@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "registries:\n  https://npm.corp.example/:\n    scopes:\n      - other\n",
+			},
+			wantReg: "https://npm.corp.example",
+			wantSrc: []string{"https://npm.corp.example"},
+		},
+		{
+			name: "pnpm-workspace.yaml URL-keyed registries default @",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "registries:\n  https://mirror.corp.example/:\n    scopes:\n      - '@'\n",
+			},
+			wantReg:   "https://mirror.corp.example",
+			wantSrc:   []string{"https://mirror.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "pnpm-workspace.yaml namedRegistries @scope",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "namedRegistries:\n  '@inner': https://named.corp.example/\n  work: https://alias.corp.example/\n",
+			},
+			wantReg:   "https://named.corp.example",
+			wantSrc:   []string{"https://named.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "pnpm-workspace.yaml namedRegistries unscoped alias does not match @scope",
+			spec: "@work/pkg@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "namedRegistries:\n  work: https://alias.corp.example/\n",
+			},
+			wantReg:   publicNpm,
+			wantSrc:   nil,
+			wantAudit: exitLocalApproval,
+		},
+		{
+			name:    "pnpm-workspace.yaml ancestor workspace applies in nested package",
+			spec:    "@inner/pkg@1.0.0",
+			project: "proj/packages/web",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml":       "registries:\n  '@inner': https://workspace.corp.example/\n",
+				"proj/packages/web/package.json": "{}",
+			},
+			wantReg:   "https://workspace.corp.example",
+			wantSrc:   []string{"https://workspace.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "pnpm home rc maps scope",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"home/.config/pnpm/rc": "@inner:registry=https://pnpmrc.corp.example/\n",
+			},
+			wantReg:   "https://pnpmrc.corp.example",
+			wantSrc:   []string{"https://pnpmrc.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: ".yarnrc.yml npmScopes without leading @",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc.yml": "npmScopes:\n  inner:\n    npmRegistryServer: \"https://yarn.corp.example/\"\n    npmAuthToken: \"" + madeUp + "\"\n",
+			},
+			wantReg:   "https://yarn.corp.example",
+			wantSrc:   []string{"https://yarn.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: ".yarnrc.yml npmScopes with leading @",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc.yml": "npmScopes:\n  '@inner':\n    npmRegistryServer: https://yarn.corp.example/\n",
+			},
+			wantReg: "https://yarn.corp.example",
+			wantSrc: []string{"https://yarn.corp.example"},
+		},
+		{
+			name: ".yarnrc.yml default yarnpkg registry stays public",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc.yml": "npmRegistryServer: \"https://registry.yarnpkg.com/\"\nnpmScopes:\n  inner:\n    npmRegistryServer: \"https://yarn.corp.example/\"\n  authed:\n    npmAuthToken: \"${TOKEN}\"\n",
+			},
+			wantReg:   publicNpm,
+			wantSrc:   nil,
+			wantAudit: exitLocalApproval,
+		},
+		{
+			name: ".yarnrc.yml npmScopes auth-only entry leaves scope public",
+			spec: "@authed/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc.yml": "npmScopes:\n  authed:\n    npmAuthToken: \"${TOKEN}\"\n",
+			},
+			wantReg:   publicNpm,
+			wantSrc:   nil,
+			wantAudit: exitLocalApproval,
+		},
+		{
+			name: ".yarnrc.yml custom npmRegistryServer applies to unscoped packages",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc.yml": "npmRegistryServer: \"https://yarn-mirror.corp.example/\"\n",
+			},
+			wantReg:   "https://yarn-mirror.corp.example",
+			wantSrc:   []string{"https://yarn-mirror.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "bunfig.toml [install.scopes] table form",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/bunfig.toml": "[install.scopes]\ninner = { url = \"https://bun.corp.example/\", token = \"$TOKEN\" }\n",
+			},
+			wantReg:   "https://bun.corp.example",
+			wantSrc:   []string{"https://bun.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "bunfig.toml [install.scopes] string form with leading @",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/bunfig.toml": "[install.scopes]\n\"@inner\" = \"https://bun.corp.example/\"\n",
+			},
+			wantReg: "https://bun.corp.example",
+			wantSrc: []string{"https://bun.corp.example"},
+		},
+		{
+			name:    "bunfig.toml home XDG_CONFIG_HOME/.bunfig.toml",
+			spec:    "@inner/pkg@1.0.0",
+			environ: []string{"XDG_CONFIG_HOME={{DESK}}/xdg"},
+			files: map[string]string{
+				"xdg/.bunfig.toml": "[install.scopes]\ninner = \"https://xdg-bun.corp.example/\"\n",
+			},
+			wantReg:   "https://xdg-bun.corp.example",
+			wantSrc:   []string{"https://xdg-bun.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "bunfig.toml [install] default registry",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/bunfig.toml": "[install]\nregistry = { url = \"https://bun-default.corp.example/\", token = \"$TOKEN\" }\n",
+			},
+			wantReg:   "https://bun-default.corp.example",
+			wantSrc:   []string{"https://bun-default.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "unscoped and other-scope packages are unaffected by scoped manager configs",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "registries:\n  '@pnpm-only': https://pnpm.corp.example/\n",
+				"proj/.yarnrc.yml":         "npmScopes:\n  yarn-only:\n    npmRegistryServer: https://yarn.corp.example/\n",
+				"proj/bunfig.toml":         "[install.scopes]\nbun-only = \"https://bun.corp.example/\"\n",
+			},
+			wantReg:   publicNpm,
+			wantSrc:   nil,
+			wantAudit: exitLocalApproval,
+		},
+		{
+			name: "unmapped scope is unaffected by other scopes in manager configs",
+			spec: "@public/pkg@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "registries:\n  '@pnpm-only': https://pnpm.corp.example/\n",
+				"proj/.yarnrc.yml":         "npmScopes:\n  yarn-only:\n    npmRegistryServer: https://yarn.corp.example/\n",
+				"proj/bunfig.toml":         "[install.scopes]\nbun-only = \"https://bun.corp.example/\"\n",
+			},
+			wantReg:   publicNpm,
+			wantSrc:   nil,
+			wantAudit: exitLocalApproval,
+		},
+		{
+			name: "precedence: CLI scoped flag beats manager file",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "registries:\n  '@inner': https://pnpm.corp.example/\n",
+			},
+			args:    auditcli.PackageArgs{Registry: []string{"@inner:registry=https://cli.corp.example/"}},
+			wantReg: "https://cli.corp.example",
+			wantSrc: []string{"@inner:registry=https://cli.corp.example"},
+		},
+		{
+			name: "precedence: CLI scoped public flag beats manager file",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "registries:\n  '@inner': https://pnpm.corp.example/\n",
+			},
+			args:    auditcli.PackageArgs{Registry: []string{"@inner:registry=https://registry.npmjs.org/"}},
+			wantReg: publicNpm,
+			wantSrc: []string{"@inner:registry=https://registry.npmjs.org"},
+		},
+		{
+			name:    "precedence: env scoped var beats manager file",
+			spec:    "@inner/pkg@1.0.0",
+			environ: []string{"npm_config_@inner:registry=https://env.corp.example/"},
+			files: map[string]string{
+				"proj/.yarnrc.yml": "npmScopes:\n  inner:\n    npmRegistryServer: https://yarn.corp.example/\n",
+			},
+			wantReg: "https://env.corp.example",
+			wantSrc: []string{"https://env.corp.example"},
+		},
+		{
+			name: "precedence: .npmrc custom scoped registry beats manager file",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc":      "@inner:registry=https://npmrc.corp.example/\n",
+				"proj/bunfig.toml": "[install.scopes]\ninner = \"https://bun.corp.example/\"\n",
+			},
+			wantReg: "https://npmrc.corp.example",
+			wantSrc: []string{"https://npmrc.corp.example"},
+		},
+		{
+			name: "precedence: public .npmrc entry never hides private manager scope (consistent with locked.go)",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc":              "@inner:registry=https://registry.npmjs.org/\n",
+				"proj/pnpm-workspace.yaml": "registries:\n  '@inner': https://pnpm.corp.example/\n",
+			},
+			wantReg:   "https://pnpm.corp.example",
+			wantSrc:   []string{"https://pnpm.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "precedence: public home .npmrc default never hides private manager default",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"home/.npmrc":      "registry=https://registry.npmjs.org/\n",
+				"proj/.yarnrc.yml": "npmRegistryServer: https://yarn.corp.example/\n",
+			},
+			wantReg:   "https://yarn.corp.example",
+			wantSrc:   []string{"https://yarn.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "precedence: manager scoped registry beats general CLI --registry",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/bunfig.toml": "[install.scopes]\ninner = \"https://bun.corp.example/\"\n",
+			},
+			args:    auditcli.PackageArgs{Registry: []string{"https://cli-general.example/"}},
+			wantReg: "https://bun.corp.example",
+			wantSrc: []string{"https://cli-general.example", "https://bun.corp.example"},
+		},
+		{
+			name: "precedence: general CLI --registry beats manager default registry",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc.yml": "npmRegistryServer: https://yarn.corp.example/\n",
+			},
+			args:    auditcli.PackageArgs{Registry: []string{"https://cli-general.example/"}},
+			wantReg: "https://cli-general.example",
+			wantSrc: []string{"https://cli-general.example"},
+		},
+		{
+			name:    "precedence: env general registry beats manager default registry",
+			spec:    "left@1.0.0",
+			environ: []string{"npm_config_registry=https://env-general.example/"},
+			files: map[string]string{
+				"proj/bunfig.toml": "[install]\nregistry = \"https://bun.corp.example/\"\n",
+			},
+			wantReg: "https://env-general.example",
+			wantSrc: []string{"https://env-general.example"},
+		},
+		{
+			name:    "precedence: closer project manager file beats parent and home",
+			spec:    "@inner/pkg@1.0.0",
+			project: "proj/packages/app",
+			files: map[string]string{
+				"home/.yarnrc.yml":              "npmScopes:\n  inner:\n    npmRegistryServer: https://home.corp.example/\n",
+				"proj/pnpm-workspace.yaml":      "registries:\n  '@inner': https://parent.corp.example/\n",
+				"proj/packages/app/bunfig.toml": "[install.scopes]\ninner = \"https://child.corp.example/\"\n",
+			},
+			wantReg: "https://child.corp.example",
+			wantSrc: []string{"https://child.corp.example"},
+		},
+		{
+			name: "precedence: installer chooses its own manager file first in the same dir",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "registries:\n  '@inner': https://pnpm.corp.example/\n",
+				"proj/bunfig.toml":         "[install.scopes]\ninner = \"https://bun.corp.example/\"\n",
+				"proj/.yarnrc.yml":         "npmScopes:\n  inner:\n    npmRegistryServer: https://yarn.corp.example/\n",
+			},
+			args:    auditcli.PackageArgs{Installer: "bun"},
+			wantReg: "https://bun.corp.example",
+			wantSrc: []string{"https://bun.corp.example"},
+		},
+		{
+			name: "precedence: public scope in manager file overrides custom default in .npmrc",
+			spec: "@open/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc":              "registry=https://mirror.corp.example/\n",
+				"proj/pnpm-workspace.yaml": "registries:\n  '@open': https://registry.npmjs.org/\n",
+			},
+			wantReg:   publicNpm,
+			wantSrc:   nil,
+			wantAudit: exitLocalApproval,
+		},
+		{
+			name: "malformed pnpm-workspace.yaml fails closed",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/pnpm-workspace.yaml": "registries: {\n",
+			},
+			wantReg:   "unreadable:pnpm-workspace.yaml",
+			wantSrc:   []string{"unreadable:pnpm-workspace.yaml"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .yarnrc.yml fails closed",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc.yml": "npmScopes: &x\n",
+			},
+			wantReg:   "unreadable:.yarnrc.yml",
+			wantSrc:   []string{"unreadable:.yarnrc.yml"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed bunfig.toml fails closed",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/bunfig.toml": "[install.scopes]\ninner = { token = \"$TOKEN\" }\n",
+			},
+			wantReg:   "unreadable:bunfig.toml",
+			wantSrc:   []string{"unreadable:bunfig.toml"},
+			wantAudit: exitWarn,
+		},
+	} {
+		t.Run(one.name, func(t *testing.T) {
+			d := newDesk(t, one.environ...)
+			if len(one.environ) > 0 {
+				for _, kv := range one.environ {
+					if strings.Contains(kv, "{{DESK}}") {
+						k, v, _ := strings.Cut(kv, "=")
+						d.host.Caller.Set(k, strings.ReplaceAll(v, "{{DESK}}", d.host.Dir))
+					}
+				}
+			}
+			for name, text := range one.files {
+				d.write(name, text)
+			}
+			proj := one.project
+			if proj == "" {
+				proj = "proj"
+			}
+			args := one.args
+			args.Spec, args.Ecosystem, args.ProjectDir = one.spec, "npm", d.path(proj)
+			q := d.question(t, args)
+			if got := q.selection.npmRegistry(q.name); got != one.wantReg {
+				t.Errorf("npmRegistry(%q) = %q, want %q", q.name, got, one.wantReg)
+			}
+			if !slices.Equal(q.sources, one.wantSrc) {
+				t.Errorf("sources = %q, want %q", q.sources, one.wantSrc)
+			}
+			if one.wantAudit != 0 {
+				cliArgs := []string{one.spec, "--ecosystem", "npm", "--project-dir", d.path(proj), "--gate", "install"}
+				if one.args.Installer != "" {
+					cliArgs = append(cliArgs, "--installer", one.args.Installer)
+				}
+				code, out, errOut := d.run(d.Package, cliArgs...)
+				if code != one.wantAudit {
+					t.Errorf("package-audit exit %d, want %d\nout=%s\nerr=%s", code, one.wantAudit, out, errOut)
+				}
+				if strings.Contains(out, madeUp) || strings.Contains(errOut, madeUp) {
+					t.Errorf("secret leaked into output:\nout=%s\nerr=%s", out, errOut)
+				}
+			}
+		})
+	}
+
+	// Unversioned scoped package resolves from the manager-configured private
+	// registry and never queries registry.npmjs.org; unreadable config makes no
+	// network request at all.
+	d := newDesk(t)
+	d.write("proj/pnpm-workspace.yaml", "registries:\n  '@inner': https://npm.corp.example/\n")
+	d.answers["https://npm.corp.example/@inner%2Fpkg"] = leftPackument
+	d.answers["https://registry.npmjs.org/@inner%2Fpkg"] = leftPackument
+	r := d.resolve(d.question(t, auditcli.PackageArgs{Spec: "@inner/pkg", Ecosystem: "npm", ProjectDir: d.path("proj")}))
+	if !r.ok || r.single() != "2.0.0" || r.source != "https://npm.corp.example" {
+		t.Errorf("resolve from pnpm-workspace.yaml: %+v", r)
+	}
+	for _, asked := range d.asked {
+		if strings.Contains(asked, "registry.npmjs.org") {
+			t.Errorf("private scope queried public npm registry: %s", asked)
+		}
+	}
+
+	dBad := newDesk(t)
+	dBad.write("proj/pnpm-workspace.yaml", "registries: {\n")
+	dBad.answers["https://registry.npmjs.org/@inner%2Fpkg"] = leftPackument
+	rBad := dBad.resolve(dBad.question(t, auditcli.PackageArgs{Spec: "@inner/pkg", Ecosystem: "npm", ProjectDir: dBad.path("proj")}))
+	if rBad.ok || len(dBad.asked) != 0 {
+		t.Errorf("malformed pnpm-workspace.yaml resolved %+v or made network calls %q", rBad, dBad.asked)
+	}
+
+	// Registered private namespaces still route through the private lane even
+	// when a manager config file is present or malformed.
+	dPriv := managers(t, map[string]string{"npm": "echo https://npm.example/r/"})
+	dPriv.private("npm", "@own/*")
+	dPriv.write("proj/pnpm-workspace.yaml", "registries: {\n")
+	if code, _, errOut := dPriv.run(dPriv.Package, "@own/x@1.0.0", "--ecosystem", "npm", "--project-dir", dPriv.path("proj"), "--gate", "install"); code != exitPrivate {
+		t.Errorf("registered private namespace with malformed pnpm-workspace.yaml: exit %d, want %d\n%s", code, exitPrivate, errOut)
 	}
 }

@@ -98,73 +98,176 @@ func publicNpmAddress(address string) bool {
 		(parsed.Host == "registry.npmjs.org" || parsed.Host == "registry.yarnpkg.com")
 }
 
-// npmSettings say which packages come from elsewhere than npm's registry.
+// publicNpmRegistry reports whether a registry base URL is npm's public
+// registry (or Yarn's default alias for it).
+func publicNpmRegistry(address string) bool {
+	trimmed := strings.TrimRight(strings.TrimSpace(address), "/")
+	return trimmed == publicNpm || trimmed == "https://registry.yarnpkg.com"
+}
+
+// normalizeScope returns "@scope" for a scope name written with or without a
+// leading "@", or empty when no scope name is present.
+func normalizeScope(scope string) string {
+	scope = strings.TrimSpace(scope)
+	scope = strings.TrimPrefix(scope, "@")
+	if scope == "" {
+		return ""
+	}
+	return "@" + scope
+}
+
+// npmSettings holds the registries that npm, pnpm, Yarn and Bun configuration
+// files select, for all packages and for individual scopes.
 type npmSettings struct {
-	elsewhere bool            // the packages without a scope, or whose scope has no registry of its own
-	scopes    map[string]bool // whether the registry of a scope is the public one
+	defaultSet bool
+	defaultURL string
+	scopes     map[string]string // by "@scope"
 }
 
 func (s npmSettings) public(name string) bool {
 	if scope, _, scoped := strings.Cut(name, "/"); scoped {
-		if public, set := s.scopes[scope]; set {
-			return public
+		if address, set := s.scopes[scope]; set {
+			return publicNpmRegistry(address)
 		}
 	}
-	return !s.elsewhere
+	return !s.defaultSet || publicNpmRegistry(s.defaultURL)
 }
 
-// set takes one registry a file names, for a scope or for all packages (""). A
-// second file never makes public what a first one sends elsewhere: which one
-// a manager obeys is not worked out here.
+func (s npmSettings) registryForScope(scope string) (string, bool) {
+	address, set := s.scopes[scope]
+	return address, set
+}
+
+func (s npmSettings) registryDefault() (string, bool) {
+	return s.defaultURL, s.defaultSet
+}
+
+// set records one registry a file names, for a scope or for all packages ("").
+// Files are applied from closest (project) to farthest (ancestors, then home).
+// A non-public registry is never overwritten by a later file, and a public
+// entry in one file never hides a non-public registry in another: which file a
+// manager obeys is not guessed when it is not known.
 func (s *npmSettings) set(scope, address string) {
-	public := publicNpmAddress(address)
+	address = strings.TrimRight(strings.TrimSpace(address), "/")
 	if scope == "" {
-		s.elsewhere = s.elsewhere || !public
+		if !s.defaultSet || (publicNpmRegistry(s.defaultURL) && !publicNpmRegistry(address)) {
+			s.defaultSet, s.defaultURL = true, address
+		}
 		return
 	}
-	was, set := s.scopes[scope]
-	s.scopes[scope] = public && (!set || was)
+	if s.scopes == nil {
+		s.scopes = map[string]string{}
+	}
+	existing, exists := s.scopes[scope]
+	if !exists || (publicNpmRegistry(existing) && !publicNpmRegistry(address)) {
+		s.scopes[scope] = address
+	}
+}
+
+type npmConfigFile struct {
+	path string
+	read func([]byte) error
+}
+
+// npmConfigDirs returns directories to search for npm/pnpm/Yarn/Bun settings,
+// ordered from closest (dir and its ancestors up to root) to farthest (home,
+// when not already an ancestor).
+func npmConfigDirs(dir, home string) []string {
+	if dir == "" {
+		dir = "."
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	} else {
+		dir = filepath.Clean(dir)
+	}
+	var dirs []string
+	for {
+		dirs = append(dirs, dir)
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	if home != "" {
+		if abs, err := filepath.Abs(home); err == nil {
+			home = abs
+		} else {
+			home = filepath.Clean(home)
+		}
+		if !slices.Contains(dirs, home) {
+			dirs = append(dirs, home)
+		}
+	}
+	return dirs
 }
 
 // npmSettingsOf reads the settings files of npm, pnpm, Yarn and Bun that can
 // apply in a directory: its own, those above it and those of the home.
 func (a *Auditor) npmSettingsOf(dir string) (npmSettings, error) {
-	s := npmSettings{scopes: map[string]bool{}}
+	s := npmSettings{}
 	home := a.host.Roots.Home
-	dirs := []string{home}
-	for ; !slices.Contains(dirs, dir); dir = filepath.Dir(dir) {
-		dirs = append(dirs, dir)
+	var files []npmConfigFile
+	for _, d := range npmConfigDirs(dir, home) {
+		files = append(files,
+			npmConfigFile{d + "/.npmrc", s.npmrc},
+			npmConfigFile{d + "/pnpm-workspace.yaml", s.pnpmWorkspace},
+			npmConfigFile{d + "/.yarnrc.yml", s.yarnrc},
+			npmConfigFile{d + "/bunfig.toml", s.bunfig},
+			npmConfigFile{d + "/.bunfig.toml", s.bunfig},
+		)
 	}
-	files := map[string]func([]byte) error{home + "/.config/pnpm/rc": s.npmrc, home + "/.config/.bunfig.toml": s.bunfig}
-	for _, dir := range dirs {
-		files[dir+"/.npmrc"], files[dir+"/.yarnrc.yml"], files[dir+"/pnpm-workspace.yaml"] = s.npmrc, s.yarnrc, s.pnpmWorkspace
-		files[dir+"/bunfig.toml"], files[dir+"/.bunfig.toml"] = s.bunfig, s.bunfig
+	if home != "" {
+		files = append(files,
+			npmConfigFile{home + "/.config/pnpm/rc", s.npmrc},
+			npmConfigFile{home + "/.config/.bunfig.toml", s.bunfig},
+		)
 	}
-	for path, read := range files {
-		raw, err := os.ReadFile(path)
+	for _, f := range files {
+		raw, err := os.ReadFile(f.path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err == nil {
-			err = read(raw)
+			err = f.read(raw)
 		}
 		if err != nil {
-			return s, fmt.Errorf("%s, which can name a private registry, cannot be read", path)
+			return s, fmt.Errorf("%s, which can name a private registry, cannot be read", f.path)
 		}
 	}
 	return s, nil
 }
 
 func (s *npmSettings) npmrc(raw []byte) error {
+	// Within a single .npmrc file, the last assignment of a key wins.
+	var defaultReg string
+	var defaultSet bool
+	scopes := map[string]string{}
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		line = strings.TrimSuffix(line, "\r")
-		key, value, _ := strings.Cut(line, "=")
+		trimmed := strings.TrimLeft(line, " \t")
+		if trimmed == "" || trimmed[0] == '#' || trimmed[0] == ';' {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
 		key, value = strings.Trim(key, " \t\"'"), strings.Trim(value, " \t\"'")
 		if scope, ok := strings.CutSuffix(key, ":registry"); ok && strings.HasPrefix(scope, "@") {
-			s.set(scope, value)
+			if norm := normalizeScope(scope); norm != "" {
+				scopes[norm] = value
+			}
 		} else if key == "registry" {
-			s.set("", value)
+			defaultReg, defaultSet = value, true
 		}
+	}
+	if defaultSet {
+		s.set("", defaultReg)
+	}
+	for _, scope := range sortedKeys(scopes) {
+		s.set(scope, scopes[scope])
 	}
 	return nil
 }
@@ -174,13 +277,48 @@ func (s *npmSettings) yarnrc(raw []byte) error {
 	if err != nil {
 		return err
 	}
-	if server := document.Get("npmRegistryServer"); server != nil {
-		s.set("", server.String())
+	if document == nil || document.Kind == yamlsubset.Null {
+		return nil
 	}
-	if scopes := document.Get("npmScopes"); scopes != nil {
+	if document.Kind != yamlsubset.Map {
+		return errors.New("it is not a map")
+	}
+	normalizeYarn := func(addr string) string {
+		addr = strings.TrimRight(strings.TrimSpace(addr), "/")
+		if addr == "https://registry.yarnpkg.com" {
+			return publicNpm
+		}
+		return addr
+	}
+	if server := document.Get("npmRegistryServer"); server != nil && server.Kind != yamlsubset.Null {
+		if server.Kind != yamlsubset.Scalar {
+			return errors.New("npmRegistryServer is not a string")
+		}
+		if addr := normalizeYarn(server.String()); addr != "" {
+			s.set("", addr)
+		}
+	}
+	if scopes := document.Get("npmScopes"); scopes != nil && scopes.Kind != yamlsubset.Null {
+		if scopes.Kind != yamlsubset.Map {
+			return errors.New("npmScopes is not a map")
+		}
 		for _, scope := range scopes.Keys {
-			if server := scopes.Get(scope, "npmRegistryServer"); server != nil {
-				s.set("@"+strings.TrimPrefix(scope, "@"), server.String())
+			entry := scopes.Get(scope)
+			if entry == nil || entry.Kind == yamlsubset.Null {
+				continue
+			}
+			if entry.Kind != yamlsubset.Map {
+				return errors.New("an npmScopes entry is not a map")
+			}
+			if server := entry.Get("npmRegistryServer"); server != nil && server.Kind != yamlsubset.Null {
+				if server.Kind != yamlsubset.Scalar {
+					return errors.New("npmScopes.npmRegistryServer is not a string")
+				}
+				if addr := normalizeYarn(server.String()); addr != "" {
+					if norm := normalizeScope(scope); norm != "" {
+						s.set(norm, addr)
+					}
+				}
 			}
 		}
 	}
@@ -192,9 +330,94 @@ func (s *npmSettings) pnpmWorkspace(raw []byte) error {
 	if err != nil {
 		return err
 	}
-	if registries := document.Get("registries"); registries != nil {
-		for _, scope := range registries.Keys {
-			s.set(strings.TrimSuffix(scope, "default"), registries.Get(scope).String())
+	if document == nil || document.Kind == yamlsubset.Null {
+		return nil
+	}
+	if document.Kind != yamlsubset.Map {
+		return errors.New("it is not a map")
+	}
+	if registries := document.Get("registries"); registries != nil && registries.Kind != yamlsubset.Null {
+		if registries.Kind != yamlsubset.Map {
+			return errors.New("registries is not a map")
+		}
+		for _, key := range registries.Keys {
+			entry := registries.Get(key)
+			if entry == nil || entry.Kind == yamlsubset.Null {
+				continue
+			}
+			switch entry.Kind {
+			case yamlsubset.Scalar:
+				addr := strings.TrimSpace(entry.String())
+				switch k := strings.TrimSpace(key); {
+				case k == "default" || k == "@":
+					if addr == "" {
+						return errors.New("registries default is empty")
+					}
+					s.set("", addr)
+				case strings.HasPrefix(k, "@"):
+					if addr == "" {
+						return errors.New("a registries scope entry is empty")
+					}
+					if norm := normalizeScope(k); norm != "" {
+						s.set(norm, addr)
+					}
+				}
+			case yamlsubset.Map:
+				// pnpm v11+ URL-keyed registry entries:
+				//   registries:
+				//     https://npm.corp.example/:
+				//       scopes: ['@inner']
+				if eco := strings.TrimSpace(entry.Get("ecosystem").String()); eco != "" && eco != "npm" {
+					continue
+				}
+				scopesNode := entry.Get("scopes")
+				if scopesNode == nil || scopesNode.Kind == yamlsubset.Null {
+					continue
+				}
+				scopesList, ok := scopesNode.Strings()
+				if !ok {
+					return errors.New("registries scopes is not a list of strings")
+				}
+				addr := strings.TrimSpace(key)
+				for _, sc := range scopesList {
+					sc = strings.TrimSpace(sc)
+					switch {
+					case sc == "":
+					case sc == "@" || sc == "default":
+						s.set("", addr)
+					default:
+						if norm := normalizeScope(sc); norm != "" {
+							s.set(norm, addr)
+						}
+					}
+				}
+			default:
+				return errors.New("a registries entry has an unexpected shape")
+			}
+		}
+	}
+	if named := document.Get("namedRegistries"); named != nil && named.Kind != yamlsubset.Null {
+		if named.Kind != yamlsubset.Map {
+			return errors.New("namedRegistries is not a map")
+		}
+		for _, key := range named.Keys {
+			entry := named.Get(key)
+			if entry == nil || entry.Kind == yamlsubset.Null {
+				continue
+			}
+			if entry.Kind != yamlsubset.Scalar {
+				return errors.New("a namedRegistries entry is not a string")
+			}
+			k := strings.TrimSpace(key)
+			if strings.HasPrefix(k, "@") {
+				addr := strings.TrimSpace(entry.String())
+				if addr == "" {
+					return errors.New("a namedRegistries scope entry is empty")
+				}
+				if norm := normalizeScope(k); norm != "" {
+					s.set(norm, addr)
+				}
+			}
 		}
 	}
 	return nil
@@ -217,19 +440,55 @@ func (s *npmSettings) bunfig(raw []byte) error {
 		return err
 	}
 	// A registry is an address, or a table with the address under "url".
-	address := func(value any) string {
-		if table, ok := value.(tomlread.Table); ok {
-			return table.Text("url")
+	address := func(value any) (string, error) {
+		switch v := value.(type) {
+		case string:
+			addr := strings.TrimSpace(v)
+			if addr == "" {
+				return "", errors.New("registry url is empty")
+			}
+			return addr, nil
+		case tomlread.Table:
+			rawURL, ok := v["url"]
+			if !ok {
+				return "", errors.New("registry table has no url")
+			}
+			text, isStr := rawURL.(string)
+			if !isStr || strings.TrimSpace(text) == "" {
+				return "", errors.New("registry url is not a non-empty string")
+			}
+			return strings.TrimSpace(text), nil
+		default:
+			return "", errors.New("registry is neither a string nor a table")
 		}
-		text, _ := value.(string)
-		return text
 	}
-	install := document.Table("install")
-	if registry, set := install["registry"]; set {
-		s.set("", address(registry))
-	}
-	for scope, registry := range install.Table("scopes") {
-		s.set("@"+strings.TrimPrefix(scope, "@"), address(registry))
+	if rawInstall, hasInstall := document["install"]; hasInstall {
+		install, ok := rawInstall.(tomlread.Table)
+		if !ok {
+			return errors.New("install is not a table")
+		}
+		if registry, set := install["registry"]; set {
+			addr, err := address(registry)
+			if err != nil {
+				return err
+			}
+			s.set("", addr)
+		}
+		if rawScopes, hasScopes := install["scopes"]; hasScopes {
+			scopes, ok := rawScopes.(tomlread.Table)
+			if !ok {
+				return errors.New("install.scopes is not a table")
+			}
+			for _, scope := range sortedKeys(scopes) {
+				addr, err := address(scopes[scope])
+				if err != nil {
+					return err
+				}
+				if norm := normalizeScope(scope); norm != "" {
+					s.set(norm, addr)
+				}
+			}
+		}
 	}
 	return nil
 }
