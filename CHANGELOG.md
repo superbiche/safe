@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Security: the pnpm project lane refuses credential helper programs from the command line or the environment, holds a project's `.npmrc` to the same allow-list as npm's lane, and disallows `strictSsl: false` in `pnpm-workspace.yaml` (committed settings outside the allow-list take the one-shot route; introduced ones are refused by setting name).
+- pnpm now tracks lane-installed trees in safe's state directory like Yarn and Bun (replacing an outside `node_modules/` once silently), runs `--ignore-scripts=false` only via `pnpm rebuild` on the verified tree while letting an operator's `ignoreScripts: true` win, and routes `--ignore-workspace` in a workspace to the one-shot route instead of re-resolving after judgement.
+- Security: the Yarn project lane carries only an explicit allow-list of `YARN_*` environment variables (routing any other to the one-shot route from an established project), confines version-manager shims to `installs/` and corepack caches to the operator's home, and requires `.yarnrc.yml` itself to commit a project `yarnPath`.
+- Security: pnpm, Yarn and Bun anchor operator home and XDG configuration lookups to the operator's home record, Bun checks nested `"."` and duplicate `overrides`/`resolutions` before resolution and harvests cache entries only after tree verification, and YAML parsing handles tabs around colons and comments consistently with YAML 1.2.
 - `safe install --reuse` checks where each package of an npm tree lies, not only which versions it holds. A stale tree with the right versions in each other's folders passed for the locked one; it is now an evidence gap that names the folders.
 - Security: a package named by an address that holds a password or a token (`uv tool install https://user:password@host/tool.whl`) no longer shows it in a refusal, a question, a report or the logs of `safe`.
 - Project lane: when the auditor cannot answer, a project whose packages all come from a private registry is no longer cleared without its blocklist check. The command ends as with any missing evidence: 102 for an agent, one question at the operator's terminal.
