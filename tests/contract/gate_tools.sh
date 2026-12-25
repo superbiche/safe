@@ -220,7 +220,7 @@ grep -q 'NOT found by a scan: osv-scanner' <<<"$status_out" && pass "safe status
 [[ ! -e "$MARK/scanner" ]] && pass "and the scanner on the caller's PATH never ran" || fail "the scanner on the caller's PATH ran"
 
 # ---- 3. the refusal, the installer's check, the floor -------------------------------------------------------------------------------------------
-# a copy of the installation whose system directory lacks one plain tool: the refusal names the tool, the directory and the package
+# a copy of the installation whose system directory lacks one plain tool
 NOTIME="$TEST_ROOT/notimeout-sys"; mkdir -p "$NOTIME"
 for b in /usr/bin/*; do ln -s "$b" "$NOTIME/$(basename "$b")" 2>/dev/null || true; done
 rm -f "$NOTIME/timeout"
@@ -230,8 +230,8 @@ copy_looks_in() { printf 'system_path=%s\n' "$1" > "$COPY/safe-test-seams"; }
 copy_looks_in "$NOTIME"
 rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
 last="$(tail -n 1 "$TEST_ROOT/err")"
-# (the gate needs no timeout: it is the auditor behind it that names the tool, and the gate refuses after it)
-if [[ "$rc" == 100 && "$last" == "safe: BLOCKED npm install"* ]] && grep -qxF "safe: BLOCKED — timeout is missing: safe looks for its tools only in $NOTIME; install coreutils, then retry; details: safe doctor" "$TEST_ROOT/err"; then pass "a plain tool the auditor misses refuses 100: a line names the tool, the directories, the package"; else fail "missing timeout: exit $rc; last line: $last"; fi
+# (neither the gate nor the auditor starts a timeout program: the deadlines are their own)
+if [[ "$rc" == 104 && "$last" == "safe: BLOCKED npm install of blockme"* ]] && ! grep -q 'is missing' "$TEST_ROOT/err"; then pass "a machine without timeout gets the audit's own verdict"; else fail "missing timeout: exit $rc; last line: $last"; fi
 [[ ! -s "$TEST_ROOT/delegated" ]] && pass "and nothing was delegated" || fail "a delegate ran after the refusal"
 # the same on a tool of the 'use' rows: the refusal comes where it is first needed (curl is not checked at start)
 NOCURL="$TEST_ROOT/nocurl-sys"; mkdir -p "$NOCURL"; for b in /usr/bin/*; do ln -s "$b" "$NOCURL/$(basename "$b")" 2>/dev/null || true; done; rm -f "$NOCURL/curl"
@@ -315,7 +315,7 @@ done
 # the state that decides this is the gate's own: a caller's value of the old name or of the new one changes nothing
 copy_looks_in "$NOTIME"
 rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C SAFE_TOOLS_SOFT=1 SAFE_TOOLS_REPORT=1 "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
-[[ "$rc" == 100 ]] && grep -q 'timeout is missing' "$TEST_ROOT/err" && pass "SAFE_TOOLS_SOFT and SAFE_TOOLS_REPORT in the caller's environment change nothing: the gated command still refuses 100 for the missing tool" || fail "SAFE_TOOLS_*: exit $rc: $(tail -n 2 "$TEST_ROOT/err")"
+[[ "$rc" == 104 && ! -s "$TEST_ROOT/delegated" ]] && pass "SAFE_TOOLS_SOFT and SAFE_TOOLS_REPORT in the caller's environment change nothing: the same verdict, and nothing was delegated" || fail "SAFE_TOOLS_*: exit $rc: $(tail -n 2 "$TEST_ROOT/err")"
 
 # the deadlines: the real floor on the real installation
 floor_case() { # <value> <expect line: yes|no>
