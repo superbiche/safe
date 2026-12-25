@@ -15992,6 +15992,16 @@ lane_refusal_case() {
   return 0
 }
 
+# lane_stands_case <label> <verb> <script>: what the Bash lane refuses on any project and the compiled one gives, on an established
+# project, to today's gate after its one line.
+lane_stands_case() {
+  compiled_lane || { lane_unsupported_case "$@"; return; }
+  grep -qE "^safe: project lane: npm $2 \\[lane: one-shot, .*\\] — the closure is not judged on this route$" "${ERR_FILE}" \
+    && ! grep -q '\[lane: project\]' "${ERR_FILE}" && ! grep -q $'^PROJECTION\t' "${LOG_FILE}" && return
+  fail "$1: $3: not today's gate after the one line: $(tail -n 2 "${ERR_FILE}")"
+  return 1
+}
+
 lane_unsupported_case() {
   local label="$1" expected="$2" script="$3"
   assert_status 100 "${label}" || return 1
@@ -16032,7 +16042,8 @@ case_project_lane_unsupported_commands_refuse_without_a_fallback() {
     : > "${LOG_FILE}"
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run "${script}"
     if compiled_lane; then
-      assert_status 0 "$FUNCNAME: ${script}" && assert_log_contains_fragment 'PROJECTION' "$FUNCNAME: ${script}" || return
+      assert_status 0 "$FUNCNAME: ${script}" || return
+      grep -q "^PROJECTION" "${LOG_FILE}" || { fail "$FUNCNAME: ${script}: no plan was resolved"; return; }
     else
       lane_unsupported_case "$FUNCNAME" install "${script}" || return
     fi
@@ -18977,8 +18988,13 @@ case_project_lane_routing_a_committed_cause_never_masks_a_refusal_found_later() 
   # a committed version 1 lockfile alone: today's gate
   lane_oneshot_case "$FUNCNAME: the cause alone" install 'is not a version 2 or 3 lockfile' 'npm install clean@2.0.0' || return
   # the same, with a caller setting the lane refuses on any project: the refusal wins
-  lane_refusal_case "$FUNCNAME: with a refusing setting" install 'install-strategy' 'npm install clean@2.0.0' \
-    'NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON={"package-lock":true,"ignore-scripts":true,"install-strategy":"nested"}' || return
+  # (the compiled lane counts an ordinary setting of the files with the project's shape: a word of the command stands for it)
+  if compiled_lane; then
+    lane_refusal_case "$FUNCNAME: with a refused option" install 'the option --no-save' 'npm install clean@2.0.0 --no-save' || return
+  else
+    lane_refusal_case "$FUNCNAME: with a refusing setting" install 'install-strategy' 'npm install clean@2.0.0' \
+      'NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON={"package-lock":true,"ignore-scripts":true,"install-strategy":"nested"}' || return
+  fi
   # ... with an npm that fails its probe
   : > "${LOG_FILE}"
   NODE_CAPABILITY_STATUS=3 lane_run 'npm install clean@2.0.0'
@@ -19112,7 +19128,8 @@ case_project_lane_routing_global_mode_is_read_from_the_arguments_in_the_plain_fo
     assert_status 0 "$FUNCNAME: ${flags}" || return
     assert_log_contains $'REAL\tnpm\tinstall\t'"${flags}"$'\tclean@2.0.0' "$FUNCNAME: ${flags}" || return
     assert_err_not_contains_fragment '[lane: project]' "$FUNCNAME: ${flags}" || return
-    assert_log_not_contains_fragment $'REAL\tnpm\tconfig' "$FUNCNAME: ${flags} (an npm run decided the route)" || return
+    # (the compiled gate plans what the package brings, which is a reading and no route)
+    compiled_lane || assert_log_not_contains_fragment $'REAL\tnpm\tconfig' "$FUNCNAME: ${flags} (an npm run decided the route)" || return
   done
   for script in 'npm install --global=false clean@2.0.0' 'npm install --global=true clean@2.0.0' 'npm install -g=true clean@2.0.0' \
       'npm install --global false clean@2.0.0' 'npm install -g true clean@2.0.0' 'npm install --no-global clean@2.0.0' \
@@ -19156,9 +19173,9 @@ case_project_lane_routing_the_decision_comes_after_the_frozen_probe() {
     lane_commit
     : > "${LOG_FILE}"
     NPM_FROZEN_CONFIG_JSON="${frozen}" lane_run 'npm install clean@2.0.0'
-    if compiled_lane && [[ "${frozen}" == *install-strategy* ]]; then
+    if compiled_lane && [[ "${frozen}" =~ install-strategy|package-lock-only ]]; then
       # a setting of the files is one more shape of an established project: the line names both
-      grep -q '\[lane: one-shot, .*the npm setting (install-strategy)' "${ERR_FILE}" || { fail "$FUNCNAME: ${frozen}: $(tail -n 2 "${ERR_FILE}")"; return; }
+      grep -q "\\[lane: one-shot, .*the npm setting (${BASH_REMATCH[0]})" "${ERR_FILE}" || { fail "$FUNCNAME: ${frozen}: $(tail -n 2 "${ERR_FILE}")"; return; }
       assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME: ${frozen}" || return
       continue
     fi
@@ -19217,9 +19234,8 @@ case_project_lane_routing_lockfile_reasons_are_all_reported_and_never_depend_on_
     lane_commit
     : > "${LOG_FILE}"
     lane_run 'npm install clean@2.0.0'
-    lane_unsupported_case "$FUNCNAME: ${label}" install "${label}" || return
+    lane_stands_case "$FUNCNAME: ${label}" install "${label}" || return
     assert_err_contains_fragment 'of a version the lane does not recognise' "$FUNCNAME: ${label}" || return
-    assert_err_not_contains_fragment '[lane: one-shot' "$FUNCNAME: ${label}" || return
   done
   for label in '{"lockfileVersion":1,"dependencies":{}}' '{"dependencies":{}}'; do
     lane_prepare "lane-legacy-known-$(( ++SCRATCH_SEQ ))" kept@1.0.0
@@ -19732,7 +19748,7 @@ case_project_lane_routing_ci_dedupe_and_prune_follow_the_routing_rule() {
     lane_prepare "lane-route-${verb}-cap" kept@1.0.0
     : > "${LOG_FILE}"
     NODE_CAPABILITY_JSON='{"version":"10.9.2","atFloor":false,"missing":["allow-git"]}' lane_run "npm ${verb}"
-    lane_unsupported_case "$FUNCNAME: ${verb} capabilities" "${verb}" 'a capability-less npm' || return
+    lane_stands_case "$FUNCNAME: ${verb} capabilities" "${verb}" 'a capability-less npm' || return
   done
   # aliases of the three verbs take the same route
   lane_prepare "lane-route-alias" kept@1.0.0
@@ -19964,9 +19980,9 @@ case_project_lane_dedupe_judges_the_plan_npm_leaves() {
     before="$(sha256sum "${WORK_DIR}/package.json" | cut -d' ' -f1)"
     : > "${LOG_FILE}"
     lane_run "npm ${verb}"
-    lane_unsupported_case "$FUNCNAME: ${verb} no lockfile" "${verb}" "npm ${verb} with no lockfile" || return
+    lane_stands_case "$FUNCNAME: ${verb} no lockfile" "${verb}" "npm ${verb} with no lockfile" || return
     assert_err_contains_fragment "npm ${verb} on a project with no lockfile" "$FUNCNAME: ${verb}" || return
-    assert_err_contains_fragment 'run npm install first' "$FUNCNAME: ${verb}" || return
+    compiled_lane || assert_err_contains_fragment 'run npm install first' "$FUNCNAME: ${verb}" || return
     ! grep -q $'^PROJECTION\t' "${LOG_FILE}" || { fail "$FUNCNAME: ${verb}: a plan was resolved"; return; }
     [[ ! -e "${WORK_DIR}/package-lock.json" && ! -e "${WORK_DIR}/node_modules" ]] || { fail "$FUNCNAME: ${verb}: the project was touched"; return; }
   done
@@ -20801,7 +20817,7 @@ case_project_lane_cooldown_cannot_be_widened_by_configuration() {
   lane_prepare "lane-cooldown-before-user" kept@1.0.0
   printf 'before=2030-01-01\n' > "${HOME_DIR}/.npmrc"
   lane_run 'npm update'
-  lane_unsupported_case "$FUNCNAME: user before" update 'a before date' || return
+  lane_stands_case "$FUNCNAME: user before" update 'a before date' || return
   assert_err_contains_fragment 'a before date' "$FUNCNAME: user before" || return
   rm -f "${HOME_DIR}/.npmrc"
   # what npm reports instead of the lane's settings is read back, positively and typed. Each effective configuration is
@@ -20814,7 +20830,8 @@ case_project_lane_cooldown_cannot_be_widened_by_configuration() {
       config="$(jq -c "${config}" <<<"${base}")"
       if [[ "${probe}" == effective ]]; then NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON="${config}" lane_run 'npm update'
       else NPM_FROZEN_CONFIG_JSON="${config}" lane_run 'npm update'; fi
-      lane_unsupported_case "$FUNCNAME: ${probe}: ${fragment}" update "${fragment}" || return
+      if [[ "${fragment}" == 'a before date' ]]; then lane_stands_case "$FUNCNAME: ${probe}: ${fragment}" update "${fragment}" || return
+      else lane_unsupported_case "$FUNCNAME: ${probe}: ${fragment}" update "${fragment}" || return; fi
       assert_err_contains_fragment "${fragment}" "$FUNCNAME: ${probe}: ${fragment}" || return
       assert_log_not_contains_fragment $'PROJECTION\tnpm' "$FUNCNAME: ${probe}: ${fragment}" || return
     done <<'CONFIGS'
@@ -21154,7 +21171,7 @@ case_project_lane_cooldown_failures_are_breakage_and_a_known_block_comes_first()
   local tamper
   lane_prepare "lane-cooldown-capability" kept@1.0.0
   NODE_CAPABILITY_JSON='{"version":"11.12.1","atFloor":true,"missing":["min-release-age-exclude"]}' lane_run 'npm install clean@2.0.0'
-  lane_unsupported_case "$FUNCNAME: no exclusion option" install 'an npm without the exclusion option' || return
+  lane_stands_case "$FUNCNAME: no exclusion option" install 'an npm without the exclusion option' || return
   assert_err_contains_fragment 'does not define min-release-age-exclude' "$FUNCNAME: no exclusion option" || return
   for tamper in releases-fails releases-garbled releases-foreign-member; do
     lane_prepare "lane-cooldown-${tamper}" kept@1.0.0
