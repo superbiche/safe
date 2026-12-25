@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/scanreport"
 )
 
@@ -30,7 +31,7 @@ func Fail(h *host.Host, format string, args ...any) int {
 }
 
 func say(h *host.Host, color, format string, args ...any) {
-	fmt.Fprintf(h.Stderr, "\033[%sm%s:\033[0m %s\n", color, "safe audit", fmt.Sprintf(format, args...))
+	fmt.Fprintf(h.Stderr, "\033[%sm%s:\033[0m %s\n", color, "safe audit", fmt.Sprintf(format, laneredact.Args(args)...))
 }
 
 // Clean makes a value of a package, a registry or a project safe to print on

@@ -30,6 +30,7 @@ import (
 	"syscall"
 
 	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/roots"
 	"github.com/superbiche/safe/internal/seam"
 	"github.com/superbiche/safe/share"
@@ -151,9 +152,10 @@ func (h *Host) Refuse(code int, format string, args ...any) int {
 	return code
 }
 
-// Errorf prints one line on stderr.
+// Errorf prints one line on stderr. No credential of a value is shown: a
+// package can be named by an address that holds a password.
 func (h *Host) Errorf(format string, args ...any) {
-	fmt.Fprintf(h.Stderr, format+"\n", args...)
+	fmt.Fprintf(h.Stderr, format+"\n", laneredact.Args(args)...)
 }
 
 // SystemPath is where safe finds its own tools. It never holds a directory

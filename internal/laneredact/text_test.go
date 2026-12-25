@@ -1,6 +1,11 @@
 package laneredact
 
-import "testing"
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func TestTextIsOnePrintableLine(t *testing.T) {
 	for in, want := range map[string]string{
@@ -18,5 +23,13 @@ func TestTextIsOnePrintableLine(t *testing.T) {
 	}
 	if got := Text("https://user:secretvalue@host/\x07x"); got == "https://user:secretvalue@host/x" {
 		t.Errorf("Text kept a credential: %q", got)
+	}
+}
+
+func TestArgsKeepTheMessageAndDropTheCredentials(t *testing.T) {
+	args := Args([]any{"https://u:SYNTHETIC@h.invalid/x.tgz\nsecond line", 3, errors.New("fetch https://u:SYNTHETIC@h.invalid failed"), []string{"left@1.0.0", "https://u:SYNTHETIC@h.invalid/y"}})
+	said := fmt.Sprintf("%s|%d|%v|%q", args...)
+	if strings.Contains(said, "SYNTHETIC") || !strings.Contains(said, "x.tgz\nsecond line|3|fetch https://") || !strings.Contains(said, `"left@1.0.0"`) {
+		t.Errorf("%s", said)
 	}
 }
