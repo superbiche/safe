@@ -123,7 +123,7 @@ grep -Eq '^[[:space:]]*env -u SAFE_TEST_ISOLATION_KEEP_TOOLS bash ' "$ROOT/tests
 pass 'aggregate keeps the live-tool opt local to live probes'
 
 live_tool_suites=(
-  "$ROOT/tests/live/npm_config_oracle.sh"
+  "$ROOT/tests/live/npm_option_oracle.sh"
   "$ROOT/tests/live/npm_abbrev_oracle.sh"
   "$ROOT/tests/live/composer_abbrev_oracle.sh"
   "$ROOT/tests/live/shim_delegation.sh"

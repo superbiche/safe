@@ -427,9 +427,7 @@ defined once in `tests/lib/lane_auditor_shapes.json`, and every stand-in a suite
 
 The Socket entry answers `schema_version`, `roots`, `cached_blocks` and `cache_gap`. The request carries what the reader is asked (`roots` and
 `cached`) and nothing else. The operands the gate could not tie to the plan (`untied`) are the gate's own statement, kept in a file of its own that
-the reader never sees; the gate does not ask the reader for them. With the final answer accepted, it alone decides for a completed call; a root
-for which it and a row the reader appended as it went DISAGREE (or that the answer lacks and a row holds) is an unavailable result, never the
-weaker of the two.
+the reader never sees; the gate does not ask the reader for them.
 
 What each entry answers is not described by hand anywhere: `tests/contract/lane_auditor.sh` runs every real entry on fixtures that fill every
 array, computes the member paths and types of the real answers, and holds them byte for byte to `tests/lib/lane_auditor_shapes.json`, which it

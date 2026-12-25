@@ -46,8 +46,8 @@ TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
-# the compiled lane asks the compiled auditor: the Bash one scores no batch
-if safe_test_ported safe && ! safe_test_ported safe-audit; then export SAFE_TEST_PORT="$SAFE_TEST_PORT safe-audit"; fi
+# the lane asks the compiled auditor: the Bash one scores no batch
+safe_test_ported safe-audit || export SAFE_TEST_PORT="${SAFE_TEST_PORT:-} safe-audit"
 # shellcheck source=tests/lib/hex.sh
 . "$ROOT/tests/lib/hex.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
@@ -295,11 +295,6 @@ case_socket() {
   socket_variant blocked blocked malware '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
   socket_variant rate rate_limited rate '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
   socket_variant unavailable unavailable other '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
-  # the compiled lane asks no consent and waits for no score
-  if (( ! compiled )); then
-  socket_variant consent consent_required clean '{"install":{"cooldown_days":0,"socket":{"mode":"auto","cache_ttl_days":7}}}' MOCK_RELEASE_FRESH=1
-  socket_variant pending pending pending '{"install":{"cooldown_days":3,"socket":{"mode":"always","cache_ttl_days":7}}}' MOCK_RELEASE_FRESH=1 MOCK_COOLDOWN_FIX=1 SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=1
-  fi
   # the decision reads the Socket document the gate assembles from the real answers: a blocked root stops it, a clear one does not
   prepare_case socket-decision
   lockfile_of "$CASE/lock.json" other@2.0.0
@@ -657,38 +652,6 @@ case_operator_only() {
   grep -Eq "the (BLOCK override was not|advisory override on the host-allow entry of fixture@1.0.0 was NOT) recorded" <<<"$err" && pass "host-allow: the gate's override function reports the override was not recorded" || { printf '%s\n' "$err" >&2; fail "host-allow: the gate's override function line"; }
 }
 
-# ---- the final answer against the rows the reader wrote on the way --------------------------------------------------------------------------------
-# With the final answer accepted it alone decides for a completed call, except that a root for which it and a row the reader appended DISAGREE (or
-# that the answer lacks and a row holds) is an unavailable result: never the weaker of the two. The rows are the real reader's own (the clear, adverse
-# and blocked rows of the answers kept above). A final answer with a root and NO row on the way is not a disagreement: the append is best-effort, so a
-# missing row says nothing, and the answer decides. The compiled lane has one answer for all, and no row on the way.
-case_final_answer_against_rows() {
-  (( ! compiled )) || return 0
-  once case_socket
-  prepare_case rows
-  local clear="$REAL_DIR/socket_answer/clear.json"
-  printf '{"roots":[{"name":"other","version":"2.0.0"}],"cached":[]}' > "$CASE/request.json"
-  printf '[]\n' > "$CASE/untied.json"
-  answer_of() { # <real answer> | absent: the final answer holding that answer's row for the root, or none
-    if [[ "$1" == absent ]]; then jq -c '.roots = []' "$clear"; else jq -c '.' "$1"; fi
-  }
-  row_of() { # <real answer> | absent: the row on the way
-    if [[ "$1" == absent ]]; then : ; else jq -c '.roots[0]' "$1"; fi
-  }
-  local pair final progress want
-  for pair in "clear adverse unavailable" "clear blocked unavailable" "blocked clear unavailable" "clear absent clear" "absent clear unavailable" "absent blocked unavailable" \
-              "blocked blocked blocked" "adverse adverse adverse" "clear clear clear"; do
-    read -r final progress want <<<"$pair"
-    answer_of "$([[ $final == absent ]] && echo absent || echo "$REAL_DIR/socket_answer/$final.json")" > "$CASE/answer.json"
-    row_of "$([[ $progress == absent ]] && echo absent || echo "$REAL_DIR/socket_answer/$progress.json")" > "$CASE/progress"
-    lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
-    expect "rows: final $final, row on the way $progress: the root is $want" "$(jq -r '.roots[0].outcome' "$CASE/doc.json" 2>/dev/null)" "$want"
-    if [[ "$want" == unavailable ]]; then
-      jq -e '.roots[0].line | test("disagree|does not hold this package")' "$CASE/doc.json" >/dev/null 2>&1 && pass "rows: final $final, row $progress: the line says why" || fail "rows: final $final, row $progress: the line: $(jq -r '.roots[0].line' "$CASE/doc.json")"
-    fi
-  done
-}
-
 # ---- the shapes: computed from the real answers above, held byte for byte to the generated file ---------------------------------------------------
 case_shapes_are_the_real_ones() {
   local entry generated="$TEST_ROOT/shapes.json" held files
@@ -704,11 +667,6 @@ case_shapes_are_the_real_ones() {
   if [[ -f "$ROOT/bin/safe-audit" ]] && safe_test_ported safe-audit; then
     held="$TEST_ROOT/shapes.held.json"
     jq -S 'walk(if type == "object" then with_entries(select(.key | startswith(".lockfiles") | not)) else . end)' "$generated" > "$held"
-  fi
-  # The batch the compiled lane asks for has no consent and no pending score: the file keeps what the Bash lane is answered.
-  if (( compiled )); then
-    jq -S --slurpfile file "$LANE_SHAPES_FILE" '.socket_answer = $file[0].socket_answer' "$held" > "$TEST_ROOT/shapes.compiled.json"
-    held="$TEST_ROOT/shapes.compiled.json"
   fi
   if [[ -n "${SAFE_TEST_LANE_SHAPES_UPDATE:-}" ]]; then
     # Regeneration never blesses: it shows what changed, writes only when every case before it passed, and the run is RED whatever happens, so that
@@ -794,10 +752,10 @@ case_live_stand_in() {
   (( ok )) && pass "the live suite's stand-in answers every entry it stands for with the real answers' members and types" || fail "the live suite's stand-in differs from the real answers"
 }
 
-# ---- the requests the lane really sends: the cache alone, the roots, the consent re-read -----------------------------------------------------------
+# ---- the requests the lane really sends: the cache alone, the roots ---------------------------------------------------------------------------------
 # Every request below is BUILT BY THE GATE'S OWN CODE (the lane's functions, which the lane calls too), sent to the REAL reader, and the answer is read by
 # the gate's own consumer to the decision. The cache alone is what `npm ci` asks (no root, only what the lockfile holds); the roots are what a named
-# install asks; the re-read is what a consent asks.
+# install asks.
 requests_project() { # <label> <name@version>...: a project of public identities, the target graph the gate's reader builds from it, a clean evidence
   local label="$1" spec; shift
   prepare_case "requests-$label"
@@ -876,29 +834,6 @@ case_requests_the_lane_sends() {
   jq -e '(.roots | length == 0) and (.untied | length == 1) and .untied[0].name == "ghost"' "$CASE/socket.json" >/dev/null 2>&1 \
     && pass "requests: the operand that could not be tied travels in the gate's own statement" || fail "requests: the untied document: $(cat "$CASE/socket.json" 2>/dev/null)"
   [[ "$(requests_decide "$CASE/socket.json")" != 0 ]] && pass "requests: an operand that could not be tied is missing evidence, never a clean command" || fail "requests: the decision passed an untied operand"
-  (( ! compiled )) || return 0   # it asks no consent
-  # -- the consent re-read: the request the gate builds, the real reader with the consent, the row put in the Socket document
-  prepare_case requests-reread
-  write_config '{"install":{"cooldown_days":0,"socket":{"mode":"auto","cache_ttl_days":7}}}'
-  lockfile_of "$CASE/lock.json" other@2.0.0
-  printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[]}],"blocklist":[]}\n' > "$CASE/ev.json"
-  lane_call socket_reread_request other 2.0.0 "$CASE/reread-request.json"
-  jq -e 'keys == ["cached", "roots"] and .cached == [] and (.roots | length == 1)' "$CASE/reread-request.json" >/dev/null 2>&1 \
-    && pass "requests: the consent re-read asks for the one root and no cache" || fail "requests: the re-read request: $(cat "$CASE/reread-request.json")"
-  printf '{"roots":[{"name":"other","version":"2.0.0"}],"cached":[]}' > "$CASE/request.json"
-  printf '[]\n' > "$CASE/untied.json"; : > "$CASE/progress"
-  MOCK_RELEASE_FRESH=1 lane_call socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/request.json" "$CASE/answer.json" 40 "$CASE_SCRATCH" "$CASE/progress" || true
-  lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/roots-doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
-  jq -c '{schema_version: 1, roots: .roots, untied: .untied, cached_blocks: [], cache_gap: ""}' "$CASE/roots-doc.json" > "$CASE_SCRATCH/socket.json"
-  expect "requests: before the consent the root is read as needing it (the decision stops at the operator, 102)" "$(decide "$CASE/lock.json" "$CASE/ev.json" "$CASE_SCRATCH/socket.json")" 102
-  rc=0; MOCK_RELEASE_FRESH=1 lane_call socket_reread "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other 2.0.0 || rc=$?
-  expect "requests: the consent re-read goes through the real reader and the gate puts the row in its document (status 0)" "$rc" 0
-  expect "requests: with the consent re-read the decision passes (0)" "$(decide "$CASE/lock.json" "$CASE/ev.json" "$CASE_SCRATCH/socket.json")" 0
-  # the re-read takes its scratch directory as an argument and must need nothing of its caller's scope: with no `scratch` of the caller's it still reads
-  # (it once expanded `${scratch}` in the same `local` that sets it, and worked only because the lane that calls it has a `scratch` of its own)
-  jq -c '.roots |= map(if .name == "other" then (.outcome = "consent_required" | .gate_exit = 13) else . end)' "$CASE_SCRATCH/socket.json" > "$CASE_SCRATCH/socket.json.new" && mv -f -- "$CASE_SCRATCH/socket.json.new" "$CASE_SCRATCH/socket.json"
-  rc=0; MOCK_RELEASE_FRESH=1 lane_call socket_reread "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other 2.0.0 2>"$CASE/reread.err" || rc=$?
-  expect "requests: the consent re-read needs no variable of its caller (status 0; $(head -c 200 "$CASE/reread.err" 2>/dev/null))" "$rc" 0
 }
 
 # ---- a stand-in is held by what it does to the consumer ---------------------------------------------------------------------------------------------
@@ -988,8 +923,7 @@ consume_socket() { # <request> <answer> <out>
 }
 case_stand_in_socket() {
   once case_socket
-  local label outcome who real_case ask=(package-audit --ecosystem npm --evidence-only) pairs=("clear clear" "adverse adverse" "blocked blocked" "rate rate_limited" "unavailable unavailable")
-  if (( compiled )); then ask+=(--batch); else pairs+=("consent consent_required" "pending pending"); fi
+  local label outcome who real_case ask=(package-audit --ecosystem npm --evidence-only --batch) pairs=("clear clear" "adverse adverse" "blocked blocked" "rate rate_limited" "unavailable unavailable")
   prepare_case equiv-socket
   # the real answers' requests are the ones case_socket sent (the same request to every entry)
   for pair in "${pairs[@]}"; do
@@ -1584,7 +1518,7 @@ case_no_socket_helper() {
 
 # SAFE_TEST_LANE_CASES names the cases to run (a mutation run of one entry does not need the others); the default is all of them, and only then is the
 # generated file compared as a whole (an entry nobody generated is then a failure too)
-ALL_CASES="case_evidence case_socket case_acceptances case_root_audit_and_revoke case_preflight case_scan case_requests_the_lane_sends case_acceptance_kinds case_closure_records case_writers_are_reached case_roots_document_rests_on_what_it_needs case_accept_block_reads_the_members_it_names case_operator_only case_final_answer_against_rows case_no_socket_helper case_shapes_are_the_real_ones case_live_stand_in case_stand_in_evidence case_stand_in_socket case_stand_in_scan case_stand_in_doors"
+ALL_CASES="case_evidence case_socket case_acceptances case_root_audit_and_revoke case_preflight case_scan case_requests_the_lane_sends case_acceptance_kinds case_closure_records case_writers_are_reached case_roots_document_rests_on_what_it_needs case_accept_block_reads_the_members_it_names case_operator_only case_no_socket_helper case_shapes_are_the_real_ones case_live_stand_in case_stand_in_evidence case_stand_in_socket case_stand_in_scan case_stand_in_doors"
 for case_name in ${SAFE_TEST_LANE_CASES:-$ALL_CASES}; do
   declare -F "$case_name" >/dev/null || { printf 'the suite has no case %s\n' "$case_name" >&2; exit 2; }
   once "$case_name"

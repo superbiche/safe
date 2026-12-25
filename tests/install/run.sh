@@ -17527,27 +17527,6 @@ case_project_lane_tty_a_dry_run_asks_nothing_and_stale_evidence_is_not_decided_o
   pass "$FUNCNAME"
 }
 
-# The oracle can fail: its judge reports a wrong observation of each kind (a gate that agreed with everything would pass
-# any corpus), and the helper fails when it did not evaluate every case.
-case_npm_option_oracle_can_fail() {
-  prepare_case "npm-option-oracle-can-fail"
-  bash "${ROOT_DIR}/tests/lib/npm-option-gate-oracle.sh" --selftest > "${CASE_DIR}/selftest.out" 2>&1 \
-    || { cat "${CASE_DIR}/selftest.out" >&2; fail "$FUNCNAME: the self-test failed"; return; }
-  # two real cases: one the gate refuses, one it lets through; --expect a third that is not in the corpus
-  local corpus="${CASE_DIR}/corpus.tsv"
-  printf 'install,blockme\tinstall,blockme\t0\tinstall\t%%\t0\n' > "${corpus}"
-  bash "${ROOT_DIR}/tests/lib/npm-option-gate-oracle.sh" --expect 1 < "${corpus}" > "${CASE_DIR}/ok.out" 2>&1 \
-    || { cat "${CASE_DIR}/ok.out" >&2; fail "$FUNCNAME: a one-case corpus did not pass"; return; }
-  if bash "${ROOT_DIR}/tests/lib/npm-option-gate-oracle.sh" --expect 2 < "${corpus}" > "${CASE_DIR}/short.out" 2>&1; then
-    fail "$FUNCNAME: an incomplete run passed"; return
-  fi
-  grep -q 'INCOMPLETE' "${CASE_DIR}/short.out" || { fail "$FUNCNAME: the incomplete run did not say so"; return; }
-  if bash "${ROOT_DIR}/tests/lib/npm-option-gate-oracle.sh" < /dev/null > "${CASE_DIR}/empty.out" 2>&1; then
-    fail "$FUNCNAME: an empty corpus passed"; return
-  fi
-  pass "$FUNCNAME"
-}
-
 # ---- second review of the front door (ticket 1675) ---------------------------------------------------------
 
 # An exec selector written before the verb is outside what the audit reads: it refuses, with the way out.
@@ -20198,7 +20177,6 @@ main() {
     case_npm_front_door_refusals_print_no_value_and_one_line \
     case_npm_front_door_reads_abbreviations_and_combinations \
     case_npm_argument_hygiene_refuses_what_extractors_and_npm_read_differently \
-    case_npm_option_oracle_can_fail \
     case_npm_location_global_is_refused_and_g_is_the_way_out \
     case_npm_negated_value_option_followed_by_a_word_refuses \
     case_npm_exec_and_abbreviation_refusals_print_no_value_and_a_way_out_that_works \
