@@ -249,6 +249,9 @@ func (c *command) parse(r *lane.Run) *lane.Stop {
 			}
 			project(arg)
 		case name == "--dry-run":
+			if value == "false" && !r.Plan.DryRun {
+				continue // as without it
+			}
 			if given && value != "true" {
 				return refuse(notCarried(name))
 			}
@@ -301,6 +304,8 @@ func (c *command) parse(r *lane.Run) *lane.Stop {
 			}
 		case name == "--package-lock-only":
 			switch {
+			case value == "false" && !r.Plan.LockOnly:
+				continue // as without it
 			case given && value != "true":
 				return refuse(name + " with a value other than true")
 			case r.Verb == "ci":

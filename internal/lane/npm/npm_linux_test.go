@@ -102,6 +102,8 @@ func TestAnOptionReachesBothNpmRunsOrIsRefused(t *testing.T) {
 		{"install -ws", "", "", "", "-ws is not accepted"},
 		{"install --workspaces=maybe", "", "", "", "--workspaces with a value other than true or false"},
 		{"install --iwr=1", "", "", "", "--iwr with a value other than true or false"},
+		{"install a --package-lock-only=false --dry-run=false", "install a", "", "", ""},
+		{"install a --package-lock-only --package-lock-only=false", "", "", "", "--package-lock-only with a value other than true"},
 		{"ci --package-lock-only", "", "", "", "npm ci with --package-lock-only"},
 		{"prune --package-lock-only", "", "", "", "npm prune with --package-lock-only"},
 		{"update a @s/b", "update a @s/b", "", "", ""},
