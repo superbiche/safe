@@ -861,12 +861,13 @@ pass and warnings under `environment.release_follow`.
   it is null or `unreadable`, never a value that looks like a reading (`entries` is null, not 0, when the graph was lost). A document whose
   year is 9999 is not treated.
   Members (schema 1): `schema_version`, `written_at` (UTC), `safe_version`, `command` (`verb`, `dry_run`, `package_lock_only`; the
-  arguments are not kept), `end` (one of `published`, `published_lockfile`, `dry_run`, `refused`, `declined`, `unread_answer`,
+  arguments are not kept), `end` (one of `published`, `published_lockfile`, `unchanged` (the tree in place was already the judged one),
+  `dry_run`, `refused`, `declined`, `unread_answer`,
   `stopped`, `bind_refused`, `install_failed`, `verification_failed`, `inputs_changed`, `interrupted`, `publication_failed`,
   `install_unsettled`, `bind_unreadable`; `interrupted` is also a signal that came in after the publication, while the scan ran or the
   scripts were read), `status` (the command's PUBLIC status, the reserved statuses already normalised; an end that
-  reads as a pass, `published`, `published_lockfile` or `dry_run`, exists only with status 0, and every other end only with a status
-  that is not 0: a dry run that ends in a refusal is `refused`), `passed` (true only for a publication with status 0), `lockfiles` (the
+  reads as a pass, `published`, `published_lockfile`, `unchanged` or `dry_run`, exists only with status 0, and every other end only with a status
+  that is not 0: a dry run that ends in a refusal is `refused`), `passed` (true only for a publication or an unchanged tree, with status 0), `lockfiles` (the
   digests of the judged target and of the baseline, taken from the pieces the decision was made from while the lane held them),
   `decision` (the baseline source, the outcome, each class of the decision table and what it came to, `entries`, the differential as
   identities — added, removed and changed with their versions, and what was introduced with name, version, the host its bytes come
@@ -1693,12 +1694,26 @@ the compiled pnpm gate, under the same `install.project_lane` switch, and `safe 
 `tests/install/project_lane_pnpm.sh`, which runs the real pnpm 11 and 12 of the machine.
 
 **What it judges.** `install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci`, with their aliases, in a project or a workspace, with
-`--filter`, `-r`, `-w` and `-C`. An `install` or `ci` of a selection installs the whole workspace and says so. A range or a tag is accepted: the
-version it resolves to is judged, and that one is installed. `pnpm import` and a global command are not the lane's,
-and `pnpm install-test` takes the one-shot route.
+`--filter` (by what changed in git too), `-r`, `-w` and `-C`. A range or a tag is accepted: the version it resolves to is judged, and that one is
+installed. An `add`, `update` or `remove` of a selection installs the whole workspace, a selection of an `install` that selection.
+`pnpm import`, `fetch`, `deploy`, a global command and one that asks for help are not the lane's, and `pnpm install-test` takes the one-shot route.
+
+**Options and settings.** An option that changes what is resolved or from where is given to pnpm in the lane, and what comes out is judged: `--registry`,
+`--config.<setting>=<value>` for the settings the lane follows, `--allow-build`, `--interactive`. One that says only where or how packages are put
+down, or which part of the lockfile, does not take the command out of the judgement either: the lane judges and publishes the
+lockfile, and then **pnpm itself installs that lockfile** (`--frozen-lockfile`, scripts off unless the command has `--ignore-scripts=false`), and
+the output says so. No check of the tree follows on that route. `--ignore-workspace` in a workspace takes it without `--frozen-lockfile`, which pnpm refuses there. It is the one for `--store-dir`, `--virtual-store-dir`, `--modules-dir`, `--offline`, `--cpu`, `--os`,
+`--libc`, `--filter` on an install, the settings of the same names, `enableGlobalVirtualStore`, `nodeLinker: pnp`, `symlink: false`, and a
+`node_modules` that is a symbolic link. `pnpm remove` is never refused for its form: what the lane cannot carry goes to the ordinary gate.
+
+The lane refuses these, and says why: `--lockfile-dir`, `--no-lockfile`, `--env-file`, `--pnpr-server`, `--workspace-packages`,
+`--merge-git-branch-lockfiles`, `--changeset`, `--include-github-actions`, `add --config`, an `add` of a crate or a Python package, and an option or a variable for a setting it does not know. Each can
+change what is installed with nothing to judge it by. At their terminal the operator can confirm the one-shot route.
 
 **How.** pnpm resolves in a copy of the manifests with `--lockfile-only`, with scripts and hooks off and an environment built from nothing.
 The judged lockfile is then installed with `--frozen-lockfile` in a staging directory. A lockfile that fits the manifests keeps its bytes.
+An `install` whose tree is already in place installs nothing: the lockfile is judged as always, pnpm's own check says that the tree is up to
+date with the manifests, the lockfile and the settings, and the lane looks every package up. The report's `end` is then `unchanged`.
 
 **What the installed tree is held to.** pnpm takes a file of its store by its date, not by its content, so the lane has a store that only it writes to
 and copies out of it; an archive enters it against the hash of the judged lockfile. Before the tree is published, every package is looked up
@@ -1712,15 +1727,16 @@ not judged either: the lane never fetches a pnpm, and runs the one at hand, or t
 **What leaves the lane.** These take the one-shot route from a committed state, and are refused from an uncommitted one: a `.pnpmfile.cjs` or
 `.pnpmfile.mjs`, `configDependencies`, injected workspaces, a dependency installed as a tool, a runtime that pnpm installs, approved agent skills,
 Python or Cargo projects, a source that is no registry package, a lockfile that is not of version 9, another package manager or major
-version, a workspace with an `.npmrc` of its own, and any setting of `pnpm-workspace.yaml` the lane does not know. The first two are code
-that pnpm loads to resolve: with one of them, no pnpm of the lane runs. A setting the lane does not know in the environment or in the user's
-configuration is refused, with the operator's confirmation as the way out.
+version, a workspace with an `.npmrc` of its own, a directory of a workspace that is no member of it, and any setting of `pnpm-workspace.yaml` or of the
+user's own pnpm configuration that the lane does not know. The first two are code that pnpm loads to resolve: with one of them, no pnpm of the lane runs.
 
 **Release age.** The project's own `minimumReleaseAge` is pnpm's to enforce and stays in force. `install.cooldown_days` is judged by safe on what
 the command introduces.
 
 **Credentials.** A `${NAME}` reaches pnpm when the user's own `~/.npmrc`, `pnpm/auth.ini` or `pnpm/rc` takes a registry credential from it, through
-the environment of pnpm alone. A project file never makes a variable carried.
+the environment of pnpm alone. A project file never makes a variable carried, nor does a file that `--userconfig`, `--npmrc-auth-file` or
+`npm_config_userconfig` names: such a file is read as pnpm reads it, and refused when it takes a variable or names a `tokenHelper`. An option of `NODE_OPTIONS` that
+can load code does not reach the pnpm of the lane, which says so.
 
 ### The Yarn Berry project lane
 
