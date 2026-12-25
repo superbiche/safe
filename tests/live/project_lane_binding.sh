@@ -263,8 +263,9 @@ else
   fail "C5: exit ${status}; $(tail -n 4 "${WORK}/c.err")"
 fi
 
-# --- scenario D: `mise exec -- npm install` through the REAL mise is refused ----------------------
-# The lane does not take `mise exec` over (mise would run the original command after an audit that binds
+# --- scenario D: `mise exec -- npm install` through the REAL mise ---------------------------------
+# Behind the compiled gate mise starts the gate of npm, and the lane installs what it judged.
+# The Bash lane does not take `mise exec` over (mise would run the original command after an audit that binds
 # nothing): the lane's line names the way out, and nothing is installed or written.
 if real_mise_bin="$(command -v mise 2>/dev/null)" && [[ -n "${real_mise_bin}" ]]; then
   while IFS= read -r candidate; do
@@ -280,7 +281,13 @@ if [[ -n "${real_mise_bin:-}" ]] && ! LC_ALL=C head -n 2 -- "${real_mise_bin}" 2
       "${WORK}/safe/bin/safe" gate mise exec -- npm install express@5.1.0 --ignore-scripts >"${WORK}/d.out" 2>"${WORK}/d.err" )
   status=$?
   sed 's/^/# D gate: /' "${WORK}/d.err" | tail -n 3
-  if (( status == 100 )) && grep -q 'mise would run the original command after an audit that binds nothing' "${WORK}/d.err" \
+  if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
+    if (( status == 0 )) && [[ "$(jq -r .version "${WORK}/d/node_modules/express/package.json" 2>/dev/null)" == 5.1.0 ]]; then
+      pass "D (mise exec): mise starts the gate of npm, and the lane installs what it judged"
+    else
+      fail "D (mise exec): exit ${status}; $(tail -n 3 "${WORK}/d.err")"
+    fi
+  elif (( status == 100 )) && grep -q 'mise would run the original command after an audit that binds nothing' "${WORK}/d.err" \
       && grep -q 'run npm in the project directory instead' "${WORK}/d.err" && [[ ! -e "${WORK}/d/node_modules" ]] \
       && [[ "$(sha256sum "${WORK}/d/package.json" "${WORK}/d/package-lock.json" | cut -d' ' -f1 | tr '\n' ' ')" == "${before_d}" ]]; then
     pass "D (mise exec): the lane refuses with its line and the way out, and nothing is installed or written"
