@@ -37,10 +37,10 @@ func unavailable(name, version, why string) socketFact {
 // fact reads Socket for one question.
 func (a *Auditor) fact(q *question) (socketFact, error) {
 	switch q.ecosystem {
-	case "npm", "go", "python":
+	case "npm", "go", "python", "php":
 		// What Socket knows under a private name is another package.
 		view, err := a.privateView()
-		if err != nil || view != nil && isPrivate(view.Match(q.ecosystem, q.name)) {
+		if err != nil || view != nil && isPrivate(view.Match(registeredAs(q.ecosystem), q.name)) {
 			return unavailable(q.name, q.version, "Socket evidence is not applied to a private-origin artifact"), nil
 		}
 	}

@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func packages(names ...string) string {
@@ -237,5 +241,141 @@ func TestTheEvidenceOfAnotherEcosystem(t *testing.T) {
 	d.give(packages("a/b"))
 	if code, out, _ := d.run(d.Batch, "--ecosystem", "nope", "--evidence"); code != 2 || out != "" || len(d.asked) != 0 {
 		t.Errorf("an unknown ecosystem: exit %d, %q, asked %q", code, out, d.asked)
+	}
+}
+
+// recordServer is a slow advisory database of forty records, one for each
+// package. The first eight answers wait until eight requests are there, and a
+// later request is answered sooner than an earlier one.
+type recordServer struct {
+	sync.Mutex
+	open, most int
+	asked      []string
+	eight      chan struct{}
+	fails      map[string]string // a body that is no record, or empty for an error
+}
+
+func (s *recordServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/")
+	s.Lock()
+	s.asked = append(s.asked, id)
+	place := len(s.asked)
+	s.open++
+	if s.most = max(s.most, s.open); s.open == 8 && place == 8 {
+		close(s.eight)
+	}
+	s.Unlock()
+	if place <= 8 {
+		select {
+		case <-s.eight:
+		case <-time.After(10 * time.Second):
+		}
+	}
+	time.Sleep(time.Duration(8-place%8) * 4 * time.Millisecond)
+	s.Lock()
+	s.open--
+	s.Unlock()
+	body, bad := s.fails[id]
+	switch {
+	case bad && body == "":
+		http.Error(w, "no", http.StatusInternalServerError)
+	case bad:
+		io.WriteString(w, body) //nolint:errcheck
+	default:
+		io.WriteString(w, `{"id":"`+id+`","database_specific":{"severity":"`+recordSeverity(id)+`"}}`) //nolint:errcheck
+	}
+}
+
+func recordSeverity(id string) string {
+	return []string{"LOW", "HIGH", "CRITICAL"}[int(id[len(id)-1]-'0')%3]
+}
+
+// recordDesk asks a recordServer for the records.
+func recordDesk(t *testing.T, fails map[string]string) (d *desk, server *recordServer, request string) {
+	d, server = newDesk(t), &recordServer{eight: make(chan struct{}), fails: fails}
+	listener := httptest.NewServer(server)
+	t.Cleanup(listener.Close)
+	var all, results []string
+	for i := range 40 {
+		all = append(all, fmt.Sprintf("p%02d", i))
+		results = append(results, fmt.Sprintf(`{"vulns":[{"id":"GHSA-%02d","modified":"m"}]}`, i))
+	}
+	d.answers["querybatch"] = `{"results":[` + strings.Join(results, ",") + `]}`
+	d.request = func(stderr io.Writer, args ...string) ([]byte, error) {
+		id, isRecord := strings.CutPrefix(args[3], osvAPI+"vulns/")
+		if !isRecord {
+			return d.answer(stderr, args...)
+		}
+		answer, err := http.Get(listener.URL + "/" + id)
+		if err != nil {
+			return nil, err
+		}
+		defer answer.Body.Close()
+		if answer.StatusCode != http.StatusOK {
+			fmt.Fprintf(stderr, "curl: %s\n", id)
+			return nil, fmt.Errorf("status %d", answer.StatusCode)
+		}
+		return io.ReadAll(answer.Body)
+	}
+	return d, server, packages(all...)
+}
+
+func TestTheRecordsAreFetchedEightAtATime(t *testing.T) {
+	fails := map[string]string{"GHSA-03": "", "GHSA-17": `{"id":"GHSA-18"}`, "GHSA-22": "", "GHSA-39": ""}
+	d, server, request := recordDesk(t, fails)
+	code, document, errOut := d.evidence(t, request)
+	if code != exitGO || len(document.Identities) != 40 {
+		t.Fatalf("exit %d, %d identities\n%s", code, len(document.Identities), errOut)
+	}
+	if server.most != 8 || len(server.asked) != 40 {
+		t.Errorf("%d requests at once, %d in all", server.most, len(server.asked))
+	}
+	for i, row := range document.Identities {
+		id := fmt.Sprintf("GHSA-%02d", i)
+		body, bad := fails[id]
+		gap, coverage, advisories := "", "complete", []evidenceAdvisory{{ID: id, Severity: strings.ToLower(recordSeverity(id))}}
+		if bad {
+			coverage, advisories = "missing", []evidenceAdvisory{}
+			if gap = id + ": OSV advisory fetch failed"; body != "" {
+				gap = id + ": OSV advisory record malformed"
+			}
+		}
+		if row.Name != fmt.Sprintf("p%02d", i) || row.Coverage != coverage || row.Gap != gap || !slices.Equal(row.Advisories, advisories) {
+			t.Errorf("%+v", row)
+		}
+	}
+	if !strings.HasPrefix(errOut, "curl: GHSA-03\ncurl: GHSA-22\ncurl: GHSA-39\n") {
+		t.Errorf("stderr:\n%s", errOut)
+	}
+}
+
+// A scanner gets no part of an answer: the first failure in the order of the
+// advisories is named, though a later one came sooner, and ends the fetching.
+func TestAFailedRecordEndsTheBatchOfAScanner(t *testing.T) {
+	d, server, request := recordDesk(t, map[string]string{"GHSA-02": "", "GHSA-05": ""})
+	d.give(request)
+	code, out, errOut := d.run(d.Batch)
+	if code != batchBroken || out != "" || !strings.Contains(errOut, "GHSA-02: OSV advisory fetch failed") || strings.Contains(errOut, "GHSA-05") {
+		t.Errorf("exit %d, %q\n%s", code, out, errOut)
+	}
+	if len(server.asked) > 24 {
+		t.Errorf("%d records were asked for after a failure", len(server.asked))
+	}
+}
+
+func TestAnInterruptedReadingHasNoAnswer(t *testing.T) {
+	d, server, request := recordDesk(t, nil)
+	answer := d.request
+	d.request = func(stderr io.Writer, args ...string) ([]byte, error) {
+		if strings.HasSuffix(args[3], "GHSA-10") {
+			d.stop()
+			return nil, d.ctx.Err()
+		}
+		return answer(stderr, args...)
+	}
+	d.give(request)
+	code, out, errOut := d.run(d.Batch, "--evidence")
+	if code != batchBroken || out != "" || !strings.Contains(errOut, "interrupted") || len(server.asked) > 24 {
+		t.Errorf("exit %d, %d asked, %q\n%s", code, len(server.asked), out, errOut)
 	}
 }

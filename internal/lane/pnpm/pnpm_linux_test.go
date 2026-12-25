@@ -46,12 +46,14 @@ func TestRestate(t *testing.T) {
 	}{
 		{nil, false, `{"minimumReleaseAge":1440,"nodeLinker":"isolated"}`},
 		{map[string]json.RawMessage{"minimumReleaseAge": json.RawMessage("60"), "minimumReleaseAgeExclude": json.RawMessage(`["x"]`)}, true,
-			`{"minimumReleaseAge":60,"minimumReleaseAgeExclude":["x"],"nodeLinker":"isolated","storeDir":"/s/v11"}`},
+			`{"minimumReleaseAge":60,"minimumReleaseAgeExclude":["x"],"minimumReleaseAgeStrict":true,"nodeLinker":"isolated","storeDir":"/s/v11"}`},
+		{map[string]json.RawMessage{"minimumReleaseAge": json.RawMessage("60"), "minimumReleaseAgeStrict": json.RawMessage("false")}, false,
+			`{"minimumReleaseAge":60,"minimumReleaseAgeStrict":false,"nodeLinker":"isolated"}`},
 	} {
 		tree := t.TempDir()
 		file := tree + "/.pnpm-workspace-state-v1.json"
 		os.WriteFile(file, []byte(record), 0o644)
-		if err := (&command{age: c.age}).restate(tree, "/s", c.chosen); err != nil {
+		if err := (&command{age: c.age, ownStore: c.chosen}).restate(tree, "/s"); err != nil {
 			t.Fatal(err)
 		}
 		raw, _ := os.ReadFile(file)
@@ -62,11 +64,11 @@ func TestRestate(t *testing.T) {
 		}
 	}
 	tree := t.TempDir()
-	if err := (&command{}).restate(tree, "", false); err != nil {
+	if err := (&command{}).restate(tree, ""); err != nil {
 		t.Error("a tree without a record:", err)
 	}
 	os.WriteFile(tree+"/.pnpm-workspace-state-v1.json", []byte("{"), 0o644)
-	if err := (&command{}).restate(tree, "", false); err == nil {
+	if err := (&command{}).restate(tree, ""); err == nil {
 		t.Error("a record that is no JSON is taken")
 	}
 }

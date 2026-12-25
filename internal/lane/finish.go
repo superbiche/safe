@@ -8,13 +8,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/superbiche/safe/internal/discovery"
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/staging"
 )
 
 // finish is the one end of every command. The lock is released first, so that
@@ -130,8 +133,12 @@ func (r *Run) runScan(result string, limit int) (reason string) {
 	if !host.Executable(r.Gate.Host.Dir + "/safe-audit") {
 		return "no_audit"
 	}
+	dir, reason := r.scanned()
+	if reason != "" {
+		return reason
+	}
 	cmd := r.Gate.Auditor(context.Background(), "repo-audit", ".", "--deps-only", "--allow-missing-tools", "--filter-private-npm", "--grype-local-db", "--result-out", result)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = r.Project, io.Discard, io.Discard
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, io.Discard, io.Discard
 	code := runLimited(cmd, r.Gate.AtLeast(limit), r.ctx.Done())
 	switch {
 	case r.signalled() != 0:
@@ -142,6 +149,58 @@ func (r *Run) runScan(result string, limit int) (reason string) {
 		return "failed"
 	}
 	return ""
+}
+
+// scanFilter is a manager whose lockfile can name packages that no public
+// service may hear of. ForScan gives the scan a lockfile without them, and how
+// many it left out; nil: it could make none.
+type scanFilter interface {
+	ForScan(r *Run, name string, lockfile []byte) (filtered []byte, hidden int)
+}
+
+// scanned is the directory the scan reads: the project, or a copy of its
+// lockfiles and manifests with fewer names in it. The scanners send what they
+// read to public services.
+func (r *Run) scanned() (dir, reason string) {
+	filter, ok := r.Manager.(scanFilter)
+	if !ok {
+		return r.Project, ""
+	}
+	inventory, err := discovery.Discover(r.Project, discovery.Options{Home: r.Gate.Host.Roots.Home, Fallback: true})
+	if err != nil {
+		return "", "failed"
+	}
+	replaced, hidden := map[string][]byte{}, 0
+	for _, file := range inventory.Lockfiles {
+		raw, err := ReadFile(file)
+		if err != nil {
+			return "", "failed"
+		}
+		filtered, left := filter.ForScan(r, filepath.Base(file), raw)
+		if left > 0 && filtered == nil {
+			return "", "failed"
+		}
+		if left > 0 {
+			replaced[file], hidden = filtered, hidden+left
+		}
+	}
+	if hidden == 0 {
+		return r.Project, ""
+	}
+	dir = filepath.Join(r.Scratch, "scan")
+	files := slices.DeleteFunc(slices.Concat(inventory.Lockfiles, inventory.Manifests), func(file string) bool { return replaced[file] != nil })
+	slices.Sort(files)
+	if staging.Local(r.Project, dir, slices.Compact(files), nil) != nil {
+		return "", "failed"
+	}
+	for file, raw := range replaced {
+		at := filepath.Join(dir, strings.TrimPrefix(file, r.Project))
+		if os.MkdirAll(filepath.Dir(at), 0o700) != nil || WriteFile(at, raw) != nil {
+			return "", "failed"
+		}
+	}
+	r.Say("project scan: %d package(s) are left out of it, so that no scanner sends their names to a public service", hidden)
+	return dir, ""
 }
 
 func digestOf(path string) string {

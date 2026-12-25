@@ -72,8 +72,13 @@
 //   - Path is one place for one artifact. A named package is found by NamedBy,
 //     so the path needs no form of its own.
 //   - r.Plan.Roots holds the versions as the lockfile writes them.
-//   - A package the lane has no evidence for, because it comes from no
-//     registry, is refused or takes the one-shot route. It is never silent.
+//   - A package that no public record speaks for (a branch, another
+//     repository, a directory of the project) is refused or takes the one-shot
+//     route, unless the manager can hold it to its source: it then says so in
+//     Unattested, and in Established whether the project already takes it from
+//     there. The report names it, and a new one is missing evidence. Its name
+//     goes to no public service: a manager whose lockfile has such names gives
+//     the project scan one without them (ForScan, finish.go).
 //
 // Every request to the auditor carries the ecosystem, and Releases says how
 // the registry publishes its dates (releases.Registry).

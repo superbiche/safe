@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/superbiche/safe/internal/privtrust"
 )
 
 // Ecosystem is what the core must know about the packages of one registry
@@ -28,6 +30,11 @@ type Ecosystem struct {
 	// Without it the manager that read the lockfile says which registry an
 	// artifact comes from (Artifact.Registry), and what is wrong with it.
 	canonical func(source, name, version string, hosts map[string]struct{}) bool
+	// under reports whether a source lies below a registered private origin,
+	// for an ecosystem whose addresses are not simply paths of the origin.
+	under func(source, origin string) bool
+	// home is a source as a person knows it, empty for one it cannot name.
+	home func(source string) string
 	// verbs and events are the commands and the script events of the
 	// ecosystem's managers, for the report document.
 	verbs, events map[string]bool
@@ -40,6 +47,7 @@ var ecosystems = map[string]Ecosystem{
 	npm: {Name: npm, Receipts: npm, Registry: DefaultRegistryHost, name: validPackageName, version: validVersion, hash: validIntegrity,
 		archive: validYarnChecksum, canonical: canonicalTarball, verbs: reportVerbs, events: scriptEvents},
 	"composer": {Name: "composer", Receipts: "php", Registry: "repo.packagist.org", name: validComposerName, version: validComposerVersion, hash: validComposerHash,
+		under: privtrust.UnderComposerOrigin, home: privtrust.ComposerHome,
 		verbs:  setOf("install", "update", "require", "remove", "reinstall", "bump"),
 		events: setOf("pre-install-cmd", "post-install-cmd", "pre-update-cmd", "post-update-cmd", "pre-autoload-dump", "post-autoload-dump", "post-root-package-install", "post-create-project-cmd")},
 	"python": {Name: "python", Receipts: "python", Registry: "pypi.org", name: validPythonName, version: validPythonVersion, hash: validPythonHash,
@@ -81,6 +89,17 @@ func EcosystemOf(name string) (Ecosystem, bool) {
 	return eco, ok
 }
 
+func (e Ecosystem) underOrigin(source, origin string) bool {
+	if e.under != nil {
+		return e.under(source, origin)
+	}
+	return privateTarball(source, origin)
+}
+
+func (e Ecosystem) underAny(source string, origins []string) bool {
+	return slices.ContainsFunc(origins, func(origin string) bool { return e.underOrigin(source, origin) })
+}
+
 // ValidName and ValidVersion hold an identity to the ecosystem's grammar. What
 // passes can stand in a path, a message and a command.
 func (e Ecosystem) ValidName(name string) bool       { return e.name != nil && e.name(name) }
@@ -101,20 +120,26 @@ func (g Graph) ecosystem() Ecosystem {
 
 // Composer's identities. A name is vendor/project in lower case. A version is
 // what a tag of the project says, with or without a "v" and of two to four
-// numbers; a branch (dev-main, 1.x-dev) names no release and is not one.
+// numbers, or the name of a branch (dev-main, 1.x-dev), which is no release:
+// its commit says what is installed.
 var (
 	composerName    = regexp.MustCompile(`\A[a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*\z`)
 	composerVersion = regexp.MustCompile(`\A[vV]?[0-9]+(?:\.[0-9]+){0,3}(?:[._-]?(?:stable|beta|b|RC|rc|alpha|a|patch|pl|p)(?:[.-]?[0-9]+)*)?(?:\+[0-9A-Za-z.-]+)?\z`)
-	composerHash    = regexp.MustCompile(`\A(?:git:[0-9a-f]{40}|sha1:[0-9a-f]{40})\z`)
+	composerBranch  = regexp.MustCompile(`\A(?:dev-[A-Za-z0-9._/#+-]+|[vV]?[0-9]+(?:\.(?:[0-9]+|[xX*]))*-dev)\z`)
+	composerHash    = regexp.MustCompile(`\A(?:git:[0-9a-f]{40}|sha1:[0-9a-f]{40}|ref:[0-9a-f]{64})\z`)
 )
 
 func validComposerName(name string) bool { return len(name) <= 214 && composerName.MatchString(name) }
 func validComposerVersion(version string) bool {
-	return len(version) <= 128 && composerVersion.MatchString(version)
+	return len(version) <= 128 && (composerVersion.MatchString(version) || ComposerBranch(version))
 }
 
+// ComposerBranch reports whether a version of a composer.lock is a branch.
+func ComposerBranch(version string) bool { return composerBranch.MatchString(version) }
+
 // validComposerHash accepts what stands for a hash in a composer.lock: the
-// commit an archive is made from, or the digest of an archive.
+// commit an archive is made from, the digest of an archive, or, where the
+// repository gives neither, the digest of what the lockfile says of it.
 func validComposerHash(hash string) bool { return composerHash.MatchString(hash) }
 
 // Python's identities. A name is in its normalized form, and a version in the
@@ -177,6 +202,13 @@ type Artifact struct {
 	// project itself. Nothing names a package that others bring.
 	NamedBy       []string
 	Dev, Optional bool
+	// Unattested is one of the Unattested constants for an artifact that no
+	// public record speaks for, empty for the others. A registration of its
+	// name as private wins over it.
+	Unattested string
+	// Established: the state the project has committed, or that the lane judged
+	// before, already takes this package from this very source.
+	Established bool
 	// Unbound are the Reason constants for which the manager cannot hold the
 	// artifact to its source. The core adds its own.
 	Unbound []string
@@ -197,7 +229,7 @@ func NewGraph(ecosystem string, artifacts []Artifact, hosts Hosts) (Graph, error
 		}
 		occ := Occurrence{Path: a.Path, Name: a.Name, Alias: a.Alias, Version: a.Version, Origin: stripCredentials(a.Source), Integrity: a.Hash,
 			Kind: a.Kind, Dev: a.Dev, Optional: a.Optional, Host: strings.ToLower(a.Registry), NamedBy: slices.Clone(a.NamedBy),
-			descriptor: a.Source, refused: slices.Clone(a.Unbound)}
+			Unattested: a.Unattested, Established: a.Unattested != "" && a.Established, descriptor: a.Source, refused: slices.Clone(a.Unbound)}
 		if occ.Kind == "" {
 			occ.Kind = KindRegistry
 		}
@@ -207,7 +239,10 @@ func NewGraph(ecosystem string, artifacts []Artifact, hosts Hosts) (Graph, error
 		if hosts.Private != nil {
 			annotatePrivate(&occ, hosts.Private, eco.Name, a.Name, a.Alias)
 		}
-		if occ.Kind == KindRegistry && occ.PrivateLane == "" {
+		if occ.PrivateLane != "" && occ.Kind == KindRegistry {
+			occ.Unattested, occ.Established = "", false
+		}
+		if occ.Kind == KindRegistry && occ.PrivateLane == "" && occ.Unattested == "" {
 			_, occ.Public = eligible[occ.Host]
 		}
 		graph.Occurrences = append(graph.Occurrences, occ)
