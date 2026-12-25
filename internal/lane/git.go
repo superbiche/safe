@@ -57,6 +57,25 @@ func ReadCommitted(h *host.Host, project, name string) (Committed, error) {
 	return Committed{Raw: raw, Found: found, Repository: true}, err
 }
 
+// CommittedLink is where a symbolic link of the head commit leads, and found
+// false when the commit has none under that name.
+func CommittedLink(h *host.Host, project, name string) (to string, found bool) {
+	top := repositoryAbove(project)
+	if top == "" {
+		return "", false
+	}
+	repo, err := openRepository(h, project, top)
+	if err != nil {
+		return "", false
+	}
+	mode, id, err := repo.entry(name)
+	if err != nil || mode != "120000" {
+		return "", false
+	}
+	raw, err := repo.blob(name, id)
+	return string(raw), err == nil
+}
+
 // repositoryAbove finds the directory whose .git git would use. A damaged one
 // counts: git must then fail on it, not pass on to a repository above.
 func repositoryAbove(dir string) string {
@@ -174,48 +193,60 @@ func (r *repository) projectTree(commit string) (string, error) {
 }
 
 func (r *repository) read(name string) (raw []byte, found bool, err error) {
+	mode, at, err := r.entry(name)
+	if err != nil || at == "" {
+		return nil, false, err
+	}
+	if mode != "100644" && mode != "100664" && mode != "100755" {
+		return nil, false, fmt.Errorf("%s is not a regular file in the head commit (raw mode %s)", name, mode)
+	}
+	raw, err = r.blob(name, at)
+	return raw, err == nil, err
+}
+
+// entry is what the head commit has under a name, with an empty id for nothing.
+func (r *repository) entry(name string) (mode, id string, err error) {
 	commit, err := r.head()
 	if err != nil || commit == "" {
-		return nil, false, err
+		return "", "", err
 	}
 	at, err := r.projectTree(commit)
 	if err != nil || at == "" {
-		return nil, false, err
+		return "", "", err
 	}
 	segments := strings.Split(name, "/")
 	for i, segment := range segments {
 		if segment == "" || segment == "." || segment == ".." {
-			return nil, false, errors.New("invalid path segment in " + name)
+			return "", "", errors.New("invalid path segment in " + name)
 		}
 		tree, err := r.git(nil, "cat-file", "tree", at)
 		if err != nil {
-			return nil, false, errors.New("the head commit's tree object is missing or corrupt")
+			return "", "", errors.New("the head commit's tree object is missing or corrupt")
 		}
 		// git shows a mode as it should be; the tree holds it as it is.
-		mode, id, err := TreeEntry(tree, r.hashBytes, segment)
-		if err != nil {
-			return nil, false, errors.New("the head commit's tree is malformed")
+		if mode, id, err = TreeEntry(tree, r.hashBytes, segment); err != nil {
+			return "", "", errors.New("the head commit's tree is malformed")
 		}
 		if id == "" {
-			return nil, false, nil
+			return "", "", nil
 		}
-		if i < len(segments)-1 {
-			if mode != "40000" && mode != "040000" {
-				return nil, false, fmt.Errorf("%s in %s is not a directory in the head commit (raw mode %s)", segment, name, mode)
-			}
-		} else if mode != "100644" && mode != "100664" && mode != "100755" {
-			return nil, false, fmt.Errorf("%s is not a regular file in the head commit (raw mode %s)", name, mode)
+		if i < len(segments)-1 && mode != "40000" && mode != "040000" {
+			return "", "", fmt.Errorf("%s in %s is not a directory in the head commit (raw mode %s)", segment, name, mode)
 		}
 		at = id
 	}
-	raw, err = r.git(nil, "cat-file", "blob", at)
+	return mode, id, nil
+}
+
+func (r *repository) blob(name, id string) ([]byte, error) {
+	raw, err := r.git(nil, "cat-file", "blob", id)
 	if err != nil {
-		return nil, false, fmt.Errorf("the committed %s's object is missing or corrupt", name)
+		return nil, fmt.Errorf("the committed %s's object is missing or corrupt", name)
 	}
-	if id, err := r.git(raw, "hash-object", "-t", "blob", "--stdin"); err != nil || strings.TrimSpace(string(id)) != at {
-		return nil, false, fmt.Errorf("the committed %s's object does not match its name", name)
+	if found, err := r.git(raw, "hash-object", "-t", "blob", "--stdin"); err != nil || strings.TrimSpace(string(found)) != id {
+		return nil, fmt.Errorf("the committed %s's object does not match its name", name)
 	}
-	return raw, true, nil
+	return raw, nil
 }
 
 // TreeEntry reads one raw git tree object and returns the mode and the object

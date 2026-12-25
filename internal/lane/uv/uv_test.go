@@ -627,8 +627,15 @@ func TestWhatTheCommittedFilesHad(t *testing.T) {
 			t.Errorf("%s was in a lockfile that is not there", one.entry)
 		}
 	}
-	if c := (&command{headRead: true, headLock: head}); !c.hadLocked(nil, pkg{name: "a"}) || c.hadLocked(nil, pkg{name: "c"}) {
-		t.Error("a package by its name alone")
+	head = locked(entry("a", "1", pypiSource, ""), entry("b", "1", `editable = "packages/b"`, ""))
+	c, r := &command{headRead: true, headLock: head}, &lane.Run{Project: "/p"}
+	for _, one := range []struct {
+		name, dir string
+		want      bool
+	}{{"b", "/p/packages/b", true}, {"b", "/p/b", false}, {"a", "/p/a", false}, {"c", "/p/packages/b", false}} {
+		if got := c.hadLockedAt(r, one.name, one.dir); got != one.want {
+			t.Errorf("%s in %s: %v", one.name, one.dir, got)
+		}
 	}
 }
 
@@ -717,5 +724,33 @@ func TestBuildMissing(t *testing.T) {
 		if name, missing := buildMissing([]byte(c.said)); name != c.name || missing != c.missing {
 			t.Errorf("%q: %q %v, not %q %v", c.said, name, missing, c.name, c.missing)
 		}
+	}
+}
+
+func TestWhatAManifestAsksFor(t *testing.T) {
+	doc, err := tomlread.Parse([]byte(`[project]
+dependencies = ["a>=1"]
+[project.optional-dependencies]
+more = ["b"]
+[dependency-groups]
+dev = ["c", {include-group = "test"}]
+test = ["d ; python_version > '3'"]
+[tool.uv]
+dev-dependencies = ["e[x]"]
+sources = {f = {path = "f"}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, text := range (manifest{doc}).asked() {
+		names = append(names, requirementName(text))
+	}
+	slices.Sort(names)
+	if got := strings.Join(names, " "); got != "a b c d e" {
+		t.Error(got)
+	}
+	if len((manifest{}).asked()) != 0 {
+		t.Error("an empty manifest asks for something")
 	}
 }

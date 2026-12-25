@@ -6,7 +6,7 @@
 //
 // No uv of the lane runs code of a package or of the project before the plan is
 // judged: a resolution that needs a build stops, because the interpreter it is
-// given runs nothing (plan, in runtime.go), and the judged installation takes
+// given runs nothing (still.go), and the judged installation takes
 // wheels only (resolve.go). Each uv runs in an environment built from
 // nothing, with a cache of safe's own and the interpreter the lane found
 // (runtime.go). The project's files are copied once and every check reads the

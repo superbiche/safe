@@ -216,7 +216,7 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 	for _, member := range c.members {
 		dir := path.Join(r.Project, member)
 		m, _ := c.read(r, dir)
-		there := c.commit(r, r.Project, "pyproject.toml").Found && (member == "" || same || c.hadLocked(r, pkg{name: normal(m.Table.Table("project").Text("name"))}))
+		there := c.commit(r, r.Project, "pyproject.toml").Found && (member == "" || same || c.hadLockedAt(r, normal(m.Table.Table("project").Text("name")), dir))
 		if stop := c.follow(r, dir, there); stop != nil {
 			return stop
 		}

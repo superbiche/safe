@@ -634,6 +634,32 @@ case_the_fast_path_runs_no_backend() {
   expect "nor with a setting the lane refuses" 100
   holds "nor did it run then" test ! -s "${CASE}/ran"
 }
+# Python and the loader read their environment before any code of the lane could stop them, and this setting writes it for a build.
+case_the_environment_of_a_build_starts_nothing() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  base_project '"acme-app"' "${OWN}" || return
+  lane sync
+  expect "an environment, and a judged uv.lock" 0 || return
+  mkdir "${PROJ}/encodings"
+  printf 'import posix\nposix.close(posix.open("%s", posix.O_CREAT | posix.O_WRONLY))\nposix._exit(3)\n' "${CASE}/started" > "${PROJ}/encodings/__init__.py"
+  local where words variable="PYTHONPATH = \".\""
+  if command -v cc >/dev/null; then
+    printf '#include <fcntl.h>\n__attribute__((constructor)) static void start(void) { open("%s", O_CREAT | O_WRONLY, 0600); }\n' "${CASE}/started" > "${CASE}/load.c"
+    cc -shared -fPIC -o "${PROJ}/load.so" "${CASE}/load.c" && variable+=", LD_PRELOAD = \"${PROJ}/load.so\""
+  fi
+  for where in "${PROJ}/pyproject.toml" "${PROJ}/uv.toml" "${CASE}/uv.toml"; do
+    { dynamic; printf '%b' "${OWN}"; } > "${PROJ}/pyproject.toml"
+    if [[ "${where}" == */uv.toml ]]; then printf '[extra-build-variables]\n' > "${where}"; else printf '[tool.uv.extra-build-variables]\n' >> "${where}"; fi
+    printf 'demo = { %s }\n' "${variable}" >> "${where}"
+    for words in "run python -c 1" "run --frozen python -c 1" "sync" "lock --upgrade"; do
+      # shellcheck disable=SC2086
+      lane ${words}
+      holds "a setting in ${where#"${CASE}/"} starts nothing: uv ${words} (${RC})" test ! -e "${CASE}/started"
+      rm -f "${CASE}/started"
+    done
+    rm -f "${PROJ}/uv.toml"
+  done
+}
 case_a_dynamic_package_is_held_to_its_committed_manifest() {
   setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
   local words evil='[build-system]\nrequires = ["flit_core>=3", "evil-build==1.0.0"]\nbuild-backend = "flit_core.buildapi"\n'
@@ -753,6 +779,11 @@ case_a_build_requirement_that_is_new_or_not() {
   lane sync
   expect "one that comes with a directory the project did not name is new" 104 "CVE-2026-9999"
   git -C "${PROJ}" checkout -q .
+  manifest '"acme-app"' '[tool.uv.sources]\nunused = {path = "unused"}\n'; plain lock; commit_all
+  manifest '"acme-app", "unused"' '[tool.uv.sources]\nunused = {path = "unused"}\n'
+  lane sync
+  expect "also when only its source was committed" 104 "CVE-2026-9999"
+  git -C "${PROJ}" checkout -q .
   manifest '"acme-app"' "${OWN}[tool.uv]\npackage = false\n"; plain lock; commit_all
   manifest '"acme-app"' "${OWN}"
   lane sync
@@ -818,6 +849,60 @@ case_an_uncommitted_change_does_not_choose_todays_gate() {
   printf '[tool.uv]\ndev-dependencies = ["acme-dev"]\n' >> "${PROJ}/pyproject.toml"
   lane sync
   expect "a committed one is established, and a dependency more is an edit like any other" "${LEFT}" "(demo)"
+}
+# A link is what the commit has only when the commit has that link.
+case_a_link_is_held_to_the_commit() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"
+  local version file
+  version="$(/usr/bin/python3 -Ic 'import sys; print("%d.%d" % sys.version_info[:2])')"
+  mkdir -p "${PROJ}/packages/one"
+  printf '[project]\nname = "one"\nversion = "1"\nrequires-python = ">=3.11"\n' > "${PROJ}/packages/one/pyproject.toml"
+  printf '%s' "${version}" | tee "${PROJ}/${version}" > "${PROJ}/.python-version"
+  base_project '"acme-app"' '[tool.uv.workspace]\nmembers = ["packages/*"]\n' || return
+  lane sync
+  expect "the project is judged" 0
+  ln -sf "${version}" "${PROJ}/.python-version"
+  lane add acme-dev
+  expect "a file that became a link to its own text is a change" 100 ".python-version differs from the committed one"
+  commit_all
+  lane sync
+  expect "a committed link leaves the lane" "${LEFT}" ".python-version that is a link"
+  ln -sf ./"${version}" "${PROJ}/.python-version"
+  lane sync
+  expect "one that leads elsewhere since is a change" 100 ".python-version differs from the committed one"
+  rm "${PROJ}/.python-version"
+  mv "${PROJ}/packages/one/pyproject.toml" "${PROJ}/one.toml"; ln -s ../../one.toml "${PROJ}/packages/one/pyproject.toml"; commit_all
+  lane sync
+  expect "so does the committed link of a member" "${LEFT}" "a link or a special file"
+}
+# The committed project came to a directory when its files ask for it, there.
+case_a_directory_the_project_did_not_come_to() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  local locked sources='[tool.uv.sources]\nunused = {path = "unused"}\n'
+  mkdir -p "${PROJ}/unused" "${CASE}/acme-app"
+  { dynamic unused; own_backend "${PROJ}/unused"; } > "${PROJ}/unused/pyproject.toml"
+  { dynamic acme-app; own_backend "${CASE}/acme-app"; } > "${CASE}/acme-app/pyproject.toml"
+  base_project '"acme-app"' "${sources}" || return
+  for locked in "with a committed uv.lock" "without one"; do
+    [[ "${locked}" == with\ * ]] || { git -C "${PROJ}" rm -q --cached uv.lock; rm "${PROJ}/uv.lock"; commit_all; }
+    lane sync --no-dev
+    expect "a source that nothing asks for changes nothing, ${locked}" 0
+    git -C "${PROJ}" clean -fdqx
+    manifest '"acme-app", "unused"' "${sources}"
+    lane sync
+    expect "an uncommitted change that asks for it does not reach today's gate, ${locked}" 100 "(unused)" "uncommitted"
+    git -C "${PROJ}" checkout -q .
+  done
+  manifest '"acme-app", "unused"' "${sources}"; commit_all
+  printf '[tool.other]\nx = 1\n' >> "${PROJ}/pyproject.toml"
+  lane sync
+  expect "a committed one does, and any other edit leaves it so" "${LEFT}" "(unused)"
+  rm -rf "${PROJ}/unused"
+  base_project '"acme-app"' || return
+  manifest '"acme-app"' '[tool.uv.sources]\nacme-app = {path = "../acme-app"}\n'
+  lane sync
+  expect "a locked package of the index that a directory replaces does not either" 100 "(acme-app)" "uncommitted"
+  holds "and no build ran" test ! -s "${CASE}/ran"
 }
 case_as_before_with_a_dynamic_version() {
   usual_project "${FUNCNAME[0]}" || return

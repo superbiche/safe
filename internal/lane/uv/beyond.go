@@ -109,7 +109,8 @@ func (c *command) changedElsewhere(r *lane.Run) string {
 			}
 		}
 		if c.taken[name] == aLink {
-			if to, err := os.Readlink(name); err != nil || to != string(c.head(r, dir, base)) {
+			was, found := lane.CommittedLink(r.Gate.Host, dir, base)
+			if to, err := os.Readlink(name); err != nil || !found || to != was {
 				return laneredact.Text(path.Join(inside, base))
 			}
 			continue
@@ -224,15 +225,20 @@ func (c *command) committedLock(r *lane.Run) *lockfile {
 	return c.headLock
 }
 
-// hadLocked reports whether the committed uv.lock has a package, from the same
-// place when the package gives one. Its version may be another.
+// hadLocked reports whether the committed uv.lock has a package from the same
+// place. Its version may be another.
 func (c *command) hadLocked(r *lane.Run, p pkg) bool {
-	for _, have := range c.committedLock(r).find(p.name) {
-		if p.source == "" || have.source == p.source && standing(have.from) == standing(p.from) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(c.committedLock(r).find(p.name), func(have pkg) bool {
+		return have.source == p.source && standing(have.from) == standing(p.from)
+	})
+}
+
+// hadLockedAt reports whether the committed uv.lock has a package of the
+// project's own in that directory.
+func (c *command) hadLockedAt(r *lane.Run, name, dir string) bool {
+	return slices.ContainsFunc(c.committedLock(r).find(name), func(have pkg) bool {
+		return have.local() && path.Clean(join(r.Project, have.from)) == dir
+	})
 }
 
 // standing is a source without the commit it stands at.

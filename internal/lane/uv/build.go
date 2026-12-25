@@ -205,7 +205,8 @@ func (c *command) builtBefore(r *lane.Run, name string) bool {
 // ownBefore reports whether a package of the project's own was one in the
 // committed files, built with the same.
 func (c *command) ownBefore(r *lane.Run, name, dir string) bool {
-	return (dir == r.Project || c.hadLocked(r, pkg{name: name}) || c.sameReferences(r)) && c.builtAsBefore(r, dir)
+	had := dir == r.Project || c.hadLockedAt(r, name, dir) || !c.commit(r, r.Project, "uv.lock").Found && c.sameReferences(r) && c.askedBefore(r, name, dir)
+	return had && c.builtAsBefore(r, dir)
 }
 
 // read is the manifest of a directory as this command found it.
@@ -230,6 +231,49 @@ func (c *command) sameReferences(r *lane.Run) bool {
 		}
 	}
 	return true
+}
+
+// askedBefore reports whether the committed manifests ask for a package of the
+// project's own: a source alone brings nothing in.
+func (c *command) askedBefore(r *lane.Run, name, dir string) bool {
+	if inside, own := rel(r.Project, dir); own && slices.Contains(c.members, inside) {
+		return true
+	}
+	for _, file := range sortedKeys(c.taken) {
+		if path.Base(file) != "pyproject.toml" || file == c.higher {
+			continue
+		}
+		at := path.Dir(file)
+		m := c.headManifest(r, at)
+		if c.loose(r, at) {
+			m, _ = c.read(r, at)
+		}
+		if slices.ContainsFunc(m.asked(), func(text string) bool { return requirementName(text) == name }) {
+			return true
+		}
+	}
+	return false
+}
+
+// asked are the requirements of a manifest, those of its extras and groups
+// included.
+func (m manifest) asked() (all []string) {
+	project := m.Table.Table("project")
+	lists := []any{project["dependencies"], m.uv()["dev-dependencies"]}
+	for _, table := range []tomlread.Table{project.Table("optional-dependencies"), m.Table.Table("dependency-groups")} {
+		for _, name := range sortedKeys(table) {
+			lists = append(lists, table[name])
+		}
+	}
+	for _, list := range lists {
+		items, _ := list.([]any)
+		for _, item := range items {
+			if text, ok := item.(string); ok { // a group can include another one
+				all = append(all, text)
+			}
+		}
+	}
+	return all
 }
 
 // builtAsBefore reports whether the committed manifest of a directory leaves
