@@ -86,6 +86,9 @@ func (c *command) plans(r *lane.Run, specs []string) (files []string, stop *lane
 		if code != 0 {
 			return refuse("npm cannot resolve " + laneredact.Text(specs[i]) + ": " + firstError(said[i]))
 		}
+		if !lane.Exists(files[i]) {
+			return refuse("npm wrote no plan for " + laneredact.Text(specs[i]))
+		}
 		if _, stop := c.admit(r, projectlane.AdmitInput{LockfileFile: files[i], RegistriesFile: c.registries(r), RegistriesOnly: true}, false); stop != nil {
 			return nil, stop
 		}

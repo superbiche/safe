@@ -11912,6 +11912,9 @@ assert_lane_no_delegate() {
 # Socket stops a command of the Bash lane. The compiled lane reports what Socket says and goes on: only known malware stops it.
 socket_informs() { safe_test_ported safe; }
 
+# The compiled lane carries more forms, works on the project npm works on, and gives an established shape to today's gate.
+compiled_lane() { safe_test_ported safe; }
+
 # A case about a question on Socket, or about one call for each named root, is the Bash lane's alone.
 bash_lane_socket_case() {
   ! socket_informs && return
@@ -16014,8 +16017,8 @@ case_project_lane_unsupported_commands_refuse_without_a_fallback() {
       'install|npm install github:user/repo' 'install|npm install clean@2.0.0 --package-lock-only=false' \
       'install|npm install clean@2.0.0 -w pkg' 'install|npm install clean@2.0.0 --workspaces' \
       'install|npm install clean@2.0.0 --no-save' 'install|npm install clean@2.0.0 --install-strategy=nested' \
-      'install|npm install clean@2.0.0 --registry=https://r.example/' 'install|npm install clean@2.0.0 --omit=weird' \
-      'install|npm install clean@2.0.0 --' 'install|npm install -- -g' 'update|npm update clean@2.0.0' 'install|npm i ../other' \
+      'install|npm install clean@2.0.0 --registry=https://user@r.example/' 'install|npm install clean@2.0.0 --omit=weird' \
+      'install|npm install -- -g' 'update|npm update clean@2.0.0' 'install|npm i ../other' \
       'install|npm install npm:clean@2.0.0' 'install|npm install clean@2.0.0 --node-options=--require=x'; do
     verb="${pair%%|*}"
     script="${pair#*|}"
@@ -16023,6 +16026,16 @@ case_project_lane_unsupported_commands_refuse_without_a_fallback() {
     lane_run "${script}"
     lane_unsupported_case "$FUNCNAME" "${verb}" "${script}" || return
     assert_lane_untouched "${before}" "$FUNCNAME: ${script}" || return
+  done
+  for script in 'npm install clean@2.0.0 --' 'npm install -- clean@2.0.0' 'npm --prefer-offline install clean@2.0.0' 'npm install clean@2.0.0 --registry=https://registry.npmjs.org/ --tag=latest'; do
+    lane_reset_project
+    : > "${LOG_FILE}"
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run "${script}"
+    if compiled_lane; then
+      assert_status 0 "$FUNCNAME: ${script}" && assert_log_contains_fragment 'PROJECTION' "$FUNCNAME: ${script}" || return
+    else
+      lane_unsupported_case "$FUNCNAME" install "${script}" || return
+    fi
   done
   pass "$FUNCNAME"
 }
@@ -16090,8 +16103,12 @@ case_project_lane_unsupported_project_shapes_refuse() {
   jq -c '.workspaces = ["../outside"]' "${WORK_DIR}/package.json" > "${WORK_DIR}/package.json.new"
   mv "${WORK_DIR}/package.json.new" "${WORK_DIR}/package.json"
   lane_commit
-  lane_run 'npm install clean@2.0.0'
-  lane_unsupported_case "$FUNCNAME" install 'unsafe workspace pattern' || return
+  if compiled_lane; then
+    lane_oneshot_case "$FUNCNAME" install 'workspace_pattern_unsafe' 'npm install clean@2.0.0' || return
+  else
+    lane_run 'npm install clean@2.0.0'
+    lane_unsupported_case "$FUNCNAME" install 'unsafe workspace pattern' || return
+  fi
   # A symbolic-link manifest and a symbolic-link tree root.
   lane_prepare "lane-shape-symlink-manifest" kept@1.0.0
   mv "${WORK_DIR}/package.json" "${WORK_DIR}/real-package.json"
@@ -16101,8 +16118,8 @@ case_project_lane_unsupported_project_shapes_refuse() {
   lane_unsupported_case "$FUNCNAME" install 'symlinked manifest' || return
   # A project selector.
   lane_prepare "lane-shape-prefix" kept@1.0.0
-  lane_run 'npm install clean@2.0.0 --prefix .'
-  lane_unsupported_case "$FUNCNAME" install 'prefix' || return
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0 --prefix .'
+  if compiled_lane; then assert_status 0 "$FUNCNAME: prefix" || return; else lane_unsupported_case "$FUNCNAME" install 'prefix' || return; fi
   pass "$FUNCNAME"
 }
 
@@ -16256,7 +16273,9 @@ case_project_lane_global_exception_follows_npms_effective_setting() {
   assert_lane_final_line install "$FUNCNAME" || return
   assert_log_not_contains_fragment $'REAL\tnpm\tinstall' "$FUNCNAME" || return
   # Global mode selected by configuration is a setting the lane cannot carry: it refuses (no npm run decides the route).
-  lane_refusal_case "$FUNCNAME: configuration" install 'global mode set by configuration' 'npm install clean@2.0.0' \
+  local judged=lane_refusal_case
+  ! compiled_lane || judged=lane_oneshot_case
+  "${judged}" "$FUNCNAME: configuration" install 'global mode set by configuration' 'npm install clean@2.0.0' \
     'NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON={"package-lock":true,"ignore-scripts":true,"global":true}' || return
   pass "$FUNCNAME"
 }
@@ -16606,7 +16625,9 @@ case_project_lane_genuine_global_install_goes_to_todays_gate() {
   assert_err_contains_fragment 'the option terminator --' "$FUNCNAME" || return
   assert_log_not_contains_fragment $'REAL\tnpm\tinstall' "$FUNCNAME" || return
   # Global by npm's effective setting: a setting the lane cannot carry, so it refuses.
-  lane_refusal_case "$FUNCNAME: configuration" install 'global mode set by configuration' 'npm install clean@2.0.0' \
+  local judged=lane_refusal_case
+  ! compiled_lane || judged=lane_oneshot_case
+  "${judged}" "$FUNCNAME: configuration" install 'global mode set by configuration' 'npm install clean@2.0.0' \
     'NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON={"package-lock":true,"ignore-scripts":true,"global":true}' || return
   pass "$FUNCNAME"
 }
@@ -17028,7 +17049,11 @@ case_project_lane_projection_carries_allow_remote_only_where_the_npm_defines_it(
   lane_reset_project
   : > "${LOG_FILE}"
   NODE_CAPABILITY_JSON='{"version":"11.12.1","atFloor":true,"missing":["min-release-age-exclude"],"defined":[]}' NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
-  [[ "${STATUS}" -ne 0 ]] || { fail "$FUNCNAME: npm 11.12.1's own answer was served"; return; }
+  if compiled_lane; then
+    grep -q '\[lane: one-shot, .*min-release-age-exclude' "${ERR_FILE}" || { fail "$FUNCNAME: npm 11.12.1 on an established project: $(tail -n 2 "${ERR_FILE}")"; return; }
+  else
+    [[ "${STATUS}" -ne 0 ]] || { fail "$FUNCNAME: npm 11.12.1's own answer was served"; return; }
+  fi
   assert_err_contains_fragment 'min-release-age-exclude' "$FUNCNAME: npm 11.12.1's own answer" || return
   assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME: npm 11.12.1's own answer" || return
   bash_only || { pass "$FUNCNAME"; return; }   # the compiled lane carries its own probe
@@ -17368,6 +17393,15 @@ case_project_lane_config_selectors_in_the_arguments_refuse_before_any_npm() {
   for opt in '--userconfig=/x/rc' '--userconfig /x/rc' '--globalconfig=/x/rc' '--globalconfig /x/rc' '--prefix=.' '--prefix .' '-C .' \
       '--cache=/x' '--cache /x' '--logs-dir=/x'; do
     : > "${LOG_FILE}"
+    if compiled_lane && [[ "${opt}" == --prefix* || "${opt}" == -C* ]]; then
+      # npm works in the directory it names, and so does the lane; npm itself never gets the option
+      lane_reset_project
+      (cd "${CASE_DIR}" && WORK_DIR="${CASE_DIR}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run "npm install clean@2.0.0 ${opt%.}${WORK_DIR}" && [[ "${STATUS}" == 0 ]]) || { fail "$FUNCNAME: ${opt}: $(tail -n 2 "${ERR_FILE}")"; return; }
+      [[ "$(jq -r '.packages["node_modules/clean"].version' "${WORK_DIR}/package-lock.json")" == 2.0.0 ]] || { fail "$FUNCNAME: ${opt}: the project it names is not the one that changed"; return; }
+      ! grep -qE $'^(REAL|PROJECTION)\t.*\t(--prefix|-C)' "${LOG_FILE}" || { fail "$FUNCNAME: ${opt}: npm got the selector"; return; }
+      lane_reset_project
+      continue
+    fi
     lane_run "npm install clean@2.0.0 ${opt}"
     lane_unsupported_case "$FUNCNAME" install "${opt}" || return
     case "${opt}" in
@@ -17435,6 +17469,11 @@ case_project_lane_routing_global_mode_from_the_operators_configuration_refuses()
   lane_prepare "lane-route-global" kept@1.0.0
   mkdir -p "${HOME_DIR}/etc"
   printf 'location=global\n' > "${HOME_DIR}/etc/npmrc"
+  if compiled_lane; then
+    lane_oneshot_case "$FUNCNAME" install 'global mode set by configuration' 'npm install clean@2.0.0' || return
+    pass "$FUNCNAME"
+    return
+  fi
   lane_run 'npm install clean@2.0.0'
   lane_unsupported_case "$FUNCNAME" install 'global mode in the configuration' || return
   assert_err_contains_fragment 'global mode set by configuration' "$FUNCNAME" || return
@@ -17461,6 +17500,15 @@ case_project_lane_a_project_inside_a_workspace_root_refuses() {
   local before
   before="$(lane_digests)"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  if compiled_lane; then
+    # npm works at the root, for this member: so does the lane, and the member's own lockfile is not touched
+    assert_status 0 "$FUNCNAME" || return
+    grep -qE $'^PROJECTION\tnpm\t.*\t(-w\tpackages/member|--workspace=packages/member)(\t|$)' "${LOG_FILE}" || { fail "$FUNCNAME: the member is not selected: $(grep '^PROJECTION' "${LOG_FILE}")"; return; }
+    [[ "$(jq -r '.packages["node_modules/clean"].version' "${root}/package-lock.json")" == 2.0.0 ]] || { fail "$FUNCNAME: the root's lockfile does not hold the package"; return; }
+    assert_lane_untouched "${before}" "$FUNCNAME" || return
+    pass "$FUNCNAME"
+    return
+  fi
   assert_status 100 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
   [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { fail "$FUNCNAME: more than one stderr line"; return; }
@@ -18052,6 +18100,15 @@ case_project_lane_a_member_of_a_workspace_that_is_not_a_repository_refuses() {
   local before
   before="$(lane_digests)"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  if compiled_lane; then
+    # npm works at the root, for this member: so does the lane, and the member's own lockfile is not touched
+    assert_status 0 "$FUNCNAME" || return
+    grep -qE $'^PROJECTION\tnpm\t.*\t(-w\tpackages/member|--workspace=packages/member)(\t|$)' "${LOG_FILE}" || { fail "$FUNCNAME: the member is not selected: $(grep '^PROJECTION' "${LOG_FILE}")"; return; }
+    [[ "$(jq -r '.packages["node_modules/clean"].version' "${root}/package-lock.json")" == 2.0.0 ]] || { fail "$FUNCNAME: the root's lockfile does not hold the package"; return; }
+    assert_lane_untouched "${before}" "$FUNCNAME" || return
+    pass "$FUNCNAME"
+    return
+  fi
   assert_status 100 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
   [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { fail "$FUNCNAME: more than one stderr line"; return; }
@@ -18561,7 +18618,7 @@ case_project_lane_routing_a_flag_an_environment_setting_a_config_audit_refusal_a
   lane_oneshot_case "$FUNCNAME: the shape alone" install 'manifest.dependencies.odd' 'npm install clean@2.0.0' || return
   # ... with a flag: refuses
   : > "${LOG_FILE}"
-  lane_run 'npm install clean@2.0.0 --registry=https://r.example/'
+  lane_run 'npm install clean@2.0.0 --no-save'
   lane_unsupported_case "$FUNCNAME" install 'a flag' || return
   : > "${LOG_FILE}"
   lane_run 'npm install clean@2.0.0 --save-peer-x'
@@ -18595,7 +18652,8 @@ case_project_lane_routing_no_refusal_tells_the_caller_to_turn_the_lane_off() {
   skip_lockdiff_case "$FUNCNAME" || return
   local script
   for script in 'npm ci --package-lock-only' 'npm dedupe clean' 'npm prune clean' 'npm install clean' 'npm install clean@2.0.0 --workspaces' 'npm install clean@2.0.0 --' \
-      'npm install clean@2.0.0 --prefix .' 'npm update clean'; do
+      'npm install clean@2.0.0 --no-save' 'npm update clean@2.0.0'; do
+    [[ "${script}" != *' --' ]] || ! compiled_lane || continue
     lane_prepare "lane-no-switch-hint-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     lane_run "${script}"
     assert_status 100 "$FUNCNAME: ${script}" || return
@@ -18665,8 +18723,9 @@ case_project_lane_routing_mise_exec_with_an_inner_command_that_is_not_the_lanes_
   lane_prepare "lane-mise-exec-other" kept@1.0.0
   local script
   # byte for byte: the output with the switch on is the output with it off
-  local -a scripts=('mise exec -- npm view kept' 'mise exec -- npm install -g okpkg' 'mise exec -- node script.js' 'mise exec -- npm uninstall kept' 'mise exec -- npm install-test')
-  ! bash_only || scripts+=('mise exec -- pnpm add okpkg') # the compiled gate has a lane for pnpm too
+  local -a scripts=('mise exec -- npm view kept' 'mise exec -- node script.js' 'mise exec -- npm uninstall kept' 'mise exec -- npm install-test')
+  # the compiled gate has a lane for pnpm too, and judges what a global package brings
+  ! bash_only || scripts+=('mise exec -- npm install -g okpkg' 'mise exec -- pnpm add okpkg')
   for script in "${scripts[@]}"; do
     : > "${LOG_FILE}"
     lane_run "${script}"
@@ -18684,7 +18743,7 @@ case_project_lane_routing_mise_exec_with_an_inner_command_that_is_not_the_lanes_
   : > "${LOG_FILE}"
   lane_run 'mise exec -- npm install -g okpkg'
   assert_log_contains $'REAL\tmise\texec\t--\tnpm\tinstall\t-g\tokpkg' "$FUNCNAME" || return
-  assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
+  ! bash_only || assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
@@ -19097,6 +19156,12 @@ case_project_lane_routing_the_decision_comes_after_the_frozen_probe() {
     lane_commit
     : > "${LOG_FILE}"
     NPM_FROZEN_CONFIG_JSON="${frozen}" lane_run 'npm install clean@2.0.0'
+    if compiled_lane && [[ "${frozen}" == *install-strategy* ]]; then
+      # a setting of the files is one more shape of an established project: the line names both
+      grep -q '\[lane: one-shot, .*the npm setting (install-strategy)' "${ERR_FILE}" || { fail "$FUNCNAME: ${frozen}: $(tail -n 2 "${ERR_FILE}")"; return; }
+      assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME: ${frozen}" || return
+      continue
+    fi
     lane_unsupported_case "$FUNCNAME: ${frozen}" install "${frozen}" || return
     assert_err_not_contains_fragment '[lane: one-shot' "$FUNCNAME: ${frozen}" || return
     assert_log_not_contains_fragment $'REAL\tnpm\tinstall' "$FUNCNAME: ${frozen}" || return
@@ -20037,7 +20102,10 @@ case_project_lane_the_ci_fixtures_are_checked_against_npms_offline_modules() {
 case_project_lane_routing_an_option_before_the_verb_refuses_before_npm_is_asked() {
   skip_lockdiff_case "$FUNCNAME" || return
   local script before
-  for script in 'npm --loglevel=error de' 'npm --loglevel=error clean' 'npm -- de' 'npm --loglevel=error ci' 'npm --loglevel=error dedupe' 'npm --loglevel=error install clean'; do
+  local -a scripts=('npm --loglevel=error de' 'npm --loglevel=error clean' 'npm -- de' 'npm --loglevel=error ci' 'npm --loglevel=error dedupe' 'npm --loglevel=error install clean')
+  # The compiled lane reads the command behind an option as npm does: what npm would take for its value is refused below, by the front door.
+  ! compiled_lane || scripts=()
+  for script in "${scripts[@]}"; do
     lane_prepare "lane-option-before-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     lane_consistent_graph kept@1.0.0
     mkdir -p "${WORK_DIR}/node_modules/marker"
@@ -24117,7 +24185,7 @@ case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over() {
   lane_prepare "lane-kind-form" kept@1.0.0; lane_safe_run_stub
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" oneshot_confirmable_case "$FUNCNAME: command form" '' 'npm install clean@2.0.0 --save-peer-x' || return
   lane_prepare "lane-kind-prefix" kept@1.0.0; lane_safe_run_stub
-  oneshot_confirmable_case "$FUNCNAME: --prefix" "${CASE_DIR}/elsewhere" "npm install clean@2.0.0 --prefix=${CASE_DIR}/elsewhere" || return
+  compiled_lane || oneshot_confirmable_case "$FUNCNAME: --prefix" "${CASE_DIR}/elsewhere" "npm install clean@2.0.0 --prefix=${CASE_DIR}/elsewhere" || return
   # project shape: a legacy lockfile in uncommitted changes; a regular shrinkwrap says which lockfile npm will use
   lane_prepare "lane-kind-v1" kept@1.0.0; lane_safe_run_stub
   lane_lock kept@1.0.0 | jq -c '.lockfileVersion = 1' > "${WORK_DIR}/package-lock.json"
