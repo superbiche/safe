@@ -210,7 +210,19 @@ func (r *Run) Prepare() *Stop {
 	if r.Plan.Unchanged {
 		return nil
 	}
-	if Inside(storage.Root, r.Project) || Inside(r.Project, storage.Root+"/project-lane") || Inside(scratch, r.Project) || Inside(r.Project, scratch) {
+	return r.apart()
+}
+
+// Move takes another project than the one Prepare was called for: a manager
+// can find only later which directory the command works on.
+func (r *Run) Move(project string) *Stop {
+	r.Project = project
+	return r.apart()
+}
+
+func (r *Run) apart() *Stop {
+	root, scratch := r.Storage.Root, r.Gate.Host.Scratch()
+	if Inside(root, r.Project) || Inside(r.Project, root+"/project-lane") || Inside(scratch, r.Project) || Inside(r.Project, scratch) {
 		return Refuse(host.Policy, "safe's data directory or the temporary directory overlaps the project, where the lane writes nothing before publication", "run it from a project that is outside safe's data and cache directories, then retry")
 	}
 	return nil

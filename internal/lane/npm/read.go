@@ -25,7 +25,7 @@ import (
 //     shape keeps the lane from judging is collected, and decides the route
 //     after all the checks.
 func (c *command) Read(r *lane.Run) *lane.Stop {
-	if named := r.Gate.Selectors.ProjectDir; named != "" {
+	if named := r.Gate.Selectors.ProjectDir; named != "" && !c.prefixed {
 		return r.Unsupported("a --prefix/--cwd project selector naming the directory " + laneredact.Text(named)).As(lane.CommandForm)
 	}
 	for _, step := range []func(*lane.Run) *lane.Stop{c.parse, c.copyProject, c.workspaces, c.window, c.baseline} {

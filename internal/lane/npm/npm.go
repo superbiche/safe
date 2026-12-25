@@ -25,6 +25,7 @@
 package npm
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,6 +35,7 @@ import (
 	"github.com/superbiche/safe/internal/gate/npmgate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/releases"
 )
@@ -45,6 +47,13 @@ type command struct {
 	args []string
 	word string
 	at   int
+	// words are the same with the command first and without --prefix, whose
+	// directory is the project then. The lane builds its own npm lines from
+	// them, so npm never reads the order the caller wrote.
+	words    []string
+	prefixed bool
+	// here is the directory the command was typed in.
+	here string
 
 	rt runtime
 	// startup: npm's own reading found a setting that loads a file at
@@ -70,7 +79,11 @@ type command struct {
 
 	// alone: the project declares no workspaces and is no member of any above,
 	// and npm is told not to look. rooted: the project declares workspaces.
-	alone, rooted     bool
+	alone, rooted bool
+	// entered: the command was typed in a member, and the project is the root
+	// above it. looked counts the directories above that were read.
+	entered           bool
+	looked            int
 	members           []member
 	selected, targets []string
 	// changed are the manifests npm rewrote, kept the others.
@@ -208,8 +221,44 @@ func (c *command) locate(r *lane.Run) *lane.Stop {
 	if strings.Contains(dir, "\n") {
 		return lane.Refuse(host.Policy, "the project's path contains a newline, so it cannot be captured exactly (it could name a sibling directory)", "run the command from a directory whose path has no newline")
 	}
-	r.Project = dir
+	c.here = dir
+	c.words = c.commandFirst()
+	words, to, found := withoutPrefix(c.words)
+	if !found {
+		r.Project = nearest(dir)
+		return nil
+	}
+	if !filepath.IsAbs(to) {
+		to = filepath.Join(dir, to)
+	}
+	if r.Project, err = filepath.EvalSymlinks(to); err != nil {
+		return lane.Refuse(host.Policy, "the directory of --prefix ("+laneredact.Text(to)+") cannot be read", "name a directory that exists")
+	}
+	c.words, c.prefixed = words, true
 	return nil
+}
+
+func (c *command) commandFirst() []string {
+	if c.at == 0 {
+		return c.args
+	}
+	return slices.Concat([]string{c.word}, c.args[:c.at-1], c.args[c.at:])
+}
+
+// nearest is the directory npm works on: the first one, from here up, with a
+// manifest or an installed tree. Whether that one is a workspace of another is
+// a question for above.
+func nearest(here string) string {
+	for dir := here; ; dir = filepath.Dir(dir) {
+		manifest, noManifest := os.Stat(dir + "/package.json")
+		tree, noTree := os.Stat(dir + "/node_modules")
+		if noManifest == nil && !manifest.IsDir() || noTree == nil && tree.IsDir() {
+			return dir
+		}
+		if dir == "/" {
+			return here
+		}
+	}
 }
 
 // environment refuses the variables that make npm read or write somewhere
@@ -231,7 +280,7 @@ func environment(r *lane.Run) *lane.Stop {
 // start finds npm and gives it its environment and its places.
 func (c *command) start(r *lane.Run) *lane.Stop {
 	c.rt = runtime{gate: r.Gate, child: r.Child}
-	switch err := c.rt.resolve(r.Project); {
+	switch err := c.rt.resolve(c.here); {
 	case err == errNoNpm:
 		return &lane.Stop{Code: 127, Line: "safe: gate: npm: command not found (" + err.Error() + ")"}
 	case err != nil:
@@ -256,10 +305,6 @@ func (c *command) start(r *lane.Run) *lane.Stop {
 
 // named holds safe's reading of the command word to npm's own.
 func (c *command) named(r *lane.Run) *lane.Stop {
-	// With an option in front, npm can take another word for its command.
-	if c.at != 1 {
-		return r.Unsupported("an option before the verb").As(lane.CommandForm)
-	}
 	command, err := c.rt.deref(c.word)
 	switch {
 	case err != nil:
@@ -271,8 +316,6 @@ func (c *command) named(r *lane.Run) *lane.Stop {
 			"type the command's full name, or update safe, then retry")
 	case r.Gate.AuditOnly:
 		return r.StartedElsewhere()
-	case slices.Contains(c.args, "--"):
-		return r.Unsupported("the option terminator --").As(lane.CommandForm)
 	case !slices.Contains(covered, r.Verb):
 		return lane.Refuse(host.Policy, "npm "+r.Verb+" is not routed by the project lane", "use npm install, update, ci, dedupe or prune, which the lane covers, then retry")
 	}

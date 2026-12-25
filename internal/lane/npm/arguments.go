@@ -98,6 +98,48 @@ func destinationOption(r *lane.Run, args []string) *lane.Stop {
 	return nil
 }
 
+// withoutPrefix takes the one --prefix of a command away and gives its value.
+// found is false when there is none, and when it is written in a way that only
+// npm's own parser follows: that word is refused with the others.
+func withoutPrefix(words []string) (rest []string, dir string, found bool) {
+	for i := 0; i < len(words); i++ {
+		name, value, valued := strings.Cut(words[i], "=")
+		switch {
+		case words[i] == "--":
+			rest = append(rest, words[i:]...)
+			i = len(words)
+			continue
+		case found || name != "--prefix" && words[i] != "-C":
+			rest = append(rest, words[i])
+			continue
+		case !valued:
+			if i++; i == len(words) {
+				return words, "", false
+			}
+			value = words[i]
+		}
+		dir, found = value, true
+	}
+	if !found || dir == "" || strings.HasPrefix(dir, "~") || npmgate.Parse(words).Prefix != dir || npmgate.Parse(rest).Seen["prefix"] {
+		return words, "", false
+	}
+	return rest, dir, true
+}
+
+// The options that both npm runs of the lane take as they are. npm reads them
+// with the rest of its settings, and the lane checks what comes of that for
+// each run (config.go). An option that the lane sets itself, that says where
+// npm reads or writes, or that can hold a secret is in neither list.
+var (
+	switches = []string{"--bin-links", "--engine-strict", "--force", "--foreground-scripts", "--format-package-lock", "--install-links", "--legacy-peer-deps",
+		"--prefer-dedupe", "--prefer-offline", "--prefer-online", "--progress", "--strict-peer-deps", "--yes"}
+	valued = []string{"--cpu", "--fetch-retries", "--fetch-retry-factor", "--fetch-retry-maxtimeout", "--fetch-retry-mintimeout", "--fetch-timeout", "--include", "--libc",
+		"--lockfile-version", "--maxsockets", "--omit", "--os", "--registry", "--save-prefix", "--tag"}
+)
+
+// boolean reads the value of a switch, "" when it has none.
+func boolean(value string) bool { return value == "" || value == "true" || value == "false" }
+
 // choice is the workspace selection of the command line.
 type choice struct {
 	any, all, none bool
@@ -115,109 +157,127 @@ type choice struct {
 func (c *command) parse(r *lane.Run) *lane.Stop {
 	refuse := func(what string) *lane.Stop { return r.Unsupported(what).As(lane.CommandForm) }
 	project := func(words ...string) { c.projected = append(c.projected, words...) }
-	c.projected = []string{c.args[0]}
+	c.projected = []string{c.words[0]}
+	both := func(word string) {
+		c.carried = append(c.carried, word)
+		project(word)
+	}
 	workspace := func(words ...string) {
 		c.choice.any = true
 		c.choice.args = append(c.choice.args, words...)
 		project(words...)
 	}
-	for i := 1; i < len(c.args); i++ {
-		arg := c.args[i]
-		name, value, valued := strings.Cut(arg, "=")
-		switch name {
-		case "--dry-run":
-			if valued && value != "true" {
+	operands := false
+	for i := 1; i < len(c.words); i++ {
+		arg := c.words[i]
+		if operands || !strings.HasPrefix(arg, "-") {
+			if stop := c.operand(r, arg); stop != nil {
+				return stop
+			}
+			continue
+		}
+		name, value, given := strings.Cut(arg, "=")
+		// next is the value of an option that needs one.
+		next := func() bool {
+			if !given {
+				if i++; i < len(c.words) && !strings.HasPrefix(c.words[i], "-") {
+					value = c.words[i]
+				}
+			}
+			return value != ""
+		}
+		plain := strings.Replace(name, "--no-", "--", 1)
+		switch {
+		case name == "--":
+			operands = true
+		case name == "-f" || name == "-y":
+			if given {
 				return refuse(notCarried(name))
 			}
-			r.Plan.DryRun = true
-		case "--omit", "--include":
-			if value != "dev" && value != "optional" && value != "peer" {
+			both(arg)
+		case slices.Contains(switches, plain):
+			if !boolean(value) || given && (value == "" || plain != name) {
 				return refuse(notCarried(name))
 			}
-			c.carried = append(c.carried, arg)
-			project(arg)
-		case "--os", "--cpu", "--libc":
-			if value == "" {
+			both(arg)
+		case slices.Contains(valued, name):
+			if !next() || !carries(name, value) {
 				return refuse(notCarried(name))
 			}
-			c.carried = append(c.carried, arg)
-			project(arg)
-		case "--production", "--only", "--no-optional":
+			both(name + "=" + value)
+		case name == "--production" || name == "--only" || name == "--no-optional":
 			// npm's older words for an omission.
-			omit := "--omit=dev"
 			switch {
-			case name == "--no-optional" && !valued:
-				omit = "--omit=optional"
-			case name == "--production" && (!valued || value == "true"), name == "--only" && (value == "prod" || value == "production"):
+			case name == "--no-optional" && !given:
+				both("--omit=optional")
+			case name == "--production" && (!given || value == "true"), name == "--only" && next() && (value == "prod" || value == "production"):
+				both("--omit=dev")
 			default:
 				return refuse(notCarried(name))
 			}
-			c.carried = append(c.carried, omit)
-			project(omit)
-		case "--legacy-peer-deps", "--strict-peer-deps", "--force", "-f", "--prefer-offline", "--prefer-online", "--progress", "--no-progress":
-			if valued && (value != "true" || name == "--no-progress") {
-				return refuse(notCarried(name))
-			}
-			c.carried = append(c.carried, arg)
-			project(arg)
-		case "--loglevel", "--silent", "-s", "--quiet", "-q", "--verbose", "-d", "-dd", "-ddd":
-			// What the caller sees is the install. The plan's npm speaks to the
-			// lane.
-			if valued && (name != "--loglevel" || value == "") {
+		// What the caller sees is the install. The plan's npm speaks to the
+		// lane.
+		case slices.Contains([]string{"--silent", "-s", "--quiet", "-q", "--verbose", "-d", "-dd", "-ddd"}, name):
+			if given {
 				return refuse(notCarried(name))
 			}
 			c.shown = append(c.shown, arg)
-			if name == "--loglevel" && !valued {
-				if i++; i == len(c.args) || strings.HasPrefix(c.args[i], "-") {
-					return refuse(arg + " without a value")
-				}
-				c.shown = append(c.shown, c.args[i])
+		case name == "--loglevel":
+			if !next() {
+				return refuse(arg + " without a value")
 			}
-		case "--ignore-scripts":
-			if valued && value != "true" {
+			c.shown = append(c.shown, name+"="+value)
+		case plain == "--color" || plain == "--unicode":
+			if !boolean(value) && (value != "always" || name != "--color") {
+				return refuse(notCarried(name))
+			}
+			c.shown = append(c.shown, arg)
+		case name == "--audit" || name == "--fund":
+			// The lane says itself what npm audit would, and asks nobody for
+			// money.
+			if !boolean(value) {
+				return refuse(notCarried(name))
+			}
+		case name == "--no-audit" || name == "--no-fund":
+			if given {
 				return refuse(notCarried(name))
 			}
 			project(arg)
-		case "--audit", "--fund":
-			if value != "false" {
+		case name == "--ignore-scripts":
+			if given && value != "true" {
 				return refuse(notCarried(name))
 			}
 			project(arg)
-		case "--no-audit", "--no-fund":
-			if valued {
+		case name == "--dry-run":
+			if given && value != "true" {
 				return refuse(notCarried(name))
 			}
-			project(arg)
-		case "--save-exact", "-E", "--save", "-S", "--save-dev", "-D", "--save-prod", "-P", "--save-optional", "-O", "--save-peer":
-			if valued {
-				return refuse(notCarried(name))
-			}
+			r.Plan.DryRun = true
+		case slices.Contains([]string{"-E", "-S", "-D", "-P", "-O"}, name) && !given,
+			slices.Contains([]string{"--save", "--save-exact", "--save-dev", "--save-prod", "--save-optional", "--save-peer"}, name) && (!given || value == "true"):
 			c.saves = true
 			project(arg)
-		case "-w", "--workspace":
-			if valued && name == "-w" {
+		case name == "-w" || name == "--workspace":
+			if given && name == "-w" {
 				return refuse(notCarried(name))
 			}
-			if valued && value == "" {
+			if given && value == "" {
 				return refuse("--workspace with an empty value")
 			}
-			if !valued {
-				if i++; i == len(c.args) || c.args[i] == "" {
+			if !given {
+				if i++; i == len(c.words) || c.words[i] == "" {
 					return refuse(arg + " without a workspace member value")
 				}
-				value = c.args[i]
+				value = c.words[i]
 				workspace(arg, value)
 			} else {
 				workspace(arg)
 			}
 			c.choice.named = append(c.choice.named, value)
-		case "-ws":
-			if valued {
-				return refuse(notCarried(name))
-			}
+		case name == "-ws" && !given:
 			return refuse("-ws is not accepted (use --ws or --workspaces)")
-		case "--ws", "--workspaces", "--no-workspaces":
-			if valued && (name != "--workspaces" || value != "true" && value != "false") {
+		case name == "--ws" || name == "--workspaces" || name == "--no-workspaces":
+			if given && (name != "--workspaces" || value != "true" && value != "false") {
 				if name == "--workspaces" {
 					return refuse(name + " with a value other than true or false")
 				}
@@ -226,23 +286,22 @@ func (c *command) parse(r *lane.Run) *lane.Stop {
 			c.choice.none = name == "--no-workspaces" || value == "false"
 			c.choice.all = !c.choice.none
 			workspace(arg)
-		case "--include-workspace-root", "--iwr", "--no-include-workspace-root", "--no-iwr":
-			negated := strings.HasPrefix(name, "--no-")
+		case plain == "--include-workspace-root" || plain == "--iwr":
 			switch {
-			case valued && negated:
+			case given && plain != name:
 				return refuse(notCarried(name))
-			case valued && value != "true" && value != "false":
+			case given && value != "true" && value != "false":
 				return refuse(name + " with a value other than true or false")
-			case negated || value == "false":
+			case plain != name || value == "false":
 				c.choice.root = "without"
 				workspace("--no-include-workspace-root")
 			default:
 				c.choice.root = "with"
 				workspace("--include-workspace-root")
 			}
-		case "--package-lock-only":
+		case name == "--package-lock-only":
 			switch {
-			case valued && value != "true":
+			case given && value != "true":
 				return refuse(name + " with a value other than true")
 			case r.Verb == "ci":
 				return refuse("npm ci with --package-lock-only (a combination npm does not define: ci installs from the lockfile and never writes one)")
@@ -252,24 +311,41 @@ func (c *command) parse(r *lane.Run) *lane.Stop {
 			r.Plan.LockOnly, r.Plan.LockOnlyOption = true, "--package-lock-only"
 			project(arg)
 		default:
-			if strings.HasPrefix(arg, "-") {
-				return refuse(notCarried(name))
-			}
-			if r.Verb == "update" {
-				if !projectlane.ValidPackageName(arg) {
-					return refuse("naming what is no package of the registry to npm update (" + laneredact.Text(arg) + ")")
-				}
-				project(arg)
-				continue
-			}
-			if r.Verb != "install" {
-				return refuse("naming packages to npm " + r.Verb)
-			}
-			c.specs = append(c.specs, arg)
-			project(arg)
+			return refuse(notCarried(name))
 		}
 	}
 	return nil
+}
+
+// operand reads a word that is no option.
+func (c *command) operand(r *lane.Run, word string) *lane.Stop {
+	refuse := func(what string) *lane.Stop { return r.Unsupported(what).As(lane.CommandForm) }
+	switch {
+	case strings.HasPrefix(word, "-"):
+		return refuse("the option terminator -- before " + laneredact.Text(word))
+	case r.Verb == "update":
+		if !projectlane.ValidPackageName(word) {
+			return refuse("naming what is no package of the registry to npm update (" + laneredact.Text(word) + ")")
+		}
+	case r.Verb == "install":
+		c.specs = append(c.specs, word)
+	default:
+		return refuse("naming packages to npm " + r.Verb)
+	}
+	c.projected = append(c.projected, word)
+	return nil
+}
+
+// carries holds the value of an option to what the lane can follow.
+func carries(name, value string) bool {
+	switch name {
+	case "--omit", "--include":
+		return value == "dev" || value == "optional" || value == "peer"
+	case "--registry":
+		// A login in the address would be repeated in what the lane says.
+		return !strings.Contains(value, "@") && (strings.HasPrefix(value, "https://") || strings.HasPrefix(value, "http://"))
+	}
+	return true
 }
 
 func notCarried(option string) string {
@@ -309,6 +385,9 @@ func (c *command) Again(r *lane.Run, picks []lane.Pick) []string {
 		return append([]string{"npm"}, lane.Reworded(c.args, named, now)...)
 	}
 	words := append([]string{"npm", "install"}, c.carried...)
+	if c.prefixed {
+		words = append(words, "--prefix="+r.Project)
+	}
 	if r.Plan.LockOnly {
 		words = append(words, r.Plan.LockOnlyOption)
 	}
