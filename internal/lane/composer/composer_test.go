@@ -489,3 +489,14 @@ func TestInterpreterOf(t *testing.T) {
 		}
 	}
 }
+
+func TestEveryVersionPackagistLists(t *testing.T) {
+	doc, err := packagist(nil).List(strings.NewReader(`{"minified":"composer/2.0","packages":{"a/b":[` +
+		`{"version":"2.0.0","version_normalized":"2.0.0.0","time":"2021-01-01T00:00:00+00:00"},{"version":"1.0.0","version_normalized":"1.0.0.0","time":"2020-01-01T00:00:00+00:00"}]}}`))
+	if err != nil || doc.Name != "a/b" || len(doc.Listed) != 2 || !doc.Listed["1.0.0"] || doc.Times["2.0.0"] == "" || doc.Times["2.0.0"] == doc.Times["1.0.0"] {
+		t.Errorf("%+v %v", doc, err)
+	}
+	if _, err := packagist(nil).List(strings.NewReader("not found")); err == nil {
+		t.Error("an answer that is no record")
+	}
+}

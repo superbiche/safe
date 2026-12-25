@@ -164,6 +164,8 @@ type ReportDecision struct {
 	PrivateOther     int                     `json:"private_other,omitempty"`
 	Unattested       []ReportUnattested      `json:"unattested,omitempty"`
 	UnattestedOther  int                     `json:"unattested_other,omitempty"`
+	// Refused are the versions the command was refused for, with the ones that can take their place.
+	Refused []Refused `json:"refused,omitempty"`
 }
 
 // ReportPrivateArtifact is a trusted private artifact bound to a registered
@@ -389,6 +391,10 @@ type ReportScan struct {
 	Reason            string       `json:"reason"`
 	Summary           *ScanSummary `json:"summary"`
 	LockfilePublished bool         `json:"lockfile_published"`
+	// ReadAt is when the scan began. Earlier: this command did not scan, the
+	// scan of that time still stands.
+	ReadAt  string `json:"read_at,omitempty"`
+	Earlier bool   `json:"earlier,omitempty"`
 }
 
 // ReportInputs are the pieces of a run, as bytes (nil: absent).
@@ -408,6 +414,7 @@ type ReportInputs struct {
 	Scan            []byte
 	Graph           []byte
 	Judged          []byte // the digests of the judged target and of the baseline
+	Refused         []Refused
 	Expected        []byte // the pieces the run meant to leave besides the decision, graph and digests (bind, scripts, scan), one per line
 }
 
@@ -445,6 +452,11 @@ func BuildReportDocument(in ReportInputs) (ReportDocument, error) {
 		unread["judged"] = true
 	}
 	doc.Decision = e.decisionOf(report, in.Verb == "ci")
+	for _, refused := range in.Refused {
+		if e.goodRefused(refused) {
+			doc.Decision.Refused = append(doc.Decision.Refused, refused)
+		}
+	}
 	if n, ok := entriesOf(in.Graph); ok {
 		doc.Decision.Entries = &n
 	} else {
@@ -741,6 +753,32 @@ func (e Ecosystem) decisionOf(r Report, countsOnly bool) ReportDecision {
 	return d
 }
 
+// commandGrammar holds a command to words that need no quotes in a shell. One with another word is not kept.
+var commandGrammar = regexp.MustCompile(`\A[A-Za-z0-9@%+=:,./^~_-]+(?: [A-Za-z0-9@%+=:,./^~_-]+)*\z`)
+
+func (e Ecosystem) goodRefused(r Refused) bool {
+	good := func(name, version string) bool { return e.ValidName(name) && e.ValidVersion(version) }
+	if !good(r.Name, r.Version) || r.Has != "" && !e.ValidVersion(r.Has) {
+		return false
+	}
+	for _, b := range r.BroughtBy {
+		if !good(b.Name, b.Version) || b.Without != "" && !e.ValidVersion(b.Without) {
+			return false
+		}
+	}
+	all := r.Passing
+	if r.Next != nil {
+		all = append(append([]Candidate{}, all...), *r.Next)
+	}
+	for _, c := range all {
+		if _, ok := idsOK(c.Fixes); !ok || !e.ValidVersion(c.Version) || c.Published != "" && !goodStamp(c.Published) || c.Installable != "" && !goodStamp(c.Installable) ||
+			c.Command != "" && !commandGrammar.MatchString(c.Command) || c.AgeDays < 0 || c.Keeps < 0 || c.BelowHigh < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (e Ecosystem) differenceOf(r Difference, countsOnly bool) ReportDifference {
 	d := ReportDifference{Listed: !countsOnly, AddedCount: len(r.Added), RemovedCount: len(r.Removed), ChangedCount: len(r.Changed), IntroducedCount: len(r.Introduced), DroppedCount: len(r.Dropped),
 		Added: []ReportNameSet{}, Removed: []ReportNameSet{}, Changed: []ReportChange{}, Introduced: []ReportIntroduced{}}
@@ -947,18 +985,12 @@ func (e Ecosystem) scriptsOf(raw []byte) *ReportScripts {
 }
 
 func scanOf(raw []byte) *ReportScan {
-	var s struct {
-		Status            string       `json:"status"`
-		Reason            string       `json:"reason"`
-		Summary           *ScanSummary `json:"summary"`
-		LockfilePublished bool         `json:"lockfile_published"`
-	}
-	if err := json.Unmarshal(raw, &s); err != nil {
+	out := &ReportScan{}
+	if json.Unmarshal(raw, out) != nil {
 		return nil
 	}
-	out := &ReportScan{Status: s.Status, Reason: s.Reason, LockfilePublished: s.LockfilePublished}
-	if s.Summary != nil {
-		in := *s.Summary
+	if out.Summary != nil {
+		in := *out.Summary
 		clean := ScanSummary{SchemaVersion: 1, CriticalTotal: capped(in.CriticalTotal), Critical: map[string]int{}, Unattributed: capped(in.Unattributed),
 			CoverageGaps: []ScanGap{}, CoverageOther: capped(in.CoverageOther), CoverageUnreadable: in.CoverageUnreadable,
 			PrivateNpmFiltered: in.PrivateNpmFiltered, PrivateNpmOmitted: capped(in.PrivateNpmOmitted)}
@@ -1120,6 +1152,11 @@ func ValidateReportDocument(d ReportDocument) error {
 	for _, a := range dec.Adverse {
 		if !e.ValidName(a.Name) || !e.ValidVersion(a.Version) || !goodHost(a.Host) {
 			return bad("an adverse artifact")
+		}
+	}
+	for _, r := range dec.Refused {
+		if !e.goodRefused(r) {
+			return bad("a refused version")
 		}
 	}
 	for _, p := range dec.PrivateArtifacts {

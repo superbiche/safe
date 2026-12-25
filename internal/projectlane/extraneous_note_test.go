@@ -28,6 +28,10 @@ func extraneousLock(members map[string]map[string]any) map[string]map[string]any
 }
 
 func markedGraph(t *testing.T, packages map[string]map[string]any, hosts Hosts) Graph {
+	return markedGraphAs(t, packages, hosts, false)
+}
+
+func markedGraphAs(t *testing.T, packages map[string]map[string]any, hosts Hosts, legacyPeers bool) Graph {
 	t.Helper()
 	file := writeLock(t, packages)
 	graph, err := LoadGraph(file, hosts)
@@ -38,7 +42,7 @@ func markedGraph(t *testing.T, packages map[string]map[string]any, hosts Hosts) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	graph.MarkExtraneous(raw)
+	graph.MarkExtraneous(raw, legacyPeers)
 	return graph
 }
 
@@ -92,6 +96,19 @@ func TestTheDecisionNamesTheArtifactsOnlyExtraneousEntriesHold(t *testing.T) {
 				t.Fatalf("extraneous only = %+v, want %+v", report.ExtraneousOnly, tc.want)
 			}
 		})
+	}
+}
+
+// With legacy-peer-deps npm reads no peer dependency: what one alone holds is not installed.
+func TestAPeerHoldsNothingWithLegacyPeerDeps(t *testing.T) {
+	packages := extraneousLock(map[string]map[string]any{
+		"node_modules/old": with(entry("old", "1.0.0"), map[string]any{"peerDependencies": map[string]any{"yaml": "^5.0.0"}}),
+	})
+	for legacy, want := range map[bool][]Identity{false: nil, true: identities("arg", "3.0.0", "yaml", "5.0.0")} {
+		got := Decide(Input{Target: markedGraphAs(t, packages, Hosts{}, legacy), Evidence: evidenceOf()}).ExtraneousOnly
+		if len(got)+len(want) != 0 && !reflect.DeepEqual(got, want) {
+			t.Errorf("legacy-peer-deps %v: extraneous only = %+v, want %+v", legacy, got, want)
+		}
 	}
 }
 

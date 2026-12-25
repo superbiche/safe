@@ -36,8 +36,18 @@ func (tool) Resolve(*Run) *Stop                      { return nil }
 func (tool) Fetch(r *Run, name, version, dir string) {}
 func (tool) Admit(*Run) *Stop                        { return nil }
 func (tool) Exact(string) bool                       { return true }
-func (tool) TreeDir() string                         { return "node_modules" }
-func (tool) Releases() releases.Registry             { return releases.NPM }
+func (tool) Again(_ *Run, picks []Pick) (words []string) {
+	words = []string{"tool", "install"}
+	for _, pick := range picks {
+		if !pick.Direct {
+			return nil
+		}
+		words = append(words, pick.Name+"@"+pick.Version)
+	}
+	return words
+}
+func (tool) TreeDir() string             { return "node_modules" }
+func (tool) Releases() releases.Registry { return releases.NPM }
 func (tool) Graph(_ *Run, lockfile string, hosts projectlane.Hosts) (projectlane.Graph, error) {
 	return projectlane.LoadGraph(lockfile, hosts)
 }
@@ -76,7 +86,7 @@ func newRun(t *testing.T, m Manager) (*Run, func() string) {
 	h := &host.Host{Name: "safe", Version: "1", Dir: dir + "/bin", Caller: callerenv.Capture(nil),
 		Roots: roots.Roots{Home: dir, Config: dir + "/config", Data: dir + "/data", Cache: dir + "/cache"},
 		Stdin: null, Stdout: stderr, Stderr: stderr}
-	r := &Run{Gate: gate.New(h), Manager: m, Verb: "install", Project: project, Scratch: dir + "/scratch", routing: true}
+	r := &Run{Gate: gate.New(h), Manager: m, Verb: "install", Project: project, Scratch: dir + "/scratch"}
 	r.Storage = Storage{dir + "/data"}
 	r.watch()
 	t.Cleanup(r.unwatch)
@@ -292,6 +302,44 @@ func TestOnlyAnEstablishedShapeLeavesTheLane(t *testing.T) {
 	}
 }
 
+// The shape a refusal names may come from a directory above the project, and is
+// looked for in what is on the disk.
+func TestARefusalAboutAnEstablishedProjectLeavesTheLane(t *testing.T) {
+	for _, c := range []struct {
+		what    string
+		change  func(t *testing.T, r *Run)
+		startup bool
+		handed  bool
+	}{
+		{"committed and unchanged", func(*testing.T, *Run) {}, false, true},
+		{"the manifest changed", func(t *testing.T, r *Run) { write(t, r.Project+"/package.json", "{ }") }, false, false},
+		{"the lockfile is new", func(t *testing.T, r *Run) { write(t, r.Project+"/package-lock.json", "{}") }, false, false},
+		{"the file it comes from changed", func(t *testing.T, r *Run) { write(t, r.Project+"/shape", "y") }, false, false},
+		{"the manifest above changed", func(t *testing.T, r *Run) { write(t, filepath.Dir(r.Project)+"/package.json", "{ }") }, false, false},
+		{"a start-up input", func(*testing.T, *Run) {}, true, false},
+		{"after the first question to a service", func(_ *testing.T, r *Run) { r.judging = true }, false, false},
+	} {
+		r, said := newRun(t, tool{startup: c.startup})
+		above := filepath.Dir(r.Project) + "/above"
+		r.Project = above + "/project"
+		write(t, above+"/package.json", "{}")
+		write(t, r.Project+"/package.json", "{}")
+		write(t, r.Project+"/shape", "x")
+		git(t, above, "init", "-q")
+		git(t, above, "add", "-A")
+		git(t, above, "commit", "-qm", "base")
+		c.change(t, r)
+		refusal := Refuse(100, "a shape", "do y")
+		stop := r.Standing(refusal, []string{"shape"}, above)
+		if handed := stop.Route == HandOver; handed != c.handed || !handed && stop != refusal {
+			t.Errorf("%s: %+v", c.what, stop)
+		}
+		if line := "safe: project lane: tool install [lane: one-shot, a shape] — the closure is not judged on this route"; strings.Contains(said(), line) != c.handed {
+			t.Errorf("%s: said %q", c.what, said())
+		}
+	}
+}
+
 // What the machine or the project's directory has, the lane cannot follow: an
 // established project keeps the ordinary gate, any other one is refused.
 func TestWhatIsOutOfReachLeavesAnEstablishedProjectTheOrdinaryGate(t *testing.T) {
@@ -339,7 +387,7 @@ func TestARefusalEndsOnOneLineAndOnlySomeCanBeAnswered(t *testing.T) {
 		{"after the first question to a service", Refuse(100, "x", "do y").As(CommandForm), false, false, false},
 	} {
 		r, said := newRun(t, tool{startup: c.startup})
-		r.routing = c.routing
+		r.judging = !c.routing
 		if got := r.conclude(c.stop); got.Code != 100 || got.Route != Refused {
 			t.Errorf("%s: %+v", c.what, got)
 		}

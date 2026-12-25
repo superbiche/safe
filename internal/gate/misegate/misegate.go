@@ -29,6 +29,9 @@ type Gate interface {
 	// every gated install does. 0 lets the command go on; anything else is
 	// the status the command ends with, its line already printed.
 	Check(Check) int
+	// Brings judges what audited packages of npm bring with them. They are
+	// installed from the same place, by npm. 0 lets the command go on.
+	Brings(packages []Check) int
 	// Gated is the command line that runs a package manager's command
 	// through its own gate.
 	Gated(command []string) []string
@@ -95,6 +98,7 @@ type run struct {
 	rows     []row
 	rowsRead bool
 	overlay  *overlay
+	npm      []Check  // the audited packages npm installs
 	released []string // release binaries passed without an audit, for one notice
 	cmd      subcommand
 	verb     string   // the subcommand, for messages

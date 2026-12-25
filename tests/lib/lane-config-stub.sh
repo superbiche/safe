@@ -54,7 +54,10 @@ safe_test_lane_config_answer() (
     /usr/bin/jq -e 'type == "object" and (."package-lock" | type == "boolean") and (."ignore-scripts" | type == "boolean")' <<<"${cfg}" >/dev/null || return 3
     /usr/bin/jq -e 'type == "object" and .schema_version == 1' <<<"${reg}" >/dev/null || return 3
     scope="$(/usr/bin/jq -r --argjson cfg "${cfg}" --arg phase "${phase}" '
-      def report($cause; $key): {$cause, $key, layer: "user"};
+      # The lane sets its own window on the command line; the environment names itself; anything else is a file of the operator.
+      def layer($key): if $key | startswith("min-release-age") then "cli"
+        elif any($ENV | to_entries[]; .value != "" and (.key | ascii_downcase) == "npm_config_" + ($key | gsub("-"; "_"))) then "env" else "user" end;
+      def report($cause; $key): {$cause, $key, layer: layer($key)};
       if ($cfg."node-options" // "") != "" then report("startup"; "node-options")
       elif ($cfg."script-shell" // "") != "" then report("startup"; "script-shell")
       elif ($cfg."onload-script" // "") != "" then report("startup"; "onload-script")

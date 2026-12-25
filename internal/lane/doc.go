@@ -51,13 +51,16 @@
 //  6. Admit and Publication say what is published, which files must be
 //     unchanged, and which command installs the plan as it is. A [Finisher]
 //     then does what is left in the project.
+//  7. Again words a command that asks for other versions, for a refusal to
+//     propose (candidates.go). Releases has a List then: the versions that
+//     exist.
 //
 // # How a manager supplies its plan
 //
 // Graph turns a lockfile into the graph the lane judges, by a call to
 // projectlane.NewGraph with one projectlane.Artifact for each package: name,
 // exact version, source, hash, registry, its place in the installed tree, who
-// names it, and whether it is a development dependency. The ecosystem it names
+// names it, what it needs, and whether it is a development dependency. The ecosystem it names
 // is a row of projectlane's table (ecosystem.go): the grammar of a name, a
 // version and a hash, the public registry, and the auditor's own names. Five
 // things to know:

@@ -23,6 +23,7 @@
 package pnpm
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -46,6 +47,7 @@ const (
 )
 
 type command struct {
+	args []string
 	line commandLine
 	rt   runtime
 
@@ -97,7 +99,7 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 	if line.verb == "" || line.global {
 		return gate.LaneResult{HandOver: true}
 	}
-	c := &command{line: line}
+	c := &command{args: args, line: line}
 	result := lane.Do(g, c, line.verb)
 	if c.hands && !result.HandOver && result.Code == 0 {
 		h := *g.Host
@@ -150,6 +152,47 @@ func (*command) Covered() string {
 
 func (*command) CoveredProject() string {
 	return fmt.Sprintf("registry packages and workspaces, a version 9 lockfile, no pnpmfile and no configDependencies, pnpm %d or %d", oldest, newest)
+}
+
+// Again keeps a command that names packages. For another one it is a pnpm add,
+// which leaves a package in the group of dependencies it is in.
+func (c *command) Again(r *lane.Run, picks []lane.Pick) []string {
+	var named, now []string
+	for _, pick := range picks {
+		if !pick.Direct {
+			// Only an override in pnpm-workspace.yaml reaches it.
+			return nil
+		}
+		name := cmp.Or(pick.Alias, pick.Name)
+		for _, spec := range c.line.specs {
+			if asked, _, versioned := cutKey(spec); versioned && asked == name || spec == name {
+				named = append(named, spec)
+			}
+		}
+		if pick.Alias != "" {
+			name += "@npm:" + pick.Name
+		}
+		now = append(now, name+"@"+pick.Version)
+	}
+	if (c.line.verb == "add" || c.line.verb == "update") && len(c.line.specs) > 0 {
+		return append([]string{"pnpm"}, lane.Reworded(c.args, named, now)...)
+	}
+	words := []string{"pnpm", "add"}
+	if c.line.lockOnly {
+		words = append(words, "--lockfile-only")
+	}
+	switch dir := picks[0].Dir; {
+	case dir == "" && len(c.members) > 0:
+		words = append(words, "--workspace-root")
+	case dir != c.within:
+		if below, err := filepath.Rel("/"+c.within, "/"+dir); err == nil {
+			if !strings.HasPrefix(below, ".") {
+				below = "./" + below
+			}
+			words = append(words, "--filter="+below)
+		}
+	}
+	return append(words, now...)
 }
 
 // StartupInput: pnpm would load a file of the caller's choice before the lane

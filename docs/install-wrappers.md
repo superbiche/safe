@@ -382,6 +382,26 @@ go mod download example.com/module@v1.2.3
 composer require vendor/package:1.2.3
 ```
 
+### What a global package brings with it
+
+`npm install -g <package>` and the `npm:` tools of mise keep no lockfile. The gate audits the packages the command names, and npm
+then resolves their dependencies on its own. The compiled gate has npm resolve them once before, in scratch and with scripts off,
+one lockfile for each named package, and reads all of it in one batch (`internal/lane/closure.go`):
+
+- a blocklist entry, a malware record or a Socket block already in the cache stops the command (exit 104). At a terminal the
+  operator can type the override for this one command, as for any malice;
+- an advisory in it is said on one line, with the count of critical and high ones, and stops nothing. The versions in the cooldown
+  are not looked at;
+- without a plan the command goes on as it did before, after one line: `… what it brings with it is not judged: <why>`. That is
+  the case for an npm older than 11.17.0, an option or a setting the project lane does not carry (`--registry`, `--tag`), a package that is
+  not one of the registry, tools that mise installs with pnpm or bun, `npm update -g` without a name, and a plan and its reading that
+  take more than two minutes together.
+
+npm resolves again when it installs, so what it installs can differ from the plan: a version published in between, a version that
+a global package already has on disk and that still satisfies the range, or a release-age limit that mise adds to its own npm
+command. The release-age filter of npm's own configuration is in the plan; the operator's `install.cooldown_days` is not, since it
+does not hold for the command either. `install.project_lane: false` turns the plan off with the lane.
+
 ## Wrapped Project Operations
 
 Examples that trigger project scans when matching project files are present:

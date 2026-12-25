@@ -60,6 +60,17 @@ func packagist(keep func(name string, found record)) releases.Registry {
 			}
 			return doc, nil
 		},
+		List: func(r io.Reader) (releases.Document, error) {
+			name, records, err := readRecords(r)
+			doc := releases.Document{Name: name, Times: map[string]string{}, Listed: map[string]bool{}}
+			for version, found := range records {
+				doc.Listed[version] = true
+				if found.published != "" {
+					doc.Times[version] = found.published
+				}
+			}
+			return doc, err
+		},
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/superbiche/safe/internal/gate/npmgate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/laneredact"
@@ -80,10 +81,16 @@ func (c *command) workspaces(r *lane.Run) *lane.Stop {
 		return lane.Broken("workspace discovery failed ("+err.Error()+")", "rerun install.sh or repair package.json and retry")
 	}
 	if !found.Ok {
-		return lane.Refuse(host.Policy, "workspace discovery ("+found.Reason+": "+found.Detail+") is not covered by the project lane", "correct the workspace configuration or symlinks in the project and retry")
+		stop := lane.Refuse(host.Policy, "workspace discovery ("+found.Reason+": "+found.Detail+") is not covered by the project lane", "correct the workspace configuration or symlinks in the project and retry")
+		if found.Reason == projectlane.ReasonWorkspacePattern || found.Reason == projectlane.ReasonWorkspaceCap {
+			return r.Standing(stop, nil)
+		}
+		// A link, or a file that cannot be read, need not be committed.
+		return stop
 	}
 	if !found.HasWorkspaces {
-		if c.choice.any {
+		// To take none of them is to say what is so.
+		if c.choice.any && (!c.choice.none || len(c.choice.named) > 0) {
 			return r.Unsupported("a workspace selection on a project whose package.json declares no workspaces").As(lane.CommandForm)
 		}
 		return nil
@@ -103,7 +110,7 @@ func (c *command) workspaces(r *lane.Run) *lane.Stop {
 	}
 	for _, m := range answer.Members {
 		if !projectlane.ValidWorkspaceRel(m.Path) {
-			return r.Unsupported("workspace member path " + laneredact.Text(m.Path) + " (unsupported characters or leading -)").As(lane.ProjectShape)
+			return r.Standing(r.Unsupported("workspace member path "+laneredact.Text(m.Path)+" (unsupported characters or leading -)").As(lane.ProjectShape), []string{m.Path + "/package.json"})
 		}
 	}
 	if r.Verb == "update" && c.saves {
@@ -222,7 +229,8 @@ func (c *command) match(value string) (paths []string, why string) {
 
 // npm reads the package.json of every directory above the project, up to the
 // root of the filesystem: a workspace root there makes the project one of its
-// members, and npm then works on that root instead. A project that declares no
+// members, and npm then works on that root, for that member. So does the lane.
+// A project that declares no
 // workspaces and is outside all of them is served with --no-workspaces on every
 // npm of the lane: npm then never looks above its working directory, whatever
 // appears there during the command.
@@ -264,70 +272,105 @@ func (c *command) above(r *lane.Run) *lane.Stop {
 		own, err := projectlane.ProjectHasWorkspaces(r.Project, projectlane.WorkspaceLimits{})
 		root = err == nil && own.HasWorkspaces
 	}
-	outside := ""
-	for i, a := range ancestors(r.Project) {
-		declares, stop := c.memberOf(r, a, i, root)
-		if stop != nil {
+	if !root && c.settled() {
+		c.alone = true
+		return nil
+	}
+	outside, dir := "", ""
+	for _, a := range ancestors(r.Project) {
+		c.looked++
+		declares, member, stop := c.memberOf(r, a, c.looked, root)
+		switch {
+		case stop != nil:
 			return stop
+		case member != "" && (c.entered || c.settled()):
+			// The project declares workspaces itself, so nothing can keep the
+			// lane's npm from working on the root above it.
+			return r.Standing(lane.Refuse(host.Policy, "a project inside the workspace root "+laneredact.Text(a.dir), "run the command from "+laneredact.Text(a.dir)+" and select the workspace member with -w <member>"), nil, a.dir)
+		case member != "":
+			return c.enter(r, a.dir, member)
 		}
 		if declares && outside == "" {
-			outside = laneredact.Text(a.dir)
+			outside, dir = laneredact.Text(a.dir), a.dir
 		}
 	}
 	if root && outside != "" {
-		return lane.Refuse(host.Policy, "a workspace root under the workspace root "+outside+", outside its members (the lane serves a workspace root only when no directory above it declares workspaces)",
-			"move this workspace outside "+outside+", or remove workspaces from "+outside+"/package.json")
+		return r.Standing(lane.Refuse(host.Policy, "a workspace root under the workspace root "+outside+", outside its members (the lane serves a workspace root only when no directory above it declares workspaces)",
+			"commit both manifests, move this workspace outside "+outside+", or remove workspaces from "+outside+"/package.json, then retry"), nil, dir)
 	}
 	c.alone = !root
 	return nil
 }
 
-// memberOf stops a project that is a member of the workspaces an ancestor
-// declares, or about which that cannot be told. root: the project declares
-// workspaces itself. It cannot be pinned, so for it every ancestor must be
-// readable.
-func (c *command) memberOf(r *lane.Run, a ancestor, i int, root bool) (declares bool, stop *lane.Stop) {
+// settled: the command names its directory, or takes no workspaces. npm then
+// looks at nothing above.
+func (c *command) settled() bool {
+	return c.prefixed || slices.Contains(c.words, "--no-workspaces") || slices.Contains(c.words, "--workspaces=false")
+}
+
+// enter goes to the workspace root above the member the command was typed in,
+// and selects that member, unless the command makes a choice of its own.
+func (c *command) enter(r *lane.Run, root, member string) *lane.Stop {
+	seen := npmgate.Parse(c.words).Seen
+	if !seen["workspace"] && !seen["workspaces"] {
+		c.words = slices.Insert(slices.Clone(c.words), 1, "-w", member)
+	}
+	c.entered = true
+	if stop := r.Move(root); stop != nil {
+		return stop
+	}
+	if stop := environment(r); stop != nil {
+		return stop
+	}
+	return c.above(r)
+}
+
+// memberOf reports whether an ancestor declares workspaces, and which of them
+// the project is. It stops the command when that cannot be told. root: the
+// project declares workspaces itself. It cannot be pinned, so for it every
+// ancestor must be readable.
+func (c *command) memberOf(r *lane.Run, a ancestor, i int, root bool) (declares bool, member string, stop *lane.Stop) {
 	dir, copied := laneredact.Text(a.dir), filepath.Join(r.Scratch, "ancestor-"+string(rune('a'+i%26))+strings.Repeat("a", i/26))
 	if err := os.Mkdir(copied, 0o700); err != nil {
-		return false, lane.Broken("cannot prepare ancestor workspace check for "+dir, "fix temporary storage and retry")
+		return false, "", lane.Broken("cannot prepare ancestor workspace check for "+dir, "fix temporary storage and retry")
 	}
 	unchecked := lane.Broken("cannot check ancestor workspace root "+dir, breakageAbove)
 	found, err := projectlane.DiscoverWorkspaceAncestor(a.dir, copied, root, projectlane.WorkspaceLimits{})
 	if err != nil {
-		return false, unchecked
+		return false, "", unchecked
 	}
 	if why := a.changed(found); why != "" {
-		return false, lane.Refuse(host.Policy, "ancestor manifest "+dir+"/package.json changed between the lane's listing and its reading ("+why+"), so the lane cannot tell whether "+dir+" is a workspace root",
+		return false, "", lane.Refuse(host.Policy, "ancestor manifest "+dir+"/package.json changed between the lane's listing and its reading ("+why+"), so the lane cannot tell whether "+dir+" is a workspace root",
 			"retry the command once nothing is moving or rewriting "+dir+" or its package.json")
 	}
 	if found.Ok && found.Skipped == projectlane.SkippedDirectoryPermission && a.readable {
 		// npm reads the manifest by its path all the same.
-		return false, lane.Refuse(host.Policy, "the lane cannot open ancestor directory "+dir+", whose package.json is readable by its path, so the lane cannot tell whether "+dir+" is a workspace root",
+		return false, "", lane.Refuse(host.Policy, "the lane cannot open ancestor directory "+dir+", whose package.json is readable by its path, so the lane cannot tell whether "+dir+" is a workspace root",
 			"give this user read access to "+dir+", move the project outside "+dir+", or put this project on the one-shot route (safe run one-shot-project add)")
 	}
 	if !found.Ok {
-		return false, unreadableAbove(dir, found, root)
+		return false, "", unreadableAbove(dir, found, root)
 	}
 	if !found.HasWorkspaces {
-		return false, nil
+		return false, "", nil
 	}
 	answer, err := c.rt.mapWorkspaces(copied, found)
 	switch {
 	case errors.Is(err, errDisagreement):
-		return false, lane.Broken("cannot check ancestor workspace root "+dir+" ("+err.Error()+")", "retry or report this workspace pattern")
+		return false, "", lane.Broken("cannot check ancestor workspace root "+dir+" ("+err.Error()+")", "retry or report this workspace pattern")
 	case err != nil:
-		return false, unchecked
+		return false, "", unchecked
 	case answer.Rejects != "":
-		return false, lane.Refuse(host.Policy, "ancestor workspace root "+dir+" was rejected by npm ("+answer.Rejects+"), so the lane cannot tell whether this project is a member",
+		return false, "", lane.Refuse(host.Policy, "ancestor workspace root "+dir+" was rejected by npm ("+answer.Rejects+"), so the lane cannot tell whether this project is a member",
 			"fix the workspace configuration or member manifests under "+dir+", or move the project outside "+dir)
 	}
 	rel, _ := filepath.Rel(a.dir, r.Project)
 	for _, m := range answer.Members {
 		if m.Path == rel {
-			return true, lane.Refuse(host.Policy, "a project inside the workspace root "+dir, "run the command from "+dir+" and select the workspace member with -w <member>")
+			return true, rel, nil
 		}
 	}
-	return true, nil
+	return true, "", nil
 }
 
 // changed compares the two looks at one manifest. A shape that npm ignores

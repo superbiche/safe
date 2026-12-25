@@ -250,6 +250,29 @@ case_an_introduced_advisory_stops_the_command() {
   expect "a malware record blocks a lock that was there" 104 "MAL-2026-1"
 }
 
+# told: the command that the last refusal says passes.
+told() { sed -n 's/^safe: .*run `uv \([^`]*\)`, which passes.*/\1/p' <<< "${OUT}" | tail -n 1; }
+
+case_a_refusal_names_the_command_that_passes() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"
+  base_project '"acme-dev"' || return
+  printf '{"acme-base@1.1.0": [{"id": "CVE-2026-0003", "severity": "critical", "malware": false}]}' > "${CASE}/advisories"
+  lane add acme-app==2.0.0
+  expect "a dependency of the package is refused" 104 "CVE-2026-0003" "acme-base" "1.0.0"
+  holds "the command moves that one in the lock" test "$(told)" == "add acme-app==2.0.0 --upgrade-package acme-base==1.0.0"
+  # shellcheck disable=SC2046
+  lane $(told)
+  expect "and it passes" 0 "2 packages added"
+  holds "with the version it names" installed acme_base 1.0.0
+  packages "${TWO} + [{name: \"Acme.Base\", version: \"1.0.5\"}]"
+  lane sync --upgrade
+  expect "an upgrade to the refused version is refused" 104 "CVE-2026-0003"
+  # shellcheck disable=SC2046
+  lane $(told)
+  expect "the command it names passes" 0 "1 changed"
+  holds "with the newest version that does" installed acme_base 1.0.5
+}
+
 case_remove_and_lock() {
   setup "${FUNCNAME[0]}"; packages "${TWO}"
   base_project '"acme-app", "acme-dev"' || return

@@ -48,7 +48,9 @@ exists today, and what each lane builds on:
   command introduced them or not. This is the legacy gate: it still runs for
   project installs outside the npm project lane. For an npm project command served by the
   project lane the scan gates nothing — it is a report. Named packages are
-  audited as roots; their dependency closure is not audited before delegation
+  audited as roots; their dependency closure is not audited before delegation,
+  except for `npm install -g` and mise's `npm:` tools, whose closure is planned
+  and read for malice
   ([#752](https://superbiche.fibery.io/Superbiche/Tasks/752)).
 - The npm project lane (on by default since 1.78.0, ticket 1641) judges `install`, `update`, `ci`, `dedupe` and `prune` on what they
   introduce. The older path that compared two lockfiles for `dedupe` and `prune` alone is gone: their one-shot route is the project gate.
@@ -112,7 +114,8 @@ finding.
    ([differential gate](https://superbiche.fibery.io/Superbiche/Tasks/1500),
    [lane selection](https://superbiche.fibery.io/Superbiche/Tasks/1501)).
 2. Version targeting: the candidates table, the 3-day cooldown in every lane,
-   the major-version tiers delivered when they apply
+   the major-version tiers delivered when they apply — **in the common engine**:
+   each manager says which versions exist and how a command names one
    ([version targeting](https://superbiche.fibery.io/Superbiche/Tasks/1502)).
 3. Socket design A in its simple form: batch scoring into a signed cache, no
    Socket state that asks or blocks, malice narrowed to Socket's Known malware

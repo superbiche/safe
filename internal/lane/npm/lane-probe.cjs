@@ -374,9 +374,6 @@ if (mode === 'npm-run') {
     if (path.resolve(cfg.localPrefix) !== process.cwd()) return reason('invariant', 'prefix')
     if (get('save') === false) return reason('setting', 'save')
     if (get('dry-run') !== (phase === 'frozen-check')) return reason('setting', 'dry-run')
-    for (const key of ['legacy-peer-deps', 'strict-peer-deps', 'force']) {
-      if (get(key) === true) return reason('setting', key)
-    }
     if (get('install-strategy') != null && get('install-strategy') !== 'hoisted') return reason('setting', 'install-strategy')
     if (get('min-release-age') !== input.cooldownDays) return reason('setting', 'min-release-age')
     const excludes = get('min-release-age-exclude')
@@ -460,7 +457,11 @@ if (mode === 'npm-run') {
   const start = stageFD === null ? process.cwd() : `/proc/self/fd/${stageFD}`
   ;(async () => {
     if (mode === 'config-discover') {
-      out(inspectReferences(await load(start, input.argv)))
+      const cfg = await load(start, input.argv)
+      // What npm would do without the lane's own words about ages.
+      const own = (key) => ['env', 'project', 'user', 'global', 'builtin', 'default']
+        .map((layer) => cfg.data.get(layer)?.data).find((data) => data && Object.hasOwn(data, key))?.[key]
+      out({ ...inspectReferences(cfg), age: own('min-release-age') ?? 0, ageExcludes: [].concat(own('min-release-age-exclude') ?? []).filter((x) => x !== '') })
       return
     }
     if (stageFD !== null) {
@@ -508,7 +509,7 @@ if (mode === 'npm-run') {
       return out({ cause: 'changed_config', key: 'userconfig' })
     }
     const flat = readFlat(proj.cfg)
-    out({ registries: registryConfig(flat), credentialsInURL: credentialsInURL(flat), platform, files })
+    out({ registries: registryConfig(flat), credentialsInURL: credentialsInURL(flat), platform, files, legacyPeers: frozen.cfg.get('legacy-peer-deps') === true })
   })().catch(() => process.exit(3))
 } else {
   process.exit(2)

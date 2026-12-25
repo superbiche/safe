@@ -156,6 +156,11 @@ func (c *command) ordinary(class Class) int {
 		if code := c.CheckMany("npm", specs...); code != 0 {
 			return code
 		}
+		if class == ClassInstall || class == ClassUpdate {
+			if code := c.brings(); code != 0 {
+				return code
+			}
+		}
 		c.allowGrantedScripts(specs)
 		return c.start()
 	}
@@ -169,6 +174,17 @@ func (c *command) ordinary(class Class) int {
 		c.holdScripts()
 	}
 	return c.start()
+}
+
+// brings judges what the packages of a global command bring with them. Nobody
+// else reads those: npm resolves them when it installs.
+func (c *command) brings() int {
+	if !LaneOn(c.Gate) || c.Closure == nil || c.Usage {
+		return 0
+	}
+	specs := c.operands()
+	name := strings.Join(append([]string{"npm", Canonical(c.word), "-g"}, specs...), " ")
+	return c.Closure(c.Gate, name, slices.Concat(c.args[:c.at-1], c.args[c.at:]), specs)
 }
 
 // scan judges the project as it is: its known findings and the origins of its

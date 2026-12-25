@@ -106,6 +106,54 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 	return gate.LaneResult{Code: g.Exec("cargo", c.line.start()...)}
 }
 
+// Again keeps a cargo add. For another command it is the cargo update of the
+// one crate that Cargo.lock has, or the cargo add of crates that the package
+// names itself. No command reaches a crate that only comes with another.
+func (c *command) Again(_ *lane.Run, picks []lane.Pick) []string {
+	var named, now []string
+	for _, pick := range picks {
+		now = append(now, pick.Name+"@="+pick.Version)
+		for _, word := range c.line.named {
+			if name, _, _ := strings.Cut(word, "@"); name == pick.Name {
+				named = append(named, word)
+			}
+		}
+	}
+	words := append([]string{"cargo"}, c.line.before...)
+	if c.line.verb == "add" {
+		if len(named) != len(picks) {
+			return nil
+		}
+		return append(append(words, "add"), lane.Reworded(c.line.after, named, now)...)
+	}
+	var where []string
+	if c.line.manifest != "" {
+		where = []string{"--manifest-path", c.line.manifest}
+	}
+	if pick := picks[0]; len(picks) == 1 && !pick.CrossesMajor && c.known != nil && len(c.known.find(pick.Name)) == 1 {
+		return append(append(words, "update", pick.Name, "--precise", pick.Version), where...)
+	}
+	if slices.ContainsFunc(picks, func(pick lane.Pick) bool { return !pick.Direct || !c.asksFor(pick.Name) }) {
+		return nil
+	}
+	return append(append(append(words, "add"), now...), where...)
+}
+
+// asksFor reports whether the package names a crate where cargo add puts it.
+func (c *command) asksFor(name string) bool {
+	doc, err := tomlread.Parse(c.manifests[c.at])
+	if err != nil {
+		return false
+	}
+	switch entry := doc.Table("dependencies")[name].(type) {
+	case string:
+		return true
+	case tomlread.Table:
+		return entry.Text("version") != "" && entry.Text("package") == ""
+	}
+	return false
+}
+
 // look finds the project. false: there is none, or cargo refuses it.
 func (c *command) look() bool {
 	dir := c.gate.Path(".")

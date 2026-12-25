@@ -145,6 +145,13 @@ def release(name, version):
     return None
 
 
+def project(name):
+    found = [p for p in packages() if plain(p["name"]) == plain(name) and p.get("index") != "private"]
+    if not found:
+        return None
+    return {"info": {"name": found[-1]["name"]}, "releases": {p["version"]: [dict(entry, yanked=False) for entry in release(name, p["version"])["urls"]] for p in found}}
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     host = "plain"
@@ -194,6 +201,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if found:
                 page = simple(found.group(1), private)
                 return self.answer(200, json.dumps(page).encode(), "application/vnd.pypi.simple.v1+json") if page else self.answer(404, b"")
+            found = re.fullmatch(r"/pypi/([^/]+)/json", path)
+            if found and not private:
+                page = project(found.group(1))
+                return self.answer(200, json.dumps(page).encode()) if page else self.answer(404, b"{}")
             found = re.fullmatch(r"/pypi/([^/]+)/([^/]+)/json", path)
             if found and not private:
                 page = release(*found.groups())

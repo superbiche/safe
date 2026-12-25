@@ -195,6 +195,15 @@ case_an_introduced_advisory_stops_the_command() {
   holds "the build is the user's own: its scripts run" test -e "${CASE}/script-ran"
 }
 
+case_a_refusal_names_a_version_that_passes() {
+  setup "${FUNCNAME[0]}" && project acme-small 0.1.0 'acme_small::V' || return
+  advise acme-base@1.1.0 RUSTSEC-2026-0003 critical
+  lane add acme-base@1.1.0
+  expect "the refusal has the command to run instead" 104 "RUSTSEC-2026-0003" "cargo add acme-base@=1.0.0" || return
+  lane add acme-base@=1.0.0
+  expect "that command passes" 0 && holds "Cargo.lock has that version" locked acme-base 1.0.0
+}
+
 case_add_update_and_remove() {
   setup "${FUNCNAME[0]}" && project acme-small 0.1.0 'acme_small::V' || return
   lane add acme-app@1.0.0

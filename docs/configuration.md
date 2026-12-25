@@ -506,8 +506,8 @@ pass and warnings under `environment.release_follow`.
   itself and returns; the final line is printed once, at the lane's top level, after the lane's lock and scratch are freed. A refusal
   is **confirmable** only when the site gives it an explicit kind from a closed list, and only in the routing phase (before the first
   evidence reading); there is no default. The kinds, which are what the lane loses by not judging the closure: *command form* (a spelling
-  of global mode, an option before the verb, the option terminator, a workspace selection the lane does not carry, a `--prefix`/`--cwd` selection, a combination
-  the lane does not carry, a package named to `update`, `ci`, `dedupe` or `prune`, a name with a glob character, a version that is not
+  of global mode, an option or a workspace selection the lane does not carry, a combination
+  the lane does not carry, a package named to `ci`, `dedupe` or `prune`, a name with a glob character, a version that is not
   exact); *project shape* (an unsupported source or a legacy lockfile in uncommitted changes or outside git, a regular
   `npm-shrinkwrap.json` (the question says npm would use it), no lockfile, a plan that is not lockfile version 2 or 3, an unrecognised
   lockfile version); *npm capability* (an npm that lacks what the lane needs); *baseline history* (the
@@ -743,9 +743,22 @@ pass and warnings under `environment.release_follow`.
   `case_project_lane_oneshot_dedupe_and_prune_go_to_the_ordinary_gate`).
   **Condition of the default:** the host's npm configuration (the operator's user and global
   configuration, the environment) must be one the lane supports (the canonical public registry, no
-  install strategy other than hoisted, no workspaces, no `legacy-peer-deps`, no cache or log destination
-  inside a project, and so on). The lane makes **no attempt to tell the host's choice from the caller's**:
-  an npm setting it cannot carry **refuses, naming the setting**, whoever set it.
+  install strategy other than hoisted, no workspaces, no cache or log destination
+  inside a project, and so on). An ordinary npm setting the lane cannot carry **refuses, naming the setting**, when a
+  variable or the command line sets it; from the committed `.npmrc` or from the user or global configuration it is one more
+  established shape, which takes the one-shot route below.
+  **Options.** What the command line may say beside the packages: the `--save…` options, `--omit`, `--include` and npm's older
+  words for them (`--production`, `--only=prod`, `--no-optional`), `--os`, `--cpu`, `--libc`, `--legacy-peer-deps`,
+  `--strict-peer-deps`, `--force`, `--prefer-offline`, `--prefer-online`, `--prefer-dedupe`, `--install-links`, `--bin-links`,
+  `--engine-strict`, `--foreground-scripts`, `--format-package-lock`, `--lockfile-version` (2 or 3), `--registry`, `--tag`, the
+  `--fetch-…` options, `--maxsockets`, `--progress`, `--color`, `--yes`, the log level (`--loglevel`, `--silent`, `--quiet`,
+  `--verbose`, `-d`), `--ignore-scripts`, `--audit`, `--fund`, the workspace selection, `--package-lock-only` and `--dry-run`. A
+  switch may be written with `=true` or `=false`, before the verb as well, and `--` may stand before the packages. `npm update`
+  takes the names of packages. The plan and the frozen install both get what changes the tree; only the install gets the log
+  level. With `legacy-peer-deps` the check of the tree reads no peer dependency, as npm does.
+  **Which project.** The one npm works on: the directory of `--prefix` or `-C`; without one, the nearest directory up with a
+  `package.json` or a `node_modules`, and the workspace root above it when it is a member there, for that member
+  (`-w <member>`). `--no-workspaces` in a member keeps the command to that member alone.
   **The checks.** The caller's arguments and environment, special files, the admission of the project's
   `.npmrc`, manifest and lockfile (a lockfile with ANY unsafe finding refuses whatever else it holds,
   committed or not: a key outside the tree, a link leaving the project, an identity that cannot stand in a
@@ -764,10 +777,11 @@ pass and warnings under `environment.release_follow`.
   link that is not a workspace member's, an entry with its own shrinkwrap), committed dependencies or overrides that are not registry
   packages (an alias on an installed lockfile entry that names a registry package is one: see Admission below) and a committed `.npmrc` setting outside the allow-list. With an admitted `.npmrc` the decision
   is taken after every configuration probe (effective, parity, frozen, platform selection) has refused
-  nothing. **An npm without the capabilities the lane needs refuses**: what selects a tool version (a
-  lockfile of the version manager, a profile, the environment) cannot be established from the project, so
-  the lane reads none of it; the refusal says the operator can confirm the one-shot route for that command
-  (see **The one-shot route, by the operator** below). Capability metadata that is
+  nothing. **A few shapes are found before that decision** and take the same route when `package.json`, `package-lock.json`
+  and the file they come from are committed and unchanged: an `npm-shrinkwrap.json`, a lockfile version npm does not define,
+  `dedupe` or `prune` without a lockfile, a workspace pattern the lane does not read, a workspace root under another
+  workspace root (the manifest above is held to the same rule), and an npm without the capabilities the lane needs, which
+  says nothing about the project and is no word of the command. Capability metadata that is
   malformed (a version that is not a semantic version, definitions that are not a map of options) is a
   failed probe: a refusal. When the project's `.npmrc` was not admitted no npm of the lane reads that project: the decision
   is taken at once and today's gate applies its own checks. The command then goes to today's gate as
@@ -784,10 +798,11 @@ pass and warnings under `environment.release_follow`.
   cannot carry, global mode set by configuration included; a failed guard; the same shapes when one of the
   files they come from exists only in uncommitted changes (mixed causes included) or the project is not in
   a git work tree; an unsupported option; a workspace selection or a workspace shape the lane does not carry, and a
-  command run from a member of a workspace root above it, from a workspace root under another one, or under an ancestor
+  command run from a member of a workspace root above it, or under an ancestor
   `package.json` the lane cannot read as npm would ([architecture](architecture.md#workspaces-in-the-project-lane));
   a launcher the lane cannot follow; a failed probe;
-  `npm ci --package-lock-only`; and naming packages to `ci`, `dedupe` or `prune`. **Unchanged**: a global command, which is only a command whose
+  `npm ci --package-lock-only`; and naming packages to `ci`, `dedupe` or `prune`. **Not the lane's**: a global command ([what it brings with it is
+  judged apart](install-wrappers.md#what-a-global-package-brings-with-it)), which is only a command whose
   arguments say so in the plain form (`-g` or `--global`, with no value; no npm run decides the route, and
   any other spelling that selects or negates global mode, `--global=…`, a separate boolean value,
   `--no-global`, `--location…`, refuses with the plain form as the way out), `npm exec`, `npm uninstall`, every other verb and every other manager.
@@ -853,11 +868,26 @@ pass and warnings under `environment.release_follow`.
   left out), `prompts` (one entry per class the operator was asked about, the typed malice override and the missing-evidence
   confirmation included, and how it ended: accepted, declined or unread), `binder`, `scripts` (one reading, the whole list: the packages
   with install-time scripts by identity and closed event; no path), `scan` (the summary, whether the lockfile it read is the one this
-  command published, and not its full result: `safe audit repo-audit .` shows the detail). Every string is a member of a closed list or
+  command published, when the scan began (`read_at`) and whether it is an earlier one (`earlier`), and not its full result: `safe audit
+  repo-audit .` shows the detail). `decision.refused` holds the versions that can take the place of a refused one (below). Every string is a member of a closed list or
   has passed a grammar (an identity the lane admitted is an identity the document keeps); what does not is counted in an `*_other`
   member and never kept. No text of npm, of the scanner, of a registry or of the environment is in it, and a source is shown as its host
   alone, never as a location.
-  **The project scan is a report** (ticket 1639): the lane asks nothing of a scan at install time. After a verified publication
+  **The versions that pass** (ticket 1502): when a command is refused because of a version (inside the cooldown, a critical or high
+  advisory it introduces, malice on that version), the lane judges the other versions of that package by the same rules and prints, before
+  the last line, those that pass: at most five, the newest first, each with its publish date, why it passes, whether it crosses a major
+  version and the exact command that asks for it. The last line names the command to run. An agent runs it without the operator. When no
+  version passes, the first that will and its date take the place of the table. Four lines say what to do about a major version, only when
+  one is proposed. Nothing older than the version the project has is proposed, no prerelease unless one was refused, no version its author
+  deprecated or withdrew. A package that the project does not name is said to come with the ones that bring it, and with the version of
+  those that was without it, when the project had one: npm, pnpm and Yarn have no command that sets the version of such a package. The
+  table costs one request to the registry for each refused package and one advisory reading, after the refusal only; it asks nothing of
+  Socket but its cache. It has 45 seconds, and a registry that does not answer costs the table alone. A version of the table is
+  judged alone: the command that asks for it is judged again, with what it brings.
+  **The project scan is a report** (ticket 1639): the lane asks nothing of a scan at install time, and a project is scanned **at most once
+  a day**. When a complete scan of the project (no scanner failed) began less than 24 hours ago, an earlier command's or a
+  `safe audit repo-audit` the operator ran on that directory, one line gives its date and its counts, and says when the lockfile changed
+  since. A new one is `safe audit repo-audit .`. Otherwise, after a verified publication
   (a lockfile-only one included; not after a refusal, a dry run, a signal or a hand-over to today's gate, which runs its own) and after
   the project's lock is released, the lane runs the scan of the project (`safe audit repo-audit . --deps-only`, the auditor beside the
   gate, never one an environment variable names) under one deadline that reaches the scanner's children (the reading of its result and
@@ -1455,10 +1485,10 @@ which serves plain project commands, not a workspace selection or a global comma
 
 | Refusal | Exit | At the operator's terminal | Way out (besides the off-switch) | Case |
 | --- | --- | --- | --- | --- |
-| **`command_form`**: a form of the command the lane does not cover (an option before the verb, `--`, a selector, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin, for a plain project command only (the standing decision serves no workspace selection or global spelling) | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
-| **`project_shape`**: a project shape the lane cannot bind that is not established (an unsupported entry or a shape only in uncommitted changes) | 100 | confirm | commit or remove the cause; pin | same |
-| **`npm_capability`**: the selected npm lacks what the lane needs (it needs 11.17.0 or later) | 100 | confirm | use an npm the lane can drive; pin | same |
-| **`npm_setting`**: an ordinary npm setting the lane cannot carry (host, project or environment) | 100 | confirm | remove the setting; pin | same |
+| **`command_form`**: a form of the command the lane does not cover (an option it does not carry, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin, for a plain project command only (the standing decision serves no workspace selection or global spelling) | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
+| **`project_shape`**: a project shape the lane cannot bind that is not established (an unsupported entry or a shape only in uncommitted changes; an established one takes the one-shot route) | 100 | confirm | commit or remove the cause; pin | same |
+| **`npm_capability`**: the selected npm lacks what the lane needs (it needs 11.17.0 or later), and the project is not established | 100 | confirm | use an npm the lane can drive; pin | same |
+| **`npm_setting`**: an ordinary npm setting the lane cannot carry, set by a variable or the command line, or on a project that is not established | 100 | confirm | remove the setting; pin | same |
 | **`baseline_history`**: the lockfile committed at the head of the git work tree cannot be read or decoded | 102 | confirm | repair the repository or the lockfile | same |
 | a start-up input or a storage destination named by an option, the environment or the configuration (`NODE_OPTIONS`, `--userconfig`, `--cache`, `--logs-dir`, `--script-shell`, `--onload-script`, and the like) | 100 | never | remove it; pin | `case_project_lane_oneshot_a_start_up_input_or_a_destination_is_never_confirmable_however_it_is_named` |
 | a live lockfile or project file that is unsafe or cannot be decoded completely, a link or a special file where a regular one is needed | 100, 102 | never | repair the file; pin | `case_project_lane_oneshot_a_live_input_that_is_unsafe_or_not_completely_decoded_is_never_confirmable` |
@@ -1467,9 +1497,9 @@ which serves plain project commands, not a workspace selection or a global comma
 | a private-origin finding (a scope not mapped to its registered origin, a name that differs by case, a registry the stores cannot read) | 100, 102, 104 | per [private registries](private-registries.md) | fix the mapping or the store | `tests/install/project_lane_private_origins.sh` |
 | **missing evidence** about what the command introduces (the advisory reading, the baseline, a publish time), or the tarball of a package that bundles others | 102 | confirm for this command: nothing is recorded, the lockfile is not recorded as judged | fix the audit infrastructure and run again (breakage, not a package finding) | `case_project_lane_tty_missing_evidence_is_confirmed_for_this_command_only_and_unjudged_advisories_stay_unjudged` |
 | a **malice signal** in the graph (blocklist, malware advisory, known malware that Socket names) | 104 | typed override per artifact, per install, never recorded | none for an agent; choose another package | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
-| an introduced **blocking advisory** (critical, or `install.block_severities`) | 104 | typed `name@version`, may be recorded as an advisory override | choose a version without it; a local exact approval or a followed advisory override clears it | same |
-| an introduced **adverse advisory** (high or unreadable severity) | 100 | one prompt lists every artifact and advisory: `[y]`, `[a]` (npm and python), `[N]` | choose a version without it | `case_project_lane_tty_a_declined_adverse_prompt_ends_with_the_adverse_exit_and_records_nothing` |
-| a **wait**: an introduced version inside the cooldown | 100 | today's adverse override | retry on or after the date the refusal names, or name an older exact version | `case_project_lane_tty_a_wait_is_answered_with_todays_adverse_override` |
+| an introduced **blocking advisory** (critical, or `install.block_severities`) | 104 | typed `name@version`, may be recorded as an advisory override | run the command of a version that passes; a local exact approval or a followed advisory override clears it | same |
+| an introduced **adverse advisory** (high or unreadable severity) | 100 | one prompt lists every artifact and advisory: `[y]`, `[a]` (npm and python), `[N]` | run the command of a version that passes | `case_project_lane_tty_a_declined_adverse_prompt_ends_with_the_adverse_exit_and_records_nothing` |
+| a **wait**: an introduced version inside the cooldown | 100 | today's adverse override | run the command of a version that passes, or retry on or after the date the refusal names | `case_project_lane_tty_a_wait_is_answered_with_todays_adverse_override` |
 | a **graph the lane cannot bind** (an entry without integrity, another host, an in-project link outside the project, a bundled entry its tarball does not hold as stated) | 102 | none for one command | pin (the standing decision for the project) | `case_project_lane_tty_an_unbound_graph_ends_at_the_terminal_as_it_does_unattended` |
 | a **signal** (INT, TERM, HUP) before publication | 130 | not asked | rerun the command: the project is as it was | `case_project_lane_report_an_interruption_is_its_own_end_and_a_command_before_the_decision_leaves_none` |
 
@@ -1759,7 +1789,7 @@ When `install.sh` installs wrappers and the lane is on, it runs the same bounded
 | `startup` | `user` / `global` / `builtin` | start-up key (`node-options`, `script-shell`, `onload-script`, `extension-file`, `userconfig`, `globalconfig`, `cache`, `logs-dir`) | remove the key from npm configuration |
 | `control_variable`, `alternate_config`, `untrusted_expansion`, `setting_expansion` | `user` / `global` / `env` / `cli` | config key (registry paths and userinfo redacted) and expanded `variable` name that the lane cannot carry | rename a control variable, move the setting to the default user or global configuration, or remove the expansion |
 | `relative_tls_file` | `user` / `global` | `certfile` or `keyfile` using a relative path | set the key to an absolute path |
-| `setting`, `parity`, `projection_parity`, `frozen_parity` | `user` / `global` / `env` | unsupported npm setting (`legacy-peer-deps`, `install-strategy`, `global`, `workspace`, `before`, `save`, `package-lock`, `dry-run`, etc.) or PWD/phase parity drift | remove the setting (pass `-g` / `-w` / `--workspaces` on the command line instead) |
+| `setting`, `parity`, `projection_parity`, `frozen_parity` | `user` / `global` / `env` | unsupported npm setting (`install-strategy`, `global`, `workspace`, `before`, `save`, `package-lock`, `dry-run`, etc.) or PWD/phase parity drift | remove the setting (pass `-g` / `-w` / `--workspaces` on the command line instead) |
 | `non_canonical_registry` | `config` | `registry` — default registry is not `https://registry.npmjs.org/` | remove the default registry override (scope private registries via `safe run private-registry add`) |
 | `private_store_unreadable`, `invariant`, `changed_config`, `config_discover_failed`, `config_audit_failed`, `config_probe_unknown`, `cooldown_policy` | `config` | config/store key (`private-registries`, `install.cooldown_days`, `npmrc`, etc.) that cannot be read or held across runs | fix the store or configuration, update npm, or rerun `install.sh` |
 

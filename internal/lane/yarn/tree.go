@@ -232,8 +232,16 @@ func (c *command) Graph(r *lane.Run, file string, hosts projectlane.Hosts) (proj
 const unchecked = "unchecked"
 
 func artifacts(lock *lockfile, by *plan, from projectlane.Registries) (list []projectlane.Artifact) {
-	namedBy := map[string][]string{}
+	namedBy, needs := map[string][]string{}, map[string][]string{}
 	if by != nil {
+		for locator, list := range by.needs {
+			from := lock.below(lock.at[locator])
+			for _, n := range list {
+				if to := lock.below(lock.at[n.locator]); from != nil && to != nil && !slices.Contains(needs[from.locator], to.locator) {
+					needs[from.locator] = append(needs[from.locator], to.locator)
+				}
+			}
+		}
 		for locator, dir := range by.dirs {
 			for _, n := range by.needs[locator] {
 				if e := lock.below(lock.at[n.locator]); e != nil && !slices.Contains(namedBy[e.locator], dir) {
@@ -257,7 +265,7 @@ func artifacts(lock *lockfile, by *plan, from projectlane.Registries) (list []pr
 			hash = unchecked
 		}
 		slices.Sort(namedBy[e.locator])
-		a := projectlane.Artifact{Name: e.name, Version: version, Source: publicArchive(archive), Hash: hash, Path: e.locator, Optional: e.conditions != "", NamedBy: namedBy[e.locator]}
+		a := projectlane.Artifact{Name: e.name, Version: version, Source: publicArchive(archive), Hash: hash, Path: e.locator, Optional: e.conditions != "", NamedBy: namedBy[e.locator], Needs: needs[e.locator]}
 		list = append(list, a)
 		var aliases []string
 		for _, d := range e.descriptors {

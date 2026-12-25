@@ -460,10 +460,10 @@ func (r *Run) outcomeText(report projectlane.Report) (stake, todo string) {
 		return r.maliceText(report)
 	case class == "blocking_advisory":
 		return r.advisoryText(report, "blocking", "a blocking advisory",
-			"choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval or a followed advisory override also clears it)")
+			anotherVersion+", or run the command at an operator terminal to accept that exact artifact (a local exact approval or a followed advisory override also clears it)")
 	case class == "adverse_advisory":
 		return r.advisoryText(report, "adverse", "a high-severity advisory",
-			"choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval, a followed grant or a followed install allowance also clears it)")
+			anotherVersion+", or run the command at an operator terminal to accept that exact artifact (a local exact approval, a followed grant or a followed install allowance also clears it)")
 	case class == "wait":
 		return r.waitText(report)
 	case class == "private_origin_review":
@@ -521,7 +521,7 @@ func (r *Run) maliceText(report projectlane.Report) (string, string) {
 	if first.Signal == "private_origin" {
 		return text, "configure " + r.Manager.Tool() + " to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)"
 	}
-	return text, "remove it from the dependency graph; nothing clears malice"
+	return text, removeIt + "; nothing clears malice"
 }
 
 func (r *Run) advisoryText(report projectlane.Report, class, what, todo string) (string, string) {
@@ -540,7 +540,7 @@ func (r *Run) advisoryText(report projectlane.Report, class, what, todo string) 
 }
 
 func (r *Run) waitText(report projectlane.Report) (string, string) {
-	const todo = "retry on or after that date, name an older exact version, or run the command at an operator terminal (a standing acceptance of that exact artifact also clears it)"
+	const todo = "retry on or after that date, " + olderVersion + ", or run the command at an operator terminal (a standing acceptance of that exact artifact also clears it)"
 	var left []projectlane.CooldownWait
 	for _, w := range report.Cooldown.Waits {
 		if !w.Cleared {

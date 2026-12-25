@@ -120,6 +120,10 @@ type Occurrence struct {
 	// operator and changes nothing of the judgement.
 	extraneous bool
 
+	// needs are the paths of the entries this one names, and namedAt the
+	// directories of the project that name it, "" for the project itself.
+	needs, namedAt []string
+
 	// descriptor is the resolved string as written in the lockfile, before any
 	// redaction: binding judges what npm would fetch, not what is reported.
 	descriptor string

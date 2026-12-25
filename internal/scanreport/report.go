@@ -19,9 +19,12 @@ type Metadata struct {
 	Date      string `json:"date"`
 	Timestamp string `json:"timestamp"`
 	Target    string `json:"target"`
-	Strategy  string `json:"strategy"`
-	ScanMode  string `json:"scan_mode"`
-	SBOM      string `json:"sbom"`
+	// Project is the directory that was read, "" when it is not of this
+	// machine. Target is as the command named it, often ".".
+	Project  string `json:"project,omitempty"`
+	Strategy string `json:"strategy"`
+	ScanMode string `json:"scan_mode"`
+	SBOM     string `json:"sbom"`
 }
 
 // Keep the original per-root and source evidence, including fields that the

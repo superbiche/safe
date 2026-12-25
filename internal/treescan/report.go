@@ -28,7 +28,7 @@ func (r *run) publish(ev *evidence, j job) (report scanreport.Report, snapshot [
 	day := at.Format(time.DateOnly)
 	meta := scanreport.Metadata{
 		Machine: j.machine, Date: day, Timestamp: at.Format(isoSeconds),
-		Target: j.target, Strategy: j.strategy, ScanMode: j.mode,
+		Target: j.target, Project: j.project, Strategy: j.strategy, ScanMode: j.mode,
 	}
 	catalog, _ := kev.Store{Dir: r.data + "/ioc/catalogs"}.Read(at)
 	in := scanreport.Artifacts{

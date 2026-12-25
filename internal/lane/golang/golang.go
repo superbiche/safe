@@ -171,6 +171,29 @@ func (*command) Exact(version string) bool {
 
 func (*command) Releases() releases.Registry { return proxyRecords }
 
+// Again is a go get, which sets the version of any module, whoever needs it.
+func (c *command) Again(_ *lane.Run, picks []lane.Pick) []string {
+	var named, now []string
+	for _, pick := range picks {
+		asked := pick.Name
+		for _, word := range c.line.named {
+			path, _, _ := strings.Cut(word, "@")
+			if c.line.verb == "get" && (path == pick.Name || strings.HasPrefix(path, pick.Name+"/")) {
+				named, asked = append(named, word), path
+			}
+		}
+		now = append(now, asked+"@"+pick.Version)
+	}
+	if c.line.verb == "get" {
+		return append([]string{"go"}, lane.Reworded(c.args, named, now)...)
+	}
+	words := []string{"go"}
+	if c.line.dir != "" {
+		words = append(words, "-C", c.line.dir)
+	}
+	return append(append(words, "get"), now...)
+}
+
 // Fetch is for the archives of packages that bundle others. Go has none.
 func (*command) Fetch(*lane.Run, string, string, string) {}
 
