@@ -110,8 +110,10 @@ func (r *run) audit(targets []target) int {
 var innerGated = words("npm pnpm pn pnpx pnx bun yarn yarnpkg corepack vp vpx pip pip3 uv cargo go composer")
 
 // gateExec gates the tools exec installs on demand (its targets, and the
-// missing configured tools unless a setting turns that off) and the
-// command behind --, which mise runs afterwards.
+// missing configured tools unless a setting turns that off). mise starts the
+// command behind --. When that is a package manager, mise starts its gate
+// instead: the gate then finds the version mise selected first on PATH and
+// reads the variables mise set, as for a command typed in that environment.
 func (r *run) gateExec(args []string) int {
 	if code := r.parseSub("exec", args); code != 0 {
 		return code
@@ -132,27 +134,32 @@ func (r *run) gateExec(args []string) int {
 	if len(inner) == 0 || !innerGated[inner[0]] {
 		return 0
 	}
+	// A sandbox that hides the files hides safe's too.
+	for _, arg := range args[:len(args)-len(inner)] {
+		switch flag, _, _ := strings.Cut(arg, "="); flag {
+		case "--deny-all", "--deny-read", "--allow-read":
+			return r.g.Approve(Approval{
+				Subject:  "mise exec -- " + inner[0],
+				Event:    "MISE_SANDBOX",
+				Says:     "safe: " + flag + " keeps safe's gate from starting in the sandbox of mise exec. What " + inner[0] + " installs there would not be audited.",
+				Question: "safe: run it in the sandbox anyway, this once?",
+				Refusal:  "mise exec -- " + inner[0] + " — " + flag + " keeps safe's gate from starting in the sandbox, so what it installs would not be audited; leave that flag out (the other --deny flags can stay), or an operator runs the same command at their terminal and confirms",
+			})
+		}
+	}
+	r.gated = true
+	// The npm gate drops a script policy that mise's [env] sets. pnpm and bun
+	// would follow it.
+	if inner[0] != "pnpm" && inner[0] != "pn" && inner[0] != "bun" {
+		return 0
+	}
 	if code := r.loadOverlay(); code != 0 {
 		return code
 	}
-	// CARGO_HOME points cargo at a config.toml safe does not read.
-	if inner[0] == "cargo" && r.effective("CARGO_HOME") != "" {
-		r.say("safe: mise exec %s: %s selects a %s source safe cannot resolve advisories against — not audit-gated; review manually", inner[0], "CARGO_HOME", "cargo")
-		return 0
+	if name := r.overlay.scriptPolicy(); name != "" {
+		return r.refuse("safe: BLOCKED mise exec %s — the mise [env] overlay sets %s, which overrides the operator's script policy; remove it from the mise config (operator) and retry; details: safe explain", inner[0], name)
 	}
-	// mise applies its [env] after the gate scrubbed the script policy: a
-	// policy variable there would bring back what the scrub removed.
-	switch inner[0] {
-	case "npm", "pnpm", "pn", "bun":
-		if name := r.overlay.scriptPolicy(); name != "" {
-			return r.refuse("safe: BLOCKED mise exec %s — the mise [env] overlay sets %s, which overrides the operator's script policy; remove it from the mise config (operator) and retry; details: safe explain", inner[0], name)
-		}
-	}
-	dir, code := r.enter("to scan from the same place mise runs")
-	if code != 0 {
-		return code
-	}
-	return r.g.Inner(Inner{Args: inner, Env: r.env(), Dir: dir})
+	return 0
 }
 
 // checkSpec audits one target, given on the command line or read from the

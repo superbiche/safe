@@ -213,10 +213,6 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	case projectlane.OneShotReplaced:
 		r.Say("a one-shot decision names this path, but another directory stands on it now, so it is not honoured (safe run one-shot-project list)")
 	}
-	if r.Gate.AuditOnly && c.line.changes() {
-		// mise runs the user's own command after this pass, whatever is judged.
-		return r.OneShot("mise runs the original command after an audit that binds nothing")
-	}
 	if stop := r.Prepare(); stop != nil {
 		return stop
 	}

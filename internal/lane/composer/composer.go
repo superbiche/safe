@@ -170,9 +170,6 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	if stop := c.locate(r); stop != nil {
 		return stop
 	}
-	if r.Gate.AuditOnly {
-		return r.StartedElsewhere()
-	}
 	if pinned(r) {
 		return r.OneShot("the operator put this project on the one-shot route (safe run one-shot-project list)")
 	}
