@@ -18,16 +18,16 @@ arguments. Repeated flags use their last value.
 With `--publish` the command is silent unless it fails: the report is read
 where Vigie surfaces it, not on a terminal. `install.sh --tools-scan-timer`
 installs and enables `safe-tools-scan.timer`, a daily systemd user timer that
-runs `safe audit tools-scan --publish`; `safe release follow` keeps the flag on
-later installs.
+runs `safe audit tools-scan --publish`, then
+[`safe audit socket-prefetch`](safe-audit.md#scores-ahead-of-the-installs);
+`safe release follow` keeps the flag on later installs. A scan that fails stops
+the unit before the prefetch, which then waits for the next day.
 
 ## What is scanned
 
-- **Tools.** The core looks nothing up: `safe-audit` hands it the absolute paths of `mise`, `syft` and `grype` (`--mise`, `--syft`, `--grype`) and the
-  `PATH` its children get (`--tool-path`: the operator's own directories, then the system's). A tool that was not handed is reported missing, and the `PATH` the
-  core was started with is read by no part of it (a scanner found first on it runs nothing). All three are the operator's: `safe-audit` resolves them in the
-  operator's own directories and then the system's, never on the caller's `PATH`, `mise` included (a `mise` placed first there would answer that nothing is
-  installed and empty the report).
+- **Tools.** `mise`, `syft` and `grype` are the operator's: they are resolved in the operator's own directories and then the system's, and what
+  they start gets those directories as its `PATH`. The caller's `PATH` is not read: a `mise` placed first there would answer that nothing is
+  installed and empty the report. A tool that is not found is reported missing.
 - **Scope.** Every installed mise tool version a tracked config still
   references: `mise ls --installed --json` minus `mise ls --prunable --json`.
   A version only an old project pinned stays in scope until `mise prune`

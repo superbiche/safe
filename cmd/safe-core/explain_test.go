@@ -10,7 +10,6 @@ import (
 
 	"github.com/superbiche/safe/docs/contract"
 	"github.com/superbiche/safe/internal/host"
-	"github.com/superbiche/safe/internal/runcli"
 	"github.com/superbiche/safe/internal/wrapper"
 )
 
@@ -58,8 +57,12 @@ func TestTheContractNamesWhatIsGated(t *testing.T) {
 			t.Errorf("%s has a wrapper and is not in the contract", tool)
 		}
 	}
-	if own := strings.Fields(runcli.GateTools); !slices.Equal(own, wrapper.Tools) {
-		t.Errorf("safe run refuses %v, the wrappers are %v", own, wrapper.Tools)
+	// A wrapper without a gate refuses everything, and a gate without a wrapper
+	// is never asked.
+	gated := newGate(nil).Names()
+	slices.Sort(gated)
+	if want := slices.Sorted(slices.Values(wrapper.Tools)); !slices.Equal(gated, want) {
+		t.Errorf("the gate knows %q, the wrappers are %q", gated, want)
 	}
 	text := d.text()
 	for _, code := range []int{host.Policy, host.Operator, host.Blocked} {

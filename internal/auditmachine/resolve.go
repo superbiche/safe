@@ -29,16 +29,6 @@ type Resolver struct {
 	Cached         Entry
 }
 
-func NewResolver(list, system, caller string, dirs []string) (Resolver, error) {
-	r := Resolver{System: system, Caller: caller, Dirs: dirs}
-	data, err := readRegular(list, 0)
-	if err != nil {
-		return r, err
-	}
-	r.Tools, err = ParseTools(string(data))
-	return r, err
-}
-
 // ParseTools reads the text of tools.list.
 func ParseTools(list string) ([]Tool, error) {
 	var tools []Tool

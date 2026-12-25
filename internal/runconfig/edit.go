@@ -2,17 +2,17 @@ package runconfig
 
 import (
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/superbiche/safe/internal/gpgstatus"
+
 	"github.com/superbiche/safe/internal/jsonfile"
 )
 
-// EditRunner updates a private copy. The shell holds the link lock and
-// publishes the copy only after checking the receipt and requested change.
+// EditRunner records or forgets the real program of a runner name in the run
+// configuration. The caller holds the lock of the file.
 func EditRunner(file, op, runner, value string) error {
 	if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
 		return os.ErrInvalid
@@ -41,49 +41,6 @@ func validateRunnerEdit(op, runner, value string) error {
 			return os.ErrInvalid
 		}
 	default:
-		return os.ErrInvalid
-	}
-	return nil
-}
-
-// VerifyRunnerEdit checks a private proposal independently of the writer.
-// Check the requested field first, then compare everything else. In
-// particular, deleting a key and setting it to null are distinct edits.
-func VerifyRunnerEdit(original, proposal []byte, op, runner, value string) error {
-	if err := validateRunnerEdit(op, runner, value); err != nil {
-		return err
-	}
-	before, err := parseConfig(original)
-	if err != nil {
-		return err
-	}
-	after, err := parseConfig(proposal)
-	if err != nil {
-		return err
-	}
-	old, ok := before["runners"].(map[string]any)
-	if !ok && before["runners"] != nil {
-		return os.ErrInvalid
-	}
-	next, _ := after["runners"].(map[string]any)
-	key := runner + "_real"
-	got, present := next[key]
-	switch op {
-	case "save":
-		if got != value {
-			return os.ErrInvalid
-		}
-	case "clear":
-		if !present || got != nil {
-			return os.ErrInvalid
-		}
-	}
-	if old == nil {
-		before["runners"] = map[string]any{}
-	}
-	delete(old, key)
-	delete(next, key)
-	if !reflect.DeepEqual(before, after) {
 		return os.ErrInvalid
 	}
 	return nil

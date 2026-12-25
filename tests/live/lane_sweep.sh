@@ -95,7 +95,7 @@ printf '{"install":{"project_lane":true}}\n' > "${ROOTS}/config/run/config.json"
 ln -s "${node}/bin/node" "${WORK}/bin/node"
 ln -s "${node}/lib/node_modules/npm/bin/npm-cli.js" "${WORK}/bin/npm"
 RUN_PATH="${WORK}/bin:/usr/bin:/bin"
-no_socket() { lane_no_socket_check "${RUN_PATH}" "${HOME_DIR}" "${ROOT}/bin/safe-audit"; }
+no_socket() { lane_no_socket_check "${RUN_PATH}" "${HOME_DIR}" "${LAYOUT}/safe-audit"; }
 no_socket || { printf 'lane_sweep: a Socket program is reachable; nothing was run\n' >&2; exit 2; }
 # the argument the lane gives its projection for this npm's remote sources
 . "${ROOT}/tests/lib/lane-npm-args.sh"

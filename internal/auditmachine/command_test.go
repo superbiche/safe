@@ -24,7 +24,7 @@ func TestScanCommands(t *testing.T) {
 		{"repo-audit", []string{"--full", "./"}, "./", "full", []string{"desk"}},
 		{"machine-audit", nil, "", "source", []string{"desk"}},
 		{"machine-audit", []string{"--project", "a", "--project", "--full", "--deps-only"}, "--full", "deps", []string{"desk"}},
-		{"machine-audit", []string{"--machine", "a", "--machine", "b,b,"}, "", "source", []string{"b", "b"}},
+		{"machine-audit", []string{"--machine", "a", "--machine", "remote,remote,"}, "", "source", []string{"remote", "remote"}},
 		{"machine-audit", []string{"--all", "--machine", "other", "--project", "not local"}, "not local", "source", []string{"remote", "desk"}},
 	} {
 		c, err := ParseScan(test.cmd, test.args, "machines")
@@ -39,9 +39,12 @@ func TestScanCommands(t *testing.T) {
 	for _, cmd := range []string{"repo-audit", "machine-audit"} {
 		args := []string{"--no-cache", "--result-out", "missing/ignored", "--allow-missing-tools", "--verbose", "--result-out", "--full", "--verbose"}
 		c, err := ParseScan(cmd, args, "machines")
-		if err != nil || !c.NoCache || !c.AllowMissing || !c.Verbose || c.FilterPrivate || c.Result != "--full" || c.Mode != "source" {
+		if err != nil || !c.NoCache || !c.AllowMissing || !c.Verbose || c.FilterPrivate || c.LocalGrypeDB || c.Result != "--full" || c.Mode != "source" {
 			t.Errorf("%s: %+v %v", cmd, c, err)
 		}
+	}
+	if c, err := ParseScan("repo-audit", []string{"--grype-local-db", "--filter-private-npm"}, "machines"); err != nil || !c.LocalGrypeDB || !c.FilterPrivate {
+		t.Errorf("%+v %v", c, err)
 	}
 }
 
@@ -94,6 +97,7 @@ func TestScanCommandErrors(t *testing.T) {
 		{"repo-audit", []string{"--pip-requirement=x", "--result-out", "."}, "--pip-requirement file cannot be read: x"},
 		{"machine-audit", []string{"dir"}, "unknown machine-audit flag: dir"},
 		{"machine-audit", []string{"--filter-private-npm"}, "unknown machine-audit flag: --filter-private-npm"},
+		{"machine-audit", []string{"--grype-local-db"}, "unknown machine-audit flag: --grype-local-db"},
 		{"machine-audit", []string{"--machine"}, "--machine requires a comma-separated list"},
 		{"machine-audit", []string{"--project"}, "--project requires a path"},
 		{"machine-audit", []string{"--result-out", "dir/./missing/file"}, "--result-out directory is not writable: dir/./missing"},

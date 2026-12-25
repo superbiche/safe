@@ -11,23 +11,8 @@ import (
 	"github.com/superbiche/safe/internal/runconfig"
 )
 
-// The shell asks for refresh only after run-change-check confirms the edit.
-// The receipt covers the check, including skips and warnings.
-func runRefresh(args []string, stdin io.Reader, out, stderr io.Writer) int {
-	if len(args) != 1 || (args[0] != "host-allow" && args[0] != "private-registry") {
-		return 2
-	}
-	r, err := loadRoots()
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 100
-	}
-	refreshAfterEdit(r, args[0], stdin, stderr)
-	return writeToolFields(out, []string{"run-refresh/1", args[0], "handled"})
-}
-
-// Both entry points sign the local stores only, at the default destination.
-// Stdout may be a receipt pipe. The signers recheck the operator boundary.
+// refreshAfterEdit signs the local stores only, at the default destination.
+// The signers check the operator boundary again.
 func refreshAfterEdit(r roots.Roots, family string, stdin io.Reader, stderr io.Writer) {
 	refreshInstalls(r, stderr)
 	refreshExport(r, family, operatorTerminal(stdin, os.Getenv), stderr, func() int {

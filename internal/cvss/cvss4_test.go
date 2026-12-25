@@ -1,8 +1,10 @@
 package cvss
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -27,6 +29,35 @@ func TestScore4KnownAnswers(t *testing.T) {
 	for _, tc := range cases {
 		if got, ok := Score4(tc.Vector); !ok || got != tc.Score {
 			t.Errorf("%s => %v %v, want %v", tc.Vector, got, ok, tc.Score)
+		}
+	}
+}
+
+// tests/audit/cvss4_exhaustive.sh gives every base vector to FIRST's own
+// calculator and runs this on its answers: vector, ten times the score, band.
+func TestScore4Exhaustive(t *testing.T) {
+	name := os.Getenv("CVSS4_OFFICIAL")
+	if name == "" {
+		t.Skip("no answers of the reference calculator")
+	}
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 110096 { // 104976 base + 5120 BT/BTE
+		t.Fatalf("%d vectors", len(lines))
+	}
+	words := map[string]string{"moderate": "medium", "none": "unknown"} // FIRST's words and ours
+	for _, line := range lines {
+		want := strings.Split(line, "\t")
+		band := cmp.Or(words[want[2]], want[2])
+		tenths, err := strconv.ParseFloat(want[1], 64)
+		if err != nil {
+			t.Fatal(line, err)
+		}
+		if got, ok := Score4(want[0]); !ok || got != tenths/10 || Band(got) != band {
+			t.Errorf("%s => %v %v", line, got, ok)
 		}
 	}
 }

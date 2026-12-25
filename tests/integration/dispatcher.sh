@@ -49,9 +49,6 @@ shim="$tmp/bin"
 mkdir -p "$shim"
 safe_test_program "$ROOT" "$shim" safe || fail "lay out the dispatcher"
 safe_test_env_passthrough "$shim/safe" || fail "the copy of the dispatcher takes no fixture variables"   # the stub auditor reads its parameters from the environment (SAFE_TEST_*)
-mkdir -p "$tmp/lib"
-cp "$ROOT/lib/gate-lib.sh" "$tmp/lib/gate-lib.sh"
-cp "$ROOT/lib/gate-lib.sh" "$shim/safe-gate-lib.sh"   # installed-shaped: the library beside the dispatcher
 safe_test_write_roots "$shim" "$tmp/shim-roots" || fail "record for the shim directory"
 SHIMF="$(safe_test_front "$shim")"   # the cases name their stores per command (test parameters): the front binds them into the record
 
@@ -151,15 +148,15 @@ ln -s npm "$shim/composer"
 [[ "$("$SHIMF/safe" run --version)" == "safe-run mock" ]] || fail "safe run did not route"
 [[ "$("$SHIMF/safe" audit --version)" == "safe-audit mock" ]] || fail "safe audit did not route"
 [[ "$("$SHIMF/safe" install --allow-scripts cowsay@1.6.0)" == $'safe-run\tinstall\t--allow-scripts\tcowsay@1.6.0' ]] || fail "safe install did not route to safe run install"
-# Help and sandbox dispatch do not depend on the host gate library.
-nolib="$tmp/no-gate-lib"
-mkdir -p "$nolib/bin"
-safe_test_program "$ROOT" "$nolib/bin" safe || fail "lay out the dispatcher with no gate library"
-cp "$shim/safe-run" "$nolib/bin/safe-run"
-safe_test_write_roots "$nolib/bin" "$nolib/roots" || fail "record for the layout with no gate library"   # the record is not the gate library: help and sandbox dispatch still need it
-SAFE_CONFIG_DIR="$nolib/config" "$nolib/bin/safe" install --help >/dev/null || fail "install help requires gate-lib"
-[[ "$(SAFE_CONFIG_DIR="$nolib/config" "$nolib/bin/safe" install --sandbox cowsay@1.6.0)" == $'safe-run\tinstall\tcowsay@1.6.0' ]] || fail "sandbox dispatch requires gate-lib"
-pass "help and sandbox dispatch work without host gate library"
+# Help and sandbox dispatch need no auditor.
+alone="$tmp/no-auditor"
+mkdir -p "$alone/bin"
+safe_test_program "$ROOT" "$alone/bin" safe || fail "lay out the dispatcher with no auditor"
+cp "$shim/safe-run" "$alone/bin/safe-run"
+safe_test_write_roots "$alone/bin" "$alone/roots" || fail "record for the layout with no auditor"
+"$alone/bin/safe" install --help >/dev/null || fail "install help requires the auditor"
+[[ "$("$alone/bin/safe" install --sandbox cowsay@1.6.0)" == $'safe-run\tinstall\tcowsay@1.6.0' ]] || fail "sandbox dispatch requires the auditor"
+pass "help and sandbox dispatch work without an auditor"
 
 host_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes -g cowsay@1.6.0)"
 # the gate's result file is the leading ARGUMENT --result-out of the auditor (ticket 1682, B3): it sits between the program and its command
@@ -359,9 +356,8 @@ grep -Fq 'cargo-audit' "$PROJECT_OUT" || fail "project summary does not name the
 # bare usage error.
 PROJECT_ARGS=()
 # (a dispatcher with no auditor beside it: the one on PATH, the stub above, is never looked at)
-mkdir -p "$tmp/noaudit/bin" "$tmp/noaudit/lib"
+mkdir -p "$tmp/noaudit/bin"
 safe_test_program "$ROOT" "$tmp/noaudit/bin" safe || fail "lay out the dispatcher with no auditor"
-cp "$ROOT/lib/gate-lib.sh" "$tmp/noaudit/bin/safe-gate-lib.sh"
 safe_test_write_roots "$tmp/noaudit/bin" "$tmp/noaudit/roots" || fail "record for the layout with no auditor"
 PROJECT_SAFE="$(safe_test_front "$tmp/noaudit/bin")/safe" project_case audit-missing 100 "$project_dir" env
 grep -Fq 'safe: BLOCKED project audit' "$PROJECT_ERR" || fail "missing safe audit did not use the BLOCKED contract"

@@ -2,9 +2,9 @@
 # Hermetic suite: the project lane for pnpm, with the real pnpm 11 and 12 of this machine.
 #
 # pnpm runs for real, against the registry of tests/lib/js_registry.py behind the HTTPS proxy of tests/lib/https_front.py: it keeps its public
-# registry, and no request leaves the machine. The auditor is a stand-in that answers what a case gives it. A command starts at the
-# lane (cmd/safe-core/pnpm_lane_safetest.go), and what the lane hands over ends in a status of the suite's own (LEFT); the case `gate` goes through
-# `safe gate pnpm`. No case has an operator's terminal.
+# registry, and no request leaves the machine. The auditor is a stand-in that answers what a case gives it. A command starts at the lane
+# alone (cmd/safe-core/pnpm_lane_safetest.go), where what the lane hands over ends in a status of the suite's own (LEFT); the case `compiled` starts
+# at the gate. No case has an operator's terminal.
 #
 # Nothing is installed: a major version that is not on the machine is not tested, and the suite says so.
 # Arguments name the cases to run; none runs them all. SAFE_TEST_PNPM names other binaries of pnpm to use, with spaces.
@@ -72,7 +72,7 @@ fi
 
 await() { local tries; for (( tries = 0; tries < 200; tries++ )); do [[ -s "$1" ]] && return 0; sleep 0.05; done; return 1; }
 
-# setup <case>: a layout, a registry and an empty project. Sets CASE, LAYOUT, PROJ, USER_HOME, CONFIG, AUDIT and ENTRY.
+# setup <case>: a layout, a registry and an empty project. Sets CASE, LAYOUT, PROJ, USER_HOME, CONFIG, AUDIT and START.
 setup() {
   CASE="${WORK}/$1" PROJ="${WORK}/$1/project" USER_HOME="${WORK}/$1/home" CONFIG="${WORK}/$1/roots/config/run/config.json" AUDIT="${WORK}/$1/audit.json"
   MORE_ENV=()
@@ -82,7 +82,7 @@ setup() {
   LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
   install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-pnpm-lane"
   : > "${LAYOUT}/safe-pnpm-lane.bash"
-  ENTRY=("${LAYOUT}/safe-pnpm-lane")
+  START=("${LAYOUT}/safe-pnpm-lane")
   printf '{}' > "${CASE}/packages.json"
   printf '{"advisories":{},"blocklist":[],"socket":{},"gaps":[]}' > "${AUDIT}"
   {
@@ -127,8 +127,8 @@ caller() {
   env -i PATH="${CASE}/bin:${NODE_DIR}:/usr/bin:/bin" HOME="${USER_HOME}" LC_ALL=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" \
     HTTPS_PROXY="http://127.0.0.1:$(cat "${CASE}/front.port")" NODE_EXTRA_CA_CERTS="${TLS}/ca.pem" ${MORE_ENV[@]+"${MORE_ENV[@]}"} "$@"
 }
-# lane <pnpm words>: through the lane, in the project. Sets RC and OUT.
-lane() { OUT="$(cd "${PROJ}/${IN:-}" && caller "${ENTRY[@]}" "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- pnpm $*: ${RC}" "${OUT}"; }
+# lane <pnpm words>: a command, in the project. Sets RC and OUT.
+lane() { OUT="$(cd "${PROJ}/${IN:-}" && caller "${START[@]}" "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- pnpm $*: ${RC}" "${OUT}"; }
 # plain <pnpm words>: pnpm itself, to make a state a case starts from, or to see how it finds the tree afterwards.
 plain() { (cd "${PROJ}/${IN:-}" && caller "${PNPM}" "$@" 2>&1 </dev/null); }
 
@@ -334,10 +334,10 @@ case_words() {
   expect "the operator's switch turns the lane off, and the command says so" "${LEFT}" "install.project_lane is false"
 }
 
-# The gate of pnpm, with the lane in front of its ordinary gate.
-case_gate() {
-  setup gate && repair_project
-  ENTRY=("${LAYOUT}/safe" gate pnpm --)
+# The gate of pnpm has the lane in front of it.
+case_compiled() {
+  setup compiled && repair_project
+  START=("${LAYOUT}/safe" gate pnpm --)
   lane install --frozen-lockfile
   expect "safe gate pnpm goes through the lane" 0 "project lane: pnpm install" "2 already present (highest: critical)"
   same "the tree is installed" "$(version_of node_modules/stays)" 2.0.0

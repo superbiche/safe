@@ -123,7 +123,7 @@ grep -Eq '^[[:space:]]*env -u SAFE_TEST_ISOLATION_KEEP_TOOLS bash ' "$ROOT/tests
 pass 'aggregate keeps the live-tool opt local to live probes'
 
 live_tool_suites=(
-  "$ROOT/tests/live/npm_config_oracle.sh"
+  "$ROOT/tests/live/npm_option_oracle.sh"
   "$ROOT/tests/live/npm_abbrev_oracle.sh"
   "$ROOT/tests/live/composer_abbrev_oracle.sh"
   "$ROOT/tests/live/shim_delegation.sh"
@@ -169,7 +169,7 @@ cat > "$npm_prefix_stub" <<'STUB'
 #!/usr/bin/env bash
 if [[ $# -ge 2 && "$1" == prefix && "$2" == -g ]]; then
   if [[ "$PREFIX_MODE" == blocked ]]; then
-    printf 'safe: BLOCKED npm — safe gate library not found\n'
+    printf 'safe: BLOCKED npm — safe is not installed\n'
     exit 100
   elif [[ "$PREFIX_MODE" == warning ]]; then
     printf 'npm: warning: using the configured global prefix\n' >&2

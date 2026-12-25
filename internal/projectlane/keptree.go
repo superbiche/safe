@@ -4,9 +4,13 @@ package projectlane
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"syscall"
 )
@@ -21,6 +25,8 @@ import (
 // key of the plan, the name of the file the manager writes in each tree it
 // installs, and the identity of that file. A tree that somebody else made, or
 // that a manager changed since, has another file there, and is installed anew.
+// A manager that writes no such file has its tree known by the manifests of all
+// the packages in it.
 //
 // What a record does not say: nobody reads the files of the tree again. One
 // that was edited in place stays as it is, as with the manager itself.
@@ -28,7 +34,10 @@ import (
 const treeRecords = "installed-"
 
 type treeRecord struct {
-	Mark      string            `json:"mark"`
+	Mark string `json:"mark"`
+	// Files stand for the mark where the manager has none, by their paths in the
+	// project.
+	Files     []string          `json:"files,omitempty"`
 	Identity  string            `json:"identity"`
 	Key       string            `json:"key"`
 	Artifacts map[string]string `json:"artifacts"`
@@ -48,12 +57,29 @@ func FileIdentity(path string) string {
 	return fmt.Sprintf("%d:%d:%d.%09d", stat.Ino, stat.Size, stat.Ctim.Sec, stat.Ctim.Nsec)
 }
 
-func recordTree(state, project, root string, tree *dirHandle, record treeRecord) error {
-	if !validName(record.Mark) {
-		return fmt.Errorf("%q is not a plain name", record.Mark)
+// identity is what the tree has now where the record looks, empty when
+// something of it is not there.
+func (r treeRecord) identity(project string, tree *dirHandle) string {
+	if len(r.Files) == 0 {
+		if !validName(r.Mark) {
+			return ""
+		}
+		return FileIdentity(tree.procPath(r.Mark))
 	}
-	if record.Identity = FileIdentity(tree.procPath(record.Mark)); record.Identity == "" {
-		return fmt.Errorf("the tree has no %s to know it by", record.Mark)
+	all := sha256.New()
+	for _, file := range r.Files {
+		one := FileIdentity(project + "/" + file)
+		if one == "" || !filepath.IsLocal(file) {
+			return ""
+		}
+		fmt.Fprintf(all, "%s\x00%s\n", file, one)
+	}
+	return hex.EncodeToString(all.Sum(nil))
+}
+
+func recordTree(state, project, root string, tree *dirHandle, record treeRecord) error {
+	if record.Identity = record.identity(project, tree); record.Identity == "" {
+		return errors.New("the tree has nothing to know it by")
 	}
 	raw, err := json.Marshal(record)
 	if err != nil {
@@ -73,8 +99,8 @@ func knownTree(state, project, root string, tree *dirHandle) (record treeRecord,
 	for _, stored := range records {
 		raw, why := readTrusted(dir, stored.digest)
 		record = treeRecord{}
-		if why == "" && json.Unmarshal(raw, &record) == nil && validName(record.Mark) && record.Key != "" &&
-			record.Identity != "" && record.Identity == FileIdentity(tree.procPath(record.Mark)) {
+		if why == "" && json.Unmarshal(raw, &record) == nil && record.Key != "" &&
+			record.Identity != "" && record.Identity == record.identity(project, tree) {
 			return record, true
 		}
 	}
@@ -197,6 +223,10 @@ func (t *transaction) keeps() (BindReport, bool) {
 // command installs again, so a failure is no error.
 func (t *transaction) remember() {
 	if layout := t.req.Layout; layout != nil && layout.Key != "" && t.stagedTree != nil && !t.noTree {
-		_ = recordTree(t.req.StateDir, t.req.Project, t.root, t.stagedTree, treeRecord{Mark: layout.Mark, Key: layout.Key, Artifacts: layout.Artifacts})
+		record := treeRecord{Mark: layout.Mark, Key: layout.Key, Artifacts: layout.Artifacts}
+		if layout.Files != nil {
+			record.Files = layout.Files()
+		}
+		_ = recordTree(t.req.StateDir, t.req.Project, t.root, t.stagedTree, record)
 	}
 }

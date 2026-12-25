@@ -92,12 +92,9 @@ for marker in CODEX_THREAD_ID CODEX_CI CLAUDECODE OPENCODE; do
     rc=0
     pty_run env "$marker=fixture" "$RUN" private-registry "$verb" p-npm >"$tmp/out" 2>&1 || rc=$?
     [[ $rc == 102 && ! -e $policy ]] || fail "$marker allowed $verb: $rc"
-    rc=0
-    pty_run env "$marker=fixture" "$LAYOUT/safe-core" run private-registry "$verb" p-npm >"$tmp/out" 2>&1 || rc=$?
-    [[ $rc == 102 && ! -e $policy ]] || fail "$marker allowed native $verb: $rc"
   done
 done
-pass "all agent markers prevent local registry edits on both entry points"
+pass "all agent markers prevent local registry edits"
 
 # Keep stdin on the fixture terminal while its parent captures stdout.
 pty_run /usr/bin/bash -c 'exec "$@" >"$tmp/captured"' _ "$RUN" private-registry add p-npm --ecosystem npm --origin "$NPM_ORIGIN" --namespace '@p/*' > "$tmp/out" 2>&1 \
@@ -127,23 +124,14 @@ signers "$fpr"
 # visit the host statement, seed other stores or take a preview lock.
 (
   set -eu
-  for mode in public native; do
-    if [[ $mode == public ]]; then runner=("$RUN"); else
-      native=$(safe_test_layout "$ROOT" "$tmp/native" --roots-under "$tmp/native-roots" --strict-env)
-      safe_test_signed_runner "$tmp/native-signed" "$native/safe-core" "$tmp/bin"
-      runner=("$tmp/native-signed" run)
-      safe_test_set_roots "$native" "home=$HOME" "config=$HOME/.config/safe" "data=$tmp/native-data" "cache=$tmp/native-cache"
-    fi
-    { "${runner[@]}" private-registry follow --from "$SYNC" --dry-run >"$tmp/body" 2>"$tmp/diag"; read -r line; } <<<caller
-    [[ $line == caller && ! -s "$tmp/body" && ! -e "$ledger" && ! -e "$ledger.lock" ]]
-    grep -q 'would follow private registries from rainbow' "$tmp/diag"
-    "${runner[@]}" private-registry follow --from "$SYNC" >"$tmp/body" 2>"$tmp/diag"
-    [[ ! -s "$tmp/body" && ! -e "$policy" && ! -e "$SAFE_RUN_CONFIG_DIR/host-allow.json" && ! -e "$SAFE_RUN_CONFIG_DIR/follow-state.json" ]]
-    jq -e --arg key "$fpr" '.origins.rainbow | .signer == $key and .registries["p-npm"] != null' "$ledger" >/dev/null
-    if [[ $mode == public ]]; then cp "$ledger" "$tmp/public.ledger"; else cmp "$ledger" "$tmp/public.ledger"; fi
-    rm "$ledger" "$ledger.lock"
-  done
-  pass "private-only preview and apply ignore the signed host statement and agree across both runners"
+  { "$RUN" private-registry follow --from "$SYNC" --dry-run >"$tmp/body" 2>"$tmp/diag"; read -r line; } <<<caller
+  [[ $line == caller && ! -s "$tmp/body" && ! -e "$ledger" && ! -e "$ledger.lock" ]]
+  grep -q 'would follow private registries from rainbow' "$tmp/diag"
+  "$RUN" private-registry follow --from "$SYNC" >"$tmp/body" 2>"$tmp/diag"
+  [[ ! -s "$tmp/body" && ! -e "$policy" && ! -e "$SAFE_RUN_CONFIG_DIR/host-allow.json" && ! -e "$SAFE_RUN_CONFIG_DIR/follow-state.json" ]]
+  jq -e --arg key "$fpr" '.origins.rainbow | .signer == $key and .registries["p-npm"] != null' "$ledger" >/dev/null
+  rm "$ledger" "$ledger.lock"
+  pass "private-only preview and apply ignore the signed host statement"
 )
 [[ $? == 0 ]] || fail "private-only follow: $(cat "$tmp/diag")"
 "$RUN" host-allow follow --dry-run > "$tmp/out" 2>&1 || fail "dry run: $(cat "$tmp/out")"
@@ -209,26 +197,7 @@ set_host rainbow
 mv "$SAFE_RUN_CONFIG_DIR" "$tmp/follower-config"; mv "$tmp/origin-config" "$SAFE_RUN_CONFIG_DIR"
 cp "$tmp/statement-gen2.json" "$statement"; cp "$tmp/statement-gen2.json.asc" "$statement.asc"
 sleep 1
-# Lose the receipt after real publication. The local change still succeeds,
-# and the diagnostic must leave open which generation the follower will see.
-mv "$LAYOUT/safe-core" "$LAYOUT/real-core" || fail "stage transfer fixture"
-cat > "$LAYOUT/safe-core" <<'STUB'
-#!/usr/bin/bash
-dir=${0%/*}
-if [[ $1 == run-refresh && $2 == private-registry ]]; then
-  echo called >>"$dir/sign-calls"
-  "$dir/real-core" "$@" || exit 1
-  exit 1
-fi
-exec "$dir/real-core" "$@"
-STUB
-chmod +x "$LAYOUT/safe-core" || fail "prepare transfer fixture"
-pty_run "$RUN" private-registry remove p-npm > "$tmp/out" 2>&1 || fail "origin remove"
-mv "$LAYOUT/real-core" "$LAYOUT/safe-core" || fail "restore core"
-[[ $(<"$LAYOUT/sign-calls") == called ]] && grep -q 'unconfirmed' "$tmp/out" &&
-  grep -q 'inspect the statement' "$tmp/out" && ! grep -q 'was not refreshed' "$tmp/out" ||
-  fail "uncertain publication after removal: $(cat "$tmp/out")"
-pass "a lost signature receipt after publication neither retries nor claims the old statement remains"
+pty_run "$RUN" private-registry remove p-npm > "$tmp/out" 2>&1 || fail "origin remove: $(cat "$tmp/out")"
 set_host agent-dev
 mv "$SAFE_RUN_CONFIG_DIR" "$tmp/origin-config"; mv "$tmp/follower-config" "$SAFE_RUN_CONFIG_DIR"
 "$RUN" host-allow follow > "$tmp/out" 2>&1 || fail "follow gen3: $(cat "$tmp/out")"

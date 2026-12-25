@@ -23,6 +23,7 @@ func TestHostUpdateFlow(t *testing.T) {
 	}{
 		{"clean", "y\n", "removable", 0, 1, 1, 0, "updated"},
 		{"cancel", "n\n", "", 0, 0, 0, 1, "aborted"},
+		{"captured output", "n\n", "", 0, 0, 0, 1, "aborted"},
 		{"short", "y", "", 0, 0, 0, 1, "aborted"},
 		{"nul", "y\x00\n", "", 0, 0, 0, 1, "aborted"},
 		{"adverse", "y\nn\n", "keep", 10, 1, 0, 1, "anyway?"},
@@ -107,7 +108,7 @@ func TestHostUpdateFlow(t *testing.T) {
 				return []byte(metadata), nil
 			}
 			var prompt, diag bytes.Buffer
-			rc := reviewHostGrant(r, "update", []string{"@ORG/pkg@2.0.0"}, strings.NewReader(tc.input), &prompt, &diag, true, 91*time.Second, audit, fetch)
+			rc := reviewHostGrant(r, "update", []string{"@ORG/pkg@2.0.0"}, strings.NewReader(tc.input), &prompt, &diag, tc.name != "captured output", 91*time.Second, audit, fetch)
 			if rc != tc.rc || audits != tc.audits || fetches != tc.fetches || !strings.Contains(diag.String()+prompt.String(), tc.message) || strings.Contains(diag.String(), "[y/N]") || !strings.Contains(prompt.String(), "update @org/pkg from 1.0.0 to 2.0.0?") {
 				t.Fatal(rc, audits, fetches, diag.String())
 			}

@@ -498,6 +498,10 @@ func TestThePreviousTreesRecordIsReadOnceAndNeverThroughALink(t *testing.T) {
 	}
 	unreadable("a pipe")
 	os.Remove(record)
+	write(t, record, "{}")
+	os.Truncate(record, maxTreeRecord+1)
+	unreadable("a record above the limit")
+	os.Remove(record)
 	os.Symlink(os.DevNull, record)
 	unreadable("a link")
 	os.RemoveAll(r.Project + "/node_modules")
@@ -764,14 +768,8 @@ func TestTheReportNamesWhatWasRepairedAndWhatStays(t *testing.T) {
 
 func TestACommandThatAnotherProgramStarts(t *testing.T) {
 	r, _ := newRun(t, tool{})
-	for via, want := range map[string]string{
-		"":         "mise exec -- tool install is not covered by the project lane: mise would",
-		"mise":     "mise exec -- tool install is not covered by the project lane: mise would",
-		"corepack": "corepack tool install is not covered by the project lane: corepack would",
-	} {
-		r.Verb, r.Gate.Via = "install", via
-		if stop := r.StartedElsewhere(); !strings.HasPrefix(stop.Stake, want) || stop.Code != host.Policy {
-			t.Errorf("%q: %+v", via, stop)
-		}
+	r.Verb, r.Gate.Via = "install", "corepack"
+	if stop := r.StartedElsewhere(); !strings.HasPrefix(stop.Stake, "corepack tool install is not covered by the project lane: corepack would") || stop.Code != host.Policy {
+		t.Errorf("%+v", stop)
 	}
 }

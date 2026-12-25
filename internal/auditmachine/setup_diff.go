@@ -88,6 +88,6 @@ func ParseSetupDiff(command string, args []string, machinesFile, defaultBundle s
 		selectors = []string{"--one", positional}
 	}
 	var err error
-	c.Targets, err = commandTargets(machinesFile, selectors)
+	c.Targets, err = Select(machinesFile, selectors)
 	return c, err
 }

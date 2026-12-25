@@ -10,9 +10,6 @@ import (
 func installed(t *testing.T, record string) string {
 	t.Helper()
 	d := t.TempDir()
-	if err := os.WriteFile(filepath.Join(d, "safe-gate-lib.sh"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
 	if record != "" {
 		if err := os.WriteFile(filepath.Join(d, "safe-roots"), []byte(strings.ReplaceAll(record, "@BIN@", d)), 0o644); err != nil {
 			t.Fatal(err)
@@ -76,8 +73,8 @@ func TestBinResolvedThroughLink(t *testing.T) {
 func TestDevCheckoutDefault(t *testing.T) {
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, "bin"), 0o755)
-	os.MkdirAll(filepath.Join(root, "lib"), 0o755)
-	os.WriteFile(filepath.Join(root, "lib", "gate-lib.sh"), nil, 0o644)
+	os.MkdirAll(filepath.Join(root, "cmd", "safe-core"), 0o755)
+	os.WriteFile(filepath.Join(root, "cmd", "safe-core", "main.go"), nil, 0o644)
 	r, err := Load(filepath.Join(root, "bin"))
 	if err != nil || r.Source != "dev-checkout" || !strings.HasSuffix(r.Config, ".safe-dev-roots/config") {
 		t.Fatalf("got %+v, %v", r, err)

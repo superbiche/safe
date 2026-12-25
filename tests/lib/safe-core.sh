@@ -50,7 +50,7 @@ safe_core_test_prepare() {
 
 # safe_test_layout <repo-root> <dir> [--tools-dir <dir>] [--floor <N>] [--roots-under <dir>] [--root key=<dir>]...
 # Lays out an installed-shaped copy of safe in <dir>: the dispatcher, safe-run,
-# safe-audit, the gate library, the agent contract and the tools list beside them (as install.sh writes them) and the
+# safe-audit, the agent contract and the tools list beside them (as install.sh writes them) and the
 # core built by safe_core_test_prepare (when it was built). Copies, never
 # links: a component finds its siblings from its own RESOLVED location, so a
 # link would resolve back into the checkout. Prints <dir>.
@@ -148,7 +148,6 @@ safe_test_layout() {
     if [[ -f "$dir/$prog.bash" ]]; then shell_programs+=("$prog.bash")
     elif [[ -f "$root/bin/$prog" ]]; then shell_programs+=("$prog"); fi
   done
-  [[ ! -f "$root/lib/gate-lib.sh" ]] || install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
   install -m 0644 "$root/docs/contract/agent-contract.json" "$dir/safe-agent-contract.json" || return 1
   install -m 0644 "$root/share/tools.list" "$dir/safe-tools.list" || return 1
   install -m 0644 "$root/share/env.list" "$dir/safe-env.list" || return 1
@@ -157,7 +156,7 @@ safe_test_layout() {
       sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${tools_dir}:/usr/bin:/bin#" "$dir/$prog" || return 1
       grep -q "^SAFE_SYSTEM_PATH=${tools_dir}:" "$dir/$prog" || return 1
     fi
-    if [[ -n "$probe_dir" && ( "${prog%.bash}" == safe-audit || "${prog%.bash}" == safe-run ) ]]; then
+    if [[ -n "$probe_dir" && "${prog%.bash}" == safe-run ]]; then
       sed -i "s#^TOOL_PROBE_DIRS=(\$#TOOL_PROBE_DIRS=(\n  \"${probe_dir}\"#" "$dir/$prog" || return 1
       grep -qF "  \"${probe_dir}\"" "$dir/$prog" || return 1
     fi
@@ -188,15 +187,9 @@ safe_test_layout() {
   if (( strict_env )); then
     for prog in ${shell_programs[@]+"${shell_programs[@]}"}; do sed -i "1s|.*|${SAFE_TEST_INTERPRETER_LINE}|" "$dir/$prog" || return 1; done
   fi
-  # the KEV address is a constant of the auditor (ticket 1682, B3): a suite that needs another one edits the COPY it lays out, never the program of the checkout.
-  # Since ticket 2331 the advisory readers fetch the catalog themselves when it is due: a layout that names no address gets a closed loopback port
+  # The KEV address is a constant of the auditor, and a parameter of its test build. Since ticket 2331 the advisory readers fetch the catalog themselves when it is due: a layout that names no address gets a closed loopback port
   # (connection refused at once), so that no suite reaches CISA and none waits on the network; the readers then keep the most severe band.
   kev_url="${kev_url:-http://127.0.0.1:1/safe-test-kev-closed.json}"
-  if [[ -n "$kev_url" && -f "$root/bin/safe-audit" ]]; then
-    prog=safe-audit; [[ ! -f "$dir/safe-audit.bash" ]] || prog=safe-audit.bash
-    sed -i "s#^DEFAULT_CISA_KEV_URL=.*\$#DEFAULT_CISA_KEV_URL=\"${kev_url}\"#" "$dir/$prog" || return 1
-    grep -qF "DEFAULT_CISA_KEV_URL=\"${kev_url}\"" "$dir/$prog" || return 1
-  fi
   if [[ -n "${SAFE_TEST_CORE:-}" && -x "${SAFE_TEST_CORE}" ]]; then
     install -m 0755 "$SAFE_TEST_CORE" "$dir/safe-core" || return 1
   fi
@@ -293,7 +286,7 @@ AUDIT
 
 # safe_test_deny_network <installed-bin-dir> <deny-dir>
 # For a suite that installs safe for real (install.sh into an isolated home) and runs the gate: the programs look for `curl` only in their own PATH, so a stub on the
-# caller's PATH never reaches the auditor. The installed copies get <deny-dir> in front of /usr/bin:/bin (the suite's own copies, after the production PATH was checked):
+# caller's PATH never reaches the auditor. Build the core first (safe_core_test_prepare). The installed copies get <deny-dir> in front of /usr/bin:/bin (the suite's own copies, after the production PATH was checked):
 # its curl refuses (exit 7) and answers "no advisory" to the one batch question the scanner adapter's host puts, so nothing in the suite reaches the registry or the
 # advisory service and the blocklist decides without either. A suite registered in run-all must pass with no network at all (`unshare -c -n bash <suite>`).
 safe_test_deny_network() {
@@ -308,38 +301,28 @@ printf 'curl: (7) no network in this suite\n' >&2
 exit 7
 CURL
   chmod +x "$deny/curl" || return 1
-  # The compiled programs are told by the parameters file beside them, the Bash ones by their text.
-  printf 'system_path=%s:/usr/bin:/bin\n' "$deny" >> "$bin/safe-test-seams" || return 1
-  for prog in safe safe-audit safe-run; do
-    [[ -f "$bin/$prog" && "$(head -c 2 -- "$bin/$prog")" == '#!' ]] || continue
-    sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${deny}:/usr/bin:/bin#" "$bin/$prog" || return 1
-    grep -q "^SAFE_SYSTEM_PATH=${deny}:" "$bin/$prog" || return 1
-  done
+  # The installed binary is a release, which reads no test parameter: the test build takes its place.
+  [[ -n "${SAFE_TEST_CORE:-}" ]] && install -m 0755 "$SAFE_TEST_CORE" "$bin/safe-core" || return 1
+  safe_test_set_system_path "${deny}:/usr/bin:/bin" "$bin"/safe "$bin"/safe-audit "$bin"/safe-run
 }
 
-# safe_test_as_dispatcher <dir> <audit stub> [<run stub>]
-# For a suite that SOURCES the dispatcher's definitions (`source <(sed '/^argv0=/,$d' bin/safe)`) and the gate library into its own shell: the
-# sourced code takes its siblings from the directory the dispatcher was run from. The dispatcher assigns that directory (SAFE_DIR) and the
-# components under it from its own resolved location; a sourced copy has no location of its own, so the suite assigns the same variables
-# here, over <dir>, where <audit stub> (and <run stub>) are linked as `safe-audit` and `safe-run`. White-box: nothing the environment holds
-# is read, and nothing an installed gate can reach.
-safe_test_as_dispatcher() {
-  local dir="$1"
-  mkdir -p "$dir" || return 1
-  [[ "$2" -ef "$dir/safe-audit" ]] || ln -sf "$2" "$dir/safe-audit" || return 1
-  [[ -z "${3:-}" || "$3" -ef "$dir/safe-run" ]] || ln -sf "$3" "$dir/safe-run" || return 1
-  SAFE_DIR="$dir"
-  AUDIT_EXE="$dir/safe-audit"
-  RUN_EXE="$dir/safe-run"
-  CORE_EXE="$dir/safe-core"
-  export SAFE_DIR
-  # the roots (ticket 1682, B2): the sourced dispatcher text reads no record at source time (the suites drop that one line: a sourced copy has no location of its own); this directory
-  # gets a record of its own, as a layout does, and the sourced reader reads it
-  [[ -f "$dir/safe-roots" ]] || safe_test_write_roots "$dir" "${dir%/}.roots" || return 1
-  # the case's own names for the stores (the test parameters a front translates) go into this record the same way; in a subshell: the suite keeps its own variables
-  local front; front="$(safe_test_front "$dir")" || return 1
-  ( FRONT_LAYOUT="$dir"; FRONT_TEST_ROOT="${SAFE_TEST_ROOT:?}"; . "$front/front-lib.sh"; front_bind ) || return 1
-  safe_roots_load "$dir"
+# safe_test_set_seam <program> <key> <value>: a test parameter of a compiled program, in the file its test build reads beside it.
+safe_test_set_seam() {
+  local file; file="$(dirname -- "$1")/safe-test-seams"
+  { grep -v "^$2=" "$file" 2>/dev/null; printf '%s=%s\n' "$2" "$3"; } > "$file.new" && mv -f "$file.new" "$file"
+}
+
+# safe_test_set_system_path <path> <program>...: the PATH the copies of the programs use for the system tools they start, a Bash file's line or a compiled program's parameter.
+safe_test_set_system_path() {
+  local value="$1" prog; shift
+  for prog in "$@"; do
+    if [[ "$(head -c 2 -- "$prog")" == '#!' ]]; then
+      sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${value}#" "$prog" || return 1
+      grep -qxF "SAFE_SYSTEM_PATH=${value}" "$prog" || return 1
+    else
+      safe_test_set_seam "$prog" system_path "$value" || return 1
+    fi
+  done
 }
 
 # safe_test_installer <repo-root> <dest> [<passwd-home>]
@@ -393,14 +376,9 @@ safe_test_write_roots() {
 # safe_test_root <layout-dir> <key> : the root a layout's record names (a suite reads its paths from here, never from a variable)
 safe_test_root() { sed -n "s/^$2=//p" "$1/safe-roots"; }
 
-# safe_test_ported <program>: whether the layouts start the Go of a program: the checkout has no Bash of it, or SAFE_TEST_PORT names it. A case about a process the Go does not have (a jq that
-# fails, a core that is missing, lies or is of another release) runs only when this is false, and goes with the Bash.
-SAFE_TEST_PROGRAMS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/bin"
-safe_test_ported() { [[ ! -f "$SAFE_TEST_PROGRAMS_DIR/$1" || " ${SAFE_TEST_PORT:-} " == *" $1 "* ]]; }
-
-# safe_test_shell <layout-dir> <program>: the Bash file of a program in a layout, for a suite that sources it. Under SAFE_TEST_PORT the port has the program's name and the layout keeps
-# the Bash beside it.
-safe_test_shell() { if [[ -f "$1/$2.bash" ]]; then printf '%s\n' "$1/$2.bash"; else printf '%s\n' "$1/$2"; fi; }
+# safe_test_ported <program>: whether the layouts start the Go of a program that still has a Bash file (SAFE_TEST_PORT). A case about a process the Go
+# does not have runs only when this is false, and goes with the Bash.
+safe_test_ported() { [[ " ${SAFE_TEST_PORT:-} " == *" $1 "* ]]; }
 
 # safe_test_set_aside <layout-dir> <program>: moves a program of a layout to <program>.real, for a suite that puts a stand-in in its place and still wants the real one for some commands.
 # A compiled program is chosen by the name it is started under, so its .real starts it under its own.

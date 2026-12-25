@@ -80,7 +80,7 @@ safe runs, each with a class:
 | class | looked up | tools |
 |---|---|---|
 | `plain` | `/usr/bin` and `/bin` only | `jq`, `timeout`, `sed`, `grep`, `awk`, `curl`, `git`, `flock`, `ssh`, `tar`, `podman`, `python3`, … (the file lists all of them) |
-| `delegate` | the caller's PATH, first non-wrapper | `npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise`: the tool the gate fronts is the operator's own installation of it, and it runs with the PATH the caller had |
+| `delegate` | the caller's PATH, first non-wrapper | `npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer mise`: the tool the gate fronts is the operator's own installation of it, and it runs with the PATH the caller had |
 | `project` | the caller's PATH, beside `npm` | `node`: the project's own version |
 | `probed` | the tool cache, then the install directories; never the caller's PATH | `socket`, `osv-scanner`, `syft`, `grype`, `govulncheck`, `cargo-audit`, `pip-audit`, `bw-env-run` |
 
@@ -118,8 +118,7 @@ Unreadable private policy or malformed signer settings stop the lookup.
 `private-registries.json` and `private-follow-state.json` hold the
 operator-managed trust for owner-controlled private registries (trusted
 origins): the local registry policy and the statements followed from fleet
-origins. Both `safe run private-registry` and `safe-core run private-registry`
-use the recorded roots. Local edits and forgetting an origin require an
+origins. `safe run private-registry` uses the recorded roots. Local edits and forgetting an origin require an
 operator terminal. Signed follow checks the pinned signer. See
 [private registries](private-registries.md).
 
@@ -139,54 +138,53 @@ up to ten seconds before reading and replacing the file. This covers parallel
 checks, confirmations, and both direct and project revocations. The lock
 stays on the directory when the file is replaced.
 
-`install-known.json` is machine-written by `safe audit package-audit --gate install`:
-one latest entry per `ecosystem:name` recording the pinned resolved version that
-passed a clean version-aware check, the reasons, and a pointer to the check
-receipt. Its `approvals` map also retains exact ecosystem/name/version/source
-consent from gate confirmations independently of the latest audit evidence.
-New confirmations include the decision that produced them. A typed override
-retains its advisory IDs across subsequent answers. For sharing, an unnamed
-project dependency has a separate `closure` scope, even when the same
-version has a named install decision. Older approvals
-stay local. With [install peers](safe-run.md#install-peers) configured,
-`install_versions` keeps separate source-bound GO and tolerated WARN
-versions, so accepting another version does not withdraw the first one.
-Removing adverse evidence from the latest slot also removes the affected
-version from this set. Only the latest GO receipt supplies offline evidence.
-Later audits still run, but reuse that consent without another terminal prompt;
-revoking stale clean evidence does not erase an operator decision. Removing the
-corresponding `approvals` entry withdraws that local consent. Legacy
-`packages` receipts cannot prove operator presence and grant no install consent. Source identity binds the effective registry
-selectors, not a content digest: replaced bytes under the same registry version
-are not detected by this consent store. Package-manager integrity checks remain
-responsible for artifact integrity. Clean evidence still supports the separate
-offline/timeout fallback within `install.auto_allow_ttl_days` (it reads `GO`
-receipts only, and still does); no `safe run` exec path consults install
-consent. Across both today's install gate and the project lane, a receipt that
-states clean evidence (`GO`) is always removed when evidence on its artifact is
-adverse, whereas an operator-decision receipt (`WARN_TTY_OVERRIDE`,
-`GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`, `WARN_TOLERATED`) is protected
-while the artifact resolves to one version, is not `BLOCK`ed, passes the
-blocklist, and still has the operator's own local authority on this machine
-(local approval or a local non-followed `host-allow` pin on the default
-source): adverse `WARN` checks leave it in place, and non-terminal writers
-(`GO`, `GO_PENDING_SOCKET`, `WARN_TOLERATED`, and the receipt writes of
-followed passes) leave it untouched so signed exports keep carrying the
-allowance. Any `BLOCK` (including an advisory-only `BLOCK` that passes locally
-on an approval), an unreadable blocklist, the operator's own authority gone
-(neither a matching local approval nor a matching local non-followed
-`host-allow` pin on the default source), another source or version, or a
-followed-only pass with no local authority still removes or overwrites the
-receipt. While a confirmation's receipt is protected, a clean
-check of that exact artifact records no `GO`, so the timeout fallback does not
-serve that artifact. A confirmation's receipt (`WARN_TTY_OVERRIDE`,
-`GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`) that is already gone is never
-written again without an operator terminal — that covers a machine that lost
-it before this change, a blocking advisory that later stops blocking, an unreadable blocklist,
-and a receipt evicted by another version of the same package (one `.packages`
-slot per `ecosystem:name`): the origin keeps passing on its approval and no
-prompt asks again. A clean (`GO`) or tolerated (`WARN_TOLERATED`) receipt is
-written again by the next check that earns it. Operator
+`install-known.json` is machine-written by `safe audit package-audit --gate install`
+and `safe audit record-installed`. It keeps two kinds of record apart.
+
+**Evidence** is what the last check of a package gave: one `packages` entry per
+`ecosystem:name`, with the resolved version, the verdict, the reasons, the
+source and a pointer to the check receipt. The next check replaces it, and a
+check that finds something adverse removes it. Only a `GO` entry serves the
+offline/timeout fallback, within `install.auto_allow_ttl_days`. No
+`safe run` exec path consults it. With
+[install peers](safe-run.md#install-peers) configured, `install_versions` also
+keeps every source-bound version that passed, so accepting another version does
+not withdraw the first one.
+
+**A decision** is what the operator accepted at a terminal: one `approvals` row
+per exact ecosystem, name, version and source, with the kind of confirmation
+and, for a typed override, the advisories it accepted. Later audits still run,
+but reuse that consent without another terminal prompt. Another version, a clean
+check or an adverse check never replaces or removes it. For sharing, an
+unnamed project dependency has a separate `closure` scope, even when the same
+version has a named install decision. An approval recorded without its kind (an
+older release) stays local.
+
+A decision of a kind that travels (`WARN_TTY_OVERRIDE`, `GO_SOCKET_DECLINED`,
+`GO_PENDING_CONFIRMED`, a confirmed tolerated WARN) has an `allowed` date while
+the artifact passes here. The signed export states those that have it. A
+`BLOCK` or an unreadable blocklist takes the date away, and the next check that
+lets the artifact pass gives it back. So a follower may install what the origin
+installs on its approval, and nothing else.
+
+To see the approvals of this machine, and to take one back at your terminal:
+
+```bash
+safe audit approvals
+safe audit approvals remove npm:left-pad@1.3.0
+```
+
+The removal takes the exact ecosystem, name, version and source (`--source`,
+as the list prints it, when it is not the default registry). It also removes
+the evidence of that artifact, and the next install is judged again. Followers
+keep the allowance until they read the next signed statement. An operator who
+lost a decision restates it the same way: remove the approval, then install
+again at the terminal.
+
+Source identity binds the effective registry selectors, not a content digest:
+replaced bytes under the same registry version are not detected by this store.
+Package-manager integrity checks remain responsible for artifact integrity. A
+`packages` entry never proves operator presence and grants no install consent. Operator
 host-execution trust stays in `host-allow.json`, which is TTY-gated and
 unchanged.
 
@@ -286,7 +284,8 @@ pass and warnings under `environment.release_follow`.
       "cache_ttl_days": 7,
       "cache_dir": "~/.cache/safe/socket",
       "ecosystems": ["npm", "python"],
-      "fresh_window_days": 7
+      "fresh_window_days": 7,
+      "prefetch_daily_units": 300
     }
   }
 }
@@ -315,11 +314,10 @@ pass and warnings under `environment.release_follow`.
   `install.project_lane` is the boolean `false`.** No file, no key, a file that does not parse, several documents,
   `"false"`, `0` or `null` leave it on: only the plain `false` of one object turns it off, and only that file counts (no
   variable names another and the caller's home is not read; a link at that path is followed, as for every other key of the
-  file: whoever can write the configuration root can write the switch). `bin/safe-run` and `safe doctor` read the same rule; `safe doctor`
+  file: whoever can write the configuration root can write the switch). `safe-run` and `safe doctor` read the same rule; `safe doctor`
   says the state and, when the lane is on, runs its offline readiness reading for this machine and this session (see
   [The npm project lane: machine readiness](#the-npm-project-lane-machine-readiness-safe-doctor)). With the lane off, an npm project command takes today's gate and says so on stderr, once for each pass of the gate. A command
-  passes the gate once; under `mise exec -- npm …` the pass is the gate's audit of the inner command, and where mise manages no npm of its own and
-  runs the gate's wrapper, that wrapper is a second pass of the gate, which says its line too (nothing a caller could set silences it):
+  passes the gate once; under `mise exec -- npm …` too, where mise starts the gate of npm:
   `safe: project lane: npm <verb> [lane: one-shot, the operator turned the project lane off in the configuration …] — the closure
   is not judged on this route`. On (the default), `npm
   install` (bare or with exact `name@version` registry specs), `npm update`, `npm ci`, `npm dedupe` and
@@ -365,13 +363,8 @@ pass and warnings under `environment.release_follow`.
   clause is the one measure every party made (npm 11.20.0 and 12.2.1, on the tree the lane publishes: `npm ci` and `npm rebuild <path>`
   with scripts on run nothing for a package whose only install-time script is a script that its lockfile entry does not declare); the
   live suite holds it. A script-policy option on `rebuild` is confirmed at the operator's terminal and refused
-  anywhere else; when an npm configuration file read for the operator's value interpolates an environment variable
-  other than `HOME` (`${HOME}` or `${HOME?}`, comments and escaped forms included), or holds a backslash escape
-  other than the ones that stand for one fixed character (npm decodes a quoted `\u0024{NAME}` into `${NAME}`), the
-  gate cannot establish the operator's value independently of the session and holds `ignore-scripts=true` with a
-  notice naming the file and the two ways out (a script-policy option on the command line at an operator terminal,
-  or a configuration file that does not interpolate and holds no such escape), while nothing is added when the
-  operator's value is `false` or absent and no file interpolates. **The project's own scripts**, for a bare `install` and for `ci` and not for an install that names packages: one
+  anywhere else; the gate reads the operator's own
+  `ignore-scripts` as described in `docs/install-wrappers.md` (npm script-policy hold). **The project's own scripts**, for a bare `install` and for `ci` and not for an install that names packages: one
   `npm run <event> --ignore-scripts` per defined event in npm's order (measured on both versions, also with `ignore-scripts=true` in the
   user configuration: an explicitly named script runs whatever npm's script policy says, and its pre- and post- scripts do not run,
   which a plain `npm run <event>` would). **The project's own `binding.gyp`** is stated as a fact ("this project has a binding.gyp file,
@@ -481,10 +474,7 @@ pass and warnings under `environment.release_follow`.
   advisory override on the host-allow entry (advisory-only, through `safe-run host-allow add --accept-block`, which asks
   again). **Graph not bound:** no confirmation for one command (it is decided after the evidence is read, so it ends as it does unattended, with its line); its way out is the standing decision per project (`safe run one-shot-project add`, below). **Adverse advisory:** ONE prompt
   lists every artifact and advisory; `[y]` accepts the listed exact artifacts (each recorded as an acceptance), `[a]` also
-  records a host-allow grant (npm and python, as today), `[N]` declines. **Wait:** today's adverse override. **Socket on a named
-  root:** the rate-limit approval (for this command; the approval of each exact artifact is recorded), the consent ask (`Y`
-  reads Socket again with the consent, `n` proceeds without it and records the acceptance), the pending-score confirmation, an
-  adverse finding (the adverse override), and an outage (the deliberate confirmation, for this command, recorded nowhere).
+  records a host-allow grant (npm and python, as today), `[N]` declines. **Wait:** today's adverse override. **Socket:** no question; what it says is in the report.
   **Missing evidence:** the deliberate confirmation of the infrastructure ruling, for this command, recording nothing, never
   `[a]`; the lockfile is then not recorded as judged, so what could not be judged is judged again the next time and is never
   read as already present. A decline ends the command with the exit of the class left (104, 102 or 100). An acceptance is
@@ -494,18 +484,17 @@ pass and warnings under `environment.release_follow`.
   the `PATH`), so the standing acceptances clear the same command the next time without a prompt. **A read from the terminal
   that fails (end of input) authorises nothing**: it ends the command 102 before anything is written, apart from an explicit no.
   **Each class is shown within one command:** an answer clears its own class for this command and is recorded when given, so
-  the next command reuses it; the other classes at stake on the same artifact (an advisory, then a wait, then a pending Socket
-  score) are still asked. Each prompt lists only the unresolved items of its class (an advisory over two versions with one
-  accepted lists the other); a Socket BLOCK is malice and is asked there only, once per artifact with all its signals; a block
-  that is also malice is never recordable. A named root whose outcome the operator confirmed (an adverse override, a Socket
-  consent declined, a pending score confirmed) is recorded after a verified publication through the same `record-installed`
-  (`WARN_TTY_OVERRIDE`, `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`: exportable), as the FINAL decision leaves it eligible:
+  the next command reuses it; the other classes at stake on the same artifact (an advisory, then a wait)
+  are still asked. Each prompt lists only the unresolved items of its class (an advisory over two versions with one
+  accepted lists the other); known malware that Socket names is malice and is asked there only, once per artifact with all its signals; a block
+  that is also malice is never recordable. A named root whose outcome the operator confirmed (an adverse
+  override) is recorded after a verified publication through the same `record-installed`
+  (`WARN_TTY_OVERRIDE`: exportable), as the FINAL decision leaves it eligible:
   under the SAME eligibility as an ordinary record, over the root and every byte it carries: the root was introduced by the
   command, no advisory at high or above stands on its bytes (an inherited one, a bundled member's) except one the operator
-  accepted in this command, it relies on no followed authority for any of them, its own Socket reading was not let pass by a
-  rate-limit approval or an outage confirmation given for this command (a standing tolerance of that cause is the operator's
-  own rule and does not exclude it), and nothing excludes the command as a whole (confirmed missing evidence, a confirmed
-  Socket outage, a malice or block override record nothing). New adverse evidence revokes the receipts it supersedes at once,
+  accepted in this command, it relies on no followed authority for any of them, Socket gave it a clear
+  score (nobody was asked about another result), and nothing excludes the command as a whole (confirmed missing evidence,
+  a malice or block override record nothing). New adverse evidence revokes the receipts it supersedes at once,
   after every reading (which ones: **Revocation**, below). A routing refusal and a baseline from history that cannot be read have their one-command confirmation (see **The one-shot route, by the operator**); a graph the lane cannot bind has no confirmation for one command, and its way out is the operator's standing decision for the project (**The standing decision per project**, below). A cancellation (TERM, INT) at a prompt, or while the `[a]` grant is being reconfirmed, ends the prompt and the writer and frees the project lock; the acceptance already given stays, nothing is granted or published. A dry run, by argument or by npm's configuration, is never prompted. When
   the prompts end the evidence may not be older than 15 minutes counted from BEFORE the first evidence read
   (`install.lane_evidence_window_seconds` in the operator's configuration may shorten it), checked immediately before the
@@ -518,7 +507,7 @@ pass and warnings under `environment.release_follow`.
   evidence reading); there is no default. The kinds, which are what the lane loses by not judging the closure: *command form* (a spelling
   of global mode, an option before the verb, the option terminator, a workspace selection the lane does not carry, a `--prefix`/`--cwd` selection, a combination
   the lane does not carry, a package named to `update`, `ci`, `dedupe` or `prune`, a name with a glob character, a version that is not
-  exact, `mise exec`); *project shape* (an unsupported source or a legacy lockfile in uncommitted changes or outside git, a regular
+  exact); *project shape* (an unsupported source or a legacy lockfile in uncommitted changes or outside git, a regular
   `npm-shrinkwrap.json` (the question says npm would use it), no lockfile, a plan that is not lockfile version 2 or 3, an unrecognised
   lockfile version); *npm capability* (an npm that lacks what the lane needs); *baseline history* (the
   lockfile committed at the head cannot be read, when it is not the file on disk); *npm setting* (an ordinary setting the lane cannot
@@ -536,18 +525,16 @@ pass and warnings under `environment.release_follow`.
   judged and whether to run the command on the one-shot route. The question writes nothing and hands the command to today's gate as
   written, so it is asked whether or not the command is a dry run. Yes ends the lane at once (nothing is projected, read, recorded or
   published) and today's gate runs the command as it does on its own, its own receipts included, after the line `[lane:
-  one-shot, …] — the closure is not judged on this route` (for `dedupe` and `prune`, the older differential path, which judges them
-  where it can, refuses the rest and has no override of its own). A confirmable refusal's final line says the operator can confirm at
+  one-shot, …] — the closure is not judged on this route`. A confirmable refusal's final line says the operator can confirm at
   their terminal. A graph the lane cannot bind has no confirmation for one command: its way out is the standing decision below.
 
   **The standing decision per project.** `safe run one-shot-project add [dir…] | remove [dir…|key] | list`: the lane is OFF for a
   project, so a command npm will run on it goes to today's gate before the lane looks at anything, with the one-shot line (the
-  closure is not judged on that route; `dedupe` and `prune` go to the older differential path). It is for what the lane cannot drive
+  closure is not judged on that route). It is for what the lane cannot drive
   (an npm older than 11.17.0, an environment it refuses, a graph it cannot bind), worked on by agents who cannot confirm anything.
-  It gives no approval, no receipt and no baseline. The Go writer shared by `safe run one-shot-project`,
-  `safe-core run one-shot-project` and `safe-core one-shot-store` checks terminal stdin and the four agent markers
+  It gives no approval, no receipt and no baseline. The writer shared by `safe run one-shot-project` and `safe-core one-shot-store` checks terminal stdin and the four agent markers
   before touching the store. A failed check exits 102. The writer resolves and shows the identities, asks on the
-  terminal and commits under a lock in one invocation. Both runner entries append audit records after commit. The store,
+  terminal and commits under a lock in one invocation. The runner appends audit records after commit. The store,
   `one-shot-projects.json` under the run store of the roots record (`<config root>/run`, `~/.config/safe/run` by default; never a directory the environment names), is one strict,
   bounded (64 KiB) document read and written only by the core, through verified directories and one descriptor (no link, each
   directory the user's and closed to group and others, a file of mode 0600 with one link, a lock file checked the same way); the
@@ -577,9 +564,7 @@ pass and warnings under `environment.release_follow`.
   prefix names a pinned directory by identity (opened by the core, never taken as text) and that directory's `node_modules` is not a
   link. The prefix is what tells global mode from project mode: a project named `lib` under a global prefix prints the same root as
   the global tree. ONE deadline (10 s) covers the whole route: the core's version check, the delegate's resolution, both questions and the verification; when
-  it expires nothing is pinned and the lane goes on. An undetermined answer is no pin. **Under
-  `mise exec` the pin is not used** (the inner gate runs the ambient npm, the outer mise may run another one, so the question
-  could go to the wrong npm): the command meets the lane as if nothing were pinned. The window between the question and the command
+  it expires nothing is pinned and the lane goes on. An undetermined answer is no pin. The window between the question and the command
   is the ordinary one of any check made before a command (a directory replaced in it is the accepted residual below). **Accepted limits:** a command that
   selects a workspace (`-w`, `--workspaces`, or `workspace`/`workspaces` set in a file) is not served by a pin (npm gives no answer
   for it); a pin on a workspace member is not honoured where npm acts on the root above (npm 10 and later search across a git
@@ -596,15 +581,15 @@ pass and warnings under `environment.release_follow`.
   **Standing acceptances.** The decision takes the operator's standing acceptances as a document of its own, read by safe's
   own reader (`safe audit lane-acceptances`, which calls the functions today's install gate calls and has no store, format or
   rule of its own) for exactly the artifacts a first decision leaves outstanding, from the stores where the lane reads its
-  switch (`safe_gate_trust_store_file`; a store root the caller names is never read), and the decision is made again with
+  switch (a store root the caller names is never read), and the decision is made again with
   them. A reader that fails gives no acceptance: nothing is cleared. What clears what: a **local exact approval** (the
   source-bound gate consent, or an exact local host-allow pin that is not a followed copy) clears a blocking advisory, an
-  adverse advisory, a wait and a Socket outcome of that artifact; a **followed advisory override** (signer, generation,
+  adverse advisory and a wait of that artifact; a **followed advisory override** (signer, generation,
   ecosystem and source checks of the follow ledger) clears a blocking advisory only when it covers every blocking advisory
-  of the artifact; a **followed grant** and a **followed install allowance** clear an adverse advisory, a wait and a Socket
-  outcome, never a blocking advisory; a **followed closure confirmation** (below) clears only the listed adverse advisory identifiers and the cooldown wait of the exact version it names, never a Socket outcome, a blocking advisory, malice, missing evidence or an artifact the command names; the standing **tolerance** (`install.auto_allow_tolerate`) clears a wait or a Socket
-  result that is a WARN only when every cause of it is listed and the artifact has no affecting advisory at all, on the artifact or on a member its bytes carry (today's
-  predicate), never an advisory, never a consent ask or a pending score. Bundled bytes are judged under their covering
+  of the artifact; a **followed grant** and a **followed install allowance** clear an adverse advisory and a wait,
+  never a blocking advisory; a **followed closure confirmation** (below) clears only the listed adverse advisory identifiers and the cooldown wait of the exact version it names, never a blocking advisory, malice, missing evidence or an artifact the command names; the standing **tolerance** (`install.auto_allow_tolerate`) clears a wait
+  only when its cause is listed and the artifact has no affecting advisory at all, on the artifact or on a member its bytes carry (today's
+  predicate), never an advisory. Bundled bytes are judged under their covering
   artifact: an acceptance is for the artifact whose bytes carry the advisory, and a followed override must cover every
   blocking advisory the evidence shows under those bytes, inherited or new, once one is introduced (the trigger stays
   differential). The tolerance's veto covers the artifact and every member its bytes carry.
@@ -623,8 +608,8 @@ pass and warnings under `environment.release_follow`.
   WARN that records nothing; a tolerance applies with today's own predicate (`WARN_TOLERATED`); a root a followed authority
   clears is not audited, and a followed pass would carry a token the export never takes. The decision's eligibility
   (`records` in the report) is a filter, necessary and not sufficient: a named root, with its own complete advisory reading,
-  nothing at high or above in the bytes it carries (a bundled member's included, introduced or already present) and a clear or
-  tolerated Socket result. Never audited for a record: an introduced artifact nobody named (a bare install, update, ci, dedupe
+  nothing at high or above in the bytes it carries (a bundled member's included, introduced or already present) and a clear
+  Socket result. Never audited for a record: an introduced artifact nobody named (a bare install, update, ci, dedupe
   or prune names no root), a root cleared by a local approval, a followed grant or a followed install allowance, one that
   passed only because its advisories were already present, anything after missing evidence, a block override or the one-shot
   route. At most 16 roots are audited per command; the lane reads back what the store holds and says what was recorded.
@@ -633,7 +618,7 @@ pass and warnings under `environment.release_follow`.
   shared when given with configured [install peers](safe-run.md#install-peers). This covers only the listed advisories or that
   wait on an unnamed dependency, never installation by name. The separate GPG export uses the post-install record.
   After a verified, published tree (never for `--package-lock-only`,
-  a dry run, a refusal or a failed install; never after confirmed missing evidence, a confirmed Socket outage or a block or
+  a dry run, a refusal or a failed install; never after confirmed missing evidence or a block or
   malice override in the same command), each such dependency whose advisories at high or above were all shown at the prompt,
   and that relies on no followed authority, is recorded through `safe audit record-installed` (`CLOSURE_TTY_OVERRIDE`, the
   operator terminal only) as `closure_confirmed["npm:<name>@<version>"]` in `install-known.json`: the advisory identifiers
@@ -675,34 +660,21 @@ pass and warnings under `environment.release_follow`.
   takes the receipts as it takes today's. The signed export takes the receipts as it takes today's. A named root whose outcome the
   operator confirmed at a terminal is the third eligible kind and comes with the operator terminal.
 
-  **Socket on a named root.** The artifacts the command names are scored by Socket as today's per-root audit scores
-  them, and nothing else is: one call of the auditor beside safe's dispatcher in its evidence-only mode
-  (`package-audit --evidence-only`), whatever the number of roots, and never for an artifact from a private origin.
-  What is scored is the projected root: each named operand is tied to its direct occurrence in the projected lockfile
-  (npm resolves `pkg@1.0.0+build.1` to `1.0.0`) and that occurrence's public identity is asked; an operand that cannot
-  be tied is a coverage gap of the command (102: nothing is published, nothing is skipped; an established block still
-  decides 104 first). The cooldown keeps its own exact-argument rule. The reader runs with the core
-  installed beside the dispatcher (the one the lane verified, found by the auditor from its own location)
-  and takes the Socket tool from the operator's tool configuration (`tools.json`, then the standard install
-  directories), never from `PATH`. Its answer is validated before
-  it is used, on its original bytes: one document, no member repeated at any level (`safe-core repeated-members`), the
-  complete envelope, then exactly one consistent row per identity asked; anything else is missing evidence (102) and a
-  whole row or block beside it is kept. Each call gets a private temporary directory the lane made and removes whatever
-  ends the call, and the rows a batch completed before a deadline survive (the rest are unavailable). Without a deadline
-  utility the reader is not started (102). A failed advisory reading is missing coverage too: the cached blocks are
-  still judged and decide 104 first. Each call has a deadline (the gate's own leash for one audit, plus
-  the Socket part of one more audit per extra root; 120 seconds for the cache reading; `SAFE_INSTALL_TIMEOUT_SECONDS`
-  overrides both): expiry is missing evidence (102), and a block already established still decides (104).
-  The result is a class of the decision, after the cooldown's wait and before missing evidence, with today's exits and
-  diagnoses (the recovery text is the lane's own: it names an action that works without a prompt): an adverse finding
-  (low score, alerts, no record) stops 100; a rate limit, the consent ask of a fresh release, a pending score and an
-  unavailable audit infrastructure stop 102; a critical supply-chain-risk alert is malice, 104. Every public
-  identity of the target graph, bundled members included, is read from Socket's cache alone, with no call, each
-  requested entry on its own: a blocking result already cached for any of them is malice (104) whatever else fails; an
-  entry that is present and cannot be read, or is dated in the future, is a gap (102), never a clean cache. The
-  reading writes nothing, from a cold start (no registry, no log, no cache entry, no audit-log event). At the operator's terminal a named root's Socket outcome has its prompt, with today's wording (rate limit, consent ask, pending
-  score, adverse finding, unavailable infrastructure; `case_project_lane_acceptances_clear_an_adverse_advisory_a_wait_and_a_socket_outcome_where_the_table_says`); unattended each stops with the exit above unless an acceptance the operator recorded clears it, and the install gate's host-allow hint does not apply on the lane. A named root's own advisories gate only when
-  the command introduces them.
+  **Socket.** Socket scores, in one call for up to 1,024 of them, the public artifacts the command introduces or names and that
+  have no score in the cache. The call goes through the auditor beside safe's dispatcher
+  (`package-audit --evidence-only --batch`), and each score goes into the cache the other commands read. An artifact of a private
+  origin is never asked about. A named operand is tied to its direct occurrence in the projected lockfile (npm resolves
+  `pkg@1.0.0+build.1` to `1.0.0`); one that cannot be tied is a coverage gap of the command, not a Socket state (102: nothing is
+  published; an established block still decides 104 first).
+  What Socket says informs. The report counts the scores and names up to five findings, the worst first, each with its page on
+  socket.dev. A score that is missing (Socket has not read the version, a rate limit, an outage, an answer that is not whole, a
+  deadline that passed) is one line and holds nothing back. **Known malware is the exception:** an artifact with Socket's `malware` alert is
+  malice (104), whether this call found it or the cache already held it for any public artifact of the target graph, bundled members included. Socket's
+  other critical alerts are findings: a suspicion of a model or of a heuristic is not proof.
+  The auditor takes the Socket tool from the operator's tool configuration (`tools.json`, then the standard install directories),
+  never from `PATH`. Its answer is one document with no member repeated at any level, and exactly one consistent row for each
+  artifact asked about; a row that is not counts as a missing score, and never as a clear one. A call may take 90 seconds, and
+  120 for the cache reading; `SAFE_INSTALL_TIMEOUT_SECONDS` can lengthen both, never shorten them. A named root's own advisories gate only when the command introduces them.
   **Bundled entries are held to the tarball (ticket 2601).** A lockfile entry with `inBundle: true` and no location of its own
   says what a package carries in its tarball. npm unpacks the tarball without comparing the two, while the advisories, the
   blocklist, the Socket cache and the scan all go by the entry, so an entry that names another version than the tarball's would
@@ -763,12 +735,11 @@ pass and warnings under `environment.release_follow`.
   --package-lock-only` refuses (npm does not define it), and so does `prune --package-lock-only` (the
   lockfile-only caller mode belongs to `install`, `update` and `dedupe`); `--dry-run` decides, reports and writes nothing.
   A clear `ci` records its lockfile as judged, like the other verbs. `dedupe` and `prune` name no
-  packages (that refuses). Their one-shot route is today's **older differential path** (one audit process per introduced
-  artifact, resolved again by npm after its checks; it judges them where it can, refuses the rest in its own words and has no
-  override of its own but one question, on an artifact its audit does not speak for): an established shape the lane cannot judge, a confirmed command, a project the operator put on the
-  one-shot lane and the switched-off lane send them there, as they send `install` and `ci` to today's gate. Nothing of that
-  path was deleted at the cutover (ticket 1641; held by `case_project_lane_routing_ci_dedupe_and_prune_follow_the_routing_rule`
-  and `case_project_lane_oneshot_dedupe_and_prune_go_to_the_older_differential_path`).
+  packages (that refuses). Their one-shot route is today's gate, as for `install` and `ci`: an established shape the lane cannot
+  judge, a confirmed command, a project the operator put on the one-shot lane and the switched-off lane send them there. It scans
+  the project and starts npm, and does not judge what the command introduces (held by
+  `case_project_lane_routing_ci_dedupe_and_prune_follow_the_routing_rule` and
+  `case_project_lane_oneshot_dedupe_and_prune_go_to_the_ordinary_gate`).
   **Condition of the default:** the host's npm configuration (the operator's user and global
   configuration, the environment) must be one the lane supports (the canonical public registry, no
   install strategy other than hoisted, no workspaces, no `legacy-peer-deps`, no cache or log destination
@@ -819,12 +790,11 @@ pass and warnings under `environment.release_follow`.
   arguments say so in the plain form (`-g` or `--global`, with no value; no npm run decides the route, and
   any other spelling that selects or negates global mode, `--global=…`, a separate boolean value,
   `--no-global`, `--location…`, refuses with the plain form as the way out), `npm exec`, `npm uninstall`, every other verb and every other manager.
-  **`mise exec -- npm <lane command>` refuses**, with the lane's line and the way out: mise would run the
-  original command after an audit that binds nothing; run npm in the project directory instead (the mise
-  shims select the same tools). A plain-form global command, an inner command that
-  is not a lane command (`npm view`, `npm install-test`, `npm uninstall`) and every other tool mise wraps
-  behave exactly as without the lane. Whether the lane should own `mise exec` is the operator's decision
-  and its own ticket.
+  `mise exec -- npm <lane command>` goes through the lane like the command typed
+  in the project: mise starts npm's gate in its own environment. A plain-form
+  global command, an inner command that is not a lane command (`npm view`,
+  `npm install-test`, `npm uninstall`) and every other tool mise wraps behave
+  exactly as without the lane.
   `--dry-run` runs the decision
   and the report and writes nothing. `--package-lock-only` judges as usual, then
   publishes the judged `package.json` and `package-lock.json` (the binder's
@@ -877,7 +847,7 @@ pass and warnings under `environment.release_follow`.
   for `ci`, the advisories fixed, already present with whether the exposure changed and the count by severity,
   and introduced, the malice facts, the missing evidence per cause with a count and the first identities, the cooldown with each wait
   and waiver, their dates and the advisories they remediate, and the number of versions whose publish time was not asked for (`skipped`:
-  an established block ended the command first; not judged, not missing), the Socket outcome of each named root, the artifacts the evidence is on, and the counts of what a grammar
+  an established block ended the command first; not judged, not missing), the Socket outcome of each named root and each finding on another introduced artifact, how many introduced artifacts have no Socket result, the artifacts the evidence is on, and the counts of what a grammar
   left out), `prompts` (one entry per class the operator was asked about, the typed malice override and the missing-evidence
   confirmation included, and how it ended: accepted, declined or unread), `binder`, `scripts` (one reading, the whole list: the packages
   with install-time scripts by identity and closed event; no path), `scan` (the summary, whether the lockfile it read is the one this
@@ -1033,16 +1003,10 @@ pass and warnings under `environment.release_follow`.
   installations, a `mise link` to a directory outside the installations — and any other
   entry — `shims` and `installs` not side by side, a `shims` directory under another
   name, an entry spelled with `..` — refuses through the existing unsupported-launcher
-  refusal (shared by the project lane, `safe doctor`, and the configuration audit of
-  ticket 2828). Three ways out hold for every command: keep `shims` and `installs`
+  refusal (shared by the project lane and `safe doctor`). Three ways out hold for every command: keep `shims` and `installs`
   together under one data directory, use a Node installation the manager manages, or
   put the Node installation's `bin` directly on `PATH`. `safe run one-shot-project add`
-  and `install.project_lane: false` lead out for `npm install`, `update` and `ci`. They
-  do not for `npm dedupe` and `npm prune`, which then take the older differential path,
-  whose configuration audit uses the same resolver and refuses the same answer; nor,
-  with the lane off, for a `--package-lock-only` install or update that is judged on the
-  lockfile it would write (a critical finding in the project's lockfile and no operator
-  at the terminal), which runs the same audit.
+  and `install.project_lane: false` lead out for every command of the lane.
   **Limit:** the manager runs what a project's configuration tells it to (`[env]
   _.source`, Tera `exec(...)` in `[env]`, `[tools]` or `[vars]`) before it answers, in
   a project it trusts (mise ties its default non-paranoid trust to the file's path, not
@@ -1076,11 +1040,7 @@ pass and warnings under `environment.release_follow`.
   not answer in time, or answers what cannot be read gives one `NOT READ` line with the
   reason, never silence and never "nothing is trusted"; so does a `mise` candidate on
   `PATH` that cannot be read to check whether it is safe's own wrapper (the line names
-  that file, and nothing is started; `safe_gate_is_wrapper` uses pure bash builtins since ticket 2938, so missing
-  plain tools such as `head` or `tr` never mistake safe's wrapper for the manager, while a
-  missing `head`, which bounds the manager's answer, gives `NOT READ` and the manager is
-  not asked). No
-  manager on `PATH`, no line. Not
+  that file, and nothing is started). No manager on `PATH`, no line. Not
   reported, on purpose: files trusted one by one (`mise trust`, each a decision of the
   operator's), a trusted file edited afterwards, a linked git worktree, and
   `MISE_GLOBAL_CONFIG_FILE`. The lines change no exit status, refusal or prompt.
@@ -1135,6 +1095,35 @@ pass and warnings under `environment.release_follow`.
   carry them under the rules below.
   The lock descriptor is closed in every npm and Node child.
 
+  **No update check (ticket 3632).** npm looks for its own update beside every
+  command it runs, `npm config list` included, at the registry of the
+  configuration it has just loaded. The configuration probes run before the audit
+  can refuse, so on npm 12 a project's `registry=https://host/${NAME}` sent the
+  value of the caller's variable to that host. Every configuration probe now ends
+  with `--update-notifier=false`, after the command's own arguments, so that no
+  argument, environment variable or npmrc turns the check on again; an option
+  terminator in any spelling (`--`, `---`) is refused before npm runs. The
+  projection, and the two questions
+  about a project on the one-shot route (`npm prefix`, `npm root`), carry the setting before the command's arguments and
+  once more right after each word that names the option (`--update-notifier=true`,
+  `--update-notifier true`, a negated or shortened spelling). npm keeps the last
+  setting of an option, and at that place no other option can take safe's as its
+  value; at the end of the line, a `--fetch-retries` given no value would. No other
+  argument moves. The setting is an argument and never a variable of npm's
+  environment, which a configuration file could expand. The auditor's own npm runs
+  (`npm config get` for a private scope, the project scan's `npm audit`) carry it
+  as well.
+
+  **`NODE_OPTIONS` of the gate's own steps (ticket 2906).** For the npm runs the gate
+  makes outside the lane (the project scan's `npm audit`, the private-registry
+  question `npm config get`, the standing-pin `prefix` and `root` questions, the
+  `scripts-allow` `npm --version` check), the same list filters `NODE_OPTIONS`
+  instead of refusing: `--max-old-space-size`, `--max-http-header-size`,
+  `--stack-trace-limit` and `--no-warnings` are carried, any other token and every
+  spelling of `npm_config_node_options` are dropped for those steps, and the
+  delegated command keeps the caller's environment as it came. The Socket CLI and
+  the scanners are started without `NODE_OPTIONS` at all.
+
   **Environment-backed operator npm settings.** The lane can use a user or
   global npmrc setting such as `//registry.example/:_authToken=${CORP_REGISTRY_TOKEN}`.
   Export the variable before running safe. Safe uses the selected npm's loader
@@ -1145,142 +1134,7 @@ pass and warnings under `environment.release_follow`.
   `userconfig`, `globalconfig` or `prefix` outside the installation's own
   configuration cannot grant variable names. A `globalconfig` or `userconfig`
   line in a user, global or project npmrc refuses as a startup setting.
-  When `npm dedupe` or `npm prune` takes the older differential path (their
-  one-shot route, or with `install.project_lane` off) — and when `npm install`
-  or `npm update` with `--package-lock-only` takes the lockfile-only
-  remediation route (`install.project_lane` off) — safe also audits npm's
-  loaded configuration inside Node through the selected npm's own
-  `@npmcli/config` loader instead of scanning `.npmrc` files as text (ticket
-  2828), and keeps the launcher parity check (`safe_gate_npm_lockdiff_config_parity`)
-  afterward to observe the launcher's own public view in both directories
-  (catching directory-dependent settings, and a launcher that answers otherwise
-  in the scratch directory).
-  **No update check (ticket 3632).** npm looks for its own update beside every
-  command it runs, `npm config list` included, at the registry of the
-  configuration it has just loaded. The configuration probes run before the audit
-  can refuse, so on npm 12 a project's `registry=https://host/${NAME}` sent the
-  value of the caller's variable to that host. Every configuration probe now ends
-  with `--update-notifier=false`, after the command's own arguments, so that no
-  argument, environment variable or npmrc turns the check on again; an option
-  terminator in any spelling (`--`, `---`) is refused, or leaves the
-  lockfile-only route, before npm runs. The projections, and the two questions
-  about a project on the one-shot route (`npm prefix`, `npm root`), carry the
-  setting before the command's arguments and once more right after each word
-  that names the option (`--update-notifier=true`, `--update-notifier true`, a
-  negated or shortened spelling). npm keeps the last setting of an option, and
-  at that place no other option can take safe's as its value; at the end of the
-  line, a `--fetch-retries` given no value would. No other argument moves. The
-  setting is an argument and never a variable of npm's environment, which a
-  configuration file could expand. The auditor's own npm runs (`npm config get`
-  for a private scope, the project scan's `npm audit`) carry it as well. The real
-  `npm dedupe` or `npm prune` keeps the command's arguments and the operator's
-  setting.
-  **One runtime on these two routes (ticket 2881).** Before their first npm run,
-  they resolve once, in the project, the npm the lane would run there (the same
-  resolver, with the same refusals and the same lines), and every npm run whose
-  result the judgement or the installation rests on is started with it: the
-  configuration probes, the projection, the lockfile-only route's questions
-  (`npm --version`, `npm prefix`) and the real `npm dedupe` or `npm prune`.
-  A launcher whose file is npm's CLI file (a Node script named `npm-cli.js`: the
-  file itself or a link to it, on `PATH` or in a version manager's installation)
-  has nothing of its own: the file is run by the Node beside the launcher, so its
-  `#!/usr/bin/env node` line picks nothing. What makes a file a Node script is its
-  first line (`#!/usr/bin/env node`, or `#!` and an absolute path to a `node`,
-  with no option), never its name: a shell launcher whose file is named
-  `npm-cli.js` is a program of its own, and a first line the gate does not read
-  as Node's makes one too. A launcher that is a program of its own (a version
-  manager's script, the operator's changes to it included) is started as it is, in the
-  project and in the scratch copy alike: what it sets up for npm stays. Its Node is
-  held all the same: a directory of safe's own scratch (`safe-gate-node.*`) that
-  holds one name, `node`, a link to the Node beside the launcher, comes first on
-  the `PATH` of the launcher's runs and of the real command, so a launcher that
-  asks the `PATH` for its Node (`exec node`, a `#!/usr/bin/env node` line) gets the
-  one the audit loads, whatever `node` the caller's `PATH` holds earlier (a version
-  manager's shim, which picks by directory, included). That directory is removed
-  when the route ends, when the gate's main shell ends however it ends, and, for
-  `npm dedupe` and `npm prune`, when the real command and what still holds its
-  keeper's descriptor have ended. **Limit:** a launcher that names its Node by an
-  absolute path of its own is not held by this; it runs that Node in every
-  directory, and the audit's anchors (npm's version, prefix and configuration
-  files, launcher against loader) are what remains. The configuration audit loads
-  the Node beside the launcher and its npm; the version manager is asked once and
-  starts no npm. The caller's environment is otherwise the delegate's, and nothing
-  else of `PATH` changes: the held directory holds no gated tool, so a program the
-  real command starts by name finds the gate's wrappers where it found them, and
-  `node` by name is the launcher's own Node. What no
-  longer happens: behind a version manager's shim, the scratch copy ran the
-  manager's default npm while the project ran the one it pins (a project that pins
-  another installation than the default was refused by the parity check, and now
-  goes through), and the manager's per-directory environment (`[env]` of a project
-  file) reached the real command. That environment reaches no npm run of these
-  routes now, as it reaches none of the lane's: an npm that needs a variable only
-  the manager's project configuration gives fails with its own status and message
-  (the projection, in the scratch copy, never had it). The way out is the variable
-  in the caller's own environment (`mise activate` puts it there). The caller's
-  `NODE_OPTIONS` goes through the lane's rule (`safe_node_options_token_admitted` /
-  `safe_gate_lane_check_node_options`) before the route's own npm and Node runs:
-  only `--max-old-space-size`, `--max-http-header-size`, `--stack-trace-limit` and
-  `--no-warnings` are carried, as they are; any other token (a preload, a loader,
-  an inspector, which would run code inside the gate's own Node and the
-  projection) refuses with exit 100 and one line (`NODE_OPTIONS has an option that
-  cannot be carried to the npm runs of this command`), never a question to the
-  operator; the way out is to unset it or keep only the listed options. A
-  lockfile-only command meets that refusal only when it takes the route. For the
-  gate's own steps (the project scan's `npm audit`, the private-registry question
-  `npm config get`, the standing-pin `prefix`/`root` questions and
-  the `scripts-allow` `npm --version` check — ticket 2906), the same allow-list
-  filters `NODE_OPTIONS` instead of refusing: admitted tokens are carried, every
-  other token and any `npm_config_node_options` spelling are dropped for those
-  steps, and the delegated command keeps the caller's environment as it came. A
-  spelling that is not a shell identifier (`npm_config_node-options`) is found
-  through `/proc/self/environ`; where that file cannot be read it stays in the
-  step's environment. The Socket CLI and the scanners are started without
-  `NODE_OPTIONS` at all, the admitted tokens included; they are not npm, and the
-  npm spellings are not removed for them. The routes'
-  scratch copies (`safe-gate-lockdiff.*`, `safe-gate-lock-only.*`, holding the
-  project's manifest, lockfile and `.npmrc`) are removed however the gate's main
-  shell ends (HUP, INT, TERM, even KILL): a keeper process holds a pipe that only
-  that shell, and no npm, Node or manager run, holds open, and removes the copy
-  when the pipe closes before the route released it. No trap is set in the main
-  shell, whose status for a signal is unchanged. **Limit:** a program of safe the
-  route starts (the auditor, safe-core) holds the pipe while it runs: after a KILL
-  of the main shell alone, the copy is removed once that program has ended.
-  The probe input document (carrying the caller's command line) travels on an
-  anonymous pipe rather than a scratch file; the audit subshell owns its
-  temporary probe directory outside each deadline-killed child process group
-  and removes it from `EXIT`, `HUP`, `INT`, and `TERM` traps.
-  References (`${VAR}`, set or unset) in the operator's default `user`
-  or `global` npmrc pass for any variable and setting when the project load and
-  the scratch projection load agree key by key, including keys npm omits from
-  its public config report. A raw entry counts as an active reference whenever
-  changing a candidate variable alters either npm's `env-replace` text or the
-  parsed value (so Date-typed `before` and path-typed settings cannot hide an
-  expansion, while literal values such as `before=2026-01-01` and escaped
-  `\${...}` still pass). Those paths refuse (exit 100, single stderr line,
-  no prompt) when: a configuration file in the `project`, `user`, or `global`
-  layer cannot be read (audit-infrastructure breakage naming the layer); the
-  in-Node project load disagrees with the launcher's own project report on
-  `npm-version`, `prefix`, `globalconfig`, or `userconfig` (audit-infrastructure
-  breakage naming the key; an earlier `node` on `PATH` than the Node beside
-  `npm` no longer causes it, since the routes' runs take no Node from `PATH`,
-  ticket 2881); any loaded setting (hidden or visible) differs between
-  the project run and the scratch projection (including differences from `PWD`
-  or `SAFE_GATE_LOCKDIFF_PROJECTION`; a script-policy variable the gate removes
-  is removed for both runs, the projection being launched in the delegate's
-  environment, so a reference to one agrees) or
-  changes with a shell-synthesized `PWD`; **any** active `${...}` expansion —
-  visible or hidden, including Date-typed `before`, JSON-escaped `"\u0024{...}"`,
-  and `npm_config_//host/:...` — appears in a `project`, `env`, or `cli` layer
-  (the way out for a visible expansion in a project `.npmrc`, environment
-  variable, or CLI option is to write a literal value or move the reference to
-  the operator's default `user` or `global` npmrc); an expansion comes from an
-  alternate configuration file (`userconfig`, `globalconfig`, or `prefix`
-  outside the default operator files); a non-empty `certfile` or `keyfile`
-  (bare or per-registry) is relative rather than absolute; the launcher's own
-  public config report differs inside the scratch copy; or the npm launcher
-  cannot be followed by the runtime resolver (the way out is npm's own CLI file
-  with Node beside it, or a version manager's launcher the gate follows).
-  It supports credential and transport settings, including proxy and CA
+  The lane supports credential and transport settings, including proxy and CA
   settings. A setting that could copy a value into a lockfile, a registry
   mapping or the binding command's arguments refuses.
   An empty value is carried as empty. An unset value stays unset in every
@@ -1330,8 +1184,8 @@ pass and warnings under `environment.release_follow`.
   project are read up to the filesystem root, whatever git says. A project that
   declares no `workspaces` is served under them unless one of them is a workspace
   root that selects it as a member, or holds a `package.json` the lane cannot read
-  as npm would (the line names that directory); once served, every npm command of
-  the lane carries `--no-workspaces`. A workspace root keeps the stricter rule: any
+  as npm would (the line names that directory). Every npm command of the lane carries
+  `--no-workspaces` for such a project, with or without a `package.json` above it. A workspace root keeps the stricter rule: any
   ancestor whose `package.json` declares `workspaces` or cannot be read refuses.
   In both cases `null`, `false`, `""` and `0` declare no workspaces, as for npm;
   any other value that is not a workspace list refuses.
@@ -1339,7 +1193,9 @@ pass and warnings under `environment.release_follow`.
   (gone, a link whose target is away, no longer regular or readable) refuses in
   both cases, and the way out is to retry. The content is read once: a regular
   `package.json` that appears or is rewritten above the project while the command
-  runs is not held (ticket 2134). safe's data directory
+  runs is not read again. A project that declares no `workspaces` is not affected,
+  because it is always pinned to itself. For a workspace root, npm's own configuration
+  is read again before the installation, and a new root above it refuses there. safe's data directory
   and the temporary directory must not overlap the project in either direction, the
   lane's directories are private and not links before they are used, the committed
   lockfile comparison reads the git objects with replacement refs disabled, and
@@ -1376,7 +1232,7 @@ pass and warnings under `environment.release_follow`.
   authenticated request, the frozen installation's included, and only the registered origin's own server can send such a
   redirect: it is inside the [trust perimeter](private-registries.md#trust-perimeter) of a registered origin, which covers every
   URL the origin directs the client to. Read from npm's source and not measured here (ticket 2757). Which
-  call carries the argument is decided in one place, `safe_gate_lane_remote_args` in `lib/gate-lib.sh`, which the live suites ask
+  call carries the argument is decided in one place, `lines.projection` in `internal/lane/npm/config.go`, which the live suites ask
   instead of keeping a copy (`tests/lib/lane-npm-args.sh`). **Admission** is npm's own classification: in Go
   (`safe-core project-admit`, checked against npm's classifier by
   `tests/live/npm_spec_oracle.sh`) and then again by the selected npm's own
@@ -1544,11 +1400,21 @@ pass and warnings under `environment.release_follow`.
   leading `~/` is the record's home, and the value is used only when it is an absolute path after that expansion: a relative value is refused (the default applies; `safe status`, `safe doctor` and
   `safe doctor --json` say so), because a relative directory would be the caller's current directory. Point it at a shared/synced location (e.g.
   `~/Sync/config/safe/socket-cache/`) to pay Socket's per-package scoring once
-  across trusted machines instead of on every host. The cache is safe to share:
-  entries are per-package JSON keyed by purl (no secrets — Socket scores are
-  public), atomically written, and TTL-bounded, so concurrent writers and stale
-  entries are already handled. This key is the only way to name the cache
+  across machines instead of on every host. An entry holds only the score and
+  the name, severity and category of each alert, never the rest of Socket's
+  answer. safe notes in its own cache (`<cache root>/socket-own`) which entries
+  it wrote. An entry that another machine or program wrote can make a verdict
+  worse, never better: it is used when it is adverse and this machine has no
+  score of its own, and otherwise Socket is asked as if it were not there. An entry
+  dated in the future is not used. This key is the only way to name the cache
   directory: `SAFE_AUDIT_SOCKET_CACHE_DIR` is not read.
+- `socket.prefetch_daily_units`: the Socket quota that
+  [`safe audit socket-prefetch`](safe-audit.md#scores-ahead-of-the-installs) may
+  use in one day. A call takes 100 units, whether it scores one package or
+  1,024. Default: `300`, for 3,072 packages a day; `0` turns the prefetch off.
+  Socket gives 500 units and fills them up again in an hour, for all the
+  machines of one account together: a run therefore also stops when a call would
+  leave less than 200 units for the commands of that hour.
 
 Common sandbox settings include:
 
@@ -1582,15 +1448,15 @@ Every end of the project lane that is not a pass is a refusal on one final line,
 at stake>; <what to do>; details: safe explain`, with exit 100, 102 or 104 (130 for a command interrupted before publication). The 2026-09-07 ruling asks that no refusal leave the operator
 without a way out. **The last way out of every lane-specific refusal below is the operator's off-switch**, `install.project_lane` set to
 `false` in the run configuration (machine-wide, so it is the last one, and refusal lines never suggest it to an agent). The table
-groups the refusals by what they are, not by site (the lane has some 170 of them, most with their own wording); `tests/contract/lane_lint.py`
-holds that every confirmable kind of the code has a row here and that the table names the lane's exits and no other; what a row says of its
+groups the refusals by what they are, not by site (most have their own wording); `TestTheRefusalTableNamesTheKindsOfTheLane`
+(`internal/lane`) holds that every confirmable kind of the code has a row here and that the table names no other; what a row says of its
 exit, of the terminal and of the way out is held by the case named in its last column (`tests/install/run.sh`). "Confirm" is the operator's deliberate confirmation at their terminal (stdin a terminal and
 no agent marker): never asked of an agent session, never recorded as an approval. "Pin" is `safe run one-shot-project add` for the project,
-which serves plain project commands, not a workspace selection, a global command or one under `mise exec`.
+which serves plain project commands, not a workspace selection or a global command.
 
 | Refusal | Exit | At the operator's terminal | Way out (besides the off-switch) | Case |
 | --- | --- | --- | --- | --- |
-| **`command_form`**: a form of the command the lane does not cover (an option before the verb, `--`, a selector, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, `mise exec -- npm …`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin, for a plain project command only (the standing decision serves no workspace selection, global spelling or `mise exec`) | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
+| **`command_form`**: a form of the command the lane does not cover (an option before the verb, `--`, a selector, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin, for a plain project command only (the standing decision serves no workspace selection or global spelling) | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
 | **`project_shape`**: a project shape the lane cannot bind that is not established (an unsupported entry or a shape only in uncommitted changes) | 100 | confirm | commit or remove the cause; pin | same |
 | **`npm_capability`**: the selected npm lacks what the lane needs (it needs 11.17.0 or later) | 100 | confirm | use an npm the lane can drive; pin | same |
 | **`npm_setting`**: an ordinary npm setting the lane cannot carry (host, project or environment) | 100 | confirm | remove the setting; pin | same |
@@ -1601,19 +1467,15 @@ which serves plain project commands, not a workspace selection, a global command
 | the lane's own safety: its lock held by another command, its storage, its programs (`safe-core` missing or of another version), an evidence read older than its window | 100, 102 | never | fix the cause and run again (`safe doctor`, `install.sh` for a missing or mismatched `safe-core`, wait for the other command); pin, but not while `safe-core` is missing or of another version (the standing decision is read through it) | `case_project_lane_oneshot_a_refusal_that_is_never_confirmable_is_never_asked` |
 | a private-origin finding (a scope not mapped to its registered origin, a name that differs by case, a registry the stores cannot read) | 100, 102, 104 | per [private registries](private-registries.md) | fix the mapping or the store | `tests/install/project_lane_private_origins.sh` |
 | **missing evidence** about what the command introduces (the advisory reading, the baseline, a publish time), or the tarball of a package that bundles others | 102 | confirm for this command: nothing is recorded, the lockfile is not recorded as judged | fix the audit infrastructure and run again (breakage, not a package finding) | `case_project_lane_tty_missing_evidence_is_confirmed_for_this_command_only_and_unjudged_advisories_stay_unjudged` |
-| a **malice signal** in the graph (blocklist, malware advisory, a blocking Socket result) | 104 | typed override per artifact, per install, never recorded | none for an agent; choose another package | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
+| a **malice signal** in the graph (blocklist, malware advisory, known malware that Socket names) | 104 | typed override per artifact, per install, never recorded | none for an agent; choose another package | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
 | an introduced **blocking advisory** (critical, or `install.block_severities`) | 104 | typed `name@version`, may be recorded as an advisory override | choose a version without it; a local exact approval or a followed advisory override clears it | same |
 | an introduced **adverse advisory** (high or unreadable severity) | 100 | one prompt lists every artifact and advisory: `[y]`, `[a]` (npm and python), `[N]` | choose a version without it | `case_project_lane_tty_a_declined_adverse_prompt_ends_with_the_adverse_exit_and_records_nothing` |
 | a **wait**: an introduced version inside the cooldown | 100 | today's adverse override | retry on or after the date the refusal names, or name an older exact version | `case_project_lane_tty_a_wait_is_answered_with_todays_adverse_override` |
 | a **graph the lane cannot bind** (an entry without integrity, another host, an in-project link outside the project, a bundled entry its tarball does not hold as stated) | 102 | none for one command | pin (the standing decision for the project) | `case_project_lane_tty_an_unbound_graph_ends_at_the_terminal_as_it_does_unattended` |
-| a **Socket outcome on a named root** (rate limit, consent, pending, unavailable) | 102 | today's prompts | retry later; take the one-shot route | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
 | a **signal** (INT, TERM, HUP) before publication | 130 | not asked | rerun the command: the project is as it was | `case_project_lane_report_an_interruption_is_its_own_end_and_a_command_before_the_decision_leaves_none` |
 
 An agent session gets the same exits and the same line and is never asked. **Refusals of today's gate** (the one-shot route, the lane
-switched off, every other tool) keep their own words and their own ways out; the older differential path of `npm dedupe` and
-`npm prune` is the one that refuses what it cannot judge with no override of its own (it predates the lane), except for an
-artifact whose lockfile entry its audit does not speak for, which the operator can take for one command at their terminal
-([install wrappers](install-wrappers.md)).
+switched off, every other tool) keep their own words and their own ways out ([install wrappers](install-wrappers.md)).
 
 ### The pnpm project lane
 
@@ -1686,18 +1548,87 @@ of the machine.
 - **The one-shot route.** From a committed shape: `nodeLinker` `pnp` or `pnpm`, `portal:`, `link:`, `file:`, git and
   tarball sources, a lockfile of a newer Yarn than the one that runs, a committed `.yarn/cache` when the plan changes.
 
+### The Bun project lane
+
+`internal/lane/bun` is the project lane for Bun 1.4 and 1.5, on the same engine, rules and exits as npm's. It is on by default, under
+the same `install.project_lane` switch. It covers `install`, `ci`, `add`, `update` and `remove` with a text `bun.lock`: workspaces, catalogs,
+overrides, patches, both linkers. The suite is `tests/install/project_lane_bun.sh`, with the real Bun of the machine.
+
+- **What is judged.** Bun resolves in a private copy of the manifests, lockfile and patches, with `--lockfile-only` and scripts off. The lane
+  judges the difference between the two lockfiles, installs the judged one with `--frozen-lockfile` in a staged tree, and checks that tree
+  package by package before it replaces `node_modules`. A lockfile that fits the manifests keeps its bytes.
+- **What the installed tree is held to.** Bun compares an archive with the hash of the lockfile when it downloads it, and never again: what is in
+  its cache is installed as it is. So the lane never uses the user's cache. It keeps each package it saw Bun download and check, under that hash, and
+  gives every install a cache of its own with the packages the judged lockfile names by theirs. A lockfile entry without a hash is
+  refused. Not proved: the bytes of each file after the copy, and which of two versions a peer dependency gets.
+- **Settings.** Bun gets no settings file of the project or of the home directory. The lane reads `bunfig.toml` and `.npmrc` of both and writes its own
+  from what they say of registries, scopes, linker, hoisting and groups. A security scanner (`install.security.scanner`) is code that Bun loads
+  to resolve: with one, or with a setting the lane does not know, no Bun of the lane runs and the command takes the one-shot route from a committed
+  state. `BUN_OPTIONS`, a registry token in the environment, and settings of Bun in a `.env` file are refused.
+- **Credentials.** A `$NAME` or `${NAME}` reaches Bun when `~/.npmrc` or `~/.bunfig.toml` takes a registry credential from it. A project
+  file never makes a variable carried.
+- **Scripts** never run. The report names the commands for them: `bun pm trust <package>`, which also adds the package to `trustedDependencies`,
+  or `bun run --cwd <folder> <script>` for one that is trusted already.
+- **Cooldown.** The longer of `install.cooldown_days` and the project's `minimumReleaseAge` applies.
+- **A tree that is already there** is kept, or built upon, as with [Yarn](#the-yarn-berry-project-lane). Bun writes no record of its tree, so the lane knows
+  it by the `package.json` of every package in it.
+- **A binary lockfile** (`bun.lockb`) keeps today's gate. To have a text one: `bun install --save-text-lockfile --frozen-lockfile --lockfile-only`,
+  then commit `bun.lock` and remove `bun.lockb`. A project with no `bun.lock` and the lockfile of another manager keeps that gate too.
+
+### The Go project lane
+
+`internal/lane/golang` is the project lane for Go, on the same engine, rules and exits as npm's. It is on by default, under the
+same `install.project_lane` switch.
+It covers `go build`, `test`, `run`, `vet`, `install` and `tool` in a module or a workspace, `go get`, and `go mod tidy`, `download` and
+`vendor`. A package given as `path@version` to `go install` or `go run` keeps the ordinary gate. The suite is
+`tests/install/project_lane_go.sh`, with the real go of the machine.
+
+- **A build that has nothing new starts at once.** safe keeps one small file for each `go.mod` and `go.sum` it judged, named by their content.
+  When it finds that file, go starts with no scan, no question and no network. Another checkout of the repository can use it once it has the
+  same files committed. A change of the blocklist or of the private registries, or a module that is gone from the module cache, has the
+  files judged again.
+- **What is judged.** The modules of the build that are new over the committed files, before go compiles any of them. A `go get` or
+  `go mod tidy` works on copies of `go.mod` and `go.sum` with a module cache of safe's own; the project gets the two files after the
+  judgement.
+- **What a build is held to.** go holds each module to `go.sum`, and the lane holds each new hash of `go.sum` to the public checksum database,
+  whatever `GONOSUMDB`, `GOFLAGS` or `GOPROXY` the project or the caller sets. Not proved: a module that the operator's own Go configuration
+  calls private (`GOPRIVATE`) rests on the hash of its first download, the publish time is the one the author wrote in the commit, and go
+  compares the files of `vendor/` with nothing.
+- **The ordinary gate** keeps a build when evidence about the committed files cannot be read and nothing in them is new, so an outage stops no
+  build that it did not stop before.
+
+### The Cargo project lane
+
+`internal/lane/cargo` is the project lane for Cargo, with the same switch. It covers
+`cargo build`, `check`, `test`, `run`, `bench`, `doc`, `clippy`, `fix`, `rustc`, `rustdoc`, `fetch` and `vendor`, and `cargo add`, `update`,
+`remove` and `generate-lockfile`. `cargo install` keeps the ordinary gate. The suite is `tests/install/project_lane_cargo.sh`, with the real
+cargo of the machine.
+
+- **Nothing is compiled before the judgement**, because build scripts and procedural macros run in a build. A `Cargo.lock` that was judged with
+  these manifests starts at once, as for Go. Otherwise cargo works out the crates in a copy of the manifests, where it fetches the index and
+  no crate. The build then runs with `--locked`: cargo compiles the judged `Cargo.lock` or stops. What a build runs after that is the
+  user's own command.
+- **What a build is held to.** cargo holds each crate to the digest in `Cargo.lock`, and the lane holds the digest of each new crate to the index
+  of crates.io. Not proved: a crate of a git repository rests on its commit, and one of another registry on the digest of its first download.
+  Neither has a public advisory; the lane names them.
+- **What leaves the lane.** A source of crates that neither the baseline nor the operator's own cargo configuration has, and a project
+  `.cargo/config.toml` with `[patch]`, `paths`, `include`, `[unstable]` or a credential provider: the one-shot route from a committed state,
+  refused from an uncommitted one.
+- **Release age.** cargo 1.100 and later gets `install.cooldown_days` as its own `min-publish-age` and takes an older version by itself. safe
+  judges the result with any cargo.
+
 ### The npm project lane: machine readiness (`safe doctor`)
 
-When `install.project_lane` is on (the default), `safe doctor` runs an offline readiness reading (`safe_gate_lane_readiness` in `lib/gate-lib.sh`, bounded by a 15-second `timeout --kill-after=2s` deadline) against this machine and this session. The directory `safe doctor` is run in only tells the version manager which npm to name; it is never judged as a project, so what the lane refuses about where a project is (inside safe's own roots, holding a destination the environment names, a path with a newline) is not part of the reading, and `safe doctor` gives the same answer from a home directory as from anywhere else:
+When `install.project_lane` is on (the default), `safe doctor` runs an offline readiness reading (`Ready` in `internal/lane/npm/doctor.go`, in a process group of its own that a 15-second deadline ends) against this machine and this session. The directory `safe doctor` is run in only tells the version manager which npm to name; it is never judged as a project, so what the lane refuses about where a project is (inside safe's own roots, holding a destination the environment names, a path with a newline) is not part of the reading, and `safe doctor` gives the same answer from a home directory as from anywhere else:
 
-1. **The launcher** (`safe_gate_lane_resolve_runtime`): resolves the non-wrapper `npm` (or version-manager launcher behind a `mise` shim, confined to the `installs` directory beside the shim's absolute `shims` `PATH` entry, or confirmed on `PATH`) and sibling `node` for the current directory.
-2. **The capability floor** (`safe_gate_lane_capability`): checks the selected npm's version and required option definitions (`11.17.0` or later).
-3. **The session's environment** (`safe_gate_lane_env_selectors`, `safe_gate_lane_env_workspace_selector`, `safe_gate_lane_env_destinations`, `safe_gate_lane_build_env` / `safe_gate_lane_check_node_options`): checks `PREFIX`, `DESTDIR`, workspace environment selectors, `npm_config_*` destinations, and `NODE_OPTIONS` outside its allow-list.
-4. **Private storage, prerequisites, and the operator's npm configuration** (`safe_gate_lane_storage_check readonly`, `safe-core` / `safe-audit` / `flock` / `timeout`, `safe-core project-admit --private-origins`, `safe_gate_project_lane_cooldown_policy`, `safe_gate_lane_config_discover`, `safe_gate_lane_config_audit`, `safe_gate_lane_selection`): checks that safe's private lane storage is valid or creatable (without creating or changing anything under the data root), runs npm's own `@npmcli/config` loader on the user and global configuration (with no project `.npmrc`), checks default registry canonicality (`https://registry.npmjs.org/` or `https://registry.npmjs.org`), and reports only key names, layer names, variable names, and cause codes — **never a value**. Registry-scoped key labels (`//...`) emit only the host (with port, without any user part), `/.../` when the path is non-empty, and the setting name (`//registry.example/.../:_authToken`, `//host/:_authToken`), or `(unprintable)` if unparseable; a key that holds a `/` without being a registry key (one written with a scheme, say) is `(unprintable)` — in both `safe doctor` and the lane's own refusals. Configuration cause descriptions come from one shared function (`safe_gate_lane_config_cause_detail`) used by both the lane and `safe doctor`.
+1. **The launcher** (`runtime.resolve`): resolves the non-wrapper `npm` (or version-manager launcher behind a `mise` shim, confined to the `installs` directory beside the shim's absolute `shims` `PATH` entry, or confirmed on `PATH`) and sibling `node` for the current directory.
+2. **The capability floor** (`runtime.capability`): checks the selected npm's version and required option definitions (`11.17.0` or later).
+3. **The session's environment** (`selectors`, `workspaceSelectors`, `destinations`, `gate.NodeOptions`): checks `PREFIX`, `DESTDIR`, workspace environment selectors, `npm_config_*` destinations, and `NODE_OPTIONS` outside its allow-list.
+4. **Private storage, prerequisites, and the operator's npm configuration** (`Storage.Check`, `safe-audit` beside safe, the private-registry stores, `lane.Cooldown`, `runtime.settings`, `runtime.selected`): checks that safe's private lane storage is valid or creatable (without creating or changing anything under the data root), runs npm's own `@npmcli/config` loader on the user and global configuration (with no project `.npmrc`), checks default registry canonicality (`https://registry.npmjs.org/` or `https://registry.npmjs.org`), and reports only key names, layer names, variable names, and cause codes — **never a value**. Registry-scoped key labels (`//...`) emit only the host (with port, without any user part), `/.../` when the path is non-empty, and the setting name (`//registry.example/.../:_authToken`, `//host/:_authToken`), or `(unprintable)` if unparseable; a key that holds a `/` without being a registry key (one written with a scheme, say) is `(unprintable)` — in both `safe doctor` and the lane's own refusals. Configuration cause descriptions come from one shared function (`finding.text`) used by both the lane and `safe doctor`.
 
-Structural wiring (both the lane and the reading call the shared helpers, wording lives in `safe_gate_lane_config_cause_detail`, and the reading never writes under the data root) is checked by `tests/contract/lane_lint.py` R16 and `tests/contract/drift.sh`. Actual behavioural agreement between the lane and `safe doctor` (refusing if and only if doctor reports `not_ready`, with matching causes and keys) is held by the hermetic agreement table in `tests/install/run.sh` (`case_doctor_project_lane_agrees_with_lane`) and the real-loader live agreement table in `tests/live/project_lane_private_origins.sh` (`L8`).
+The lane and the reading call the same functions. Their agreement between the lane and `safe doctor` (refusing if and only if doctor reports `not_ready`, with matching causes and keys) is held by the hermetic agreement table in `tests/install/run.sh` (`case_doctor_project_lane_agrees_with_lane`) and the real-loader live agreement table in `tests/live/project_lane_private_origins.sh` (`L8`).
 
-Nothing is written to the current directory, configuration, data root, or logs; the reading writes temporary probe files under the cache root's `tmp` directory (`$SAFE_ROOT_CACHE/tmp/safe-gate-project-lane.*`). That directory is made and removed by the `safe doctor` process itself, outside the process group the deadline kills, so it is removed whatever ends the reading: its normal end, `HUP`, `INT` or `TERM`, and the deadline's `KILL` when a child ignores `TERM`. A `safe doctor` killed alone by its process id leaves the reading to its deadline, which ends it and removes the directory (at most the deadline and its two seconds later). Only a `KILL` of the doctor's own processes leaves it, as for any program. If `timeout` is absent from safe's system `PATH`, the reading does not run unbounded and reports `missing_tool` (`timeout`) immediately (matching the gate's own startup refusal). When the lane is off (`install.project_lane` is `false`), the reading does not run and the doctor line is unchanged. Because an unready lane needs operator action and does not break `safe` itself, `safe doctor` reports it under `feature readiness:` and exits `0` (the same class as `safe run sandbox: not ready` and `osv lockfile formats: UNREADABLE`).
+Nothing is written to the current directory, configuration, data root, or logs; the reading writes temporary probe files under the cache root's `tmp` directory (`$SAFE_ROOT_CACHE/tmp/safe-gate-project-lane.*`). That directory is made and removed by the `safe doctor` process itself, outside the process group the deadline kills, so it is removed whatever ends the reading: its normal end, `HUP`, `INT` or `TERM`, and the deadline's `KILL` when a child ignores `TERM`. Only a `KILL` of the doctor itself leaves it, as for any program. When the lane is off (`install.project_lane` is `false`), the reading does not run and the doctor line is unchanged. Because an unready lane needs operator action and does not break `safe` itself, `safe doctor` reports it under `feature readiness:` and exits `0` (the same class as `safe run sandbox: not ready` and `osv lockfile formats: UNREADABLE`).
 
 In human output, `safe doctor` prints:
 
@@ -1713,7 +1644,8 @@ When `install.sh` installs wrappers and the lane is on, it runs the same bounded
 | `npm_not_found` | `runtime` | `npm` — no non-wrapper npm answers on PATH in this directory | install npm 11.17.0 or later on PATH (or check your version manager) |
 | `unsupported_launcher` | `runtime` | `npm` — launcher is neither npm's CLI file with Node beside it nor a supported version-manager launcher | use npm's own CLI file with Node beside it or a supported version-manager launcher |
 | `readiness_timeout` | `runtime` | `npm` — the readiness reading did not finish within its 15s deadline | run `mise which npm` (or `npm --version`) in this directory to see what hangs |
-| `safe_core_unavailable`, `safe_audit_unavailable`, `gate_lib_missing`, `missing_tool` | `runtime` | `safe-core`, `safe-audit`, `safe-gate-lib.sh`, or the missing plain tool name (`timeout`, `flock`, etc.) | rerun `install.sh` (or install the missing system tool) |
+| `safe_audit_unavailable`, `readiness_probe_failed` | `runtime` | `safe-audit` is missing beside safe, or the reading could not complete | rerun `install.sh` |
+| `scratch_unavailable` | `runtime` | `TMPDIR` — safe cannot write its temporary probe files | fix the temporary storage and retry |
 | `lane_storage_unavailable`, `cwd_unreadable` | `runtime` | `data_root` or `cwd` — private lane storage cannot be established (unwritable, a symlink, another owner, a data root that is not absolute), or the current directory cannot be read | fix permissions or symlinks on safe's data directory, or run from a readable directory |
 | `npm_capability`, `capability_probe_failed`, `platform_selection_unreadable` | `capability` / `runtime` | `npm` — version below floor, missing required options (e.g. `allow-git`, `min-release-age-exclude`), or unreadable definitions/platform | use npm 11.17.0 or later (or repair the Node/npm installation) |
 | `env_selector` | `env` | `PREFIX` or `DESTDIR` exported in the session | unset the variable |
@@ -1725,7 +1657,7 @@ When `install.sh` installs wrappers and the lane is on, it runs the same bounded
 | `relative_tls_file` | `user` / `global` | `certfile` or `keyfile` using a relative path | set the key to an absolute path |
 | `setting`, `parity`, `projection_parity`, `frozen_parity` | `user` / `global` / `env` | unsupported npm setting (`legacy-peer-deps`, `install-strategy`, `global`, `workspace`, `before`, `save`, `package-lock`, `dry-run`, etc.) or PWD/phase parity drift | remove the setting (pass `-g` / `-w` / `--workspaces` on the command line instead) |
 | `non_canonical_registry` | `config` | `registry` — default registry is not `https://registry.npmjs.org/` | remove the default registry override (scope private registries via `safe run private-registry add`) |
-| `private_store_unreadable`, `invariant`, `changed_config`, `config_discover_failed`, `config_audit_failed`, `cooldown_policy` | `config` | config/store key (`private-registries`, `install.cooldown_days`, `npmrc`, etc.) that cannot be read or held across runs | fix the store or configuration, update npm, or rerun `install.sh` |
+| `private_store_unreadable`, `invariant`, `changed_config`, `config_discover_failed`, `config_audit_failed`, `config_probe_unknown`, `cooldown_policy` | `config` | config/store key (`private-registries`, `install.cooldown_days`, `npmrc`, etc.) that cannot be read or held across runs | fix the store or configuration, update npm, or rerun `install.sh` |
 
 ## Audit Machine Config
 
@@ -1740,7 +1672,7 @@ Default machine config:
 }
 ```
 
-Unknown machine names are treated as SSH host names. A host word that starts with a dash (a configured `host`, or a machine name taken as the host) is refused with one line where the machine is resolved, before `ssh` or `scp` starts: `ssh` would read it as an option (`-oProxyCommand=<program>` starts that program). `ssh` and `scp` also get the host after an end-of-options marker (`--`).
+A machine name that the file does not have is refused with the names it has. A `host` that starts with a dash is refused with one line where the machine is resolved, before `ssh` or `scp` starts: `ssh` would read it as an option (`-oProxyCommand=<program>` starts that program). `ssh` and `scp` also get the host after an end-of-options marker (`--`).
 
 `machines.json` lists targets in selection order. The first entry of type `local` is the default.
 Each entry can set `scan_root`. Give an `ssh` entry a `host`. See
@@ -1772,7 +1704,7 @@ SAFE_RUN_PREFLIGHT_TIMEOUT
 SAFE_SCANNER_TIMEOUT_MS                 the scanner adapter's deadline, 5000 to 25000
 TERM, NO_COLOR                          how output looks
 SSH_AUTH_SOCK                           the agent socket, handed to the remote audit's ssh and scp and to no other tool of safe's own
-NODE_OPTIONS                            filtered to the lane's allow-list (--max-old-space-size, --max-http-header-size, --stack-trace-limit, --no-warnings): refused (100) outside the list on the project lane and the older differential/lockfile-only routes; other tokens (and npm_config_node_options) dropped without refusing for the gate's own Node-backed steps (project scan's npm audit, private-registry question, standing-pin and scripts-allow probes; the Socket CLI and the scanners get no NODE_OPTIONS at all), while the delegated command keeps the caller's value as it came
+NODE_OPTIONS                            filtered to the lane's allow-list (--max-old-space-size, --max-http-header-size, --stack-trace-limit, --no-warnings): refused (100) outside the list on the project lane; other tokens (and npm_config_node_options) dropped without refusing for the gate's own Node-backed steps (project scan's npm audit, private-registry question, standing-pin and scripts-allow probes; the Socket CLI and the scanners get no NODE_OPTIONS at all), while the delegated command keeps the caller's value as it came
 CODEX_THREAD_ID, CODEX_CI, CLAUDECODE, OPENCODE   an agent session (the operator-terminal check)
 ```
 

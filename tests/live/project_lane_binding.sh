@@ -123,12 +123,11 @@ safe_test_compose_exit_trap "rm -rf -- \"\${WORK}\""
 mkdir -p "${WORK}/safe/bin" "${WORK}/control" "${WORK}/independent" "${WORK}/installs/node/delegate"
 # shellcheck source=tests/lib/safe-core.sh
 . "${ROOT}/tests/lib/safe-core.sh"
-# An installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots.
-programs() { # <dir> <program...>: the programs of the checkout, with the library beside them
+# An installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots. SAFE_TEST_PORT=safe starts the compiled dispatcher.
+programs() { # <dir> <program...>: the programs of the checkout, with their lists beside them
   local dir="$1" prog
   shift
   for prog in "$@"; do safe_test_program "${ROOT}" "${dir}" "${prog}" || return 1; done
-  [[ ! -f "${ROOT}/lib/gate-lib.sh" ]] || ln -sf "${ROOT}/lib/gate-lib.sh" "${dir}/safe-gate-lib.sh"
   cp "${ROOT}/share/tools.list" "${dir}/safe-tools.list" && cp "${ROOT}/share/env.list" "${dir}/safe-env.list" && cp "${ROOT}/docs/contract/agent-contract.json" "${dir}/safe-agent-contract.json"
 }
 programs "${WORK}/safe/bin" safe safe-run || { fail "the programs of the layout"; exit 1; }
@@ -263,8 +262,9 @@ else
   fail "C5: exit ${status}; $(tail -n 4 "${WORK}/c.err")"
 fi
 
-# --- scenario D: `mise exec -- npm install` through the REAL mise is refused ----------------------
-# The lane does not take `mise exec` over (mise would run the original command after an audit that binds
+# --- scenario D: `mise exec -- npm install` through the REAL mise ---------------------------------
+# Behind the compiled gate mise starts the gate of npm, and the lane installs what it judged.
+# The Bash lane does not take `mise exec` over (mise would run the original command after an audit that binds
 # nothing): the lane's line names the way out, and nothing is installed or written.
 if real_mise_bin="$(command -v mise 2>/dev/null)" && [[ -n "${real_mise_bin}" ]]; then
   while IFS= read -r candidate; do
@@ -280,7 +280,13 @@ if [[ -n "${real_mise_bin:-}" ]] && ! LC_ALL=C head -n 2 -- "${real_mise_bin}" 2
       "${WORK}/safe/bin/safe" gate mise exec -- npm install express@5.1.0 --ignore-scripts >"${WORK}/d.out" 2>"${WORK}/d.err" )
   status=$?
   sed 's/^/# D gate: /' "${WORK}/d.err" | tail -n 3
-  if (( status == 100 )) && grep -q 'mise would run the original command after an audit that binds nothing' "${WORK}/d.err" \
+  if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
+    if (( status == 0 )) && [[ "$(jq -r .version "${WORK}/d/node_modules/express/package.json" 2>/dev/null)" == 5.1.0 ]]; then
+      pass "D (mise exec): mise starts the gate of npm, and the lane installs what it judged"
+    else
+      fail "D (mise exec): exit ${status}; $(tail -n 3 "${WORK}/d.err")"
+    fi
+  elif (( status == 100 )) && grep -q 'mise would run the original command after an audit that binds nothing' "${WORK}/d.err" \
       && grep -q 'run npm in the project directory instead' "${WORK}/d.err" && [[ ! -e "${WORK}/d/node_modules" ]] \
       && [[ "$(sha256sum "${WORK}/d/package.json" "${WORK}/d/package-lock.json" | cut -d' ' -f1 | tr '\n' ' ')" == "${before_d}" ]]; then
     pass "D (mise exec): the lane refuses with its line and the way out, and nothing is installed or written"

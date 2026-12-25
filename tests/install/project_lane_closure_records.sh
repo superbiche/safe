@@ -680,9 +680,7 @@ else
 fi
 
 # ---- 4. a cooldown wait on an unnamed dependency, alone and with an advisory ------------------------------------------------------
-# The release times come from the registry the core reads; the stand-in answers them from a knob (a young release is 10 hours old),
-# for the exact names the case lists, and every other version is old. Nothing leaves the machine.
-# The compiled lane asks a registry itself: a loopback one, whose packuments say the same of the same names.
+# The release times come from a loopback registry: young and combo are 10 hours old, every other version is old. Nothing leaves the machine.
 YOUNG_REGISTRY=""
 young_registry() { # sets YOUNG_REGISTRY, once for the suite
   local dir="${WORK}/registry" name at="2000-01-01T00:00:00.000Z"
@@ -698,28 +696,12 @@ young_registry() { # sets YOUNG_REGISTRY, once for the suite
   [[ -s "${dir}/port" ]] || return 1
   YOUNG_REGISTRY="http://127.0.0.1:$(cat "${dir}/port")"
 }
-young_core() { # <layout>: safe-core with a stand-in release reader
-  if safe_test_ported safe; then
-    young_registry && printf 'releases_base=%s\n' "${YOUNG_REGISTRY}" >> "$1/safe-test-seams"
-    return
-  fi
-  mv "$1/safe-core" "$1/safe-core.real"
-  cat > "$1/safe-core" <<'WRAP'
-#!/usr/bin/env bash
-[[ "${1:-}" == "project-releases" ]] || exec "${0}.real" "$@"
-req=""; prev=""
-for a in "$@"; do [[ "${prev}" != "--request" ]] || req="${a}"; prev="${a}"; done
-[[ -r "${HOME:-}/.stub-knobs" ]] && source "${HOME}/.stub-knobs"
-/usr/bin/jq -c --arg y " ${STUB_YOUNG:-} " '. as $r | {schema_version: 1, now: (now | todate), policy: $r.policy,
-  identities: [$r.identities[] | . as $i | {name, version, host, root: ([$r.roots[] | select(.name == $i.name and .version == $i.version)] | length > 0), status: "read",
-    published: (if ($y | contains(" " + $i.name + " ")) then ((now - 36000) | todate) else "1900-01-01T00:00:00Z" end), gap: ""}]}' "${req}"
-WRAP
-  chmod +x "$1/safe-core"
-  [[ "$("$1/safe-core.real" --version 2>/dev/null | head -n 1)" == "$("$1/safe-core" --version 2>/dev/null | head -n 1)" ]] || return 1
+young_core() { # <layout>: the lane reads the release times from the loopback registry
+  young_registry && printf 'releases_base=%s\n' "${YOUNG_REGISTRY}" >> "$1/safe-test-seams"
 }
 setup_wait_project() { # <name>
   setup_project "$1" || return 1
-  young_core "${LAYOUT}" || { fail "$1: the release reader stand-in did not wrap the core"; return 1; }
+  young_core "${LAYOUT}" || { fail "$1: the loopback registry did not start"; return 1; }
   printf '{"install":{"cooldown_days":3}}\n' > "${RUN_CFG}/config.json"
   write_lock "${CASE}/projected-lock.json" '{"kept":"1.0.0","inherited":"1.0.0","parent":"1.0.0"}' \
     "$(lock_entry node_modules/kept kept 1.0.0)" "$(lock_entry node_modules/inherited inherited 1.0.0)" \

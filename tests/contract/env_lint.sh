@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# The environment lint (ticket 1682, B3), derived from the code: tests/contract/env_lint.py holds that every SAFE_* name a program expands is assigned by it or on share/env.list, that nothing
-# off the list is exported or put in front of a program of safe, that a program of safe is started only through safe_start / safe_exec / safe_as_caller, that the entry is the first thing each
-# program runs and keeps exactly the names of the list, and that no Go file outside a test reads a SAFE_* name or the whole environment. One fixture per rule must be caught.
+# The environment lint (ticket 1682, B3), derived from the code: tests/contract/env_lint.py holds that the programs take their caller's environment once, that a SAFE_* name they look up in it is on
+# share/env.list, that the names their entry accepts are the rows of that list, and that a read under a name that is not a literal has a written reason. One fixture per rule must be caught.
 set -euo pipefail
 
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
@@ -13,63 +12,41 @@ LINT="$ROOT/tests/contract/env_lint.py"
 PASS_COUNT=0; FAIL_COUNT=0
 pass() { printf 'ok - %s\n' "$*"; PASS_COUNT=$((PASS_COUNT + 1)); }
 fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
+lint() { python3 -I "$LINT" --root "$1" 2>&1 || true; }
 
-out="$(python3 -I "$LINT" --root "$ROOT" 2>&1)" && rc=0 || rc=$?
-if [[ "$rc" == 0 && -z "$out" ]]; then pass "the tree: every SAFE_* name is assigned by its program or listed, no channel by variable, every program of safe is started through the start functions, the entry is first, Go reads none"
+out="$(lint "$ROOT")"
+if [[ -z "$out" ]]; then pass "the tree: the caller's environment is taken once, every SAFE_* name looked up in it is listed, every computed read has its reason"
 else fail "the tree: $out"; fi
+# The installer script is the one shell program: it takes one SAFE_* name, which the releases up to 1.81.1 set, and no other.
+names="$(grep -ohE 'SAFE_[A-Z0-9_]+' "$ROOT/install.sh" "$ROOT/uninstall.sh" | LC_ALL=C sort -u | tr '\n' ' ')"
+[[ "$names" == "SAFE_RELEASE_FOLLOW_CHECKOUT SAFE_RELEASE_FOLLOW_FLAGS_JSON " ]] && pass "install.sh and uninstall.sh name no other SAFE_* variable than the two of an older release" || fail "install.sh names: $names"
 
-# a mutant of the tree: one file changed, the lint run over the copy
-T="$SAFE_TEST_ROOT/mutant"; mkdir -p "$T/bin" "$T/share" "$T/cmd/x"
-cp "$ROOT/bin/safe-run" "$ROOT/bin/safe-audit" "$T/bin/"; cp "$ROOT/share/env.list" "$T/share/"; mkdir -p "$T/tests/contract"; cp "$ROOT/tests/contract/env_lint.allow" "$T/tests/contract/"
-mutant() { # <rule> <file> <sed script or python edit as sed -E> : the lint must name <rule> for the changed copy
-  local rule="$1" file="$2"; shift 2
-  cp "$ROOT/$file" "$T/$file"
-  sed -i -E "$@" "$T/$file"
-  local res; res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
-  if [[ "$res" == *"$rule"* ]]; then pass "mutation ($rule): $* is caught"; else fail "mutation ($rule): not caught: $(printf '%s' "$res" | head -c 200)"; fi
-  cp "$ROOT/$file" "$T/$file"
+# mutants of the tree: the lint runs over a copy
+T="$SAFE_TEST_ROOT/mutant"; mkdir -p "$T"
+fresh() { rm -rf "${T:?}"/*; mkdir -p "$T/share" "$T/tests/contract"; cp -r "$ROOT/cmd" "$ROOT/internal" "$T/"; cp "$ROOT/share/env.list" "$T/share/"; cp "$ROOT/tests/contract/env_lint.allow" "$T/tests/contract/"; }
+caught() { # <what the finding says> <the mutation>
+  local res; res="$(lint "$T")"
+  if [[ "$res" == *"$1"* ]]; then pass "mutation: $2 is caught"; else fail "mutation: $2 is not caught: $(head -c 200 <<<"$res")"; fi
+  fresh
 }
-mutant "assigned" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT="${SAFE_AUDIT_FORGOTTEN_READ:-0}"/'
-mutant "channel" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nexport SAFE_UNLISTED_CHANNEL=1/'
-mutant "start" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\n"${RUN_EXE}" status/'
-mutant "entry" bin/safe-run '0,/^# --- The environment entry/s//readlink -f "$0"\n&/'
-cp "$ROOT/share/env.list" "$T/share/env.list"; printf 'SAFE_NEW_UNLISTED_KEEP\tsafe\ta name added to the list and not to the entry\n' >> "$T/share/env.list"
-res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
-[[ "$res" == *"entry"* ]] && pass "mutation (entry): a name added to share/env.list and not to the entry is caught" || fail "mutation list: $(printf '%s' "$res" | head -c 200)"
-cp "$ROOT/share/env.list" "$T/share/env.list"
-printf 'package x\nimport "os"\nfunc f() { _ = os.Getenv("SAFE_X") }\n' > "$T/cmd/x/main.go"
-res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
-[[ "$res" == *"go:"* ]] && pass "mutation (go): a Go file reading a SAFE_* name is caught" || fail "mutation go: $(printf '%s' "$res" | head -c 200)"
-printf 'package x\nfunc f() { _, _ = h.Caller.Lookup("SAFE_UNLISTED_GO") }\n' > "$T/cmd/x/main.go"
-res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
-[[ "$res" == *"go: looks up SAFE_UNLISTED_GO"* ]] && pass "mutation (go): a SAFE_* name looked up in the set-aside environment and not on the list is caught" || fail "mutation go lookup: $(printf '%s' "$res" | head -c 200)"
-rm -f "$T/cmd/x/main.go"
-mkdir -p "$T/internal/host"
-printf 'package host\nvar a = callerenv.Capture(os.Environ())\n' > "$T/internal/host/host.go"
-res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
-[[ "$res" != *"internal/host/host.go"* ]] && pass "the entry of the ported programs takes the whole environment once" || fail "go entry: $(printf '%s' "$res" | head -c 200)"
-printf 'package host\nvar a = callerenv.Capture(os.Environ())\nvar b = callerenv.Capture(os.Environ())\n' > "$T/internal/host/host.go"
-res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
-[[ "$res" == *"internal/host/host.go:3: go:"* ]] && pass "mutation (go): a second read of the whole environment is caught" || fail "mutation go entry: $(printf '%s' "$res" | head -c 200)"
-rm -rf "$T/internal/host"
-
-rm -f "$T/cmd/x/main.go"
-# the computed name (the reviewer's mutation): a read of the caller's environment under a name nobody can list
-mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="$(safe_caller_val "$unlisted_n")"/'
-mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="${!unlisted_n-}"/'
-mutant "computed" bin/safe-run '0,/^# --- end of the environment entry ---$/s//&\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="$(safe_caller_val "${unlisted_n}x")"/'
-# the literal-loop exception ends with the loop (review round 2): a name given another value after the `done`, or inside the loop, is a computed name again
-mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nfor lit_n in FIRST_NAME SECOND_NAME; do :; done\nlit_n="$(printf "%s" SOME_NAME)"; unlisted_v="$(safe_caller_val "$lit_n")"/'
-mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nfor lit_n in FIRST_NAME SECOND_NAME; do\n  :\ndone\nunlisted_v="$(safe_caller_val "$lit_n")"/'
-mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nfor lit_n in FIRST_NAME SECOND_NAME; do\n  lit_n="$(printf "%s" SOME_NAME)"\n  unlisted_v="${!lit_n-}"\ndone/'
-# a literal loop is not refused; an allow entry that nothing uses is
-cp "$ROOT/bin/safe-audit" "$T/bin/safe-audit"; sed -i -E '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nfor lit_n in FIRST_NAME SECOND_NAME; do unlisted_v="$(safe_caller_val "$lit_n")"; done/' "$T/bin/safe-audit"
-res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
-[[ "$res" != *"computed"* ]] && pass "a name that is the variable of a literal for-loop is accepted" || fail "literal loop refused: $(printf '%s' "$res" | head -c 200)"
-cp "$ROOT/bin/safe-audit" "$T/bin/safe-audit"
-mkdir -p "$T/tests/contract"; cp "$ROOT/tests/contract/env_lint.allow" "$T/tests/contract/"; printf 'bin/safe-audit\tnothing of this line exists\tstale claim\n' >> "$T/tests/contract/env_lint.allow"
-res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
-[[ "$res" == *"stale"* ]] && pass "an allow entry no site uses is caught as stale" || fail "stale allow entry: $(printf '%s' "$res" | head -c 200)"
+fresh
+[[ -z "$(lint "$T")" ]] && pass "the copy without a mutation is clean" || fail "the copy: $(lint "$T" | head -c 200)"
+printf 'SAFE_NEW_UNLISTED_KEEP\tsafe\ta name added to the list and not to the entry\n' >> "$T/share/env.list"
+caught "entry: Deadlines" "a name on share/env.list that the entry does not accept"
+sed -i 's/"CLAUDECODE", //' "$T/internal/callerenv/env.go"
+caught "entry: AgentMarkers" "an agent marker the entry forgets"
+mkdir -p "$T/cmd/x"; printf 'package x\nimport "os"\nfunc f() { _ = os.Getenv("SAFE_X") }\n' > "$T/cmd/x/main.go"
+caught "cmd/x/main.go:3: go: reads" "a Go file that reads a SAFE_* name"
+mkdir -p "$T/cmd/x"; printf 'package x\nfunc f() { _, _ = h.Caller.Lookup("SAFE_UNLISTED_GO") }\n' > "$T/cmd/x/main.go"
+caught "go: looks up SAFE_UNLISTED_GO" "a SAFE_* name looked up in the set-aside environment and not on the list"
+mkdir -p "$T/cmd/x"; printf 'package x\nfunc f() { _ = h.Caller.Get("SAFE_CONFIG_DIR") }\n' > "$T/cmd/x/main.go"
+caught "go: looks up SAFE_CONFIG_DIR" "a name the list says is ignored, looked up all the same"
+printf 'var again = callerenv.Capture(os.Environ())\n' >> "$T/internal/host/host.go"
+caught "go: reads a SAFE_* name or the whole environment" "a second read of the whole environment"
+mkdir -p "$T/cmd/x"; printf 'package x\nfunc f(name string) { _ = h.Caller.Get("SOME_" + name) }\n' > "$T/cmd/x/main.go"
+caught "cmd/x/main.go:2: computed" "a read under a computed name"
+printf 'cmd/safe-core/main.go\tnothing of this line exists\tstale claim\n' >> "$T/tests/contract/env_lint.allow"
+caught "stale" "an allow entry no site uses"
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

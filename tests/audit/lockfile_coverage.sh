@@ -21,7 +21,6 @@ safe_test_setup_isolation || exit 1
 export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_AUDIT="$ROOT/bin/safe-audit"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -357,84 +356,11 @@ case_zero_package_exit_without_the_benign_phrase_still_fails() {
   fi
 }
 
-case_remote_direct_helper_reads_zero_packages_clean() {
-  # The generated SSH helper (remote_scan_helper_script) is a self-contained
-  # single-quoted heredoc that runs standalone on a remote host, so it CANNOT
-  # call osv_stderr_zero_packages (defined only in the parent dispatcher). The
-  # benign-zero-packages check must be inlined there, or a dependency-free
-  # remote machine-audit reads "osv-scanner failed". This runs the actual
-  # generated helper end-to-end and also guards against the two copies diverging.
-  local dir helper out
-  dir="$(make_project remote-zero package-lock.json)"
-  helper="$TEST_ROOT/remote-helper.sh"
-  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
-    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; remote_scan_helper_script' > "$helper"
-  # A CALL to the parent-only predicate, not a comment mentioning it: strip
-  # full-line comments before checking so the heredoc's own explanatory comment
-  # does not trip the guard.
-  if grep -vE '^[[:space:]]*#' "$helper" | grep -q 'osv_stderr_zero_packages'; then
-    fail "$FUNCNAME (helper calls parent-only osv_stderr_zero_packages — the two copies diverged)"
-    return
-  fi
-  out="$TEST_ROOT/remote-out"; rm -rf "$out"; mkdir -p "$out"
-  SAFE_TEST_OSV_ZERO_PACKAGES=1 \
-    bash "$helper" "$dir" "$MOCKBIN" 2>/dev/null | tar -C "$out" -xz 2>/dev/null || true
-  if jq -e '.results == [] and (has("error") | not)' "$out/osv.json" >/dev/null 2>&1; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (osv.json=$(cat "$out/osv.json" 2>/dev/null || printf '<none>'))"
-  fi
-}
-
-case_remote_commands_call_nothing_of_the_local_program() {
-  # The two generated helpers and the commands handed to ssh as one string run on the REMOTE host, in a
-  # bash that has none of this program's functions (ticket 1682, B3: the local scratch function, put
-  # before `mktemp` in four of them, printed "command not found" on every remote audit). Every safe_*
-  # name a helper calls is defined in the helper's own text, and no command handed to ssh names one.
-  local script helper name missing=""
-  for script in remote_scan_helper_script remote_stage_helper_script; do
-    helper="$TEST_ROOT/$script.sh"
-    SAFE_TEST_AUDIT="$SAFE_AUDIT" SAFE_TEST_SCRIPT="$script" \
-      bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; "$SAFE_TEST_SCRIPT"' > "$helper"
-    if [[ ! -s "$helper" ]]; then fail "$FUNCNAME ($script printed nothing)"; return; fi
-    while IFS= read -r name; do
-      grep -qE "^[[:space:]]*${name}\(\)" "$helper" || missing+=" $script:$name"
-    done < <(grep -vE '^[[:space:]]*#' "$helper" | grep -oE '\bsafe_[a-z_]+' | sort -u)
-  done
-  while IFS= read -r name; do
-    missing+=" ssh-command:$name"
-  done < <(grep -E "(ssh|scp)_batch [^|]*'[^']*\bsafe_[a-z_]+" "$ROOT/bin/safe-audit" | grep -oE "'[^']*'" | grep -oE '\bsafe_[a-z_]+' | sort -u)
-  if [[ -z "$missing" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (a remote command calls a function only the local program defines:$missing)"; fi
-}
-
-case_orchestrator_single_zero_package_lockfile_is_clean() {
-  # The machine-audit path (osv_scan_lockfiles): a single 0-package lockfile
-  # never reaches the per-file rescan (which runs only for >1 file), so the
-  # batch benign check is all that stands between it and "osv-scanner failed".
-  local work="$TEST_ROOT/osv-direct"
-  mkdir -p "$work"
-  printf '{}\n' > "$work/package-lock.json"
-  local out="$work/osv.json"
-  PATH="$MOCKBIN:$PATH" \
-  HOME="$TEST_ROOT/home" \
-  SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/config-osv-direct" \
-  SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data-osv-direct" \
-  SAFE_TEST_OSV_ZERO_PACKAGES=1 \
-  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
-  OSV_OUT="$out" LF="$work/package-lock.json" \
-    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; osv_scan_lockfiles local "$OSV_OUT" "$LF"' >/dev/null 2>&1 || true
-  if jq -e 'type == "object" and .results == [] and (has("error") | not) and (has("partial") | not)' "$out" >/dev/null 2>&1; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (osv.json=$(cat "$out" 2>/dev/null || printf '<none>'))"
-  fi
-}
-
 # --- a coverage gap is not a broken scanner ---------------------------------
 
-# bin/safe's install gate decides "scanner broken" — exit 100, unacceptable
-# even under --yes — from this predicate over the free-form note. It is copied
-# verbatim from bin/safe so the two cannot drift apart silently.
+# The install gates decide "scanner broken" from the status and the free-form
+# note (internal/projectlane/install_scan.go). This predicate reads them the
+# same way.
 GATE_BROKEN_PREDICATE='
   def broken: (.status // "ok") as $s
     | ($s == "error") or (($s != "ok") and (((.note // "") | test("fail|error"; "i"))));
@@ -632,82 +558,7 @@ case_jvm_project_demands_no_build_tool_cli() {
   fi
 }
 
-case_input_selection_requires_a_complete_reply() {
-  local fault work="$TEST_ROOT/input-faults"
-  mkdir -p "$work"
-  for fault in silent partial missing trailing foreign failed; do
-    if SAFE_TEST_AUDIT="$SAFE_AUDIT" FAULT="$fault" WORK="$work" \
-      bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
-        fake_inputs() {
-          cat >/dev/null
-          case "$FAULT" in
-            silent) return 0 ;;
-            partial) printf "lock\0/one\0" ;;
-            missing) printf "end\0" ;;
-            trailing) printf "lock\0/one\0end\0more" ;;
-            foreign) printf "project\0/one\0end\0" ;;
-            failed) printf "lock\0/one\0end\0"; return 3 ;;
-          esac
-        }
-        CORE_EXE=fake_inputs
-        set +e
-        select_scan_inputs locks "$WORK/inputs" "$WORK" "$WORK/go.sum"' 2>"$work/err"; then
-      fail "$FUNCNAME accepted $fault"
-      return
-    fi
-    grep -q 'file selection failed' "$work/err" || { fail "$FUNCNAME wrong failure for $fault"; return; }
-  done
-  pass "$FUNCNAME"
-}
 
-case_input_selection_keeps_paths_and_roles() {
-  local work="$TEST_ROOT/select"
-  mkdir -p "$work"
-  if SAFE_TEST_AUDIT="$SAFE_AUDIT" WORK="$work" \
-    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
-      child="$WORK/$(printf "a\nb|c")"
-      mkdir -p "$child"
-      touch "$child"/{go.mod,bun.lock,requirements.txt,custom,pyproject.toml}
-      ln -s requirements.txt "$child/linked"
-      SCAN_FILTER_PRIVATE_NPM=1
-      SCAN_PRIVATE_NPM_UNFILTERABLE=("$child/bun.lockb")
-      SCAN_PRIVATE_NPM_LOCK_MAP["$child/package-lock.json"]="$WORK/public/package-lock.json"
-      select_scan_inputs locks "$WORK/locks" "" "$child/bun.lockb" "$child/go.sum" "$child/package-lock.json" "$child/go.sum"
-      [[ "${selected[0]}" == omit && "${selected[2]}" == lock && "${selected[3]}" == "$child/go.mod" &&
-         "${selected[5]}" == "$WORK/public/package-lock.json" && "${selected[6]}" == duplicate ]] || exit 1
-      select_scan_inputs pip "$WORK/pip" "$child" "$child/linked" "$child/custom" "$child/custom"
-      [[ "${#selected[@]}" == 6 && "${selected[1]}" == "$child/requirements.txt" && "${selected[3]}" == "$(realpath -e -- "$child/custom")" &&
-         "${selected[4]}" == project && "${selected[5]}" == "$child" ]]'; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME"
-  fi
-}
-
-case_machine_relative_pip_requirements_use_the_callers_directory() {
-  local work="$TEST_ROOT/machine-pip"
-  mkdir -p "$work/project/deps" "$work/deps"
-  touch "$work/deps/prod.txt" "$work/project/deps/prod.txt"
-  ln -s prod.txt "$work/deps/alias"
-  if SAFE_TEST_AUDIT="$SAFE_AUDIT" WORK="$work" \
-    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
-      cd "$WORK" || exit 1
-      safe_tool_present() { return 0; }
-      pip-audit() { printf "%s\n" "$*" >>"$WORK/calls"; printf "[]"; }
-      scan_machine() { run_pip_audit_dir "$2" "$WORK/pip.json"; }
-      machine_audit_command --project "$WORK/project" --pip-requirement deps/prod.txt \
-        --pip-requirement=deps/alias --pip-requirement missing.txt || exit 1
-      [[ "$(cat "$WORK/calls")" == "-r $(realpath -e -- "$WORK/deps/prod.txt") -f json" ]]' >"$work/log" 2>&1; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME ($(tail -1 "$work/log"))"
-  fi
-}
-
-
-case_machine_relative_pip_requirements_use_the_callers_directory
-case_input_selection_requires_a_complete_reply
-case_input_selection_keeps_paths_and_roles
 
 
 case_go_sum_is_translated_to_go_mod
@@ -724,9 +575,6 @@ case_batch_failure_keeps_the_readable_results
 case_every_lockfile_unreadable_is_an_error_not_a_clean_scan
 case_zero_package_project_reads_clean_not_degraded
 case_zero_package_exit_without_the_benign_phrase_still_fails
-case_orchestrator_single_zero_package_lockfile_is_clean
-case_remote_direct_helper_reads_zero_packages_clean
-case_remote_commands_call_nothing_of_the_local_program
 case_a_coverage_gap_under_a_failure_named_path_is_not_scanner_breakage
 case_both_kinds_of_lost_coverage_are_reported_together
 case_zero_exit_with_no_output_is_not_a_clean_scan

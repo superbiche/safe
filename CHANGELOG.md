@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- `safe-audit` is now part of the compiled `safe-core`. `install.sh` installs it as a link to that program, in place of the Bash script. The commands, their options and the files they keep are the same.
+
+- `safe audit machine-audit`, `setup`, `diff` and `ioc` refuse a machine name that `machines.json` does not have, and list the names it has. The name was taken for an SSH host, so a mistyped one said "host unreachable; skipping scan" and ended with status 0. To scan another host, add it to `machines.json`.
+
+- Before a remote scan copies anything, one line says which scanners the other machine lacks and the `safe audit setup <machine> --bundle` that installs them.
+
+- Security: `npm audit` in a project scan no longer runs under the `.npmrc` of the scanned project. That file could name a registry with a variable in its address, and npm expanded and sent it, with the npm project lane off too. It could also leave development dependencies out of an audit reported as `ok`. The audit now runs in a private directory with the lockfile and the manifest only, and covers every kind of dependency. A project with a registry of its own gets an `unsupported` row for `npm audit`. osv-scanner still covers its lockfile.
+
+- Security: no project scan sends the name of a registered private package to a public service. It took `--filter-private-npm`, and covered npm only. Private npm, Python and Go packages are now kept from `osv-scanner`, `npm audit`, `pip-audit` and the Go tools in every scan, and the result counts them in `private_omitted`. The SBOM, which stays on this machine, lists them.
+
+- Security: a scanner no longer starts a program of the caller's `PATH`, such as the `go` of `govulncheck`, the `node` of a scanner written for it, or the first `cargo-audit` that `cargo audit` finds there. They come from the operator's install directories, the system directories, `/usr/local/bin` and `/usr/local/go/bin`. `safe audit tools-report` and `safe doctor` name one that only your `PATH` holds.
+
+- A remote scan copies safe's own program to the other machine for the time of the scan, in place of shell scripts that needed `jq` there. Both machines must have the same system and architecture; otherwise the scan is refused with a clear line. A remote source or dependency scan now uses the scanners of this machine, and also reads `setup.cfg` and `setup.py`.
+
+- `safe audit repo-audit --deps-only` leaves out a JavaScript project that has a lockfile of its own and that no pattern of the scanned workspace names, such as a vendored copy of another repository. An install there does not read that lockfile, but its findings blocked the install. One line names what was left out.
+
+- A Python project with a `uv.lock` or a `poetry.lock` is audited from the versions of its lockfile. `pip-audit` resolved `pyproject.toml` again before, with the Python of the auditor, and failed on a project that needs another one.
+
+- `safe audit repo-audit --result-out <file>` writes its report to that file only. It also replaced the report and the inventory of the day for the machine. The result now gives, for each lockfile, how many packages `osv-scanner` and `syft` read in it.
+
+- `safe audit socket-prefetch [<project>...]` scores with Socket, up to 1,024 packages in one call, what the lockfiles of this machine hold and the cache does not. The daily tools-scan timer runs it, so an install finds the score of a known version in the cache and has no question to ask about it. It uses at most `install.socket.prefetch_daily_units` of the quota a day (300 by default, 3 calls) and leaves 200 units for the commands of the hour. Private names are never sent. Only a package Socket knows as malware makes it fail (exit 20).
+- On the project lane, Socket informs and no longer stops an install. A low score, a high or critical alert, a missing score, a rate limit or an outage is a line of the report, with the page of the package on socket.dev. The questions about them are gone from the lane, at the terminal too. Only a package Socket knows as malware blocks (104). The lane now scores every public package the command introduces, not only the ones it names, in one call of 100 quota units for up to 1,024 packages; before, each named package cost 100 units. `safe gate` commands outside the lane keep their questions and exits 12, 13 and 14, and find these scores in the cache.
+
+- npm: a command whose directory is written in one of npm's rarer ways (`npm install -C=dir <package>`, `--prefi dir`, `-EC dir`) is judged on the project of that directory. The gate scanned the project of the current one.
+
 - `safe` and the installer are one static Go program. `safe`, `safe-run` and `safe-audit` are links to `safe-core`, the tool list, the environment list and the agent contract are built into it, and an install removes the files earlier releases kept beside the dispatcher. `safe release follow` of an earlier release upgrades to it. `./install.sh` still builds from the checkout, and a build that fails changes nothing.
 
 - Security: the loader variables, `BASH_ENV` and the exported functions of a session no longer reach the dispatcher. They still act on the shell of a PATH wrapper before it starts `safe`. A script that wants no shell in between can start `~/.local/bin/safe gate npm -- install`.
@@ -17,7 +42,8 @@
 - `safe install --host` takes npm's own reading of a package spec before the first audit, as the install itself does. The first audit could read a spec another way than npm then installed it.
 
 - `safe doctor --json` no longer has `dependencies.core.zsh`, `paths.safe.argv0` and `environment.install_wrappers.script_present`: safe uses no zsh, and the file the last one spoke of is gone.
-- npm: a command whose directory is written in one of npm's rarer ways (`npm install -C=dir <package>`, `--prefi dir`, `-EC dir`) is judged on the project of that directory. The gate scanned the project of the current one.
+
+- Go and Cargo have the project lane, on by default and under the same `install.project_lane` switch as npm's. `go build` and `cargo build`, with the other commands that compile, start at once when their lockfile was judged before: no scan, no question, no network. When a module or a crate is new, it is judged before anything compiles. `go get`, `go mod tidy`, `cargo add` and `cargo update` are judged on what they introduce.
 
 - Security: commands that fetched packages with no audit are now gated: `pip download`, `pip wheel` and `pip lock`, `uv tool upgrade`, the dependencies that a Python script declares in its own text (`uv run`, `uv sync --script`, pip's `--requirements-from-script`, which was refused), and the files and packages that the environment names for pip and uv (`PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `UV_CONSTRAINT`...). `uv run -` works again: the gate refused it.
 
@@ -25,7 +51,7 @@
 
 - `corepack enable` and `corepack disable`, started through the gate, write their links beside the real corepack, and are refused a directory that holds the wrappers of safe: they would replace them.
 
-- Security: `safe gate` knows `pn`, `pnx`, `yarnpkg`, `corepack` and `vpx`, and gates `vp create` and `vp env`. A `pnpm` or `yarn` that is a shim of corepack is gated like corepack.
+- Security: `pn`, `pnx`, `yarnpkg`, `corepack`, `vp` and `vpx` have a wrapper: they installed packages, or fetched and started a package manager, with no audit. The gate knows them, and gates `vp create` and `vp env`. A `pnpm` or `yarn` that is a shim of corepack is gated like corepack.
 
 - Security: with pnpm 12, crates and Python packages (`pnpm add crate:<name>`, `pypi:<name>`, `pkg:cargo/...`) are audited as what they are, and `pnpm add -g a,b` as two packages. `--save-types` is refused and the setting `saveTypes` has no effect behind the gate: pnpm added `@types` packages that nobody had audited. `bun add --analyze`, which installs what a file imports, is refused.
 
@@ -38,6 +64,30 @@
 
 - pnpm 11 and 12 have the project lane, on by default and under the same `install.project_lane` switch as npm's. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. What it does not cover keeps the ordinary gate.
 - Yarn 3.3 to 4 has the project lane, on by default and under the same switch. It judges `yarn install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus` on what they introduce, and installs from the lockfile it judged. Yarn Classic keeps the ordinary gate. An install on an unchanged lockfile keeps the `node_modules` that the lane installed before, and another one starts from it: seconds, where a second whole tree took a minute on a large project.
+
+- Security: a package audit sees the registry that `CARGO_REGISTRY_DEFAULT` and `CARGO_REGISTRIES_<NAME>_INDEX` choose. The installed audit dropped both variables with the rest of the environment, so a crate that Cargo takes from another registry was judged by the crate of the same name on crates.io.
+
+- `safe audit approvals` lists the installs you accepted on this machine, and `safe audit approvals remove <ecosystem>:<package>@<version>` takes one back at your terminal. The next install of that artifact is judged and asked again, and the next signed export no longer states it. Before, the only way was to edit the install store by hand.
+
+- An install you confirmed at the terminal stays confirmed for the machines that follow this one. The confirmation shared one slot per package with the result of the last check, so a check of another version, or a block that was lifted later, removed it from the signed export without a word while this machine kept installing. The two are now separate records, and a clean check of a confirmed package counts again for the offline fallback.
+
+- Security: a Socket score that this machine did not read can no longer clear a package. When `install.socket.cache_dir` names a shared directory, an entry that another machine or program wrote there can make a verdict worse, never better. The cache keeps only the score and the alerts, not the rest of Socket's answer, and refuses an entry dated in the future.
+
+- Security: the advisory batch (`safe audit scanner-batch`, used by the npm project lane and the Bun scanner) no longer sends the names of registered private packages to OSV.
+
+- Security: a `follow.signers` setting that cannot be read stops the audit (exit 30, with the repair to make). Before, every private namespace known only through a signed statement became public again without a word, and its names went to the public registry.
+
+- A private npm scope whose registry URL holds a credential (`@scope:registry=https://user:password@host/`) is found. npm refuses to print such a setting, so safe took the scope for unmapped. The credential stays in npm's own process.
+
+- Rust and Composer installs reach the install peers. They were recorded under a name that the exchange between peers does not accept, so each machine asked again.
+
+- Security: an OSV answer that names a member twice is no longer read by its last one, which could hide advisories. It counts as a failed reading.
+
+- Package audits also read a CVSS v3 vector without its scope (`S:`) as an unknown severity, which warns.
+
+- `safe audit package-audit torch==2.4.1 --ecosystem python` reads the version. The whole text was taken for the name of the package.
+
+- Bun 1.4 and 1.5 have the project lane, on by default and under the same switch. It judges `bun install`, `ci`, `add`, `update` and `remove` on what they introduce, for a project with a text `bun.lock`. Bun does not compare a package of its cache with the lockfile, so the lane installs from packages it keeps by their hash. A project with `bun.lockb` keeps the ordinary gate.
 
 - Security: packages that pnpm, yarn and bun install through a longer spelling of a command are now audited: `pnpm add -w <package>` (the gate took the package for the value of `-w`), `pnpm recursive add` with its aliases, `pnpm with <version> add`, `yarn workspace <name> add`, `yarn workspaces foreach add`, `yarn global` with an option before `add`, and `bun a`. A command inside another one counts too (`pnpm with <version> recursive add`, `yarn workspaces foreach dlx`). `pnpm fetch`, `pnpm deploy`, `yarn workspaces focus` and the other names of `pnpm ci` now take the project scan. pnpm's `--config.registry=` counts as a source, and the project scan follows `--dir` and `--cwd`.
 
@@ -56,6 +106,8 @@
 - Project scans read a Cargo advisory whose CVSS v3 vector has no scope (`S:`) as one of unknown severity. Such a vector is invalid; it was scored as if the scope were unchanged.
 - Security: every mise command that installs a tool is gated, not only `install`, `use`, `upgrade` and `exec`. `mise run` and a bare task name, `watch`, `en`, `shell`, `env <tool>`, `install-into`, `test-tool`, `bootstrap`, `deps`, `daemons start`, `tool-stub`, `asdf install` and the shell's hook for a missing command installed what the configuration or the task names without an audit. Where safe cannot list what a command would install (`run --at`, `bootstrap --from`, `test-tool --all`), it refuses and says why. The gate also no longer takes a tool name with a newline in it, or an entry with no requested version, for another one.
 - Security: the package managers that a mise configuration starts are gated. `mise deps`, and the `[deps]` providers with `auto = true` that run before `mise exec`, `mise run`, `watch`, `en` and the `bootstrap` task, ran the npm (pnpm, uv...) of mise's own tools and passed by safe's wrappers. They now start through the wrappers. When a project puts its own program before them, or the machine has a mise system configuration, safe refuses with exit 102 and an operator can confirm at their terminal. See [install wrappers](docs/install-wrappers.md).
+- `mise exec -- npm install` (and `update`, `ci`, `dedupe`, `prune`) works in a project. The project lane refused it because mise, not safe, started npm. mise now starts the gate of the package manager in its own environment, so the command is judged once and as if typed there; this holds for every gated tool behind `mise exec` and `mise x`, and a pin of the one-shot route applies. With `--deny-read`, `--deny-all` or `--allow-read` the gate cannot start in mise's sandbox: exit 102, and an operator can confirm at their terminal.
+
 - Security: mise no longer fetches and runs the code of a plugin (`asdf:`, `vfox:`, `[plugins]`, `[bootstrap.plugins]`, `mise plugins install`) without a decision. No audit covers that code, and even `mise env` or `mise latest` fetched it. An operator confirms at their terminal; any other session gets exit 102. Installed plugins, and the registry tools whose plugin is inside mise, are not asked about.
 - Security: Python install commands that reached the tool with no audit are now gated. The gate matched a few spellings of a few options; it now reads each command from one table of the options pip and uv define. Closed: abbreviated options (`pip install --requirem f.txt`), clusters and attached values (`-qrf.txt`, `-e.`, `-ihttps://…`), `uv pip sync`, `uv add` (packages and `-r`), `uv tool install -e` and its `--with=`, `--from=` and `--with-requirements=` forms, uv options between the command words (`uv pip --quiet install x`), `pip install --group=dev`, and a package named beside a requirements file, an editable or a local path. An abbreviation that could be more than one option, requirements read from standard input or a pipe, `--requirements-from-script` and a `--group` of another project refuse (100) with the way out on the line. So does a line break in an argument, which could make the gate scan another file or package than the one the tool reads (also in a package named to `uv run --with`, `uv tool run` and the other run-a-package commands). Files listed with spaces in uv's `--constraints`, `--overrides` and `--build-constraints`, as uv up to 0.12 reads them, are all scanned. `uv tool install` of a Git or HTTP address is audited as `uv tool run --from` already was. `pip install .[extra]` now takes the local route `pip install .` takes. See [install wrappers](docs/install-wrappers.md).
 
@@ -72,6 +124,34 @@
 - Security: `safe install --reuse` no longer lets a checkout choose a program for its git questions. A checkout whose own `.git/config` names a file monitor (`core.fsmonitor`) or a hooks directory had it run by the gate's git.
 
 - `safe doctor` states the Socket policy in force (`install.socket.mode`), in its text and as `.environment.socket.mode` in its JSON. A script or an agent can now tell whether a gated install will read Socket without reading the operator's configuration.
+
+- Security: `npm audit fix` no longer installs versions nobody audited. Without an operator it is refused: run `npm audit fix --package-lock-only`, then `npm ci`. At your terminal the gate asks first (2109).
+
+- Security: `npm init <name>` and `npm create <name>` audit the `create-<name>` package before npm fetches and runs it (2110).
+
+- Security: a session without the operator can no longer change the script policy, the registries or the credentials of your own npm configuration with `npm config set|delete|edit` or `npm set`. `--location=project` still works, and your terminal is not asked anything (2111).
+
+- Security: on the ordinary npm gate, a project `.npmrc` with `ignore-scripts=false` no longer overrides the `ignore-scripts=true` of your own configuration (2112).
+
+- Security: `npm link <name>` audits a package that is not installed globally yet, since npm then fetches it (2120).
+
+- Behind mise, the npm that runs the command now answers for your `ignore-scripts` setting, not the npm of another directory (2121).
+
+- A credential or a registry taken from the environment in your `.npmrc` no longer makes the gate hold install scripts. Only a variable that can decide the script policy does (2832).
+
+- npm project lane: `npm install`, `update` and `ci` are faster. The project scan, the audits of what was installed and the reading of publish times run beside each other.
+
+- Security: npm project lane: when a registry address in your npm configuration holds a password, the lane gives npm a cache that ends with the command. npm writes the address into its cache, which the lane keeps for the next command (2127).
+
+- npm project lane: a workspace root that appears above your project while a command runs no longer changes that command (2134).
+
+- npm project lane: a named package that Socket was not asked about is no longer counted as scored in the lane's Socket line. The line says why it was left out (2323).
+
+- npm project lane: the command after one that was killed while it published says so, and says what to run (2281).
+
+- npm project lane: a dependency whose only accepted versions are inside the cooldown no longer ends as a failed projection. The refusal names the version and the date from which it installs, and your terminal can accept it (2297).
+
+- With the npm project lane off, `npm dedupe`, `npm prune` and lockfile-only commands take the ordinary gate, as `npm update` does. The older comparison of two lockfiles is gone.
 
 - Project scans count an OSV advisory by its exact CVSS score. The report looked for digits anywhere in the text: a `CVSS:3.1/...` vector counted as low whatever its score, `19.0` as critical and `v9.1` as critical. An advisory without a readable database label now takes the most severe of its scores, CVSS v3 vectors included, and a label of blanks no longer hides them. A vector counts only when it is a complete CVSS 3.0 or 3.1 one: with a missing, repeated or invalid metric it counts as medium, never low. The count, the verdict and the advisory list always use the severity shown. A project whose lockfile holds such an advisory can now show a critical finding that was reported as low before. Cached dependency scans are recomputed once.
 

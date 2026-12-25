@@ -228,13 +228,13 @@ if [[ "$RC" == 100 && "$RC2" == 3 && "$(tail -n 1 "$W/err")" == *"safe audit fai
   pass "scratch: the blocklisted fixture with the scratch of safe's own unwritable is not a WARN (100, \"failed with exit 3 (fail closed)\", no host-allow hint); the auditor says audit-infrastructure breakage and exits 3"
 else fail "scratch unwritable: rc=$RC rc2=$RC2 $(tail -n 2 "$W/err" | head -c 300)"; fi
 
-# --- 12. the core's tools scan looks nothing up on the PATH it was started with ----------------------------------------------------------------------------------------------------
+# --- 12. the tools scan looks nothing up on the PATH it was started with ----------------------------------------------------------------------------------------------------
 : > "$RAN"
 for t in mise syft grype; do printf '#!/usr/bin/bash\nprintf "%%s %%s\\n" "%s" "$*" >> %q\nexit 22\n' "$t" "$RAN" > "$X/bin/$t"; chmod +x "$X/bin/$t"; done
 X0="$(digest "$X")"; listing "$X" > "$W/x0.list"
-( cd "$W" && env -i PATH="$X/bin:/usr/bin:/bin" HOME="$RH" "$L/safe-core" tools-scan --cache-dir "$W/toolcache" --dir "$RH" ) >"$W/out" 2>"$W/err"; RC=$?
-if [[ ! -s "$RAN" && "$RC" != 0 ]] && grep -q 'syft missing, grype missing' "$W/err"; then pass "core: tools-scan started directly with a mise, a syft and a grype first on its PATH runs none of them (a tool that is not handed is reported missing)"
-else fail "core tools-scan lookup: rc=$RC ran=[$(cat "$RAN")] $(head -c 200 "$W/err")"; fi
+( cd "$W" && env -i PATH="$X/bin:/usr/bin:/bin" HOME="$RH" "$L/safe-audit" tools-scan --dir "$RH" ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ ! -s "$RAN" && "$RC" != 0 ]] && grep -q 'syft missing, grype missing' "$W/err"; then pass "tools-scan started with a mise, a syft and a grype first on its PATH runs none of them (they are reported missing)"
+else fail "tools-scan lookup: rc=$RC ran=[$(cat "$RAN")] $(head -c 200 "$W/err")"; fi
 rm -f "$X/bin/mise" "$X/bin/syft" "$X/bin/grype"
 
 # --- 13. a caller can lengthen a deadline, never shorten it -------------------------------------------------------------------------------------------------------------------------------
@@ -260,18 +260,10 @@ grep -q 'SAFE_RUN_PREFLIGHT_TIMEOUT=30 is below the 90 seconds' "$W/err" && pass
 rm -f "$RH/.local/bin/socket"
 
 # --- 14. the strict layout starts its programs as an installation does ----------------------------------------------------------------------------------------------------------------
-want="$SAFE_TEST_INTERPRETER_LINE"
-entry_ok() { # a compiled program (SAFE_TEST_PORT) has no interpreter that could read a startup file
-  local program="$L/$1"; [[ ! -f "$program.bash" ]] || program="$program.bash"
-  [[ "$(head -c 2 "$program")" != '#!' || "$(LC_ALL=C head -n 1 "$program" | tr -d '\0')" == "$want" ]]
-}
-if entry_ok safe && entry_ok safe-run && entry_ok safe-audit; then
-  pass "strict layout: a program that is still Bash starts with $want"
-else fail "strict layout interpreter line: $(head -c 60 "$L/safe" | tr -cd '[:print:]')"; fi
 printf 'printf "BASH_ENV-RAN\\n" > %q\nexit 0\n' "$W/bashenv-ran" > "$W/bashenv"
 rm -f "$W/bashenv-ran"
 ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" BASH_ENV="$W/bashenv" "$L/safe" gate npm install malice-pkg@1.0.0 ) >"$W/out" 2>"$W/err"; RC=$?
-if [[ "$RC" == 104 && ! -e "$W/bashenv-ran" ]]; then pass "strict layout: a BASH_ENV file never runs and the blocklisted fixture is 104 (the entry runs under bash -p, as installed)"
+if [[ "$RC" == 104 && ! -e "$W/bashenv-ran" ]]; then pass "strict layout: a BASH_ENV file never runs and the blocklisted fixture is 104 (no program of safe is a script)"
 else fail "BASH_ENV under the strict layout: rc=$RC ran=$([[ -e "$W/bashenv-ran" ]] && echo yes || echo no)"; fi
 
 # --- 15. a scanner (the probed class) runs under the operator's own home, never the home that holds nothing ----------------------------------------------------------------------
@@ -286,12 +278,12 @@ printf '{"name":"p","lockfileVersion":3,"packages":{"":{"name":"p","version":"1.
 seen_n="$(grep -c 'HOME='"$RH"'$' "$SC")"; bad_n="$(grep -vc 'HOME='"$RH"'$' "$SC")"
 if (( seen_n >= 1 )) && (( bad_n == 0 )) && ! grep -q 'HOME=/dev/null' "$SC"; then pass "project scan (repo-audit): the scanners it started ($seen_n runs) ran under the operator's home (the record's), none under the home that holds nothing"
 else fail "scanner home, project scan: rc=$RC runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
-# the tools scan (the core under the auditor): mise, syft and grype handed by absolute path, under the record's home as well
+# the tools scan: mise, syft and grype started by absolute path, under the record's home as well
 printf '#!/usr/bin/bash\nprintf "mise HOME=%%s\\n" "$HOME" >> %q\n[[ -d "$HOME" ]] || exit 9\nprintf "{}\\n"\nexit 0\n' "$SC" > "$RH/.local/bin/mise"; chmod +x "$RH/.local/bin/mise"
 : > "$SC"
 ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe-audit" tools-scan ) >"$W/out" 2>"$W/err"; RC=$?
 seen_n="$(grep -c 'HOME='"$RH"'$' "$SC")"; bad_n="$(grep -vc 'HOME='"$RH"'$' "$SC")"
-if grep -q "^syft HOME=$RH\$" "$SC" && grep -q "^grype HOME=$RH\$" "$SC" && (( bad_n == 0 )); then pass "tools scan (the core): the scanners it started (syft, grype; $seen_n runs) ran under the operator's home, none under the home that holds nothing"
+if grep -q "^syft HOME=$RH\$" "$SC" && grep -q "^grype HOME=$RH\$" "$SC" && (( bad_n == 0 )); then pass "tools scan: the scanners it started (syft, grype; $seen_n runs) ran under the operator's home, none under the home that holds nothing"
 else fail "scanner home, tools scan: rc=$RC runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
 # the mise that says which tools are installed is the operator's, never one placed first on the caller's PATH (review round 2: resolved as the delegate it is elsewhere, a fake one answered
 # "nothing installed" and the published report came out empty)
@@ -302,7 +294,7 @@ printf '#!/usr/bin/bash\nprintf "caller-mise %%s\\n" "$*" >> %q\nprintf "{}\\n"\
 if [[ ! -s "$CMSEEN" ]] && grep -q "^mise HOME=$RH\$" "$SC"; then pass "tools scan: a mise placed first on the caller's PATH is not started; the operator's own (the probe directories) says which tools are installed"
 else fail "tools scan mise: rc=$RC caller-mise=[$(tr '\n' ';' < "$CMSEEN")] runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
 
-# --- 16. a delegate started as a tool (npm audit, composer audit, cargo audit) gets the caller's environment as it came, never the home that holds nothing and never the tools' home -----------------
+# --- 16. a delegate started as a tool (npm audit, composer audit) gets the caller's environment as it came, never the home that holds nothing and never the tools' home -----------------
 DN="$W/dtool-bin"; mkdir -p "$DN" "$W/caller-home"; DSEEN2="$W/dtool.seen"; : > "$DSEEN2"
 printf '#!/usr/bin/bash\nprintf "%%s HOME=%%s REG=%%s TMPDIR=%%s PATH0=%%s\\n" "$1" "$HOME" "$NPM_CONFIG_REGISTRY" "$TMPDIR" "${PATH%%%%:*}" >> %q\nprintf "{}\\n"\nexit 0\n' "$DSEEN2" > "$DN/npm"; chmod +x "$DN/npm"
 : > "$SC"
@@ -342,7 +334,9 @@ dash_refused "a configured machine's host, machine-audit --machine" "its host" m
 dash_refused "a configured machine's host, machine-audit --all" "its host" machine-audit --deps-only --all
 dash_refused "a configured machine's host, setup <machine>" "its host" setup remote1
 dash_refused "a configured machine's host, ioc --machine" "its host" ioc some-identifier --machine remote1
-dash_refused "an unconfigured machine name taken as the host" "machine -oProxyCommand" machine-audit --deps-only --machine "-oProxyCommand=$W/proxy-program"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$W/caller-home" "$L/safe-audit" machine-audit --deps-only --machine "-oProxyCommand=$W/proxy-program" ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ "$RC" == 1 && ! -s "$SSHSEEN" && ! -e "$PROXYRAN" ]] && grep -q 'unknown machine: "-oProxyCommand' "$W/err"; then pass "a name the register does not hold is never taken as a host word (no ssh started)"
+else fail "unknown machine name: rc=$RC ssh=[$(tr "\n" ";" < "$SSHSEEN")] err=[$(head -c 600 "$W/err" | tr "\n" "|")]"; fi
 rm -f "$TOOLS/ssh" "$MACHINES"
 
 # --- 18. doctor --json: the probes of the report run as the tools run (podman under the record's home), and the components record is shown -------------------------------------------------
@@ -499,9 +493,8 @@ for rel in empty relative; do
   else fail "doctor, version manager trust: ${rel} entry started: project=[$(cat "$MT_PROJ/project-mise.log" 2>/dev/null)] fake=[$(cat "$D/bin/started.log" 2>/dev/null)]"; fi
 done
 
-# the wrapper-marker check (safe_gate_is_wrapper, ticket 2938) uses pure bash builtins, so a missing plain tool (head, tr, sed, grep) never turns safe's own wrapper into "not a wrapper".
-# With every tool there, and with tr, sed or grep missing, safe's wrapper is skipped and the manager behind it is asked. With head missing, safe's wrapper is still skipped (never started),
-# the real manager is found, and safe_gate_manager_trust_ask reports NOT READ because head is unavailable to bound the manager's stdout.
+# A plain tool missing from the system path (head, tr, sed, grep) never turns safe's own wrapper into "not a wrapper": the wrapper is
+# skipped, never started, and the manager behind it is asked.
 MT_FARM="$MT/sys-farm"; mkdir -p "$MT_FARM"; for b in /usr/bin/*; do ln -s "$b" "$MT_FARM/${b##*/}" 2>/dev/null || true; done; rm -f "$MT_FARM/mise"
 cat > "$MT/wrapper-mise" <<'WRAPPER'
 #!/usr/bin/bash
@@ -516,18 +509,10 @@ if [[ -n "$LW" ]]; then
   mt_check "safe's wrapper first on PATH, every plain tool there: it is skipped and the manager behind it is asked" '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
   [[ ! -e "$D/wrap/wrapper.log" ]] && mt_started_ok "$D" 8 && pass "doctor, version manager trust: the wrapper was not started, the manager behind it was asked" || fail "doctor, version manager trust: wrapper first: wrapper=[$(cat "$D/wrap/wrapper.log" 2>/dev/null)] starts=[$(head -c 300 "$D/bin/started.log" 2>/dev/null)]"
   for tool in head tr sed grep; do
-    # The compiled dispatcher bounds what it reads itself, without head.
-    [[ "$tool" != head || "$(head -c 2 "$LW/safe")" == '#!' ]] || continue
     rm -f "$MT_FARM/$tool"
     D="$(mt_row_dir "wrapper_no_${tool}")"; mkdir -p "$D/wrap"; cp "$MT/wrapper-mise" "$D/wrap/mise"; mt_doctor "$LW" "$D" "$D/wrap:$D/bin"
-    if [[ "$tool" == head ]]; then
-      mt_check "safe's wrapper first on PATH and head missing: the wrapper is skipped, the manager behind it is found and not asked, the reason names head" \
-        '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == false and .yes == null and .trusted_config_paths == null and .reason == "the plain tool head is missing from safe'"'"'s system PATH, so it was not asked"' \
-        "$MT_UNREAD\"$D/bin/mise\"): the plain tool head is missing from safe's system PATH, so it was not asked; safe cannot say whether it runs a project's configuration nobody decided to trust"
-    else
-      mt_check "safe's wrapper first on PATH and ${tool} missing: wrapper skipped and the manager behind it is asked" \
-        '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
-    fi
+    mt_check "safe's wrapper first on PATH and ${tool} missing: wrapper skipped and the manager behind it is asked" \
+      '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
     if [[ ! -e "$D/wrap/wrapper.log" ]] && { if [[ "$tool" == head ]]; then mt_started_ok "$D" 0; else mt_started_ok "$D" 8; fi; }; then
       pass "doctor, version manager trust: ${tool} missing: safe's wrapper was never started$([[ "$tool" != head ]] || printf ', and the manager was not asked')"
     else
@@ -543,7 +528,7 @@ for b in /usr/bin/*; do ln -s "$b" "$WC/farm/${b##*/}" 2>/dev/null || true; done
 rm -f "$WC/farm/mise" "$WC/farm/npm" "$WC/farm/go"
 LC="$(safe_test_layout "$ROOT" "$W/layout-wc" --strict-env --system-path "$WC/farm" --roots-under "$W/roots-wc" --operator-home "$RH")" || { fail "layout-wc"; LC=""; }
 if [[ -n "$LC" ]]; then
-  for wt in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer; do
+  for wt in npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer; do
     cat > "$LC/$wt" <<'WRAP'
 #!/usr/bin/bash -p
 # safe-gate-wrapper v1 tool=__TOOL__
@@ -557,7 +542,7 @@ WRAP
 #!/usr/bin/bash -p
 # safe-gate-wrapper v1 tool=mise
 __safe_dispatcher="__DISP__"
-__safe_gated_argv0s=(npm pnpm pnpx yarn bun pip pip3 uv cargo go composer)
+__safe_gated_argv0s=(npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer)
 __safe_runner_argv0s=(npx bunx uvx)
 printf 'WRAPPER-RAN mise %s\n' "$*" >> "${BASH_SOURCE[0]%/*}/wrapper-ran.log"
 exit 99
@@ -628,9 +613,9 @@ BADMISE
       src=0
       st="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" status </dev/null 2>"$WC/err")" || src=$?
       if [[ "$src" == 0 && ! -e "$LC/wrapper-ran.log" ]] \
-        && grep -qE '^wrappers: +ok \(12/12 installed in ' <<<"$st" \
+        && grep -qE '^wrappers: +ok \(18/18 installed in ' <<<"$st" \
         && grep -qE '^runners: +ok \(3/3 resolve to the gate' <<<"$st"; then
-        pass "ticket 2938: safe status with ${tool} missing (CLAUDECODE=${cc_tag}): 12/12 wrappers ok, 3/3 runners ok, safe-run status never started mise wrapper"
+        pass "ticket 2938: safe status with ${tool} missing (CLAUDECODE=${cc_tag}): 18/18 wrappers ok, 3/3 runners ok, safe-run status never started mise wrapper"
       else
         fail "ticket 2938: safe status with ${tool} missing (CLAUDECODE=${cc_tag}): rc=${src} wrap_ran=[$(cat "$LC/wrapper-ran.log" 2>/dev/null)] lines=[$(grep -E '^(wrappers:|runners:)' <<<"$st" | tr '\n' ';')]"
       fi
@@ -1022,7 +1007,7 @@ JSON
       fi
 
       # 21h. Polyglot non-npm ecosystems (pip, composer) and pnpm/yarn/bun reaching npm audit inside repo-audit
-      n29_cfg true
+      n29_cfg false   # the ordinary gate: with the switch on, the lane of pnpm takes its install
       local_bad=""
       for eco_cmd in "pip|install|-r|requirements.txt" "composer|install" "pnpm|install"; do
         IFS='|' read -r -a eco_parts <<<"$eco_cmd"

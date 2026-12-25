@@ -18,13 +18,13 @@ func TestNativeInstallInvalid(t *testing.T) {
 	home := t.TempDir()
 	useRoots(t, home)
 	for _, words := range [][]string{nil, {"--proxy"}, {"--"}, {""}, {"@scope/"}, {"a@"}, {"bad name"}, {"x%20"}, {"K"}} {
-		args := []string{"run", "--no-init", "install"}
+		args := []string{"--no-init", "install"}
 		if len(words) > 0 && words[0] != "--proxy" {
 			args = append(args, "ok@1.2.3")
 		}
 		in := strings.NewReader("caller")
 		var out, diag bytes.Buffer
-		rc := run(append(args, words...), in, &out, &diag)
+		rc := startRunner("safe-run", nil, append(args, words...), in, &out, &diag)
 		if rc != 1 || in.Len() != 6 || out.Len() != 0 || diag.Len() == 0 || strings.Contains(diag.String(), "podman") {
 			t.Fatal(words, rc, diag.String())
 		}
@@ -162,7 +162,7 @@ func TestInstallPodmanEnvironment(t *testing.T) {
 	t.Setenv("SSL_CERT_FILE", "unused")
 	t.Setenv("HTTP_PROXY", "http://fixture.invalid")
 	for _, proxy := range []bool{false, true} {
-		env := strings.Join(runprobe.PodmanEnvironment(roots.Roots{Home: t.TempDir()}, nil, proxy), "\n")
+		env := strings.Join(runprobe.PodmanEnvironment(roots.Roots{Home: t.TempDir()}, nil, sandboxProxies(true, proxy)), "\n")
 		if strings.Contains(env, "unused") || strings.Contains(env, "HTTP_PROXY=http://fixture.invalid") != proxy {
 			t.Fatal("unexpected proxy or container environment")
 		}

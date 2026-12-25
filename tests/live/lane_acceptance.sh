@@ -13,8 +13,8 @@
 #                and a story that would need an answer fails. Stories 2, 3, 7, 9 (and 8, which it names and does not stage).
 #   --operator   for the operator at their terminal (stdin is a terminal, no agent marker). Before each command it says what the gate will ask and what to answer
 #                (the answer alone, as the last lines before the command starts); what happened at the terminal is read from the gate's own lines, never asked;
-#                the operator answers the gate's own prompt (the gate reads /dev/tty, and mirrors its stderr there when it is captured: safe_gate_operator_terminal,
-#                safe_gate_tty_printf, safe_gate_mirror_stderr in lib/gate-lib.sh). This script never answers for the operator and never manufactures a terminal.
+#                the operator answers the gate's own prompt (the gate reads /dev/tty, and mirrors its stderr there when it is captured:
+#                internal/host). This script never answers for the operator and never manufactures a terminal.
 #                Stories 1, 6, 4, 5, 10.
 #   --story N    run only story N (repeatable). --plan prints each story with its exact commands and what the operator would be asked, and starts nothing.
 #                Naming story 4 or 5 this way is the confirmation of what it leaves or writes: the script asks no word of its own (a full --operator run does),
@@ -34,8 +34,7 @@
 # with jq's @sh when each command is built, and the script refuses to start when the scratch path holds a character outside [A-Za-z0-9._/-]): a mark stops the script (exit 3).
 # WHAT IT SEES: a script of the ROOT project. WHAT IT DOES NOT SEE: a dependency's script; what keeps one from running is --ignore-scripts on the command and the gate.
 #
-# NPM'S OWN REQUESTS. --no-audit and --no-fund are on every npm command, so that npm posts no audit request. The lane accepts both as command forms (lib/gate-lib.sh, the lane's
-# option loop) and passes both to every npm it runs; today's gate hands them to npm. Before any project is created the script reads npm's effective `registry` (and the
+# NPM'S OWN REQUESTS. --no-audit and --no-fund are on every npm command, so that npm posts no audit request. The lane accepts both as command forms (internal/lane/npm/arguments.go) and passes both to every npm it runs; today's gate hands them to npm. Before any project is created the script reads npm's effective `registry` (and the
 # scoped registries of the scopes a selected story uses: @types and @aws-sdk for story 7) through the npm the stories use, and stops unless each is https://registry.npmjs.org/.
 #
 # THE REGISTRY CHECK is on npm's EFFECTIVE registry settings (the default registry and story 7's two scopes), not on every transitive package's tarball host; the lane, on its side, refuses an
@@ -321,7 +320,7 @@ note_valid() { # <path>
 }
 note_refusal() { printf 'lane_acceptance: the note %q is not what this script wrote (a regular file of yours, mode 600, holding exactly the line %s): look at it and remove it yourself; the blocklist was not touched\n' "$1" "${S5_NAME}" >&2; }
 note_present() { [[ -e "$1" || -L "$1" ]]; }
-# block_listed <name>: 0 listed, 1 not listed, 2 the list cannot be read. FAIL-CLOSED: the output is accepted only as the gate prints it (bin/safe-run, cmd_block_list): the header line `PACKAGE ADDED`,
+# block_listed <name>: 0 listed, 1 not listed, 2 the list cannot be read. FAIL-CLOSED: the output is accepted only as the gate prints it (safe run block list): the header line `PACKAGE ADDED`,
 # then one line per entry of exactly two fields, a package name and a date. Anything else is "cannot be read", never "not listed".
 block_listed() {
   local listing line first=1 found=1 name date extra
@@ -539,7 +538,7 @@ digest() { # <dir>: what a refusal must leave as it was
 # --- one gated command -------------------------------------------------------------------------------------------------------------------------
 G_STATUS=0; G_OUT=""; G_ERR=""
 # gate_run <closed|terminal> <dir> <command...>: stdin is closed (no question can be asked, none can be answered), or is the terminal (the gate asks at /dev/tty; its
-# captured stderr is mirrored there by the gate itself when it is not a terminal: safe_gate_mirror_stderr). Output goes to files; nothing is typed for anybody.
+# captured stderr is mirrored there by the gate itself when it is not a terminal). Output goes to files; nothing is typed for anybody.
 gate_run() {
   local stdin="$1" dir="$2"
   shift 2
@@ -585,7 +584,7 @@ t_status() { [[ "${G_STATUS}" == "$1" ]]; }
 t_err() { grep -qE -- "$1" "${G_ERR}"; }
 t_err_fixed() { grep -qF -- "$1" "${G_ERR}"; }
 # Lines of the gate's stderr this script reads to know what happened at the operator's terminal, so that no story rests on the operator saying so. Each is the text
-# between the quotes, verbatim in lib/gate-lib.sh: tests/contract/drift.sh (case_lane_acceptance_reads_lines_the_gate_prints) fails when the gate stops printing one.
+# between the quotes, verbatim in internal/lane: tests/contract/drift.sh (case_lane_acceptance_reads_lines_the_gate_prints) fails when the gate stops printing one.
 GATE_SAYS_RESOLVED='safe: project lane: every class left was resolved at your terminal; the decision is clear'
 GATE_SAYS_DECLINED='you declined the override of the listed artifact(s)'
 GATE_SAYS_MALICE_OVERRIDDEN='malice overridden for this command by your typed answer; nothing is recorded'

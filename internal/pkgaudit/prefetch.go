@@ -79,7 +79,11 @@ func (a *Auditor) Prefetch(args []string) int {
 		if err != nil {
 			return audittool.Fail(a.host, "socket-prefetch: machines.json cannot be read: %v", err)
 		}
-		roots = append(roots, cmp.Or(machines.Lookup(machines.Local()).Root, a.host.Roots.Home))
+		local, err := machines.Lookup(machines.Local())
+		if err != nil {
+			return audittool.Fail(a.host, "socket-prefetch: %v", err)
+		}
+		roots = append(roots, cmp.Or(local.Root, a.host.Roots.Home))
 	}
 	packages, lockfiles, unread, err := a.lockedUnder(roots)
 	if err != nil {

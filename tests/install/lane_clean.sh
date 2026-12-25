@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Ticket 1694: project-lane diagnostic cleaner (safe_gate_lane_clean and
-# safe_gate_lane_clean_controls in lib/gate-lib.sh).
+# What the project lane prints is clean: one line, no control character, no credential, and package names as they are.
 #
 # Verifies:
 #   1. Ordinary package names (basic, token, bearer, jsonwebtoken, csrf-token,
@@ -12,11 +11,9 @@
 #      every sample hidden by the reference is hidden by `lane-redact` (zero
 #      exceptions); key-shaped names hide short values too; quoted JSON keys,
 #      CLI option forms, and URL backslash edge cases are handled; a stratified
-#      wiring sample goes through the real `safe_gate_lane_clean` from a layout;
-#      and `safe_gate_lane_clean` fails closed when `safe-core` cannot run.
-#   3. Proven validated-token call sites use control-character cleaning only
-#      (safe_gate_lane_clean_controls); uncontrolled text keeps credential
-#      redaction (safe_gate_lane_clean).
+#      wiring sample goes through the lane's own cleaner.
+#   3. Validated tokens get control-character cleaning only; uncontrolled text
+#      keeps credential redaction.
 #   4. Control-character, newline/tab, C1 and invisible/bidi format-character
 #      cleaning is unchanged everywhere.
 #
@@ -32,8 +29,6 @@ safe_test_setup_isolation || exit 1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=tests/lib/safe-core.sh
 . "${ROOT}/tests/lib/safe-core.sh"
-# shellcheck source=tests/lib/gate-lib-under-test.sh
-. "${ROOT}/tests/lib/gate-lib-under-test.sh"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -43,23 +38,14 @@ fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
 TMP_ROOT="$(mktemp -d "${SAFE_TEST_ROOT}/lane-clean.XXXXXX")"
 safe_test_compose_exit_trap "rm -rf -- \"\$TMP_ROOT\""
 
-# The compiled lane has no functions to source: under its port the same words go through its test build, one call at a time
-# (tests/lib/lane-calls.sh), and the cases of the Bash's own steps are left to its Go tests.
+# One line of the lane at a time, through its test build (tests/lib/lane-calls.sh).
 # shellcheck source=tests/lib/lane-calls.sh
 . "${ROOT}/tests/lib/lane-calls.sh"
-compiled=0; ! lane_compiled || compiled=1
-held_by() { (( compiled )) || return 1; printf '# %s: held by %s\n' "$1" "$2"; }
-if (( compiled )); then
-  safe_gate_lane_clean() { lane_step clean "$1"; }
-  safe_gate_lane_clean_controls() { lane_step clean_controls "$1"; }
-  safe_gate_project_lane_refuse() { REFUSED=("$3" "$4"); }
-  safe_gate_project_lane_print_refusal() { lane_step refuse "${REFUSED[@]}"; }
-  safe_gate_project_lane_oneshot_line() { lane_step oneshot_line "$2"; }
-fi
+lane_clean() { lane_step clean "$1"; }
+lane_clean_controls() { lane_step clean_controls "$1"; }
 
-# Frozen reference copy of safe_gate_lane_clean from origin/main (commit 4c2be87).
-# Kept verbatim for differential verification (no exception list).
-safe_gate_lane_clean_ref_4c2be87() {
+# The cleaner as it was at commit 4c2be87: what it hid stays hidden (no exception list).
+reference_clean_4c2be87() {
   printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C tr '\t\n' '  ' \
     | LC_ALL=C sed -E $'s/\xc2[\x80-\x9f]//g; s/\xe2\x80[\x8b-\x8f\xa8-\xae]//g; s/\xe2\x81[\xa0-\xaf]//g; s/\xef\xbb\xbf//g; s/\xd8\x9c//g' \
     | LC_ALL=C sed -E '
@@ -200,7 +186,7 @@ case_point1_echoed_command() {
       "npm install ${pkg} 1.0.0-rc.1" \
       "npm install ${pkg} wordvalue"
     do
-      out="$(safe_gate_lane_clean "${sample}")"
+      out="$(lane_clean "${sample}")"
       assert_eq "${out}" "${sample}" "$FUNCNAME (${sample})" || return 1
     done
   done
@@ -249,24 +235,21 @@ case_point1_refusal_two_parts() {
     fi
   done
 
-  # Refusal's two parts (stake + todo) via safe_gate_project_lane_refuse + print_refusal.
+  # Refusal's two parts (stake + todo).
   local out stake todo
   for pkg in "${PKG_NAMES[@]}"; do
     stake="the installed tree differs from the judged lockfile (node_modules/${pkg}: version_mismatch; introduced: ${pkg} 1.0.0-rc.1, ${pkg} express@5.1.0)"
     todo="replace ${pkg} lodash-es@4.17.21 or ${pkg} 1.0.0-rc.1 and retry"
-    out="$(
-      safe_gate_project_lane_refuse 100 install "${stake}" "${todo}" || true
-      safe_gate_project_lane_print_refusal 2>&1
-    )"
+    out="$(lane_step refuse "${stake}" "${todo}" 2>&1)"
     if [[ "${out}" != *"${stake}"* || "${out}" != *"${todo}"* || "${out}" == *'***'* ]]; then
       fail "$FUNCNAME: refusal parts corrupted for '${pkg}': ${out}"
       return 1
     fi
   done
 
-  # One-shot line via safe_gate_project_lane_oneshot_line.
+  # One-shot line.
   for pkg in "${PKG_NAMES[@]}"; do
-    out="$(safe_gate_project_lane_oneshot_line install "manifest.dependencies.${pkg}: file dependency (${pkg} 1.0.0-rc.1)" 2>&1)"
+    out="$(lane_step oneshot_line "manifest.dependencies.${pkg}: file dependency (${pkg} 1.0.0-rc.1)" 2>&1)"
     if [[ "${out}" != *"manifest.dependencies.${pkg}: file dependency (${pkg} 1.0.0-rc.1)"* || "${out}" == *'***'* ]]; then
       fail "$FUNCNAME: one-shot line corrupted for '${pkg}': ${out}"
       return 1
@@ -275,229 +258,9 @@ case_point1_refusal_two_parts() {
   pass "$FUNCNAME"
 }
 
-# 1c. Finding line (driven through safe_gate_project_lane_audit_roots with stub audit).
-case_point1_finding() {
-  ! held_by "$FUNCNAME" "the laneredact tests (package names)" || return 0
-  local work="${TMP_ROOT}/finding"
-  mkdir -p "${work}"
-  local stub_audit="${work}/stub-audit"
-  cat > "${stub_audit}" <<'STUB'
-#!/usr/bin/env bash
-# Only builtins and absolute paths (brief fake-program rule).
-pkg=""
-for a in "$@"; do
-  case "$a" in
-    *@*) pkg="${a%@*}" ;;
-  esac
-done
-printf 'WARN: advisory on %s 1.0.0-rc.1 and %s express@5.1.0\n' "${pkg}" "${pkg}" >&2
-exit 10
-STUB
-  chmod +x "${stub_audit}"
-
-  local records_json present_json pkg
-  records_json='[]'
-  present_json='[]'
-  for pkg in "${PKG_NAMES[@]}"; do
-    records_json="$(jq -c --arg n "${pkg}" '. + [{name:$n, version:"1.0.0-rc.1", host:"registry.npmjs.org"}]' <<<"${records_json}")"
-    present_json="$(jq -c --arg n "${pkg}" '. + [{name:$n, version:"1.0.0-rc.1"}]' <<<"${present_json}")"
-  done
-  jq -cn --argjson r "${records_json}" '{records:$r}' > "${work}/report.json"
-  jq -cn --argjson p "${present_json}" '{verification:{present_direct:$p}}' > "${work}/bind.json"
-
-  local out
-  out="$(
-    safe_gate_project_lane_receipt() { printf 'null'; }
-    safe_gate_project_lane_audit_identity() {
-      local audit="$1" id="$4" errf="$5"
-      "${audit}" "${id}" 2>"${errf}"
-    }
-    safe_gate_project_lane_audit_roots "${stub_audit}" "/bin/true" "${work}/report.json" "${work}" "${work}/bind.json" 2>&1
-  )"
-  for pkg in "${PKG_NAMES[@]}"; do
-    local want="safe: project lane: FINDING: ${pkg}@1.0.0-rc.1: WARN: advisory on ${pkg} 1.0.0-rc.1 and ${pkg} express@5.1.0"
-    if [[ "${out}" != *"${want}"* ]]; then
-      fail "$FUNCNAME: missing or corrupted finding for '${pkg}': ${out}"
-      return 1
-    fi
-  done
-  if [[ "${out}" == *'***'* ]]; then
-    fail "$FUNCNAME: unexpected '***' in findings: ${out}"
-    return 1
-  fi
-  pass "$FUNCNAME"
-}
-
-# 1d. Prompt line (driven through safe_gate_project_lane_say_items + gap/socket/malice prompt helpers).
-case_point1_prompt_line() {
-  ! held_by "$FUNCNAME" "the laneredact tests (package names)" || return 0
-  local work="${TMP_ROOT}/prompt"
-  mkdir -p "${work}"
-  local items_json='[]' cov_json='[]' pkg
-  for pkg in "${PKG_NAMES[@]}"; do
-    items_json="$(jq -c --arg n "${pkg}" '. + [{
-      name: $n,
-      version: "1.0.0-rc.1",
-      advisories: ["GHSA-0000-0000-0001"],
-      carried: [$n],
-      detail: ("introduced: " + $n + " 1.0.0-rc.1, " + $n + " express@5.1.0, " + $n + " otherword")
-    }]' <<<"${items_json}")"
-    cov_json="$(jq -c --arg n "${pkg}" '. + [{
-      name: $n,
-      version: "1.0.0-rc.1",
-      gap: ("publish time unavailable for " + $n + " 1.0.0-rc.1 (" + $n + " otherword)")
-    }]' <<<"${cov_json}")"
-  done
-  jq -cn --argjson items "${items_json}" --argjson cov "${cov_json}" \
-    '{outstanding:[{class:"adverse_advisory", items:$items}], coverage:$cov}' > "${work}/report.json"
-
-  local out
-  out="$(
-    safe_gate_tty_printf() { printf "$@"; }
-    safe_gate_project_lane_say_items "${work}/report.json" adverse_advisory
-  )"
-  for pkg in "${PKG_NAMES[@]}"; do
-    local want="  ${pkg}@1.0.0-rc.1 — GHSA-0000-0000-0001 (the advisory is in its bundled member ${pkg}) — introduced: ${pkg} 1.0.0-rc.1, ${pkg} express@5.1.0, ${pkg} otherword"
-    if [[ "${out}" != *"${want}"* ]]; then
-      fail "$FUNCNAME: say_items corrupted '${pkg}': ${out}"
-      return 1
-    fi
-  done
-  if [[ "${out}" == *'***'* ]]; then
-    fail "$FUNCNAME: unexpected '***' in say_items: ${out}"
-    return 1
-  fi
-
-  # Gap prompt line shape (same jq + clean loop as safe_gate_project_lane_prompt_gap)
-  out="$(
-    jq -r '.coverage[] | "  " + (if .name != "" then "\(.name)@\(.version): " else "" end) + .gap' "${work}/report.json" | while IFS= read -r line; do
-      printf '%s\n' "$(safe_gate_lane_clean "${line}")"
-    done
-  )"
-  for pkg in "${PKG_NAMES[@]}"; do
-    local want="  ${pkg}@1.0.0-rc.1: publish time unavailable for ${pkg} 1.0.0-rc.1 (${pkg} otherword)"
-    if [[ "${out}" != *"${want}"* ]]; then
-      fail "$FUNCNAME: gap prompt line corrupted '${pkg}': ${out}"
-      return 1
-    fi
-  done
-  if [[ "${out}" == *'***'* ]]; then
-    fail "$FUNCNAME: unexpected '***' in gap prompt lines: ${out}"
-    return 1
-  fi
-
-  # Malice and Socket prompt detail lines
-  for pkg in "${PKG_NAMES[@]}"; do
-    local detail="alert on ${pkg} 1.0.0-rc.1 affecting ${pkg} lodash-es@4.17.21"
-    out="$(safe_gate_lane_clean "${detail}")"
-    assert_eq "${out}" "${detail}" "$FUNCNAME (malice/socket detail ${pkg})" || return 1
-  done
-  pass "$FUNCNAME"
-}
-
-# 1e. Recorded line (safe_gate_project_lane_record_confirmed, revoke, and clean).
-case_point1_recorded_line() {
-  ! held_by "$FUNCNAME" "the laneredact tests (package names)" || return 0
-  local work="${TMP_ROOT}/recorded"
-  mkdir -p "${work}"
-  local conf_json='[]' present_json='[]' pkg
-  for pkg in "${PKG_NAMES[@]}"; do
-    conf_json="$(jq -c --arg n "${pkg}" '. + [{name:$n, version:"1.0.0-rc.1", token:"TOLERATED_WARN_TTY_OVERRIDE", gate_exit:15}]' <<<"${conf_json}")"
-    present_json="$(jq -c --arg n "${pkg}" '. + [{name:$n, version:"1.0.0-rc.1"}]' <<<"${present_json}")"
-  done
-  jq -cn --argjson c "${conf_json}" '{confirmed_records:$c}' > "${work}/final.json"
-  jq -cn --argjson p "${present_json}" '{verification:{present_direct:$p}}' > "${work}/bind.json"
-
-  local out
-  out="$(
-    safe_gate_project_lane_approve() { return 0; }
-    safe_gate_project_lane_receipt() { printf '{"verdict":"TOLERATED_WARN_TTY_OVERRIDE"}'; }
-    safe_gate_project_lane_record_confirmed "/bin/true" "${work}" "${work}/bind.json" "${work}/final.json" 2>&1
-  )"
-  for pkg in "${PKG_NAMES[@]}"; do
-    local want="safe: project lane: recorded ${pkg}@1.0.0-rc.1 as TOLERATED_WARN_TTY_OVERRIDE (your confirmation; exportable)"
-    if [[ "${out}" != *"${want}"* ]]; then
-      fail "$FUNCNAME: recorded line missing/corrupted for '${pkg}': ${out}"
-      return 1
-    fi
-  done
-
-  # Revoked line via safe_gate_project_lane_revoke
-  local adv_json='[]'
-  for pkg in "${PKG_NAMES[@]}"; do
-    adv_json="$(jq -c --arg n "${pkg}" '. + [{name:$n, version:"1.0.0-rc.1", host:"registry.npmjs.org"}]' <<<"${adv_json}")"
-  done
-  jq -cn --argjson a "${adv_json}" '{adverse:$a}' > "${work}/rev-report.json"
-  out="$(
-    safe_gate_project_lane_store_call() {
-      jq -c '{revoked: .identities}' "$3" > "$4"
-      return 0
-    }
-    safe_gate_project_lane_revoke "/bin/true" "${work}/rev-report.json" "${work}" 2>&1
-  )"
-  for pkg in "${PKG_NAMES[@]}"; do
-    local want="safe: project lane: the receipt of ${pkg}@1.0.0-rc.1 was revoked: this command's evidence supersedes it"
-    if [[ "${out}" != *"${want}"* ]]; then
-      fail "$FUNCNAME: revoked line missing/corrupted for '${pkg}': ${out}"
-      return 1
-    fi
-  done
-
-  # Recorded-style text with space-separated version/word through safe_gate_lane_clean
-  for pkg in "${PKG_NAMES[@]}"; do
-    local line="recorded ${pkg} 1.0.0-rc.1 (followed by ${pkg} express@5.1.0)"
-    out="$(safe_gate_lane_clean "${line}")"
-    assert_eq "${out}" "${line}" "$FUNCNAME (clean ${pkg})" || return 1
-  done
-  pass "$FUNCNAME"
-}
-
-# 1f. Rendered child diagnostic (safe_gate_lane_render + safe_gate_lane_show_npm_error + real lane).
+# 1c. The error of a program the lane started.
 case_point1_rendered_child_diagnostic() {
-  local work="${TMP_ROOT}/child-diag"
-  mkdir -p "${work}"
-  local diag="${work}/npm.err" pkg
-  : > "${diag}"
-  for pkg in "${PKG_NAMES[@]}"; do
-    printf 'npm error introduced: %s 1.0.0-rc.1, other\n' "${pkg}" >> "${diag}"
-    printf 'npm error peer dep missing: %s express@5.1.0\n' "${pkg}" >> "${diag}"
-    printf 'npm error could not resolve %s lodash-es@4.17.21\n' "${pkg}" >> "${diag}"
-    printf 'npm error node_modules/%s: missing\n' "${pkg}" >> "${diag}"
-  done
-
-  local out
-  if ! held_by "$FUNCNAME (the functions)" "the project below"; then
-    out="$(safe_gate_lane_render "${diag}" "npm: " 0 2>&1)"
-    for pkg in "${PKG_NAMES[@]}"; do
-      if [[ "${out}" != *"npm: npm error introduced: ${pkg} 1.0.0-rc.1, other"* ]] \
-        || [[ "${out}" != *"npm: npm error peer dep missing: ${pkg} express@5.1.0"* ]] \
-        || [[ "${out}" != *"npm: npm error could not resolve ${pkg} lodash-es@4.17.21"* ]] \
-        || [[ "${out}" != *"npm: npm error node_modules/${pkg}: missing"* ]]; then
-        fail "$FUNCNAME: safe_gate_lane_render corrupted '${pkg}': ${out}"
-        return 1
-      fi
-    done
-    if [[ "${out}" == *'***'* ]]; then
-      fail "$FUNCNAME: unexpected '***' in rendered child diagnostic: ${out}"
-      return 1
-    fi
-
-    # Also through safe_gate_lane_show_npm_error (which strips `npm error ` and caps at 14 lines)
-    local short="${work}/npm-short.err"
-    printf 'npm error introduced: csrf-token 1.0.0-rc.1, other\nnpm error npm install jsonwebtoken express@5.1.0\nnpm error npm install basic lodash-es@4.17.21\nnpm error node_modules/@scope/token: missing\n' > "${short}"
-    out="$(SAFE_GATE_LANE_SCRATCH="${work}" safe_gate_lane_show_npm_error "${short}" 2>&1)"
-    if [[ "${out}" != *"npm: introduced: csrf-token 1.0.0-rc.1, other"* ]] \
-      || [[ "${out}" != *"npm: npm install jsonwebtoken express@5.1.0"* ]] \
-      || [[ "${out}" != *"npm: npm install basic lodash-es@4.17.21"* ]] \
-      || [[ "${out}" != *"npm: node_modules/@scope/token: missing"* ]] \
-      || [[ "${out}" == *'***'* ]]; then
-      fail "$FUNCNAME: safe_gate_lane_show_npm_error corrupted package names: ${out}"
-      return 1
-    fi
-
-  fi
-
-  # Also driven end-to-end through the real project lane's projection failure
+  # Driven end-to-end through the real project lane's projection failure
   prepare_lane_layout || return 1
   local proj="${TMP_ROOT}/proj-diag" err="${TMP_ROOT}/proj-diag.err" rc=0
   make_lane_project "${proj}" '{"name":"proj","version":"1.0.0"}'
@@ -561,9 +324,9 @@ SED
 }
 
 # 2A-wire. Drive a stratified sample (~300+ lines across all corpus families)
-# through the REAL `safe_gate_lane_clean` from the layout so wiring is held,
+# through the lane's own cleaner so that wiring is held,
 # not only the Go rules in isolation.
-case_point2_wiring_through_gate_lib() {
+case_point2_wiring_through_the_lane() {
   prepare_lane_layout || return 1
   local dir="${TMP_ROOT}/diff-corpus"
   if [[ ! -r "${dir}/wiring.tsv" ]]; then
@@ -576,11 +339,11 @@ case_point2_wiring_through_gate_lib() {
   local -a lines=()
   while IFS=$'\t' read -r kind fam val text; do
     checked=$((checked + 1))
-    got="$(safe_gate_lane_clean "${text}")"
+    got="$(lane_clean "${text}")"
     # Verify exact parity with direct safe-core lane-redact on control-clean text
     core_got="$(printf '%s\n' "${text}" | "${LAYOUT}/safe-core" lane-redact)"
     if [[ "${got}" != "${core_got}" ]]; then
-      fail "$FUNCNAME: gate-lib wiring mismatch [${fam}] input=${text} got=${got} core=${core_got}"
+      fail "$FUNCNAME: the lane and the core differ [${fam}] input=${text} got=${got} core=${core_got}"
       return 1
     fi
     # Verify 6-char substring leak check for every X record and every ref-hidden A/D record
@@ -599,7 +362,7 @@ case_point2_wiring_through_gate_lib() {
         return 1
       fi
     else
-      ref_got="$(safe_gate_lane_clean_ref_4c2be87 "${text}")"
+      ref_got="$(reference_clean_4c2be87 "${text}")"
       local ref_hid=1
       if [[ "${#val}" -ge 6 ]]; then
         local i
@@ -631,198 +394,6 @@ case_point2_wiring_through_gate_lib() {
     return 1
   fi
   pass "$FUNCNAME (checked=${checked})"
-}
-
-# 2F. Fail closed when safe-core cannot run or violates the line-mode framing
-# protocol: absent, non-executable, exits non-zero (with or without output),
-# empty stdout, single empty record, two non-empty records, record followed by
-# an empty record (`line\n\n`), record with no terminating newline (`line`), or
-# empty record followed by the record (`\nline\n`). Never prints any 6-char
-# substring of the input secret; prints a fixed breakage notice pointing to
-# `rerun install.sh`.
-case_point2_fail_closed_when_safe_core_unavailable() {
-  ! held_by "$FUNCNAME" "one process: there is no other program to be missing" || return 0
-  prepare_lane_layout || return 1
-  local secret="Zq7fakeSECRET0value9"
-  local input="npm error Authorization: Bearer ${secret}"
-  local f1_secret="MadeUpCredential12345"
-  local f1_input="token=${f1_secret}"
-  local out
-
-  assert_fail_closed_notice() {
-    local got="$1" label="$2" sec="${3:-${secret}}"
-    local i sub
-    for (( i = 0; i <= ${#sec} - 6; i++ )); do
-      sub="${sec:i:6}"
-      if [[ "${got}" == *"${sub}"* ]]; then
-        fail "$FUNCNAME (${label}): leaked 6-char substring '${sub}': ${got}"
-        return 1
-      fi
-    done
-    if [[ "${got}" == *"Authorization"* || "${got}" == *"token="* ]]; then
-      fail "$FUNCNAME (${label}): leaked input text: ${got}"
-      return 1
-    fi
-    if [[ "${got}" != *"rerun install.sh"* || "${got}" != *"not a package finding"* ]]; then
-      fail "$FUNCNAME (${label}): text does not read as safe breakage: ${got}"
-      return 1
-    fi
-    return 0
-  }
-
-  assert_stub_reply() {
-    local stub="$1" want_bytes="$2" want_rc="$3" label="$4"
-    local got_raw="" got_rc=0
-    got_raw="$(
-      rc=0
-      printf 'probe\n' | "${stub}" lane-redact 2>/dev/null || rc=$?
-      printf 'X'
-      exit "${rc}"
-    )" || got_rc=$?
-    if (( got_rc != want_rc )); then
-      fail "$FUNCNAME (stub self-check ${label}): expected rc=${want_rc}, got rc=${got_rc}"
-      return 1
-    fi
-    if [[ "${got_raw}" != "${want_bytes}X" ]]; then
-      fail "$FUNCNAME (stub self-check ${label}): bytes mismatch: got=$(printf '%s' "${got_raw%X}" | od -An -tx1 | tr -d '\n') want=$(printf '%s' "${want_bytes}" | od -An -tx1 | tr -d '\n')"
-      return 1
-    fi
-    return 0
-  }
-
-  prepare_stub_dir() {
-    local dir="$1"
-    mkdir -p "${dir}"
-    cp -a "${LAYOUT}/." "${dir}/"
-  }
-
-  # 1. Replaced in a scratch layout by a fake program made strictly of bash builtins exiting 1
-  local fail_layout="${TMP_ROOT}/fail-closed-exit1"
-  prepare_stub_dir "${fail_layout}"
-  cat > "${fail_layout}/safe-core" <<'STUB'
-#!/bin/bash
-exit 1
-STUB
-  chmod 0755 "${fail_layout}/safe-core"
-  assert_stub_reply "${fail_layout}/safe-core" "" 1 "exit1" || return 1
-
-  out="$(SAFE_DIR="${fail_layout}" safe_gate_lane_clean "${input}")"
-  assert_fail_closed_notice "${out}" "exit1" || return 1
-  # Empty input still produces empty output even when safe-core fails
-  out="$(SAFE_DIR="${fail_layout}" safe_gate_lane_clean "")"
-  assert_eq "${out}" "" "$FUNCNAME (exit1 empty input stays empty)" || return 1
-
-  # 2. Absent safe-core
-  local absent_dir="${TMP_ROOT}/fail-closed-absent"
-  mkdir -p "${absent_dir}"
-  out="$(SAFE_DIR="${absent_dir}" safe_gate_lane_clean "${input}")"
-  assert_fail_closed_notice "${out}" "absent" || return 1
-
-  # 3. Non-executable safe-core
-  local noexec_dir="${TMP_ROOT}/fail-closed-noexec"
-  prepare_stub_dir "${noexec_dir}"
-  cat > "${noexec_dir}/safe-core" <<'STUB'
-#!/bin/bash
-exit 0
-STUB
-  chmod 0644 "${noexec_dir}/safe-core"
-  [[ ! -x "${noexec_dir}/safe-core" ]] || { fail "$FUNCNAME (stub self-check noexec): unexpectedly executable"; return 1; }
-  out="$(SAFE_DIR="${noexec_dir}" safe_gate_lane_clean "${input}")"
-  assert_fail_closed_notice "${out}" "noexec" || return 1
-
-  # 4. Exits 0 with empty stdout on non-empty input
-  local empty_dir="${TMP_ROOT}/fail-closed-empty"
-  prepare_stub_dir "${empty_dir}"
-  cat > "${empty_dir}/safe-core" <<'STUB'
-#!/bin/bash
-exit 0
-STUB
-  chmod 0755 "${empty_dir}/safe-core"
-  assert_stub_reply "${empty_dir}/safe-core" "" 0 "empty stdout" || return 1
-  out="$(SAFE_DIR="${empty_dir}" safe_gate_lane_clean "${input}")"
-  assert_fail_closed_notice "${out}" "empty stdout" || return 1
-
-  # 5. Returns two non-empty records (broken/incompatible binary)
-  local multi_dir="${TMP_ROOT}/fail-closed-multi"
-  prepare_stub_dir "${multi_dir}"
-  cat > "${multi_dir}/safe-core" <<'STUB'
-#!/bin/bash
-printf 'line1\nline2\n'
-STUB
-  chmod 0755 "${multi_dir}/safe-core"
-  assert_stub_reply "${multi_dir}/safe-core" $'line1\nline2\n' 0 "two non-empty records" || return 1
-  out="$(SAFE_DIR="${multi_dir}" safe_gate_lane_clean "${input}")"
-  assert_fail_closed_notice "${out}" "two non-empty records" || return 1
-
-  # 6. Record followed by an empty second record (`line\n\n`, security review F1)
-  local trail_empty_dir="${TMP_ROOT}/fail-closed-trailing-empty"
-  prepare_stub_dir "${trail_empty_dir}"
-  cat > "${trail_empty_dir}/safe-core" <<'STUB'
-#!/bin/bash
-IFS= read -r line
-printf '%s\n\n' "$line"
-STUB
-  chmod 0755 "${trail_empty_dir}/safe-core"
-  assert_stub_reply "${trail_empty_dir}/safe-core" $'probe\n\n' 0 "record followed by empty record (F1)" || return 1
-  out="$(SAFE_DIR="${trail_empty_dir}" safe_gate_lane_clean "${f1_input}")"
-  assert_fail_closed_notice "${out}" "record followed by empty record (F1)" "${f1_secret}" || return 1
-  out="$(SAFE_DIR="${trail_empty_dir}" safe_gate_lane_clean "${input}")"
-  assert_fail_closed_notice "${out}" "record followed by empty record" || return 1
-
-  # 7. Record with no terminating newline (`line`)
-  local no_nl_dir="${TMP_ROOT}/fail-closed-no-nl"
-  prepare_stub_dir "${no_nl_dir}"
-  cat > "${no_nl_dir}/safe-core" <<'STUB'
-#!/bin/bash
-IFS= read -r line
-printf '%s' "$line"
-STUB
-  chmod 0755 "${no_nl_dir}/safe-core"
-  assert_stub_reply "${no_nl_dir}/safe-core" "probe" 0 "record without terminating newline" || return 1
-  out="$(SAFE_DIR="${no_nl_dir}" safe_gate_lane_clean "${f1_input}")"
-  assert_fail_closed_notice "${out}" "record without terminating newline" "${f1_secret}" || return 1
-
-  # 8. Empty record followed by the record (`\nline\n`)
-  local lead_empty_dir="${TMP_ROOT}/fail-closed-leading-empty"
-  prepare_stub_dir "${lead_empty_dir}"
-  cat > "${lead_empty_dir}/safe-core" <<'STUB'
-#!/bin/bash
-IFS= read -r line
-printf '\n%s\n' "$line"
-STUB
-  chmod 0755 "${lead_empty_dir}/safe-core"
-  assert_stub_reply "${lead_empty_dir}/safe-core" $'\nprobe\n' 0 "empty record followed by record" || return 1
-  out="$(SAFE_DIR="${lead_empty_dir}" safe_gate_lane_clean "${f1_input}")"
-  assert_fail_closed_notice "${out}" "empty record followed by record" "${f1_secret}" || return 1
-
-  # 9. Single empty record (`\n`)
-  local blank_rec_dir="${TMP_ROOT}/fail-closed-blank-record"
-  prepare_stub_dir "${blank_rec_dir}"
-  cat > "${blank_rec_dir}/safe-core" <<'STUB'
-#!/bin/bash
-IFS= read -r _
-printf '\n'
-STUB
-  chmod 0755 "${blank_rec_dir}/safe-core"
-  assert_stub_reply "${blank_rec_dir}/safe-core" $'\n' 0 "single empty record" || return 1
-  out="$(SAFE_DIR="${blank_rec_dir}" safe_gate_lane_clean "${f1_input}")"
-  assert_fail_closed_notice "${out}" "single empty record" "${f1_secret}" || return 1
-
-  # 10. Non-zero exit with valid-looking single-line output
-  local nz_out_dir="${TMP_ROOT}/fail-closed-nz-with-output"
-  prepare_stub_dir "${nz_out_dir}"
-  cat > "${nz_out_dir}/safe-core" <<'STUB'
-#!/bin/bash
-IFS= read -r line
-printf '%s\n' "$line"
-exit 1
-STUB
-  chmod 0755 "${nz_out_dir}/safe-core"
-  assert_stub_reply "${nz_out_dir}/safe-core" $'probe\n' 1 "non-zero exit with valid-looking line" || return 1
-  out="$(SAFE_DIR="${nz_out_dir}" safe_gate_lane_clean "${f1_input}")"
-  assert_fail_closed_notice "${out}" "non-zero exit with valid-looking line" "${f1_secret}" || return 1
-
-  pass "$FUNCNAME"
 }
 
 # 2B. Key-shaped names hide short values too (Requirement D), across all 3 surfaces.
@@ -857,9 +428,9 @@ case_point2_short_values_key_shaped() {
           "file: ${k}${sep}${v}"
         do
           checked=$((checked + 1))
-          new_out="$(safe_gate_lane_clean "${s}")"
+          new_out="$(lane_clean "${s}")"
           assert_hidden "${new_out}" "${v}" "$FUNCNAME (${k}${sep}${v})" || return 1
-          ref_out="$(safe_gate_lane_clean_ref_4c2be87 "${s}")"
+          ref_out="$(reference_clean_4c2be87 "${s}")"
           if [[ "${ref_out}" != *"${v}"* && "${new_out}" == *"${v}"* ]]; then
             fail "$FUNCNAME: differential loss on ${s}"
             return 1
@@ -874,7 +445,7 @@ case_point2_short_values_key_shaped() {
         "file: ${k} ${v}"
       do
         checked=$((checked + 1))
-        new_out="$(safe_gate_lane_clean "${s}")"
+        new_out="$(lane_clean "${s}")"
         assert_hidden "${new_out}" "${v}" "$FUNCNAME (${k} ${v})" || return 1
       done
     done
@@ -896,25 +467,25 @@ case_point2_quoted_keys_and_url_backslash() {
       "argument 1: ({\"apiKey\":\"${v}\"})" \
       "file: {\"_authToken\":\"${v}\"}"
     do
-      out="$(safe_gate_lane_clean "${s}")"
+      out="$(lane_clean "${s}")"
       assert_hidden "${out}" "${v}" "$FUNCNAME (${s})" || return 1
     done
   done
-  out="$(safe_gate_lane_clean 'npm error {"token":"Zq7fakeSECRET0value9"}')"
+  out="$(lane_clean 'npm error {"token":"Zq7fakeSECRET0value9"}')"
   assert_eq "${out}" 'npm error {"token":"***"}' "$FUNCNAME (json braces preserved)" || return 1
-  out="$(safe_gate_lane_clean 'npm error "password": "hunter2"')"
+  out="$(lane_clean 'npm error "password": "hunter2"')"
   assert_eq "${out}" 'npm error "password": "***"' "$FUNCNAME (quoted password exact)" || return 1
-  out="$(safe_gate_lane_clean 'npm error {"otp": 123456}')"
+  out="$(lane_clean 'npm error {"otp": 123456}')"
   assert_eq "${out}" 'npm error {"otp": ***}' "$FUNCNAME (unquoted numeric otp)" || return 1
 
   # Requirement F2: a backslash after a URL is NOT a URL fragment
   local bs_url='git+https://example.invalid/x.git\nFAKE'
-  out="$(safe_gate_lane_clean "${bs_url}")"
+  out="$(lane_clean "${bs_url}")"
   assert_eq "${out}" "${bs_url}" "$FUNCNAME (url backslash preserved)" || return 1
   # Real query and fragment still redact
-  out="$(safe_gate_lane_clean 'https://registry.example.test/pkg?token=Zq7fakeSECRET0value9')"
+  out="$(lane_clean 'https://registry.example.test/pkg?token=Zq7fakeSECRET0value9')"
   assert_eq "${out}" 'https://registry.example.test/pkg?***' "$FUNCNAME (url query still redacted)" || return 1
-  out="$(safe_gate_lane_clean 'https://registry.example.test/pkg#frag-secret')"
+  out="$(lane_clean 'https://registry.example.test/pkg#frag-secret')"
   assert_eq "${out}" 'https://registry.example.test/pkg?***' "$FUNCNAME (url fragment still redacted)" || return 1
   pass "$FUNCNAME"
 }
@@ -922,11 +493,11 @@ case_point2_quoted_keys_and_url_backslash() {
 check_three_surfaces() {
   local label="$1" secret="$2" diag="$3" args="$4" pfile="$5"
   local out
-  out="$(safe_gate_lane_clean "${diag}")"
+  out="$(lane_clean "${diag}")"
   assert_hidden "${out}" "${secret}" "${label} [diag]" || return 1
-  out="$(safe_gate_lane_clean "${args}")"
+  out="$(lane_clean "${args}")"
   assert_hidden "${out}" "${secret}" "${label} [args]" || return 1
-  out="$(safe_gate_lane_clean "${pfile}")"
+  out="$(lane_clean "${pfile}")"
   assert_hidden "${out}" "${secret}" "${label} [file]" || return 1
   return 0
 }
@@ -962,7 +533,7 @@ case_point2_url_userinfo() {
     "argument 1: (https://fakeuser:fakepass99@registry.example/pkg.tgz)" \
     "manifest.dependencies.odd: (git+https://fakeuser:fakepass99@example.invalid/x.git)" || return 1
   local out
-  out="$(safe_gate_lane_clean "https://fakeuser:fakepass99@registry.example/@scope/token/-/token-1.0.0.tgz")"
+  out="$(lane_clean "https://fakeuser:fakepass99@registry.example/@scope/token/-/token-1.0.0.tgz")"
   assert_eq "${out}" "https://***@registry.example/@scope/token/-/token-1.0.0.tgz" "$FUNCNAME (scoped url)" || return 1
   pass "$FUNCNAME"
 }
@@ -981,7 +552,7 @@ case_point2_url_query_and_fragment() {
 
 case_point2_separate_word_options() {
   local out
-  out="$(safe_gate_lane_clean "npm install --_authToken abcdef123456 left-pad@1.3.0")"
+  out="$(lane_clean "npm install --_authToken abcdef123456 left-pad@1.3.0")"
   assert_eq "${out}" "npm install --_authToken *** left-pad@1.3.0" "$FUNCNAME (trap exact output)" || return 1
   check_three_surfaces "--_auth <val>" "hunter2" \
     "npm error --_auth hunter2 left-pad@1.3.0" \
@@ -1044,7 +615,7 @@ case_point2_space_schemes() {
     "argument 1: (invalid token Zq7fakeSECRET0value9 supplied)" \
     "file: invalid token Zq7fakeSECRET0value9 supplied" || return 1
   local out
-  out="$(safe_gate_lane_clean "npm error Bearer fakefirst12345 Basic fakesecond67890 Token fakethird24680")"
+  out="$(lane_clean "npm error Bearer fakefirst12345 Basic fakesecond67890 Token fakethird24680")"
   assert_hidden "${out}" "fakefirst12345" "$FUNCNAME (consecutive 1)" || return 1
   assert_hidden "${out}" "fakesecond67890" "$FUNCNAME (consecutive 2)" || return 1
   assert_hidden "${out}" "fakethird24680" "$FUNCNAME (consecutive 3)" || return 1
@@ -1090,15 +661,11 @@ case_point2_real_lane_redacts_credentials() {
 case_point3_split_controls_only_vs_redacting() {
   local raw="token=value_not_redacted secret: kept"
   local ctrl red
-  ctrl="$(safe_gate_lane_clean_controls "${raw}")"
-  red="$(safe_gate_lane_clean "${raw}")"
+  ctrl="$(lane_clean_controls "${raw}")"
+  red="$(lane_clean "${raw}")"
   assert_eq "${ctrl}" "${raw}" "$FUNCNAME (controls-only keeps tokens)" || return 1
   assert_hidden "${red}" "value_not_redacted" "$FUNCNAME (redacting hides token=)" || return 1
   assert_hidden "${red}" "kept" "$FUNCNAME (redacting hides secret:)" || return 1
-  if declare -F safe_gate_err_lines_controls >/dev/null 2>&1; then
-    fail "$FUNCNAME: safe_gate_err_lines_controls should not exist (cooldown line uses full cleaner)"
-    return 1
-  fi
   pass "$FUNCNAME"
 }
 
@@ -1135,44 +702,27 @@ case_point4_controls_and_oneline_everywhere() {
   local want="head[31mred[0m line2 tab32mtail"
   local out
 
-  out="$(safe_gate_lane_clean_controls "${dirty}")"
+  out="$(lane_clean_controls "${dirty}")"
   assert_eq "${out}" "${want}" "$FUNCNAME (clean_controls)" || return 1
   assert_no_controls_and_one_line "${out}" "$FUNCNAME (clean_controls)" || return 1
 
-  out="$(safe_gate_lane_clean "${dirty}")"
+  out="$(lane_clean "${dirty}")"
   assert_eq "${out}" "${want}" "$FUNCNAME (clean)" || return 1
   assert_no_controls_and_one_line "${out}" "$FUNCNAME (clean)" || return 1
 
-  if (( ! compiled )); then
-    local f="${TMP_ROOT}/ctrl.err"
-    printf '%s' "${dirty}" > "${f}"
-    out="$(safe_gate_lane_render "${f}" "npm: " 0 2>&1)"
-    assert_no_controls_and_one_line "$(printf '%s' "${out}" | tr '\n' ' ')" "$FUNCNAME (render)" || return 1
-    if [[ "${out}" != *"npm: head[31mred[0m"* || "${out}" != *"npm: line2 tab32mtail"* ]]; then
-      fail "$FUNCNAME: render unexpected output: ${out}"
-      return 1
-    fi
-  fi
-
-  out="$(
-    safe_gate_project_lane_refuse 100 install "${dirty}" "${dirty}" || true
-    safe_gate_project_lane_print_refusal 2>&1
-  )"
+  out="$(lane_step refuse "${dirty}" "${dirty}" 2>&1)"
   assert_no_controls_and_one_line "${out}" "$FUNCNAME (refusal)" || return 1
   if [[ "${out}" != *"${want}"* ]]; then
     fail "$FUNCNAME: refusal lost cleaned text: ${out}"
     return 1
   fi
 
-  out="$(safe_gate_project_lane_oneshot_line install "${dirty}" 2>&1)"
+  out="$(lane_step oneshot_line "${dirty}" 2>&1)"
   assert_no_controls_and_one_line "${out}" "$FUNCNAME (oneshot)" || return 1
   if [[ "${out}" != *"${want}"* ]]; then
     fail "$FUNCNAME: oneshot lost cleaned text: ${out}"
     return 1
   fi
-
-  (( compiled )) || out="$(safe_gate_err_lines_clean "$(printf 'a\033[31m\xe2\x80\xae\xc2\x9bb\t\xef\xbb\xbfc')" 2>&1)"
-  (( compiled )) || assert_eq "${out}" "a[31mb c" "$FUNCNAME (err_lines_clean)" || return 1
 
   # Real lane end-to-end refusal with ESC, newline and bidi in a git+https manifest dep
   # (also verifies Requirement F2: jq @tsv's escaped \n after a URL is not turned into ?***)
@@ -1197,13 +747,9 @@ main() {
   local -a all_cases=(
     case_point1_echoed_command
     case_point1_refusal_two_parts
-    case_point1_finding
-    case_point1_prompt_line
-    case_point1_recorded_line
     case_point1_rendered_child_diagnostic
     case_point2_differential_corpus
-    case_point2_wiring_through_gate_lib
-    case_point2_fail_closed_when_safe_core_unavailable
+    case_point2_wiring_through_the_lane
     case_point2_short_values_key_shaped
     case_point2_quoted_keys_and_url_backslash
     case_point2_auth_headers

@@ -35,7 +35,7 @@ directory holding the real package managers (a version-manager shim dir, for
 instance). Verify with:
 
 ```bash
-safe status   # wrappers: ok (12/12 installed in ~/.local/bin)
+safe status   # wrappers: ok (18/18 installed in ~/.local/bin)
 ```
 
 ## Unknown Package Execution
@@ -102,16 +102,8 @@ Flow:
    proceeds unattended (gate-only exit 18), asks the operator (19) or
    BLOCKs (20, class `private`) — see [private registries](private-registries.md).
 5. The real command runs through the first non-wrapper `npm` on PATH.
-   On the older differential path of `npm dedupe` and `npm prune` (their
-   one-shot route, or the lane off), it runs instead the Node and npm the
-   route resolved once in the project and judged with (ticket 2881).
-   One exception, with `install.project_lane` off: a lockfile-only
-   `npm install` or `npm update` in a project whose lockfile carries a
-   critical finding, in a session with no operator, is judged on the
-   lockfile it would write, and the judged files are published without npm
-   running in the project ([install wrappers](install-wrappers.md)).
 
-Equivalent gate routing exists for pnpm, pnpx, yarn, bun, uv, pip, pip3, cargo, go, composer, and mise (Volta is retired).
+Equivalent gate routing exists for pnpm (`pn`), pnpx (`pnx`), yarn (`yarnpkg`), corepack, bun, vp (`vpx`), uv, pip, pip3, cargo, go, composer, and mise (Volta is retired).
 
 On the project lane (the default for npm project commands unless the operator switched it off), `npm install`, `update`, `dedupe` and `prune` in a
 project are judged on what they introduce over an established baseline (the committed
@@ -119,9 +111,8 @@ lockfile, or the one safe stored after its own last command) and installed
 exactly as judged (a staged, verified tree published by `safe-core project-bind`).
 `npm ci` introduces nothing: its lockfile is read whole for malice and installed the
 same way; see [configuration](configuration.md). The lane asks nothing of the project scan at install time: after a
-verified publication it runs the scan with `--filter-private-npm` (filtering private npm entries
-out of npm scanners, with `npm audit` run in a fresh directory holding only the filtered lockfile
-and manifest and no `.npmrc`, while still scanning every other ecosystem in the project) and prints its findings as a report that never
+verified publication it runs the scan with `--filter-private-npm` (which records how many private npm
+entries were kept from the scanners that ask a public service) and prints its findings as a report that never
 changes the command's status.
 Each lane command that reaches its decision also leaves one report document in safe's data directory, written once at
 the end by `safe-core project-report` and never read by the gate (see [configuration](configuration.md)).
@@ -131,6 +122,13 @@ The same lane runs in front of the pnpm gate for pnpm 11 and 12 (`internal/lane/
 
 The same lane runs in front of the yarn gate for Yarn 3.3 to 4 (`internal/lane/yarn`). See [configuration](configuration.md#the-yarn-berry-project-lane),
 also for what it does with a `node_modules` that is already there.
+
+The same lane runs in front of the bun gate for Bun 1.4 and 1.5 with a text lockfile (`internal/lane/bun`). See
+[configuration](configuration.md#the-bun-project-lane).
+
+Go and Cargo have it too (`internal/lane/golang`, `internal/lane/cargo`). A build whose lockfile was
+judged before starts at once, with no scan and no network; one that brings new modules or crates is judged before anything compiles. See
+[configuration](configuration.md#the-go-project-lane).
 
 ## Release Binaries
 

@@ -29,12 +29,10 @@ export SAFE_TEST_GO_CACHE="${SAFE_TEST_GO_CACHE:-$SAFE_TEST_ROOT/go-cache}"
 
 SUITES=(
   tests/go/run.sh
-  tests/live/npm_config_oracle.sh
   tests/live/standing_pin_npm_oracle.sh
   tests/live/project_lane_no_scripts.sh
   tests/live/project_lane_workspaces.sh
   tests/live/project_lane_private_origins.sh
-  tests/live/lockdiff_config_audit.sh
   tests/live/npm_spec_oracle.sh
   tests/live/npm_abbrev_oracle.sh
   tests/live/npm_option_oracle.sh
@@ -43,35 +41,28 @@ SUITES=(
   tests/live/shim_delegation.sh
   tests/install/run.sh
   tests/install/approval_reuse.sh
-  tests/install/socket_command_consent.sh
-  tests/install/gate_adverse_warn_override.sh
   tests/install/reuse.sh
-  tests/install/gate_block_override.sh
   tests/install/lane_clean.sh
   tests/install/private_registry.sh
-  tests/install/gate_targets.sh
-  tests/install/lane_exec.sh
-  tests/install/lane_newline_dirs.sh
   tests/install/project_lane_workspaces.sh
   tests/install/project_lane_private_origins.sh
   tests/install/project_lane_pnpm.sh
   tests/install/project_lane_composer.sh
   tests/install/project_lane_closure_records.sh
+  tests/install/project_lane_bun.sh
   tests/install/project_lane_yarn.sh
   tests/install/project_lane_go.sh
+  tests/install/project_lane_cargo.sh
   tests/audit/check_version_aware.sh
   tests/audit/socket_tier.sh
   tests/audit/evidence_only.sh
-  tests/audit/cli_args.sh
   tests/audit/tools_scan.sh
   tests/audit/smoke.sh
   tests/audit/ecosystem_audits.sh
   tests/audit/scan_cache.sh
-  tests/audit/scan_report.sh
   tests/audit/tool_resolution.sh
   tests/audit/scanner_bundle.sh
   tests/audit/lockfile_coverage.sh
-  tests/audit/cvss4_known_answers.sh
   tests/audit/scanner_batch.sh
   tests/audit/severity_source.sh
   tests/audit/tempfile_hygiene.sh
@@ -96,33 +87,14 @@ SUITES=(
   tests/contract/aggregate_runner.sh
   tests/contract/wrapper_detect_parity.sh
   tests/contract/report_fp.sh
-  tests/run/cli_args.sh
-  tests/run/config.sh
-  tests/run/history.sh
-  tests/run/lists.sh
-  tests/run/writes.sh
   tests/run/block.sh
-  tests/run/sandbox_known.sh
-  tests/run/sandbox_args.sh
-  tests/run/sandbox_install.sh
   tests/run/sandbox_exec.sh
-  tests/run/sandbox_entry.sh
   tests/run/decision.sh
   tests/run/host_allow_review.sh
-  tests/run/host_store.sh
   tests/run/host_revoke.sh
-  tests/run/host_update.sh
-  tests/run/host_integrity.sh
   tests/run/host_allow_export_import.sh
-  tests/run/host_export.sh
-  tests/run/signed_export.sh
-  tests/run/host_import.sh
-  tests/run/host_statement.sh
-  tests/run/host_ledger.sh
-  tests/run/follow_signers.sh
-  tests/run/gpg_status.sh
-  tests/run/signer_write.sh
   tests/run/host_allow_follow.sh
+  tests/run/host_allow_terminal.sh
   tests/run/private_local.sh
   tests/run/private_registry_follow.sh
   tests/run/release_follow.sh
@@ -150,8 +122,6 @@ EXCLUDED=(
   tests/live/syft_exclude_oracle.sh # opt-in live probe needing an installed syft, excluded per its own header
   tests/lib/test-isolation.sh       # shared HOME/state isolation helper, not a suite
   tests/lib/safe-core.sh            # shared helper, not a suite
-  tests/lib/lib-roots.sh            # the roots a suite hands the gate library it sources itself, sourced by tests/lib/gate-lib-under-test.sh, not a suite
-  tests/lib/gate-lib-under-test.sh  # sources the roots, then lib/gate-lib.sh: for the suites that source the library without a dispatcher, not a suite
   tests/lib/lane_no_socket.sh       # the premise check of the live lane scenario (no Socket program reachable), sourced by it and held by tests/contract/lane_auditor.sh, not a suite
   tests/lib/lane_shape.sh           # the one definition of the lane's auditor answers (tests/lib/lane_auditor_shapes.json), sourced by suites, not a suite
   tests/lib/lane_stand_in_auditor.sh # the live binding suite's stand-in auditor, run by it and held to the contract by tests/contract/lane_auditor.sh, not a suite
@@ -159,13 +129,10 @@ EXCLUDED=(
   tests/lib/node-by-npm-version.sh  # shared helper (resolve mise Node dir by npm version), not a suite
   tests/lib/live-request-log.sh     # the live suites' request log: a "no request" row names what arrived, sourced by them, not a suite
   tests/lib/lane-npm-args.sh        # the live suites' source of the lane's remote-source argument (asks the lane under test), sourced by them and held by tests/install/run.sh, not a suite
-  tests/lib/lane-calls.sh           # one step of the npm project lane by itself, of the Bash lane or of the compiled one, sourced by suites, not a suite
+  tests/lib/lane-calls.sh           # one step of the npm project lane by itself, sourced by suites, not a suite
   tests/lib/lane-config-stub.sh     # configuration replies shared by the install suites' npm and Node stand-ins, not a suite
   tests/lib/hex.sh                  # bytes from hexadecimal digits and a lockfile's integrity, in bash alone, sourced by the suites, not a suite
   tests/lib/npm-bundles.sh          # tarballs of the packages that bundle others, and the npm stand-ins' `pack`, sourced by the install suites, not a suite
-  tests/lib/npm-option-gate-oracle.sh # the gate-level half of tests/live/npm_option_oracle.sh (SAFE_ORACLE_GATE=1), not a suite
-  tests/lib/npm-option-judge.sh     # the judge the gate-level oracle sources, not a suite
-  tests/lib/npm-option-corpus.sh    # the corpus decoder the gate-level oracle sources, not a suite
   tests/fixtures/release_follow_pre_fix.sh # checked-in pre-fix driver for the release-follow non-vacuity case, not a suite
 )
 for f in "$ROOT"/tests/*/*.sh; do

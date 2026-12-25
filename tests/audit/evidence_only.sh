@@ -153,12 +153,6 @@ prepare_case cold-control-private
   --origin https://git.example.test:8443/api/packages/owner/npm/ --namespace '@p/*' >/dev/null
 before="$(tree)"; audit clean - @p/fixture@1.0.0 --ecosystem npm --gate install
 [[ "$(tree)" != "$before" ]] && pass 'control: the private decision of the ordinary audit writes (an audit-log event)' || fail 'control: the private decision wrote nothing'
-if ! safe_test_ported safe-audit; then
-# the return point precedes every write of package_audit_command
-emit_line="$(awk '/^package_audit_command\(\) \{/{f=1} f && /package_audit_evidence_emit "\$PKG_NAME"/{n++; if (n==2) {print NR; exit}}' "$ROOT/bin/safe-audit")"
-first_write="$(awk '/^package_audit_command\(\) \{/{f=1} f && /result_json=|mark_install_known|record_local_install_approval|record_followed|write_check|save_receipt/{print NR; exit}' "$ROOT/bin/safe-audit")"
-if [[ -n "$emit_line" && -n "$first_write" && "$emit_line" -lt "$first_write" ]]; then pass "the evidence emit (line $emit_line) comes before the first write (line $first_write)"; else fail "the evidence emit ($emit_line) is not before the first write ($first_write)"; fi
-fi
 prepare_case no-gate
 audit clean - fixture@1.0.0 --ecosystem npm --evidence-only --gate install
 [[ "$RC" != 0 ]] && pass '--evidence-only refuses --gate (it decides nothing)' || fail '--evidence-only accepted --gate'
@@ -188,11 +182,6 @@ prepare_case batch
 printf '{"roots":[{"name":"fixture","version":"1.0.0"},{"name":"other","version":"1.0.0"},{"name":"third","version":"1.0.0"}],"cached":[]}' > "$CASE/in.json"
 audit clean "$CASE/in.json" --ecosystem npm --evidence-only
 if [[ "$RC" == 0 && "$(jq -r '[.roots[].name] | join(",")' <<<"$OUT")" == "fixture,other,third" && "$(jq -r '[.roots[].outcome] | unique | join(",")' <<<"$OUT")" == clear && "$(calls)" == 3 ]]; then pass 'one invocation scores every root (one Socket call each)'; else fail "batch: rc=$RC calls=$(calls) $OUT"; fi
-if ! safe_test_ported safe-audit; then
-# the batch runs every root in THIS process: it never starts another safe-audit
-body="$(sed -n '/^package_audit_evidence_batch() {/,/^}/p' "$ROOT/bin/safe-audit")"
-if grep -qE '"\$0"|BASH_SOURCE|safe-audit|exec ' <<<"$body"; then fail 'the batch starts another process of the auditor'; else pass 'the batch starts no other audit process (it calls package_audit_command in-process)'; fi
-fi
 # a root whose score cannot be fetched is reported unavailable and does not stop the others
 prepare_case batch-one-fails
 printf '{"roots":[{"name":"fixture","version":"1.0.0"},{"name":"other","version":"1.0.0"}],"cached":[]}' > "$CASE/in.json"
@@ -327,88 +316,115 @@ printf '#!/usr/bin/env bash\nprintf ran >> "%s/helper.ran"\nshift 3\nexec "$@"\n
 audit clean - fixture@1.0.0 --ecosystem npm --evidence-only
 if [[ "$(jq -r .outcome <<<"$OUT")" == clear && -e "$CASE/helper.ran" ]]; then pass 'the helper in the operator'"'"'s locations is the one used'; else fail "operator helper: $OUT"; fi
 
-# --- 9. the lane's call: bounded, owned scratch, completed results survive -----------------------------------------------
-# shellcheck source=lib/gate-lib.sh
-( . "$ROOT/tests/lib/gate-lib-under-test.sh"; declare -F safe_gate_project_lane_socket_call >/dev/null ) && pass 'the lane helpers load' || fail 'the lane helpers do not load'
+# --- 9. the lane's call: bounded, completed results survive -----------------------------------------------
+. "$ROOT/tests/lib/lane-calls.sh"
+lane_call_layout "$TEST_ROOT/lane-call" || exit 1
+printf 'env_passthrough=all\ndeadline_floor=1\nsystem_path=%s:/usr/bin:/bin\n' "$MOCKBIN" > "$TEST_ROOT/lane-call/safe-test-seams"
 # each call has a directory of its own, named by a counter: never `$RANDOM`, whose two draws can be equal (ticket 2220)
 CALL_SEQ=0
-lane_call() { # <mode> <request-json> <deadline> <extra env...> ; sets CALL_RC, CALL_OUT, CALL_PROGRESS, CALL_DIR, CALL_TMP
+lane_call() { # <mode> <request-json> <deadline> <extra env...> ; sets CALL_RC, CALL_DIR, CALL_TMP; what the call says is in $CASE/call.err
   local mode="$1" request="$2" deadline="$3"; shift 3
   prepare_case "call-$(( ++CALL_SEQ ))"
   CALL_DIR="$CASE/lane-scratch"; CALL_TMP="$CASE/auditor-tmp"; mkdir -p "$CALL_DIR" "$CALL_TMP"
   printf '%s' "$request" > "$CASE/req.json"; : > "$CALL_DIR/progress"
   CALL_RC=0
-  ( . "$ROOT/tests/lib/gate-lib-under-test.sh"
-    export HOME="$CASE_HOME" PATH="$MOCKBIN:/usr/bin:/bin" SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" \
-      SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_CACHE" MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_MODE="$mode" \
-      SAFE_RUN_TRUST_OVERRIDE=1 TMPDIR="$CALL_TMP" "$@"
-    safe_gate_project_lane_socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/req.json" "$CASE/out.json" "$deadline" "$CALL_DIR" "$CALL_DIR/progress" ) || CALL_RC=$?
+  env HOME="$CASE_HOME" PATH="$MOCKBIN:/usr/bin:/bin" SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" \
+    SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_CACHE" MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_MODE="$mode" \
+    SAFE_RUN_TRUST_OVERRIDE=1 TMPDIR="$CALL_TMP" SAFE_INSTALL_TIMEOUT_SECONDS="$deadline" "$@" \
+    "$LANE_CALL" socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/req.json" "$CASE/out.json" "$deadline" "$CALL_DIR" "$CALL_DIR/progress" 2>"$CASE/call.err" || CALL_RC=$?
 }
+# the reader did not end by itself: the lane ended it and says so
+ended_by_the_deadline() { [[ "$CALL_RC" == 1 ]] && grep -q '^safe: .*the Socket evidence reader ran out of time' "$CASE/call.err"; }
 two_roots='{"roots":[{"name":"fixture","version":"1.0.0"},{"name":"other","version":"1.0.0"}],"cached":[]}'
 lane_call pending '{"roots":[{"name":"fixture","version":"1.0.0"}],"cached":[]}' 2 MOCK_RELEASE_FRESH=1
-[[ "$CALL_RC" == 124 ]] && pass 'a stalled reader is ended by its deadline (124)' || fail "deadline: rc=$CALL_RC"
+ended_by_the_deadline && pass 'a stalled reader is ended by its deadline' || fail "deadline: rc=$CALL_RC $(cat "$CASE/call.err")"
 [[ -z "$(ls -A "$CALL_DIR" | grep -v '^progress$')" && -z "$(ls -A "$CALL_TMP")" ]] && pass 'the call'"'"'s private directory and the temporary directory hold nothing afterwards' || fail "scratch left behind: $(ls -A "$CALL_DIR" "$CALL_TMP")"
 lane_call reflect-then-stall "$two_roots" 4 SOCKET_SECURITY_API_TOKEN="$MARKER" MOCK_SOCKET_STALL_NAME=fixture
-if [[ "$CALL_RC" == 124 ]] && ! grep -rqF "$MARKER" "$CASE" "$CALL_TMP" 2>/dev/null && [[ -z "$(ls -A "$CALL_TMP")" ]]; then pass 'the reflected marker is on no file after a deadline'; else fail "marker after a deadline (rc=$CALL_RC)"; fi
-# no deadline utility: the reader is not started
-NOTIMEOUT="$TEST_ROOT/no-timeout-bin"; mkdir -p "$NOTIMEOUT"
-for b in /usr/bin/* /bin/*; do [[ -e "$NOTIMEOUT/${b##*/}" ]] || ln -s "$b" "$NOTIMEOUT/${b##*/}" 2>/dev/null || true; done
-rm -f "$NOTIMEOUT/timeout"
-prepare_case no-timeout-utility
-printf '%s' "$two_roots" > "$CASE/req.json"
-rc=0; ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; PATH="$NOTIMEOUT" safe_gate_project_lane_socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/req.json" "$CASE/out.json" 5 "$CASE" ) || rc=$?
-[[ "$rc" == 126 && ! -e "$CASE/out.json" && "$(calls)" == 0 ]] && pass 'with no deadline utility the reader is not started (126), no call is made' || fail "no timeout utility: rc=$rc"
+if ended_by_the_deadline && ! grep -rqF "$MARKER" "$CASE" "$CALL_TMP" 2>/dev/null && [[ -z "$(ls -A "$CALL_TMP")" ]]; then pass 'the reflected marker is on no file after a deadline'; else fail "marker after a deadline (rc=$CALL_RC)"; fi
 # completed results survive a later root's stall: the block read first is kept, the unfinished root is unavailable
 lane_call malware "$two_roots" 12 MOCK_SOCKET_STALL_NAME=other
-if [[ "$CALL_RC" == 124 ]]; then
-  printf '%s' "$two_roots" > "$CASE/req.json"
-  ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; printf '[]' > "$CASE/untied.json"
-    safe_gate_project_lane_socket_roots_doc "$CASE/req.json" "$CASE/out.json" "$CASE/doc.json" "the Socket evidence reader ran out of time" "$CALL_DIR/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" )
+if ended_by_the_deadline; then
+  printf '[]' > "$CASE/untied.json"
+  "$LANE_CALL" socket_roots_doc "$CASE/req.json" "$CASE/out.json" "$CASE/doc.json" "the Socket evidence reader ran out of time" "$CALL_DIR/progress" "$CASE/untied.json" "$SAFE_TEST_CORE"
   [[ "$(jq -r '[.roots[] | "\(.name)=\(.outcome)"] | join(",")' "$CASE/doc.json")" == "fixture=blocked,other=unavailable" ]] && pass 'a block classified before a later root stalls survives; only the unfinished root is unavailable' || fail "progress: $(cat "$CASE/doc.json") / $(cat "$CALL_DIR/progress")"
 else
-  fail "stall after a block: rc=$CALL_RC"
+  fail "stall after a block: rc=$CALL_RC $(cat "$CASE/call.err")"
 fi
 
-# --- the batch: one call for all that a project command introduces (the Go program alone has it) ---------------------------
-if safe_test_ported safe-audit; then
-  three='{"roots":[{"name":"fixture","version":"1.0.0"},{"name":"@corp/inner","version":"1.0.0"},{"name":"other","version":"2.0.0"}],"cached":[{"name":"fixture","version":"1.0.0"}]}'
-  batch_call() { # <mock mode> [VAR=val ...]
-    printf '%s' "$three" > "$CASE/req.json"
-    audit "$1" "$CASE/req.json" --ecosystem npm --evidence-only --batch MOCK_SOCKET_BATCH_LOG="$CASE/batch.log" "${@:2}"
-    SAID="$(jq -r '[.roots[] | "\(.name)=\(.outcome)"] | join(",")' <<<"$OUT" 2>/dev/null || true)"
-  }
-  for row in 'clean|fixture=clear,@corp/inner=unavailable,other=clear|1' 'low|fixture=adverse,@corp/inner=unavailable,other=adverse|1' \
-      'malware|fixture=blocked,@corp/inner=unavailable,other=blocked|1' 'rate|fixture=rate_limited,@corp/inner=unavailable,other=rate_limited|2' \
-      'other|fixture=unavailable,@corp/inner=unavailable,other=unavailable|2'; do
-    IFS='|' read -r mode want calls_twice <<<"$row"
-    prepare_case "batch-$mode"
-    printf '{"schema":"safe-private-registries/2","registries":{"corp":{"ecosystem":"npm","origin":"https://npm.corp.example","namespace":["@corp/*"]}}}\n' > "$CASE_RUN_CONFIG/private-registries.json"
-    batch_call "$mode"
-    if [[ "$RC" == 0 && "$SAID" == "$want" && "$(cat "$CASE/batch.log" 2>/dev/null || true)" == "package shallow pkg:npm/fixture@1.0.0 pkg:npm/other@2.0.0 --json" ]]; then
-      pass "batch, $mode: one call without the private name, $want"
-    else
-      fail "batch, $mode: rc=$RC $SAID asked=$(cat "$CASE/batch.log" 2>/dev/null || true) err=$ERRTXT"
-    fi
-    # a score that was read is in the cache for the next command; a failure is not
-    batch_call "$mode"
-    [[ "$RC" == 0 && "$SAID" == "$want" && "$(calls)" == "$calls_twice" ]] && pass "batch, $mode: $calls_twice call(s) after a second command" || fail "batch, $mode, again: rc=$RC $SAID calls=$(calls)"
-  done
-  # a registry file that cannot be read keeps every name here
-  prepare_case batch-unreadable-registries
-  printf '{"registries":{"corp":{}}}\n' > "$CASE_RUN_CONFIG/private-registries.json"
-  batch_call clean
-  [[ "$RC" == 0 && "$SAID" == 'fixture=unavailable,@corp/inner=unavailable,other=unavailable' && "$(calls)" == 0 ]] && pass 'with private registries that cannot be read, no name is sent' || fail "unreadable registries: rc=$RC $SAID calls=$(calls)"
-  # the gate of a package finds what the batch read, and asks nothing
-  prepare_case batch-then-gate
-  batch_call clean
-  audit clean - fixture@1.0.0 --ecosystem npm --gate install --op install MOCK_RELEASE_FRESH=1
-  [[ "$RC" == 0 && "$(calls)" == 1 ]] && pass 'a fresh release the batch scored passes the install gate with no question and no call' || fail "gate after the batch: rc=$RC calls=$(calls) $ERRTXT"
-  for mode in reflect-error reflect-success; do
-    prepare_case "batch-$mode"
-    batch_call "$mode" SOCKET_SECURITY_API_TOKEN="$MARKER"
-    if [[ "$RC" == 0 ]] && ! grep -rqF "$MARKER" "$CASE" && [[ "$OUT$ERRTXT" != *"$MARKER"* ]]; then pass "batch, $mode: the credential is in no output, argument or file"; else fail "batch, $mode: the credential is somewhere"; fi
-  done
-fi
+# --- the batch: one call for all that a project command introduces ---------------------------------------------------------
+three='{"roots":[{"name":"fixture","version":"1.0.0"},{"name":"@corp/inner","version":"1.0.0"},{"name":"other","version":"2.0.0"}],"cached":[{"name":"fixture","version":"1.0.0"}]}'
+batch_call() { # <mock mode> [VAR=val ...]
+  printf '%s' "$three" > "$CASE/req.json"
+  audit "$1" "$CASE/req.json" --ecosystem npm --evidence-only --batch MOCK_SOCKET_BATCH_LOG="$CASE/batch.log" "${@:2}"
+  SAID="$(jq -r '[.roots[] | "\(.name)=\(.outcome)"] | join(",")' <<<"$OUT" 2>/dev/null || true)"
+}
+for row in 'clean|fixture=clear,@corp/inner=unavailable,other=clear|1' 'low|fixture=adverse,@corp/inner=unavailable,other=adverse|1' \
+    'malware|fixture=blocked,@corp/inner=unavailable,other=blocked|1' 'rate|fixture=rate_limited,@corp/inner=unavailable,other=rate_limited|2' \
+    'other|fixture=unavailable,@corp/inner=unavailable,other=unavailable|2'; do
+  IFS='|' read -r mode want calls_twice <<<"$row"
+  prepare_case "batch-$mode"
+  printf '{"schema":"safe-private-registries/2","registries":{"corp":{"ecosystem":"npm","origin":"https://npm.corp.example","namespace":["@corp/*"]}}}\n' > "$CASE_RUN_CONFIG/private-registries.json"
+  batch_call "$mode"
+  if [[ "$RC" == 0 && "$SAID" == "$want" && "$(cat "$CASE/batch.log" 2>/dev/null || true)" == "package shallow pkg:npm/fixture@1.0.0 pkg:npm/other@2.0.0 --json" ]]; then
+    pass "batch, $mode: one call without the private name, $want"
+  else
+    fail "batch, $mode: rc=$RC $SAID asked=$(cat "$CASE/batch.log" 2>/dev/null || true) err=$ERRTXT"
+  fi
+  # a score that was read is in the cache for the next command; a failure is not
+  batch_call "$mode"
+  [[ "$RC" == 0 && "$SAID" == "$want" && "$(calls)" == "$calls_twice" ]] && pass "batch, $mode: $calls_twice call(s) after a second command" || fail "batch, $mode, again: rc=$RC $SAID calls=$(calls)"
+done
+# a registry file that cannot be read keeps every name here
+prepare_case batch-unreadable-registries
+printf '{"registries":{"corp":{}}}\n' > "$CASE_RUN_CONFIG/private-registries.json"
+batch_call clean
+[[ "$RC" == 0 && "$SAID" == 'fixture=unavailable,@corp/inner=unavailable,other=unavailable' && "$(calls)" == 0 ]] && pass 'with private registries that cannot be read, no name is sent' || fail "unreadable registries: rc=$RC $SAID calls=$(calls)"
+# the gate of a package finds what the batch read, and asks nothing
+prepare_case batch-then-gate
+batch_call clean
+audit clean - fixture@1.0.0 --ecosystem npm --gate install --op install MOCK_RELEASE_FRESH=1
+[[ "$RC" == 0 && "$(calls)" == 1 ]] && pass 'a fresh release the batch scored passes the install gate with no question and no call' || fail "gate after the batch: rc=$RC calls=$(calls) $ERRTXT"
+for mode in reflect-error reflect-success; do
+  prepare_case "batch-$mode"
+  batch_call "$mode" SOCKET_SECURITY_API_TOKEN="$MARKER"
+  if [[ "$RC" == 0 ]] && ! grep -rqF "$MARKER" "$CASE" && [[ "$OUT$ERRTXT" != *"$MARKER"* ]]; then pass "batch, $mode: the credential is in no output, argument or file"; else fail "batch, $mode: the credential is somewhere"; fi
+done
+
+# --- the prefetch: the same call for what a project's lockfile holds, within a quota ------------------------------------
+prefetch() { # <mock mode> <units left>
+  RC=0
+  OUT="$(env HOME="$CASE_HOME" PATH="$MOCKBIN:/usr/bin:/bin" MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_BATCH_LOG="$CASE/batch.log" MOCK_SOCKET_MODE="$1" MOCK_SOCKET_QUOTA="$2" \
+    SOCKET_SECURITY_API_TOKEN="$MARKER" "$SAFE_AUDIT" socket-prefetch "$CASE/project" </dev/null 2>&1)" || RC=$?
+}
+prefetch_case() {
+  prepare_case "$1"
+  printf '{"schema":"safe-private-registries/2","registries":{"corp":{"ecosystem":"npm","origin":"https://npm.corp.example","namespace":["@corp/*"]}}}\n' > "$CASE_RUN_CONFIG/private-registries.json"
+  mkdir -p "$CASE/project"
+  printf '{"name":"p","version":"1.0.0"}\n' > "$CASE/project/package.json"
+  jq -n '{name: "p", version: "1.0.0", lockfileVersion: 3, packages: ({"": {name: "p", version: "1.0.0"}}
+    + ([["fixture","1.0.0"],["other","2.0.0"],["@corp/inner","1.0.0"]] | map({key: "node_modules/\(.[0])", value: {version: .[1],
+        resolved: "https://registry.npmjs.org/\(.[0])/-/x-\(.[1]).tgz", integrity: "sha512-AAAA"}}) | from_entries))}' > "$CASE/project/package-lock.json"
+}
+prefetch_case prefetch
+prefetch clean 500
+if [[ "$RC" == 0 && "$OUT" == *'2 public package(s) in 1 lockfile(s)'*'2 scored now (100 of today'* && "$(cat "$CASE/batch.log")" == 'package shallow pkg:npm/fixture@1.0.0 pkg:npm/other@2.0.0 --json' ]]; then
+  pass 'prefetch: one call for the public packages of the lockfile, the private name stays here'
+else fail "prefetch: rc=$RC $OUT asked=$(cat "$CASE/batch.log" 2>/dev/null || true)"; fi
+prefetch clean 500
+[[ "$RC" == 0 && "$OUT" == *'2 had a score or none to expect, 0 scored now'* && "$(wc -l < "$CASE/batch.log")" == 1 ]] && pass 'prefetch: a second run asks nothing' || fail "prefetch, again: rc=$RC $OUT"
+: > "$CASE_LOG"
+audit clean - fixture@1.0.0 --ecosystem npm --gate install --op install MOCK_RELEASE_FRESH=1
+[[ "$RC" == 0 && "$(calls)" == 0 ]] && pass 'prefetch: a fresh release it scored passes the install gate with no question and no call' || fail "gate after the prefetch: rc=$RC calls=$(calls) $ERRTXT"
+! grep -rqF "$MARKER" "$CASE" && [[ "$OUT" != *"$MARKER"* ]] && pass 'prefetch: the credential is in no output, argument or file' || fail 'prefetch: the credential is somewhere'
+prefetch_case prefetch-quota
+prefetch clean 250
+[[ "$RC" == 0 && ! -e "$CASE/batch.log" && "$OUT" == *'250 units are left of the Socket quota'* ]] && pass 'prefetch: it leaves the quota of the commands alone, and that is no failure' || fail "prefetch, little quota: rc=$RC $OUT"
+prefetch_case prefetch-malware
+prefetch malware 500
+[[ "$RC" == 20 && "$OUT" == *'Socket knows fixture@1.0.0 (npm) as malware'* ]] && pass 'prefetch: known malware in a lockfile is named, and is the only failure (20)' || fail "prefetch, malware: rc=$RC $OUT"
+prefetch_case prefetch-outage
+prefetch other 500
+[[ "$RC" == 0 && "$OUT" == *'it stopped, and the next run goes on from there'* ]] && pass 'prefetch: an outage is one line and no failure' || fail "prefetch, outage: rc=$RC $OUT"
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

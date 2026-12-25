@@ -2,24 +2,18 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
-	"time"
 
 	"github.com/superbiche/safe/internal/auditremote"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lockdiff"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/setup"
-	"github.com/superbiche/safe/internal/strictjson"
 	"github.com/superbiche/safe/internal/treescan"
-	"github.com/superbiche/safe/internal/verdict"
 )
 
 var version = "dev"
@@ -31,11 +25,6 @@ func main() {
 	if name, start := programFor(os.Args); start != nil {
 		os.Exit(runProgram(name, start, os.Args))
 	}
-	// If Bash exits before reading an allocation, let Scratch handle EPIPE
-	// and run its cleanup instead of dying on a write to stdout.
-	if len(os.Args) >= 3 && os.Args[1] == "audit-files" && os.Args[2] == "scratch" {
-		signal.Ignore(syscall.SIGPIPE)
-	}
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
@@ -44,41 +33,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, version)
 		return 0
 	}
-	if len(args) > 0 && (args[0] == "run-install" || args[0] == "run-package") {
-		return runContainer(args[0], args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-notice" {
-		return runNotice(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-refuse" {
-		return runRefuse(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-launch" {
-		return runLaunch(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-link" {
-		return runLink(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-present" {
-		return runPresent(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-report" {
-		return runReport(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run" {
-		return nativeRunWithTimeout(args[1:], stdin, stdout, stderr, 90*time.Second)
-	}
-	if len(args) > 0 && args[0] == "run-transfer" {
-		return runTransfer(args[1:], stdin, stdout, stderr)
-	}
 	if len(args) > 0 && args[0] == "install-sync" {
 		return installSync(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-refresh" {
-		return runRefresh(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-change" {
-		return runChange(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "self-install" {
 		return setup.Install(release(), args[1:])
@@ -98,17 +54,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "roots" {
 		return rootsCommand(args[1:], stdout, stderr)
 	}
-	if len(args) > 0 && args[0] == "package-verdict" {
-		return packageVerdict(args[1:], stdin, stdout, stderr)
-	}
 	if len(args) > 0 && args[0] == "reify-candidates" {
 		return reifyCandidates(args[1:], stdout, stderr)
 	}
 	if len(args) == 1 && args[0] == auditremote.AgentCommand {
 		return treescan.Agent(version)
-	}
-	if len(args) > 0 && args[0] == "tools-scan" {
-		return toolsScan(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "repeated-members" {
 		return repeatedMembers(args[1:], stdin, stdout, stderr)
@@ -131,15 +81,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "project-releases" {
 		return projectReleases(args[1:], stdout, stderr)
 	}
-	if len(args) > 0 && args[0] == "project-advisory-get" {
-		return projectAdvisoryGet(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-advisory-put" {
-		return projectAdvisoryPut(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-advisory-check" {
-		return projectAdvisoryCheck(args[1:], stdin, stdout, stderr)
-	}
 	if len(args) > 0 && args[0] == "project-roots" {
 		return projectRoots(args[1:], stdin, stdout, stderr)
 	}
@@ -160,72 +101,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
-		case "audit-normalize", "audit-rows", "audit-workspaces":
-			return ecosystemAudit(args, stdin, stdout)
-		}
-	}
-	if len(args) > 0 && args[0] == "scan-discover" {
-		return scanDiscover(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "scan-inputs" {
-		return scanInputs(args[1:], stdin, stdout)
-	}
-	if len(args) > 0 {
-		switch args[0] {
 		case "gpg-status":
 			return gpgStatus(args[1:], stdin, stdout)
-		case "run-history":
-			return runHistory(args[1:], stdin, stdout)
-		case "run-config-check":
-			return 2 // Retired settings and limits. Leave the input and both outputs untouched.
-		case "run-link-check":
-			return checkRunLink(args[1:], stdin, stdout)
-		case "run-link-aliases":
-			return runLinkAliases(args[1:], stdout, stderr)
-		case "run-link-plan":
-			return runLinkPlan(args[1:], stdin, stdout, stderr)
-		case "run-change-check":
-			return checkRunChange(args[1:], stdin, stdout)
-		case "run-transfer-check":
-			return checkRunTransfer(args[1:], stdin, stdout)
-		case "run-config":
-			return runConfig(args[1:], stdin, stdout)
-		case "run-dispatch":
-			return runDispatch(args[1:], stdin, stdout)
-		case "audit-dispatch":
-			return auditDispatch(args[1:], stdin, stdout)
-		case "audit-stores":
-			return auditStores(args[1:], stdout)
-		case "audit-lane-request":
-			return auditLaneRequest(args[1:], stdin, stdout)
-		case "audit-command":
-			return auditCommand(args[1:], stdin, stdout)
-		case "audit-files":
-			return auditFiles(args[1:], stdin, stdout)
-		case "audit-history":
-			return auditHistory(args[1:], stdout)
-		case "audit-bundle":
-			return auditBundle(args[1:], stdin, stdout, stderr)
-		case "audit-machines":
-			return auditMachines(args[1:], stdout)
-		case "audit-missing":
-			return auditMissing(args[1:], stdin, stdout)
-		case "audit-strategy":
-			return auditStrategy(args[1:], stdout)
-		case "audit-project":
-			return auditProject(args[1:], stdin, stdout)
-		case "audit-tools":
-			return auditTools(args[1:], stdin, stdout)
 		}
-	}
-	if len(args) > 0 && args[0] == "audit-remote" {
-		return auditRemote(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "scan-stage" {
-		return scanStage(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "scan-cache" {
-		return scanCache(args[1:], stdin, stdout)
 	}
 	if len(args) > 0 && args[0] == "scan-report" {
 		return scanReport(args[1:], stdout, stderr)
@@ -260,9 +138,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "project-workspaces" {
 		return projectWorkspaces(args[1:], stdout, stderr)
 	}
-	if len(args) > 0 && args[0] == "project-filter-lockfile" {
-		return projectFilterLockfile(args[1:], stdout, stderr)
-	}
 	if len(args) > 0 && args[0] == "project-tree" {
 		return projectTree(args[1:], stdout, stderr)
 	}
@@ -277,16 +152,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if !ok {
 		fmt.Fprintln(stderr, "safe-core: usage: safe-core lockdiff [--registry-host <host>]... <old-lockfile> <new-lockfile>")
 		fmt.Fprintln(stderr, reifyCandidatesUsage)
-		fmt.Fprintln(stderr, "safe-core: usage: safe-core package-verdict < evidence.json")
-		fmt.Fprintln(stderr, toolsScanUsage)
 		fmt.Fprintln(stderr, privateTrustUsage)
 		fmt.Fprintln(stderr, projectGraphUsage)
 		fmt.Fprintln(stderr, projectDiffUsage)
 		fmt.Fprintln(stderr, projectDecideUsage)
 		fmt.Fprintln(stderr, projectReleasesUsage)
-		fmt.Fprintln(stderr, projectAdvisoryGetUsage)
-		fmt.Fprintln(stderr, projectAdvisoryPutUsage)
-		fmt.Fprintln(stderr, projectAdvisoryCheckUsage)
 		fmt.Fprintln(stderr, projectRootsUsage)
 		fmt.Fprintln(stderr, projectBindUsage)
 		fmt.Fprintln(stderr, projectBaselineUsage)
@@ -318,59 +188,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	projectlane.MarkUnaudited(&diff, oldPackages)
 	if err := encoder.Encode(diff); err != nil {
 		fmt.Fprintf(stderr, "safe-core: lockdiff: write JSON: %v\n", err)
-		return 3
-	}
-	return 0
-}
-
-// packageVerdict decides a verdict from an evidence document on stdin.
-//
-// Malformed evidence is exit 3, never a verdict: a decision layer that cannot
-// read its input has no evidence, and emitting any verdict there — including a
-// warning one — would let a serialization bug masquerade as a real check.
-func packageVerdict(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) != 0 {
-		fmt.Fprintln(stderr, "safe-core: usage: safe-core package-verdict < evidence.json")
-		return 2
-	}
-
-	raw, err := io.ReadAll(stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "safe-core: package-verdict: read evidence: %v\n", err)
-		return 3
-	}
-	// A repeated member is refused before anything reads the document: json keeps
-	// the last occurrence silently, so two conflicting values for one fact would
-	// resolve by byte order — a verdict decided by serialization, which this
-	// decision layer must not admit even though its evidence is machine-assembled.
-	if err := strictjson.RejectRepeatedMembers(raw); err != nil {
-		fmt.Fprintf(stderr, "safe-core: package-verdict: read evidence: %v\n", err)
-		return 3
-	}
-	// Shape first, then decode: the decoder cannot tell an absent adverse fact
-	// from a benign zero, so the raw document is checked for every key the
-	// decision reads before any of it is turned into typed values.
-	if err := verdict.RequireShape(raw); err != nil {
-		fmt.Fprintf(stderr, "safe-core: package-verdict: incomplete evidence: %v\n", err)
-		return 3
-	}
-
-	var evidence verdict.Evidence
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&evidence); err != nil {
-		fmt.Fprintf(stderr, "safe-core: package-verdict: read evidence: %v\n", err)
-		return 3
-	}
-	if err := evidence.Validate(); err != nil {
-		fmt.Fprintf(stderr, "safe-core: package-verdict: unusable evidence: %v\n", err)
-		return 3
-	}
-
-	encoder := json.NewEncoder(stdout)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(verdict.Decide(evidence)); err != nil {
-		fmt.Fprintf(stderr, "safe-core: package-verdict: write JSON: %v\n", err)
 		return 3
 	}
 	return 0

@@ -14,8 +14,15 @@ USAGE
   machine-audit — whole machine roots, local or across the fleet
   safe audit machine-audit [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--project <path>] [--all | --machine <csv>]
 
+  approvals — what you accepted at a terminal of this machine, and how to take it back
+  safe audit approvals
+  safe audit approvals remove <ecosystem>:<package>@<version> [--source <source>]
+
   tools-scan — High/Critical advisories in the mise tools installed here
   safe audit tools-scan [--publish [--out <file>]] [--host <name>]
+
+  socket-prefetch — Socket scores, ahead of the installs, of what the lockfiles of this machine hold
+  safe audit socket-prefetch [<project>...]
 
   safe audit scanner-batch   (stdin: {"packages":[{"name","version"},…]} — Bun scanner API backend)
   safe audit scanner-batch --evidence   (same stdin — per-identity advisory evidence with coverage, for the project lane)

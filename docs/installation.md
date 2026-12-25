@@ -94,9 +94,10 @@ that are not gated.
 
 `--review-timer` and `--tools-scan-timer` add opt-in systemd user timers: the
 weekly host-allow staleness review ([safe-run](safe-run.md)) and the daily
-[tools-scan](tools-scan.md) publication. When the user's service manager cannot
-be reached, the installer writes the units and warns with the
-`systemctl --user enable --now` command instead of failing. systemd starts no
+[tools-scan](tools-scan.md) publication, followed by the
+[Socket prefetch](safe-audit.md#scores-ahead-of-the-installs). When the user's
+service manager cannot be reached, the installer writes the units and warns with
+the `systemctl --user enable --now` command instead of failing. systemd starts no
 program whose path has a quote or a backslash: with such a bin directory the
 timer is not installed, and the installer says so.
 

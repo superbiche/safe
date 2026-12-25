@@ -25,8 +25,7 @@ import (
 // committed, 1 declined or NOT recorded, 4 committed and visible but durability uncertain, 102 no operator terminal or a failed
 // terminal read, 2 usage.
 
-// operatorMarkers are the recognized agent sessions: byte-for-byte the markers of safe_gate_operator_terminal in lib/gate-lib.sh
-// and bin/safe-run (tests/contract/drift.sh keeps the three lists together).
+// operatorMarkers are the recognized agent sessions (the 2026-11-02 predicate).
 var operatorMarkers = []string{"CODEX_THREAD_ID", "CODEX_CI", "CLAUDECODE", "OPENCODE"}
 
 // operatorTerminal: stdin is a terminal and no recognized agent marker is set (the 2026-11-02 predicate).
@@ -121,7 +120,7 @@ func oneShotChange(verb string, store projectlane.OneShotStore, operands []strin
 			raw, _ := json.Marshal(plan.Path)
 			shown = append(shown, fmt.Sprintf("  %s  (device %d, inode %d)", raw, plan.Dev, plan.Inode))
 		}
-		fmt.Fprintln(&out, "safe run: these projects will take the one-shot route for their plain npm commands (the lane is off for them; a workspace selection, a global command and a command under `mise exec` are not served):")
+		fmt.Fprintln(&out, "safe run: these projects will take the one-shot route for their plain npm commands (the lane is off for them; a workspace selection and a global command are not served):")
 	} else {
 		entries, err := store.ShowRemoval(operands)
 		if err != nil {
