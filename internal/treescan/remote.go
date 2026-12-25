@@ -205,6 +205,12 @@ func (r *run) inventoryThere(o *remote, j job) (string, error) {
 	if err := o.ask(order{Op: "sbom", Target: j.target, Mode: j.mode, Fallback: j.fallback, File: there}, &sbom); err != nil {
 		return "", err
 	}
+	var doc struct {
+		Components []json.RawMessage `json:"components"`
+	}
+	if json.Unmarshal(sbom, &doc) != nil || doc.Components == nil {
+		return "", errors.New("remote syft output missing components array")
+	}
 	file, err := os.CreateTemp(r.work, "sbom.")
 	if err != nil {
 		return "", err

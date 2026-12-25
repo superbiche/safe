@@ -369,6 +369,13 @@ func (c *collector) runSyft(source string, excludes []string) (json.RawMessage, 
 		audittool.Warnf(c.h, "syft failed for %s (exit %d): %s", source, code, audittool.Clean(extract(stderr, 240)))
 		return nil, fmt.Errorf("syft failed (exit %d)", code)
 	}
+	var doc struct {
+		Components []json.RawMessage `json:"components"`
+	}
+	if json.Unmarshal(out, &doc) != nil || doc.Components == nil {
+		audittool.Warnf(c.h, "syft failed for %s: output missing components array", source)
+		return nil, errors.New("syft output missing components array")
+	}
 	return out, nil
 }
 
@@ -401,6 +408,13 @@ func (c *collector) grype(sbom []byte) json.RawMessage {
 	out, stderr, code := output(cmd)
 	if code != 0 {
 		audittool.Warnf(c.h, "grype failed (exit %d): %s", code, audittool.Clean(extract(stderr, 240)))
+		return failed
+	}
+	var doc struct {
+		Matches []json.RawMessage `json:"matches"`
+	}
+	if json.Unmarshal(out, &doc) != nil || doc.Matches == nil {
+		audittool.Warnf(c.h, "grype failed: output missing matches array")
 		return failed
 	}
 	return out

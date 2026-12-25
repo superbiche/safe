@@ -102,6 +102,9 @@ func (s inventory) status() Status {
 			return status("ok", *t.Note)
 		}
 	}
+	if s.Components == nil {
+		return status("error", "syft output missing components array")
+	}
 	return status("ok", "")
 }
 
@@ -154,6 +157,9 @@ func (g grypeDocument) status() Status {
 	}
 	if g.Skipped != "" {
 		return status("skipped", g.Skipped)
+	}
+	if g.Matches == nil {
+		return status("error", "grype output missing matches array")
 	}
 	return status("ok", "")
 }

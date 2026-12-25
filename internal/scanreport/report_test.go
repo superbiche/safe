@@ -88,6 +88,8 @@ func TestCoverageAndVerdict(t *testing.T) {
 		{"scanner error", "", "", "", `[{"scanner":"cargo-audit","status":"error"}]`, "", false, "WARN", ""},
 		{"source only", "", "", "", "", `{"total":1}`, false, "WARN", ""},
 		{"unknown only", "", "", "", `[{"scanner":"pip-audit","status":"ok","unknown":1,"total":1}]`, "", false, "WARN", ""},
+		{"grype missing matches", "", "", `{}`, "", "", false, "WARN", "grype error (grype output missing matches array)"},
+		{"syft missing components", "", `{}`, "", "", "", false, "WARN", "syft error (syft output missing components array)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := emptyInputs()

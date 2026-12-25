@@ -272,6 +272,28 @@ func TestABrokenScannerIsNeverACleanOne(t *testing.T) {
 	}
 }
 
+func TestEmptyObjectFromGrypeOrSyftIsAnError(t *testing.T) {
+	m := newMachine(t)
+	m.stub(t, "osv-scanner", `printf '{"results":[]}'`)
+	m.stub(t, "syft", `printf '{}'`)
+	m.stub(t, "grype", `printf '{}'`)
+	m.stub(t, "npm", noAdvisories)
+	base := m.dir + "/project"
+	write(t, base+"/package-lock.json", npmLock)
+	c := m.collector(t, nil)
+	ev := &evidence{}
+	if err := c.collect(ev, base, base, m.discover(t, c, base, "deps"), "deps", nil); err != nil {
+		t.Fatal(err)
+	}
+	report, err := scanreport.Build(scanreport.Metadata{Date: "2026-01-01"}, scanreport.Artifacts{SBOM: ev.SBOM, OSV: ev.OSV, Grype: ev.Grype, Audits: ev.Audits, Source: ev.Source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Tools.Grype.Status != "error" || report.Tools.Syft.Status != "error" || report.Verdict != "WARN" {
+		t.Fatalf("empty JSON objects treated as ok: tools=%+v verdict=%s", report.Tools, report.Verdict)
+	}
+}
+
 func TestComposerAuditsTheLockfileWhenNothingIsInstalled(t *testing.T) {
 	m := newMachine(t)
 	m.stub(t, "composer", `case "$*" in *--locked*) printf '{"advisories":[]}' ;; *) echo "No installed packages found, run install" >&2; exit 1 ;; esac`)
