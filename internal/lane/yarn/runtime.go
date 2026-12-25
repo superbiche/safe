@@ -4,7 +4,6 @@ package yarn
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -61,33 +60,32 @@ var errNoYarn = errors.New("no non-wrapper yarn on PATH, or none that answers in
 // corepack's when that is what stands there. chosen is the release a yarnPath
 // selects: that Yarn would start it, so it is the one that runs.
 func (rt *runtime) find(project string, manifest []byte, chosen string) error {
-	path, shim, err := rt.gate.Lookup("yarn")
-	if err != nil {
-		return errNoYarn
-	}
 	if rt.release = chosen; chosen == "" {
-		if shim {
-			if path, err = rt.managed("yarn", project); err != nil {
-				return err
-			}
+		path, why := lane.Program(rt.gate, rt.child, "yarn", project)
+		switch {
+		case why != "":
+			return unfit{why}
+		case path == "":
+			return errNoYarn
 		}
 		real, err := program(path, project)
 		if err != nil {
 			return err
 		}
-		if rt.release, err = releaseOf(real, manifest, rt.gate.Host.Caller); err != nil {
+		if rt.release, err = releaseOf(real, manifest, rt.gate.Host.Caller, rt.gate.Host.Roots.Home, project); err != nil {
 			return err
 		}
+	} else if _, _, err := rt.gate.Lookup("yarn"); err != nil {
+		return errNoYarn
 	}
-	node, managed, err := rt.gate.Lookup("node")
-	if err != nil {
+	node, why := lane.Program(rt.gate, rt.child, "node", project)
+	switch {
+	case why != "":
+		return unfit{why}
+	case node == "":
 		return unfit{"a yarn with no node on PATH"}
 	}
-	if managed {
-		if node, err = rt.managed("node", project); err != nil {
-			return err
-		}
-	}
+	var err error
 	rt.node, err = program(node, project)
 	return err
 }
@@ -109,37 +107,16 @@ func program(path, project string) (string, error) {
 	return real, nil
 }
 
-// managerLimit ends a version manager that waits for a question or a download.
-const managerLimit = time.Minute
-
-// managed asks the version manager which program its shim starts here.
-func (rt *runtime) managed(tool, project string) (string, error) {
-	manager, found, refusal := rt.gate.FindManager()
-	if refusal != nil {
-		return "", unfit{refusal.Reason}
-	}
-	if !found {
-		return "", errNoYarn
-	}
-	cmd := rt.gate.Host.AsCaller(context.Background(), manager, "which", tool)
-	var answer bytes.Buffer
-	cmd.Dir, cmd.Stdout = project, &answer
-	if rt.child(cmd, managerLimit) != 0 {
-		return "", errNoYarn
-	}
-	return strings.TrimRight(answer.String(), "\n"), nil
-}
-
 var releaseName = regexp.MustCompile(`\Ayarn(?:-[0-9A-Za-z.+-]+)?\.c?js\z`)
 
 // launcherSize is far above the two lines that start the file beside them.
 const launcherSize = 4096
 
 // releaseOf is the file of JavaScript behind a yarn program.
-func releaseOf(real string, manifest []byte, env *callerenv.Env) (string, error) {
+func releaseOf(real string, manifest []byte, env *callerenv.Env, operatorHome, project string) (string, error) {
 	dir := filepath.Dir(real)
 	if strings.HasSuffix(dir, "/corepack/dist") {
-		return corepackRelease(manifest, env)
+		return corepackRelease(manifest, env, operatorHome, project)
 	}
 	if releaseName.MatchString(filepath.Base(real)) {
 		return real, nil
@@ -155,8 +132,9 @@ func releaseOf(real string, manifest []byte, env *callerenv.Env) (string, error)
 }
 
 // corepackRelease is the Yarn that corepack has for the project's
-// packageManager. The lane has corepack download nothing.
-func corepackRelease(manifest []byte, env *callerenv.Env) (string, error) {
+// packageManager. The lane has corepack download nothing, and only accepts a
+// release under the operator's own home directory and outside the project.
+func corepackRelease(manifest []byte, env *callerenv.Env, operatorHome, project string) (string, error) {
 	var doc struct {
 		PackageManager string `json:"packageManager"`
 	}
@@ -166,18 +144,25 @@ func corepackRelease(manifest []byte, env *callerenv.Env) (string, error) {
 	if !isYarn || !projectlane.StrictVersion(version) {
 		return "", unfit{"a yarn that corepack chooses, in a project whose packageManager names no exact version of Yarn"}
 	}
+	realHome := lane.Physical(operatorHome)
 	home := env.Get("COREPACK_HOME")
 	if home == "" {
 		if home = env.Get("XDG_CACHE_HOME"); home == "" {
-			home = env.Get("HOME") + "/.cache"
+			home = operatorHome + "/.cache"
 		}
 		home += "/node/corepack"
 	}
 	release := home + "/v1/yarn/" + version + "/yarn.js"
-	if !filepath.IsAbs(release) || !lane.Regular(release) {
+	real := lane.Physical(release)
+	if !filepath.IsAbs(release) || realHome == "" || real == "" ||
+		!(real == realHome || strings.HasPrefix(real, strings.TrimSuffix(realHome, "/")+"/")) ||
+		(project != "" && lane.Inside(real, project)) {
+		return "", unfit{"a corepack cache outside the operator's home directory or inside the project"}
+	}
+	if !lane.Regular(release) {
 		return "", unfit{"yarn@" + version + ", which corepack chooses and has not downloaded yet (corepack install downloads it)"}
 	}
-	return release, nil
+	return real, nil
 }
 
 // --- the environment ----------------------------------------------------------

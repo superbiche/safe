@@ -4,15 +4,18 @@ package yarn
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/superbiche/safe/internal/callerenv"
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/roots"
 )
 
 func put(t *testing.T, path, text string, mode os.FileMode) string {
@@ -41,13 +44,15 @@ func TestAVariableOfYarnNamesItsSetting(t *testing.T) {
 }
 
 func TestTheReleaseIsYarnsOwnFile(t *testing.T) {
-	dir := t.TempDir()
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	outside, _ := filepath.EvalSymlinks(t.TempDir())
 	env := callerenv.Capture([]string{"HOME=" + dir})
 	release := put(t, dir+"/yarn/bin/yarn.js", "", 0o644)
 	launcher := put(t, dir+"/yarn/bin/yarn", "#!/bin/sh\nexec node \"$(dirname \"$0\")/yarn.js\" \"$@\"\n", 0o755)
 	other := put(t, dir+"/other/bin/yarn", "#!/bin/sh\nexec something\n", 0o755)
 	corepack := put(t, dir+"/lib/node_modules/corepack/dist/yarn.js", "", 0o755)
 	cached := put(t, dir+"/.cache/node/corepack/v1/yarn/4.1.0/yarn.js", "", 0o644)
+	put(t, outside+"/v1/yarn/4.1.0/yarn.js", "", 0o644)
 	for _, c := range []struct{ real, manifest, want string }{
 		{release, `{}`, release},
 		{launcher, `{}`, release},
@@ -58,9 +63,59 @@ func TestTheReleaseIsYarnsOwnFile(t *testing.T) {
 		{corepack, `{"packageManager":"yarn@../../x"}`, ""},
 		{corepack, `{}`, ""},
 	} {
-		if got, err := releaseOf(c.real, []byte(c.manifest), env); got != c.want || (err == nil) != (c.want != "") {
+		if got, err := releaseOf(c.real, []byte(c.manifest), env, dir, ""); got != c.want || (err == nil) != (c.want != "") {
 			t.Errorf("%s with %s: %q %v", c.real, c.manifest, got, err)
 		}
+	}
+	outsideEnv := callerenv.Capture([]string{"HOME=" + dir, "COREPACK_HOME=" + outside})
+	if got, err := releaseOf(corepack, []byte(`{"packageManager":"yarn@4.1.0"}`), outsideEnv, dir, ""); err == nil {
+		t.Errorf("corepack release outside operator home was accepted: %s", got)
+	}
+	inProject := put(t, dir+"/proj/cp/v1/yarn/4.1.0/yarn.js", "", 0o644)
+	_ = inProject
+	projEnv := callerenv.Capture([]string{"HOME=" + dir, "COREPACK_HOME=" + dir + "/proj/cp"})
+	if got, err := releaseOf(corepack, []byte(`{"packageManager":"yarn@4.1.0"}`), projEnv, dir, dir+"/proj"); err == nil {
+		t.Errorf("corepack release inside project was accepted: %s", got)
+	}
+}
+
+func TestManagedShimIsConfinedToInstalls(t *testing.T) {
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	shims := base + "/mise/shims"
+	installs := base + "/mise/installs"
+	project := base + "/project"
+	os.MkdirAll(installs, 0o755)
+	os.MkdirAll(project, 0o755)
+	put(t, shims+"/yarn", "#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\n", 0o755)
+	put(t, shims+"/node", "#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\n", 0o755)
+	put(t, base+"/bin/mise", "#!/bin/sh\n", 0o755)
+	outsideYarn := put(t, base+"/outside/yarn.js", "#!/bin/sh\n", 0o755)
+	outsideNode := put(t, base+"/outside/node", "#!/bin/sh\n", 0o755)
+	insideYarn := put(t, installs+"/yarn/4.1.0/yarn.js", "#!/bin/sh\n", 0o755)
+	insideNode := put(t, installs+"/node/22.0.0/bin/node", "#!/bin/sh\n", 0o755)
+	h := &host.Host{
+		Roots:  roots.Roots{Home: base},
+		Caller: callerenv.Capture([]string{"PATH=" + shims + ":" + base + "/bin"}),
+	}
+	runWith := func(answers map[string]string) error {
+		rt := &runtime{
+			gate: &gate.Gate{Host: h},
+			child: func(cmd *exec.Cmd, _ time.Duration) int {
+				tool := cmd.Args[len(cmd.Args)-1]
+				cmd.Stdout.Write([]byte(answers[tool] + "\n"))
+				return 0
+			},
+		}
+		return rt.find(project, []byte(`{}`), "")
+	}
+	if err := runWith(map[string]string{"yarn": outsideYarn, "node": insideNode}); err == nil {
+		t.Error("shim answer for yarn outside installs/ was accepted")
+	}
+	if err := runWith(map[string]string{"yarn": insideYarn, "node": outsideNode}); err == nil {
+		t.Error("shim answer for node outside installs/ was accepted")
+	}
+	if err := runWith(map[string]string{"yarn": insideYarn, "node": insideNode}); err != nil {
+		t.Errorf("shim answers inside installs/ were rejected: %v", err)
 	}
 }
 
