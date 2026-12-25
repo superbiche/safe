@@ -3786,7 +3786,7 @@ case_scan_coverage_line_is_the_same_on_both_gates() {
   scan_prepare "scan-coverage-lane"
   SAFE_AUDIT_SCAN_TOOL_STATUS="${gaps}" scan_told
   assert_status 0 "$FUNCNAME: lane" || return
-  lane="$(sed -n "s/^${SCAN_LINE} \(scanner coverage: .*\)$/\1/p" "${ERR_FILE}")"
+  lane="$(sed -n "s/^${SCAN_LINE}.*; \(scanner coverage: .*; that coverage is missing\)\(;.*\)\?$/\1/p" "${ERR_FILE}")"
   prepare_case "scan-coverage-today"
   lane_off
   touch "${WORK_DIR}/package.json"
