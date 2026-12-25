@@ -42,7 +42,10 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 			return stop
 		}
 	}
-	admission, stop := c.admit(r, c.sources(r), true)
+	if stop := c.checkLatestPrivate(r); stop != nil {
+		return stop
+	}
+	admission, stop := c.admit(r, c.sourcesForPreConfig(r), true)
 	if stop != nil {
 		return stop
 	}
@@ -80,10 +83,28 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 	if stop := c.configure(r); stop != nil {
 		return stop
 	}
+	if c.hasLatest() {
+		// Check effective registry mappings (including ruling a43 private scopes)
+		// before contacting any public registry to translate @latest.
+		pre := c.sourcesForPreConfig(r)
+		pre.RegistriesFile = c.registries(r)
+		if _, stop := c.admit(r, pre, true); stop != nil {
+			return stop
+		}
+		if stop := c.translateLatest(r); stop != nil {
+			return stop
+		}
+	}
 	sources := c.sources(r)
 	sources.RegistriesFile = c.registries(r)
-	if _, stop := c.admit(r, sources, true); stop != nil {
+	finalAdmission, stop := c.admit(r, sources, true)
+	if stop != nil {
 		return stop
+	}
+	if len(c.origSpecs) > 0 {
+		if stop := c.agree(r, finalAdmission); stop != nil {
+			return stop
+		}
 	}
 	return r.Decide(c.snapshot, ".npmrc")
 }
@@ -165,6 +186,13 @@ func (c *command) window(r *lane.Run) *lane.Stop {
 	}
 	r.Policy = policy
 	for _, spec := range c.specs {
+		if name, ok := projectlane.LatestArg(spec); ok {
+			if strings.ContainsAny(name, "*?[]{}()!,") {
+				return r.Unsupported("a named package whose name carries a glob character, which cannot be excluded from the release-age filter by name").As(lane.CommandForm)
+			}
+			c.exclude(name)
+			continue
+		}
 		if !projectlane.ExactArg(spec) {
 			continue
 		}

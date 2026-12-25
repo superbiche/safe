@@ -411,7 +411,7 @@ func TestEveryVersionIsListedWithTheOnesTheirAuthorTookBack(t *testing.T) {
 	server := packumentServer(t, map[string]map[string]any{"pk": doc}, nil)
 	defer server.Close()
 	got, failure := readerFor(server, nil).Every(context.Background(), "pk", "h")
-	if failure != "" || len(got.Listed) != 3 || !got.Withdrawn["2.0.0"] || got.Withdrawn["1.0.0"] || got.Withdrawn["3.0.0"] || got.Times["1.0.0"] != "2020-01-01T00:00:00.000Z" {
+	if failure != "" || len(got.Listed) != 3 || !got.Withdrawn["2.0.0"] || got.Withdrawn["1.0.0"] || got.Withdrawn["3.0.0"] || got.Times["1.0.0"] != "2020-01-01T00:00:00.000Z" || got.DistTags["latest"] != "1.0.0" {
 		t.Errorf("%+v %q", got, failure)
 	}
 	if _, failure := readerFor(server, nil).Every(context.Background(), "gone", "h"); failure == "" {
@@ -419,5 +419,30 @@ func TestEveryVersionIsListedWithTheOnesTheirAuthorTookBack(t *testing.T) {
 	}
 	if _, failure := (&Reader{Registry: Registry{Path: func(string, string) string { return "" }, Parse: parsePackument}}).Every(context.Background(), "pk", "h"); failure == "" {
 		t.Error("a registry without a list")
+	}
+}
+
+func TestDistTagsAreParsedStrictly(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ok", func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"name":"ok","dist-tags":{"latest":"2.0.0","next":"3.0.0-alpha.1","weird":123},"time":{"2.0.0":"2026-01-01T00:00:00Z","modified":"2026-01-01T00:00:00Z"},"versions":{"2.0.0":{}}}`)
+	})
+	mux.HandleFunc("/dup-member", func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"name":"dup-member","dist-tags":{"latest":"1.0.0"},"dist-tags":{"latest":"2.0.0"},"time":{"1.0.0":"2026-01-01T00:00:00Z"},"versions":{"1.0.0":{}}}`)
+	})
+	mux.HandleFunc("/dup-tag", func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"name":"dup-tag","dist-tags":{"latest":"1.0.0","latest":"2.0.0"},"time":{"1.0.0":"2026-01-01T00:00:00Z"},"versions":{"1.0.0":{}}}`)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	doc, failure := readerFor(server, nil).Every(context.Background(), "ok", "h")
+	if failure != "" || doc.DistTags["latest"] != "2.0.0" || doc.DistTags["next"] != "3.0.0-alpha.1" || doc.DistTags["weird"] != "" {
+		t.Fatalf("ok: %+v %q", doc, failure)
+	}
+	for _, bad := range []string{"dup-member", "dup-tag"} {
+		if _, failure := readerFor(server, nil).Every(context.Background(), bad, "h"); failure == "" {
+			t.Errorf("%s must fail", bad)
+		}
 	}
 }
