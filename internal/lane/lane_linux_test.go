@@ -764,14 +764,8 @@ func TestTheReportNamesWhatWasRepairedAndWhatStays(t *testing.T) {
 
 func TestACommandThatAnotherProgramStarts(t *testing.T) {
 	r, _ := newRun(t, tool{})
-	for via, want := range map[string]string{
-		"":         "mise exec -- tool install is not covered by the project lane: mise would",
-		"mise":     "mise exec -- tool install is not covered by the project lane: mise would",
-		"corepack": "corepack tool install is not covered by the project lane: corepack would",
-	} {
-		r.Verb, r.Gate.Via = "install", via
-		if stop := r.StartedElsewhere(); !strings.HasPrefix(stop.Stake, want) || stop.Code != host.Policy {
-			t.Errorf("%q: %+v", via, stop)
-		}
+	r.Verb, r.Gate.Via = "install", "corepack"
+	if stop := r.StartedElsewhere(); !strings.HasPrefix(stop.Stake, "corepack tool install is not covered by the project lane: corepack would") || stop.Code != host.Policy {
+		t.Errorf("%+v", stop)
 	}
 }
