@@ -469,6 +469,7 @@ func TestTheEnvironmentIsHeldToThePlan(t *testing.T) {
 		"an edited file":      {func(tree string, _ *[]installed) { write(t, tree+site+"acme/__init__.py", "x = 2\n") }, projectlane.TreeWrongOrigin},
 		"an edited program":   {func(tree string, _ *[]installed) { write(t, tree+"/bin/acme", "x") }, projectlane.TreeWrongOrigin},
 		"a file of nobody":    {func(tree string, _ *[]installed) { write(t, tree+site+"evil.pth", "import os") }, projectlane.TreeNotInLockfile},
+		"a newer shell":       {func(tree string, _ *[]installed) { write(t, tree+"/bin/activate.xsh", "") }, ""},
 		"a program of nobody": {func(tree string, _ *[]installed) { write(t, tree+"/bin/evil", "x") }, projectlane.TreeNotInLockfile},
 		"a compiled file":     {func(tree string, _ *[]installed) { write(t, tree+site+"acme/__pycache__/x.pyc", "x") }, projectlane.TreeNotInLockfile},
 		"a missing file":      {func(tree string, _ *[]installed) { os.Remove(tree + site + "acme/__init__.py") }, projectlane.TreeMissing},

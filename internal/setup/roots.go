@@ -192,6 +192,24 @@ func (s *session) miseShims() string {
 	return s.roots.Home + "/.local/share/mise/shims"
 }
 
+// closeRoots takes the write permission of group and others off directories of
+// safe. A release before 2.0.0 made them under the umask of the caller's shell,
+// and the reports of the project lane are not written below a directory that
+// somebody else can write in.
+func (s *session) closeRoots(dirs ...string) {
+	for _, dir := range dirs {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 == 0 {
+			continue
+		}
+		if err := os.Chmod(dir, info.Mode()&^0o022); err != nil {
+			s.warn("%s can be written by other users, and safe cannot change that: %v", dir, err)
+			continue
+		}
+		s.info("%s could be written by its group or by others; now only you can", dir)
+	}
+}
+
 func ensureDirs(dirs ...string) error {
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 2.0.2 - 2026-12-25
+
+- The uv project lane works with uv 0.13. That version adds an activation script for one more shell (`bin/activate.xsh`) to each environment, and the lane took the file for one that no package of the plan has: every command that made an environment was refused.
+- The installer takes the write permission of group and others off the directories of safe. On a machine whose umask is 002, an earlier release made them writable by the group, and each command of a project lane then ended with "the report could not be written in safe's data directory".
+
 ## 2.0.1 - 2026-12-25
 
 - Project scans and the daily `safe audit socket-prefetch` no longer enter a network or cloud file system mounted under what they scan (NFS, SMB, sshfs, rclone, an automatic mount, ...), and name the directories they left out: in the output, in the summary and in the result document (`not_entered`). On a machine with a mounted cloud drive the daily run read the whole drive. A project there is scanned when you name its path.
