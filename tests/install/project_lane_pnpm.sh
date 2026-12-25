@@ -947,7 +947,7 @@ case_shapes() {
 }
 
 private_project() {
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${CONFIG%/*}/private-registries.json" --id acme --ecosystem npm --origin https://npm.acme.test/npm --namespace '@acme/*' >/dev/null || fail "the private registry"
+  safe_test_private_registry "${LAYOUT}/safe-run" acme npm https://npm.acme.test/npm '@acme/*' || fail "the private registry"
   packages '{"a":{"1.0.0":{}},"@acme/lib":{"auth":"tok-very-secret","1.0.0":{}},"@acme/other":{"auth":"tok-very-secret","1.0.0":{}}}'
   manifest '{"name":"app","version":"1.0.0","dependencies":{"a":"1.0.0"}}'
   printf '@acme:registry=https://npm.acme.test/npm/\n' > "${PROJ}/.npmrc"

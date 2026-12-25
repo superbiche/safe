@@ -11079,10 +11079,12 @@ case_project_lane_config_audit_refuses_in_the_lane_form() {
 # A private-registry refusal keeps its status and ends on the lane's line, through
 # the REAL private store and the REAL project check, with nothing reading a terminal:
 # a registered scope that npm does not map to its origin, the project not touching it.
-lane_private_store() {
-  mkdir -p "${HOME_DIR}/.config/safe/run"
-  "${SAFE_CORE_TEST_BIN}" private-trust registry-add --policy "${HOME_DIR}/.config/safe/run/private-registries.json" \
-    --id p-npm --ecosystem npm --origin https://npm.private.example --namespace '@p/*' >/dev/null || return 1
+lane_private_store() { lane_register p-npm '@p/*'; }
+lane_register() { # <id> <namespace>: with the real runner, whose roots are the case's home
+  local layout="${CASE_DIR}/store-layout"
+  [[ -d "${layout}" ]] || SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${layout}" --operator-home "${HOME_DIR}" --root "config=${HOME_DIR}/.config/safe" \
+    --root "data=${HOME_DIR}/.local/share/safe" --root "cache=${HOME_DIR}/.cache/safe" >/dev/null || return 1
+  safe_test_private_registry "${layout}/safe-run" "$1" npm https://npm.private.example "$2"
 }
 
 # A registered scope that npm does not map to its origin blocks 104 (ruling a43)
@@ -12878,8 +12880,7 @@ case_project_lane_baseline_the_evidence_request_never_carries_a_private_name_in_
     esac
     lane_private_store || { fail "$FUNCNAME: store"; return; }
     if [[ "${how}" == exact-grant-case ]]; then
-      "${SAFE_CORE_TEST_BIN}" private-trust registry-add --policy "${HOME_DIR}/.config/safe/run/private-registries.json" \
-        --id p-exact --ecosystem npm --origin https://npm.private.example --namespace '@q/internal-tool' >/dev/null || { fail "$FUNCNAME: exact grant"; return; }
+      lane_register p-exact '@q/internal-tool' || { fail "$FUNCNAME: exact grant"; return; }
     fi
     printf '@p:registry=https://npm.private.example/\n' > "${WORK_DIR}/.npmrc"
     if [[ "${how}" == bundled-version ]]; then

@@ -455,7 +455,7 @@ func validateOrigins(file string, s FollowState) (FollowState, error) {
 	return s, nil
 }
 
-// ErrInvalidSigners is returned by LoadSigners and LoadStrict when
+// ErrInvalidSigners is returned by LoadSigners and Load when
 // follow.signers in the run configuration cannot be read or parsed as a list
 // of 40- or 64-hex-character fingerprints.
 var ErrInvalidSigners = errors.New("invalid follow.signers")
@@ -544,32 +544,12 @@ func StoresForConfigRoot(configRoot string) Stores {
 	}
 }
 
-// Load builds the effective view. Any malformed store is an error: the
-// caller refuses rather than deciding from partial trust.
-func Load(s Stores) (*View, error) {
-	pol, err := LoadPolicy(s.Policy)
-	if err != nil {
-		return nil, err
-	}
-	fs, err := LoadFollowState(s.FollowState)
-	if err != nil {
-		return nil, err
-	}
-	signers, err := LoadSigners(s.Config)
-	if err != nil {
-		// Invalid signer config withdraws every followed statement; local
-		// trust still applies.
-		signers = nil
-	}
-	return Build(pol, fs, signers), nil
-}
-
-// LoadStrict builds the effective view and fails when follow.signers in the
+// Load builds the effective view and fails when follow.signers in the
 // run configuration cannot be read or parsed, rather than silently dropping
 // followed statements. A well-formed list that does not contain a statement's
 // signer is not an error: that statement stays invisible per the 2026-09-29
 // ruling.
-func LoadStrict(s Stores) (*View, error) {
+func Load(s Stores) (*View, error) {
 	pol, err := LoadPolicy(s.Policy)
 	if err != nil {
 		return nil, err

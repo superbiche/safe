@@ -259,6 +259,15 @@ safe_test_write_roots() {
 # safe_test_root <layout-dir> <key> : the root a layout's record names (a suite reads its paths from here, never from a variable)
 safe_test_root() { sed -n "s/^$2=//p" "$1/safe-roots"; }
 
+# safe_test_private_registry <safe-run> <id> <ecosystem> <origin> <namespace>: the operator registers a private registry, with the real command at a terminal of the suite's own.
+safe_test_private_registry() {
+  local said
+  said="$(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE python3 -I -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
+    "$1" private-registry add "$2" --ecosystem "$3" --origin "$4" --namespace "$5" 2>&1 </dev/null)" && return 0
+  printf 'the private registry %s could not be registered: %s\n' "$2" "$said" >&2
+  return 1
+}
+
 # safe_test_set_aside <layout-dir> <program>: moves a program of a layout to <program>.real, for a suite that puts a stand-in in its place and still wants the real one for some commands.
 # A program is chosen by the name it is started under, so its .real starts it under its own.
 safe_test_set_aside() {

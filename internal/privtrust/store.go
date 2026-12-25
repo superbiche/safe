@@ -244,14 +244,10 @@ func ParseStatement(raw []byte, host string) (Statement, []string, error) {
 // ApplyStatement records a verified statement in the follow ledger. A newer
 // generation REPLACES the origin's previous statement (so an origin's
 // removals propagate); an older one is refused; an equal
-// generation with different bytes is a collision and changes nothing.
-func ApplyStatement(stateFile, host, signer string, raw []byte, dryRun bool) (StatementResult, error) {
-	return ApplyPinnedStatement(stateFile, host, signer, raw, dryRun, nil)
-}
-
-// ApplyPinnedStatement rechecks the verified primary after waiting for the
-// ledger lock. The legacy file protocol performs its own signer check.
-func ApplyPinnedStatement(stateFile, host, signer string, raw []byte, dryRun bool, pinned func(string) bool) (StatementResult, error) {
+// generation with different bytes is a collision and changes nothing. pinned
+// is asked again once the lock of the ledger is held: a signer can be removed
+// while this waits.
+func ApplyStatement(stateFile, host, signer string, raw []byte, dryRun bool, pinned func(signer string) bool) (StatementResult, error) {
 	res := StatementResult{Host: host}
 	st, warns, err := ParseStatement(raw, host)
 	res.Warnings = warns
@@ -268,7 +264,7 @@ func ApplyPinnedStatement(stateFile, host, signer string, raw []byte, dryRun boo
 		if err != nil {
 			return err
 		}
-		if pinned != nil && !pinned(signer) {
+		if !pinned(signer) {
 			res.Result = "unpinned"
 			return fmt.Errorf("signer no longer pinned")
 		}

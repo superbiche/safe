@@ -41,7 +41,7 @@ func (a *Auditor) privateView() (*privtrust.View, error) {
 	}
 	load := privtrust.Load
 	if followed {
-		load = privtrust.LoadStrict
+		load = privtrust.Load
 	}
 	view, err := load(privtrust.StoresForConfigRoot(a.host.Roots.Config))
 	if err != nil {

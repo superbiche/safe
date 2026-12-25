@@ -427,8 +427,7 @@ case_private() {
   printf 'npmScopes:\n  acme:\n    npmRegistryServer: "https://npm.acme.test"\n    npmAlwaysAuth: true\n    npmAuthToken: "${ACME_TOKEN}"\n' > "${USER_HOME}/.yarnrc.yml"
   MORE_ENV=(ACME_TOKEN=t0ken-1)
   lockfile
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${CONFIG%/*}/private-registries.json" --id acme --ecosystem npm \
-    --origin https://npm.acme.test --namespace '@acme/*' >/dev/null || fail "the private registry"
+  safe_test_private_registry "${LAYOUT}/safe-run" acme npm https://npm.acme.test '@acme/*' || fail "the private registry"
   : > "${CASE}/front.log"
   lane add @acme/ui@1.0.0
   expect "a private package, with the token of the operator's own file" 0

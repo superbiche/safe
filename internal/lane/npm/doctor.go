@@ -59,7 +59,7 @@ func read(ctx context.Context, g *gate.Gate, d *Readiness) {
 	if !host.Executable(g.Host.Dir + "/safe-audit") {
 		d.add("safe_audit_unavailable", "safe-audit", "runtime", "the advisory reader (safe-audit) is missing beside safe", "rerun install.sh")
 	}
-	if _, err := privtrust.LoadStrict(privtrust.StoresForConfigRoot(g.Host.Roots.Config)); err != nil {
+	if _, err := privtrust.Load(privtrust.StoresForConfigRoot(g.Host.Roots.Config)); err != nil {
 		d.add("private_store_unreadable", "private-registries", "config", "the private-registry stores cannot be read (private-registries.json, private-follow-state.json, or follow.signers)",
 			"repair the store files or set follow.signers to a list of fingerprints at an operator terminal")
 	}

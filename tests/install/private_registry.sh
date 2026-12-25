@@ -43,7 +43,6 @@ LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")"; expor
 FRONT="$(safe_test_front "$LAYOUT")"; export FRONT   # the case names its stores per command (test parameters): the front binds them into the layout's record
 AUDIT="$FRONT/safe-audit"
 RUN="$FRONT/safe-run"
-CORE="$LAYOUT/safe-core"
 
 NPM_ORIGIN="https://git.example.test:8443/api/packages/owner/npm"
 GO_ORIGIN="https://git.example.test:8443/api/packages/owner/go"
@@ -118,8 +117,7 @@ printf '@p:registry=%s/\n//git.example.test:8443/api/packages/owner/npm/:_authTo
 
 policy="$SAFE_RUN_CONFIG_DIR/private-registries.json"
 add_registry() { # id eco origin namespace
-  "$CORE" private-trust registry-add --policy "$policy" --id "$1" --ecosystem "$2" --origin "$3" \
-    --namespace "$4" >/dev/null || fail "registry-add $1"
+  safe_test_private_registry "$RUN" "$1" "$2" "$3" "$4" || fail "registry-add $1"
 }
 reset_state() { rm -f "$policy" "$tmp/npm.argv" "$tmp/go.argv" "$tmp/curl.urls" "$SAFE_AUDIT_AUDIT_LOG"; }
 # audit <spec> <eco> [env...] [-- package-audit flags...]: gate-mode audit
@@ -794,7 +792,7 @@ rc=0; pty_run "$RUN" host-allow add @p/x@2.0.0 > "$tmp/out" 2>&1 || rc=$?
 pass "host-allow add of a private name is refused (its origin is trusted already) and never takes public integrity"
 
 pty_run "$RUN" private-registry remove p-npm > "$tmp/out" 2>&1 || fail "remove"
-[[ "$("$CORE" private-trust match --policy "$policy" --ecosystem npm --name @p/x | jq -r .lane)" == none ]] || fail "removed registry still private"
+"$RUN" private-registry list --json 2>/dev/null | jq -e '.registries == []' >/dev/null || fail "removed registry still private"
 pass "removing the registry withdraws the private lane"
 
 printf 'all private-registry tests passed\n'

@@ -160,7 +160,7 @@ func nativeFollow(r roots.Roots, dir string, privateOnly, preview, interactive b
 }
 
 func followPrivate(r roots.Roots, doc []byte, origin, primary string, pinned func(string) bool, preview, interactive bool, stderr io.Writer) string {
-	result, err := privtrust.ApplyPinnedStatement(r.Config+"/run/private-follow-state.json", origin, primary, doc, preview, pinned)
+	result, err := privtrust.ApplyStatement(r.Config+"/run/private-follow-state.json", origin, primary, doc, preview, pinned)
 	if len(result.Warnings) > 0 {
 		fmt.Fprintf(stderr, runWarning+"WARN private-registry follow: skipped %d invalid registries from %q\n", len(result.Warnings), origin)
 	}
