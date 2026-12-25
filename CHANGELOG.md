@@ -60,6 +60,8 @@
 
 - npm project lane: the first command on a project with many advisories is faster. The caches of advisories and publish times no longer wait for the disk after each entry.
 
+- The compiled auditor fetches the records of advisories eight at a time, where it fetched one after the other. The answer, its order and what a failed fetch means have not changed.
+
 - The reports of the npm project lane keep the host of a private registry on an IPv6 address (`[::1]`); it was left out. The half-written file of a report whose command was killed is removed by a later command.
 - The timers of `install.sh --review-timer` and `--tools-scan-timer` start when safe is installed under a path with a space. The units named the program and its `PATH` without quotes, so systemd cut the path at the space.
 
