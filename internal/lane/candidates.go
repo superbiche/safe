@@ -195,13 +195,17 @@ func (r *Run) lookUp(d *decision, list []projectlane.Refused, bundled map[string
 		return
 	}
 	in := r.input(d)
+	known := noSocketEvidence()
+	known.CachedBlocks = slices.Clone(in.Socket.CachedBlocks)
+	known.Introduced = slices.Concat(in.Socket.Roots, in.Socket.Introduced)
+	in.Socket = &known
 	if len(ids) > 0 {
 		// Side by side: neither writes what the other reads.
 		var socket projectlane.SocketEvidence
 		cached := make(chan struct{})
 		go func() {
 			defer close(cached)
-			raw, why := r.readSocket(socketRequest{Roots: []identity{}, Cached: ids}, false, "")
+			raw, why := r.readSocket(socketRequest{Roots: []identity{}, Cached: ids})
 			socket = cachedBlocks(ids, raw, why)
 		}()
 		until, _ := ctx.Deadline()
@@ -215,10 +219,7 @@ func (r *Run) lookUp(d *decision, list []projectlane.Refused, bundled map[string
 			return
 		}
 		in.Evidence.Identities = append(slices.Clone(in.Evidence.Identities), evidence.Identities...)
-		blocks := in.Socket.CachedBlocks
-		in.Socket = &projectlane.SocketEvidence{SchemaVersion: projectlane.SocketSchema, CachedBlocks: append(slices.Clone(blocks), socket.CachedBlocks...)}
-	} else {
-		in.Socket = &projectlane.SocketEvidence{SchemaVersion: projectlane.SocketSchema, CachedBlocks: in.Socket.CachedBlocks}
+		known.CachedBlocks = append(known.CachedBlocks, socket.CachedBlocks...)
 	}
 	in.Releases = &projectlane.Releases{SchemaVersion: projectlane.ReleasesSchema, Now: time.Now().UTC().Format(time.RFC3339Nano), Policy: r.Policy}
 	for i := range list {

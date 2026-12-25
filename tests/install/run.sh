@@ -18665,7 +18665,9 @@ case_project_lane_routing_mise_exec_with_an_inner_command_that_is_not_the_lanes_
   lane_prepare "lane-mise-exec-other" kept@1.0.0
   local script
   # byte for byte: the output with the switch on is the output with it off
-  for script in 'mise exec -- npm view kept' 'mise exec -- npm install -g okpkg' 'mise exec -- pnpm add okpkg' 'mise exec -- node script.js' 'mise exec -- npm uninstall kept' 'mise exec -- npm install-test'; do
+  local -a scripts=('mise exec -- npm view kept' 'mise exec -- npm install -g okpkg' 'mise exec -- node script.js' 'mise exec -- npm uninstall kept' 'mise exec -- npm install-test')
+  ! bash_only || scripts+=('mise exec -- pnpm add okpkg') # the compiled gate has a lane for pnpm too
+  for script in "${scripts[@]}"; do
     : > "${LOG_FILE}"
     lane_run "${script}"
     local status_on="${STATUS}" err_on real_on
@@ -24123,8 +24125,9 @@ case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over() {
   lane_prepare "lane-kind-shrinkwrap" kept@1.0.0; lane_safe_run_stub
   printf '{}\n' > "${WORK_DIR}/npm-shrinkwrap.json"
   oneshot_confirmable_case "$FUNCNAME: shrinkwrap" 'instead of package-lock.json' 'npm install clean@2.0.0' || return
-  # npm capability
+  # npm capability, asked about only when the project has uncommitted changes
   lane_prepare "lane-kind-capability" kept@1.0.0; lane_safe_run_stub
+  printf '\n' >> "${WORK_DIR}/package.json"
   NODE_CAPABILITY_JSON='{"version":"10.9.2","atFloor":false,"missing":["allow-git"]}' oneshot_confirmable_case "$FUNCNAME: capability" '' 'npm install clean@2.0.0' || return
   # baseline history: the committed lockfile cannot be read and is not the file on disk
   lane_prepare "lane-kind-history" kept@1.0.0; lane_safe_run_stub

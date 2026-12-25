@@ -255,6 +255,7 @@ func TestAnInputOfNpmsStartUpIsNeverAnsweredAway(t *testing.T) {
 		{"install a", "NPM_CONFIG_SCRIPT-SHELL=/x", true},
 		{"install a", "npm_config_registry=https://x.invalid", false},
 		{"install a", "NODE_OPTIONS=--max-old-space-size=1", true},
+		{"install a", "npm_config_userconfig=", false},
 	} {
 		cmd, r, _ := newCommand(t, c.line, c.variable)
 		if cmd.StartupInput(r) != c.want {

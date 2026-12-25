@@ -31,7 +31,8 @@ func (c *command) StartupInput(r *lane.Run) bool {
 	}
 	return slices.ContainsFunc(env.Names(), func(name string) bool {
 		key, ok := strings.CutPrefix(settingName(name), "npm_config_")
-		return ok && slices.Contains(neverKeys, strings.ReplaceAll(key, "_", "-"))
+		// npm reads an empty variable as one that is not set.
+		return ok && env.Get(name) != "" && slices.Contains(neverKeys, strings.ReplaceAll(key, "_", "-"))
 	})
 }
 
