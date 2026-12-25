@@ -4,7 +4,6 @@ package pnpm
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -57,9 +56,7 @@ type unfit struct{ why string }
 
 func (u unfit) Error() string { return u.why }
 
-// resolve finds the program the caller's pnpm is in this project. A version
-// manager's shim is asked once, and its answer must lie among the manager's
-// own installations. No program of the project is taken for pnpm.
+// resolve finds the program the caller's pnpm is in this project.
 func (rt *runtime) resolve(project string) error {
 	path, err := rt.program("pnpm", project)
 	if err != nil {
@@ -69,50 +66,30 @@ func (rt *runtime) resolve(project string) error {
 	return nil
 }
 
+func lookedUp(g *gate.Gate, name string) bool {
+	_, _, err := g.Lookup(name)
+	return err == nil
+}
+
 func (rt *runtime) program(name, project string) (string, error) {
-	path, shim, err := rt.gate.Lookup(name)
-	if err != nil {
-		return "", errNoPnpm
-	}
-	if !shim && (!filepath.IsAbs(path) || lane.Inside(path, project)) {
+	from := rt.gate
+	if path, shim, err := from.Lookup(name); err == nil && !shim && (!filepath.IsAbs(path) || lane.Inside(path, project)) {
 		// A script of the project has node_modules/.bin first on PATH. The
 		// lane starts no program of the project, and takes the next one.
-		caller := rt.gate.Host.Caller.Clone()
+		caller := from.Host.Caller.Clone()
 		caller.Set("PATH", strings.Join(slices.DeleteFunc(filepath.SplitList(caller.Get("PATH")), func(dir string) bool {
 			return !filepath.IsAbs(dir) || lane.Inside(dir, project)
 		}), ":"))
-		path, shim, err = rt.gate.In(rt.gate.Dir, caller).Lookup(name)
-		if err != nil || !shim && (!filepath.IsAbs(path) || lane.Inside(path, project)) {
-			return "", unfit{"a " + name + " that PATH finds in the project or through a relative entry, and no other,"}
+		if next := from.In(from.Dir, caller); lookedUp(next, name) {
+			from = next
 		}
 	}
-	if !shim {
-		return path, nil
-	}
-	installs, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(path), "../installs"))
-	if err != nil || filepath.Base(filepath.Dir(path)) != "shims" {
-		return "", unfit{"a version manager's shim whose installation directory cannot be established"}
-	}
-	manager, found, refusal := rt.gate.FindManager()
-	if refusal != nil {
-		return "", unfit{refusal.Reason}
-	}
-	if !found {
+	path, why := lane.Program(from, rt.child, name, project)
+	switch {
+	case why != "":
+		return "", unfit{why}
+	case path == "":
 		return "", errNoPnpm
-	}
-	cmd := rt.gate.Host.AsCaller(context.Background(), manager, "which", name)
-	var answer bytes.Buffer
-	cmd.Dir, cmd.Stdout = project, &answer
-	if rt.child(cmd, answerLimit) != 0 {
-		return "", errNoPnpm
-	}
-	path = strings.TrimRight(answer.String(), "\n")
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil || !filepath.IsAbs(path) || !host.Executable(path) {
-		return "", errNoPnpm
-	}
-	if !strings.HasPrefix(real, installs+"/") {
-		return "", unfit{"a version manager's " + name + " answer outside the manager's installation directory"}
 	}
 	return path, nil
 }
