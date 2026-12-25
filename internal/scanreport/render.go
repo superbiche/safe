@@ -156,7 +156,7 @@ func renderAudits(b *strings.Builder, rows []auditRow) {
 // npm has its own line, which older reports have too.
 func (r Report) privateOmitted(b *strings.Builder) {
 	var parts []string
-	for _, eco := range []string{"python", "go"} {
+	for _, eco := range []string{"python", "go", "composer"} {
 		if n := r.PrivateOmitted[eco]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%s: %d", eco, n))
 		}

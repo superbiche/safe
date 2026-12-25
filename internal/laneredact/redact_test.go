@@ -129,6 +129,7 @@ func TestRuleURLUserinfo(t *testing.T) {
 	}{
 		{"user and pass", "https://fakeuser:fakepass99@registry.example/@scope/token/-/token-1.0.0.tgz", "https://***@registry.example/@scope/token/-/token-1.0.0.tgz"},
 		{"token as user", "https://Zq7fakeSECRET0value9@registry.example/pkg.tgz", "https://***@registry.example/pkg.tgz"},
+		{"password that holds an at sign", "https://user:p@ss@w@registry.example/pkg.tgz", "https://***@registry.example/pkg.tgz"},
 		{"no userinfo with scoped package", "https://registry.example/@scope/token/-/token-1.0.0.tgz", "https://registry.example/@scope/token/-/token-1.0.0.tgz"},
 		{"resume at j-1 on chained scheme separator", "x://y://user:pw@host", "x://y://***@host"},
 		{"resume at j+1 after slash into next scheme", "https://host/://user:pw@host2", "https://host/://***@host2"},

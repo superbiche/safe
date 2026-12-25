@@ -155,9 +155,61 @@ func TestAStoredResultIsReplayedOnlyForTheSameEvidence(t *testing.T) {
 	if n := scans(); n != 2 {
 		t.Errorf("a result made before a name was registered was replayed: %d", n)
 	}
-	write(t, project+"/package-lock.json", strings.ReplaceAll(npmLock, "1.3.0", "1.2.0"))
+	// Changing a registered registry's origin changes which lockfile entries match it.
+	write(t, m.h.Roots.Config+"/run/private-registries.json",
+		`{"schema":"safe-private-registries/2","registries":{"corp":{"ecosystem":"npm","origin":"https://npm2.corp.example/","namespace":["@acme/*"]}}}`)
 	if n := scans(); n != 3 {
+		t.Errorf("a result made for another private origin was replayed: %d", n)
+	}
+	write(t, project+"/package-lock.json", strings.ReplaceAll(npmLock, "1.3.0", "1.2.0"))
+	if n := scans(); n != 4 {
 		t.Errorf("a result of another lockfile was replayed: %d", n)
+	}
+}
+
+func TestScanCacheInvalidatesOnIncludedPythonRequirements(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	m.stub(t, "pip-audit", `for arg; do [ ! -f "$arg" ] || cat "$arg" >> "$seen.input"; done
+if grep -q 'vuln-pkg' "$seen.target" 2>/dev/null; then
+  printf '{"dependencies":[{"name":"vuln-pkg","version":"1.0.0","vulns":[{"id":"PYSEC-1","severity":"critical"}]}]}'
+  exit 1
+fi
+printf '{"dependencies":[]}'`)
+	project := m.dir + "/py"
+	write(t, project+"/requirements.txt", "-r base.txt\n-c limits.txt\n")
+	write(t, project+"/base.txt", "safe-pkg==1.0.0\n")
+	write(t, project+"/limits.txt", "safe-pkg<2\n")
+	out := m.dir + "/result.json"
+	scan := func() int {
+		if code := Scan(m.h, "repo-audit", []string{project, "--deps-only", "--result-out", out}); code != 0 {
+			t.Fatal(m.stderr(t))
+		}
+		return strings.Count(m.seen(t, "pip-audit.args"), "-f json")
+	}
+	if n := scan(); n != 1 {
+		t.Fatalf("first scan count=%d", n)
+	}
+	if n := scan(); n != 1 {
+		t.Fatalf("unchanged project scanned again: %d", n)
+	}
+	// Editing an included -r file must invalidate the cache.
+	write(t, project+"/base.txt", "vuln-pkg==1.0.0\n")
+	if n := scan(); n != 2 {
+		t.Fatalf("stale cache hit after editing -r base.txt: count=%d", n)
+	}
+	// Editing an included -c file must invalidate the cache.
+	write(t, project+"/limits.txt", "vuln-pkg<2\n")
+	if n := scan(); n != 3 {
+		t.Fatalf("stale cache hit after editing -c limits.txt: count=%d", n)
+	}
+	// Remote URL includes must not be cached.
+	write(t, project+"/requirements.txt", "-r https://example.test/base.txt\n")
+	if n := scan(); n != 4 {
+		t.Fatalf("remote include count=%d", n)
+	}
+	if n := scan(); n != 5 {
+		t.Fatalf("remote include was cached: count=%d", n)
 	}
 }
 
@@ -287,4 +339,27 @@ func TestDiffMakesTheFirstScanItNeeds(t *testing.T) {
 		t.Errorf("exit %d", code)
 	}
 	hasAll(t, "stderr", m.stderr(t), "unsupported --since value: not a date")
+}
+
+func TestScanAppliesKEVCatalogToOSVSeverity(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	m.stub(t, "osv-scanner", `[ "$1" != --version ] || { echo osv 2.0.0; exit; }
+printf '{"results":[{"packages":[{"package":{"name":"left-pad","version":"1.3.0","ecosystem":"npm"},"vulnerabilities":[{"id":"GHSA-test-1","aliases":["CVE-2026-4242"],"database_specific":{"severity":"MODERATE"}}]}]}]}'
+exit 1`)
+	project := m.project(t)
+	now := strconv.FormatInt(time.Now().Unix(), 10)
+	write(t, m.data+"/ioc/catalogs/cisa-kev.json", `{"count":1,"vulnerabilities":[{"cveID":"CVE-2026-4242"}]}`)
+	write(t, m.data+"/ioc/catalogs/cisa-kev-fetched", now+"\n")
+	out := m.dir + "/kev.json"
+	if code := Scan(m.h, "repo-audit", []string{project, "--deps-only", "--no-cache", "--result-out", out}); code != 0 {
+		t.Fatalf("exit %d: %s", code, m.stderr(t))
+	}
+	var report scanreport.Report
+	if err := json.Unmarshal([]byte(read(t, out)), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.CVE.High != 1 || report.CVE.Medium != 0 {
+		t.Fatalf("KEV-listed advisory not raised to high: %+v", report.CVE.Bands)
+	}
 }

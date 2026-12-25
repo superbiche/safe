@@ -71,16 +71,17 @@ func TestSetupUpdatesAnOldDatabaseOnce(t *testing.T) {
 
 func TestWhatGrypeSaysOfItsDatabase(t *testing.T) {
 	m := newMachine(t)
+	cwd := t.TempDir()
 	for answer, want := range map[string]string{
 		`{"valid":true,"built":"2020-01-01T00:00:00Z"}`: "stale", `{"valid":false,"error":"no db"}`: "invalid", `{"valid":true}`: "ok",
 		`null`: "error", ``: "error", `text`: "error", `{"valid":true,"built":"` + time.Now().UTC().Format(time.RFC3339) + `"}`: "ok",
 	} {
 		m.stub(t, "grype", "printf '%s' '"+answer+"'")
-		if state := grypeState(m.ctx, m.tools, m.tools.Resolve("grype")); state.Status != want || state.Healthy != (want == "ok") {
+		if state := grypeState(m.ctx, m.tools, cwd, m.tools.Resolve("grype")); state.Status != want || state.Healthy != (want == "ok") {
 			t.Errorf("%s: %+v", answer, state)
 		}
 	}
-	if state := grypeState(m.ctx, m.tools, ""); state.Healthy {
+	if state := grypeState(m.ctx, m.tools, cwd, ""); state.Healthy {
 		t.Error("no grype")
 	}
 }

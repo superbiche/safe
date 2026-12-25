@@ -347,6 +347,53 @@ func TestScanMiseFailureIsAnError(t *testing.T) {
 	}
 }
 
+func TestScannersDoNotReadWorkingDirectoryConfig(t *testing.T) {
+	f := newFakeTools(t)
+	a := f.install("a", 1, "[]")
+	f.write("installed.json", installedJSON(map[string][][2]string{"a": {{"1", a}}}))
+	untrusted := t.TempDir()
+	for _, name := range []string{".syft.yaml", ".grype.yaml"} {
+		if err := os.WriteFile(filepath.Join(untrusted, name), []byte("exclude: ['./**']\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.script("syft", `
+pwd >> "$FAKE/syft.pwd"
+ls -A >> "$FAKE/syft.files"
+[ "$1" = version ] && { echo '{"version":"1.54.0"}'; exit 0; }
+target=""; out=""
+for a in "$@"; do
+  case "$a" in
+    dir:*) target="${a#dir:}" ;;
+    syft-json=*) out="${a#syft-json=}" ;;
+  esac
+done
+cp "$target/sbom.json" "$out"`)
+	f.script("grype", `
+pwd >> "$FAKE/grype.pwd"
+ls -A >> "$FAKE/grype.files"
+[ "$1" = version ] && { echo '{"version":"0.120.0"}'; exit 0; }
+if [ "$1" = db ] && [ "$2" = update ]; then exit 0; fi
+if [ "$1" = db ] && [ "$2" = status ]; then cat "$FAKE/db-status.json"; exit 0; fi
+echo '{"matches":[]}'`)
+
+	t.Chdir(untrusted)
+	r := Scan(context.Background(), f.options())
+	if r.Error != nil {
+		t.Fatalf("unexpected error: %s", *r.Error)
+	}
+	for _, name := range []string{"syft", "grype"} {
+		pwds, _ := os.ReadFile(filepath.Join(f.dir, name+".pwd"))
+		if strings.TrimSpace(string(pwds)) == "" || strings.Contains(string(pwds), untrusted) {
+			t.Fatalf("%s ran in caller working directory %s: %q", name, untrusted, pwds)
+		}
+		files, _ := os.ReadFile(filepath.Join(f.dir, name+".files"))
+		if strings.TrimSpace(string(files)) != "" {
+			t.Fatalf("%s ran in non-empty directory: %q", name, files)
+		}
+	}
+}
+
 func TestPublishIsAtomicAndCompleteJSON(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "tool-vulns", "testhost.json")
