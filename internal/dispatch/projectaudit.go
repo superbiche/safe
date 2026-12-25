@@ -99,6 +99,11 @@ func auditProject(g *gate.Gate, yes bool) int {
 	if note := lastLine(said, "[safe audit] scan cache hit"); note != "" {
 		fmt.Fprintf(h.Stdout, "  scan cache hit%s\n", note)
 	}
+	for line := range strings.Lines(string(said)) {
+		if strings.HasPrefix(line, "Not scanned: ") {
+			fmt.Fprintf(h.Stdout, "  %s\n", printable(strings.TrimSpace(line)))
+		}
+	}
 	if audit.Findings != "" {
 		fmt.Fprintln(h.Stdout, audit.Findings)
 	}

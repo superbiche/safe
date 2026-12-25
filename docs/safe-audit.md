@@ -422,11 +422,20 @@ If staging fails, the command returns an error without a verdict for that tree.
 
 A scan does not enter a directory below its target on which a file system of
 another machine is mounted: NFS, SMB, Ceph and the like, and every FUSE file
-system (sshfs, rclone, a desktop's remote folders) but those that keep their
-files on this machine (gocryptfs, mergerfs, ntfs-3g, ...). Reading one costs the
-network and the quota of the drive, and can take hours. The scan names each
-directory it did not enter. A target that is itself on such a file system is
-scanned: `safe audit repo-audit <path>`.
+system (sshfs, rclone, WebDAV, a desktop's remote folders) but those that keep
+their files on this machine (gocryptfs, mergerfs, ntfs-3g, ...). Nor does it
+enter an automatic mount that nothing has opened yet, since looking into it would
+mount the share. Reading one costs the network and the quota of the drive, and
+can take hours.
+
+The scan names each directory it did not enter, in its output, in its summary
+(`Not scanned: …`) and in the result document (`not_entered`). For another machine
+that is scanned from a copy of its files, only the output names them. A target
+that is itself on such a file system is scanned: `safe audit repo-audit <path>`.
+A tool that looks for the packages of a project itself can still list such a
+directory when it lies inside the project: `govulncheck` with a Go module,
+`pip-audit` with a Python project that has no lockfile. `safe audit ioc` searches
+every directory below its target.
 
 ### Nested repositories
 

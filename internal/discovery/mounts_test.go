@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,32 +21,35 @@ func mounts(t *testing.T, lines ...string) {
 	t.Cleanup(func() { mountinfo = old })
 }
 
+// at is a line of the kernel's list.
+func at(id, parent int, path, kind string) string {
+	path = strings.NewReplacer(`\`, `\134`, " ", `\040`, "\t", `\011`, "\n", `\012`).Replace(path)
+	return fmt.Sprintf("%d %d 0:9 / %s rw,relatime shared:1 master:2 - %s source rw", id, parent, path, kind)
+}
+
 // A cloud drive or a share under the home is not read: a daily scan would
 // download it.
 func TestTheFilesOfAnotherMachineAreNotRead(t *testing.T) {
 	base := t.TempDir()
-	mounted := map[string]string{
-		"mnt/drive": "fuse.rclone", "mnt/a b": "nfs4", "mnt/ssh": "fuse.sshfs", "mnt/back\\slash": "cifs",
-		"vault": "fuse.gocryptfs", "disk": "ext4", "usb": "fuseblk", "over": "btrfs",
+	away := []string{"back\\slash", "mnt/a b", "mnt/dav", "mnt/drive", "mnt/later", "mnt/ssh", "out/build", "work\u00a0drive"}
+	kinds := map[string]string{
+		"mnt/drive": "fuse.rclone", "mnt/a b": "nfs4", "mnt/ssh": "fuse.sshfs", "back\\slash": "cifs", "mnt/dav": "fuse", "mnt/later": "autofs",
+		"work\u00a0drive": "fuse.rclone", "out/build": "nfs", // no walk goes there, but Syft and a full scan do
+		"vault": "fuse.gocryptfs", "disk": "ext4", "usb": "fuseblk",
 	}
-	lines := []string{
-		"1 0 0:1 / / rw - btrfs /dev/x rw", "malformed", "2 1 0:2 / " + base + "/over rw - nfs server:/x rw",
-		"3 1 0:3 / " + base + "X/mnt rw - nfs server:/x rw",
-	}
-	escaped := strings.NewReplacer(`\`, `\134`, " ", `\040`)
-	for dir, kind := range mounted {
-		lines = append(lines, "9 1 0:9 / "+escaped.Replace(base+"/"+dir)+" rw,relatime shared:1 master:2 - "+kind+" source rw")
-	}
-	for dir := range mounted {
+	lines := []string{at(1, 1, "/", "btrfs"), "malformed", at(2, 1, base+"X/mnt", "nfs"), at(3, 1, base+"/over", "nfs"), at(4, 3, base+"/over", "btrfs")}
+	put(t, base, "over/package-lock.json", "{}")
+	put(t, base, "work/package-lock.json", "{}")
+	for dir, kind := range kinds {
+		lines = append(lines, at(len(lines)+10, 1, base+"/"+dir, kind))
 		put(t, base, dir+"/package-lock.json", "{}")
 	}
-	put(t, base, "app/package-lock.json", "{}")
 	mounts(t, lines...)
 
 	v := inventory(t, base, Options{Home: base})
-	check(t, base, v.Lockfiles, "app/package-lock.json", "vault/package-lock.json", "disk/package-lock.json", "usb/package-lock.json", "over/package-lock.json")
-	check(t, base, v.Remote, "mnt/drive", "mnt/a b", "mnt/ssh", "mnt/back\\slash")
-	for _, pattern := range []string{"./mnt/drive", "./mnt/drive/**"} {
+	check(t, base, v.Lockfiles, "vault/package-lock.json", "disk/package-lock.json", "usb/package-lock.json", "over/package-lock.json", "work/package-lock.json")
+	check(t, base, v.Remote, away...)
+	for _, pattern := range []string{"./mnt/drive", "./mnt/drive/**", "./out/build", "./out/build/**"} {
 		if !slices.Contains(v.Excludes, pattern) {
 			t.Errorf("Syft would enter it: no %q in %q", pattern, v.Excludes)
 		}
@@ -60,7 +64,30 @@ func TestTheFilesOfAnotherMachineAreNotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	link += "/" + filepath.Base(base)
-	check(t, link, inventory(t, link, Options{Home: link}).Remote, "mnt/drive", "mnt/a b", "mnt/ssh", "mnt/back\\slash")
+	check(t, link, inventory(t, link, Options{Home: link}).Remote, away...)
+}
+
+// A share that another mount covers does not show: what is there is local.
+func TestACoveredMountDoesNotCount(t *testing.T) {
+	base := t.TempDir()
+	put(t, base, "data/cloud/package-lock.json", "{}")
+	for name, tc := range map[string]struct {
+		lines []string
+		away  []string
+	}{
+		"it shows":                 {[]string{at(10, 1, base+"/data", "ext4"), at(11, 10, base+"/data/cloud", "fuse.rclone")}, []string{"data/cloud"}},
+		"its parent is covered":    {[]string{at(10, 1, base+"/data", "ext4"), at(11, 10, base+"/data/cloud", "fuse.rclone"), at(12, 10, base+"/data", "ext4")}, nil},
+		"a directory above it is":  {[]string{at(11, 1, base+"/data/cloud", "fuse.rclone"), at(12, 1, base+"/data", "ext4")}, nil},
+		"the base is":              {[]string{at(11, 1, base+"/data/cloud", "fuse.rclone"), at(12, 1, base, "ext4")}, nil},
+		"an automatic mount, done": {[]string{at(11, 1, base+"/data/cloud", "autofs"), at(12, 11, base+"/data/cloud", "ext4")}, nil},
+		"one in another":           {[]string{at(11, 1, base+"/data", "nfs"), at(12, 11, base+"/data/cloud", "nfs")}, []string{"data"}},
+		"a list that turns round":  {[]string{at(11, 12, base+"/data/cloud", "nfs"), at(12, 11, base+"/data", "ext4")}, []string{"data/cloud"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mounts(t, append([]string{at(1, 1, "/", "btrfs")}, tc.lines...)...)
+			check(t, base, inventory(t, base, Options{Home: base}).Remote, tc.away...)
+		})
+	}
 }
 
 func TestASystemThatDoesNotSayWhatIsMounted(t *testing.T) {

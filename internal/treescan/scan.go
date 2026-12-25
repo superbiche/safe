@@ -329,7 +329,7 @@ func (c *collector) discover(base, mode string, fallback bool) (*discovery.Inven
 		for i, dir := range inv.Remote {
 			shown[i] = gate.ShellWord(dir)
 		}
-		audittool.Infof(c.h, "discovery: did not enter %s: a network or cloud file system. To audit a project there: safe audit repo-audit <path>", strings.Join(shown, ", "))
+		audittool.Infof(c.h, "discovery: did not enter %s: a network or cloud file system, or an automatic mount. To audit a project there: safe audit repo-audit <path>", strings.Join(shown, ", "))
 	}
 	if len(outside) > 0 {
 		shown := make([]string, len(outside))

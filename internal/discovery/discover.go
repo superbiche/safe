@@ -13,7 +13,7 @@ import (
 type Inventory struct {
 	Roots, Manifests, Lockfiles, Sources, Nested, Excludes []string
 	// Remote are the directories below the base that show the files of another
-	// machine. They are not entered.
+	// machine, also where the walk does not go. They are not entered.
 	Remote []string
 
 	outside map[string]bool // see OutsideWorkspace
@@ -31,10 +31,9 @@ type Options struct {
 type walk struct {
 	Inventory
 	Options
-	base   string
-	roots  map[string]bool
-	top    *config
-	remote map[string]bool // see remoteMounts
+	base  string
+	roots map[string]bool
+	top   *config
 }
 
 // Discover inventories regular files in filesystem order. At most one read
@@ -45,7 +44,7 @@ func Discover(base string, opts Options) (Inventory, error) {
 	}
 	opts.Home = filepath.Clean(opts.Home)
 	w := walk{base: filepath.Clean(base), Options: opts, roots: map[string]bool{}}
-	w.remote = remoteMounts(w.base)
+	w.Remote = remoteMounts(w.base)
 	if err := w.visit(w.base, ".", nil, "", false); err != nil {
 		return Inventory{}, err
 	}
@@ -171,8 +170,7 @@ func (w *walk) visit(dir, rel string, cfg *config, super string, pruned bool) er
 		relative := w.relative(path)
 		skip := pruned || w.top != nil && (matches(w.top.byName, name) || matches(w.top.prune, relative))
 		if e.IsDir() {
-			if w.remote[path] {
-				w.Remote = append(w.Remote, path)
+			if slices.Contains(w.Remote, path) {
 				continue
 			}
 			// An authored ignore limits the inventory only. Repository ancestry

