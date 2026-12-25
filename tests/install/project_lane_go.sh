@@ -56,7 +56,7 @@ setup() {
   printf '{"advisories":{},"blocklist":[],"gaps":[],"critical":0}' > "${AUDIT}"
   rm -f -- "${LAYOUT}/safe-audit"
   {
-    printf '#!/usr/bin/bash\nknown=%q\nlog=%q\n' "${AUDIT}" "${CASE}/audit.log"
+    printf '#!/usr/bin/bash\nknown=%q\nlog=%q\nseen=%q\n' "${AUDIT}" "${CASE}/audit.log" "${CASE}/scan-seen.txt"
     cat <<'STUB'
 result=""
 while :; do case "${1:-}" in --no-init|--socket-consent) shift ;; --result-out) result="$2"; shift 2 ;; --artifact-lockfile|--scratch|--socket-budget|--fresh-budget) shift 2 ;; *) break ;; esac; done
@@ -71,6 +71,7 @@ case "$1" in
   package-audit)
     /usr/bin/jq -c '{schema_version: 1, roots: [.roots[]? | {name, version, outcome: "clear", gate_exit: 0, line: "PASS (score=95)", causes: [], cached: false}], cached_blocks: [], cache_gap: ""}' ;;
   repo-audit)
+    { cat go.mod 2>/dev/null; printf '\n---\n'; cat go.sum 2>/dev/null; } > "${seen}"
     while (( $# )); do [[ "$1" == --result-out ]] && result="$2"; shift; done
     [[ -z "${result}" ]] || /usr/bin/jq -c '{schema_version: 2, audit_totals: {critical: .critical, by_ecosystem: {go: .critical}}}' "${known}" > "${result}" ;;
   lane-acceptances) printf '{"schema_version":1,"acceptances":[]}\n' ;;
@@ -338,6 +339,9 @@ case_private_modules() {
   expect "the operator's configuration can" 0 "corp.test/secret"
   asked_about_corp() { grep -o '"packages":[[][^]]*' "${CASE}/audit.log" | grep -q corp.test; }
   holds "its name goes to no public advisory service" eval '! asked_about_corp'
+  holds "repo-audit ran" test -s "${CASE}/scan-seen.txt"
+  holds "repo-audit sees public modules" grep -q acme.test/base "${CASE}/scan-seen.txt"
+  holds "repo-audit does not see private modules in go.mod or go.sum" bash -c "! grep -q corp.test '${CASE}/scan-seen.txt'"
 }
 
 case_a_registered_private_registry() {
@@ -347,6 +351,7 @@ case_a_registered_private_registry() {
   lane get corp.test/secret@v1.0.0
   expect "a module of a registered registry is taken from it" 0 "corp.test/secret" || return
   holds "its name goes to no public advisory service" eval '! grep -o "\"packages\":[[][^]]*" "${CASE}/audit.log" | grep -q corp.test'
+  holds "repo-audit does not see registered private modules in go.mod or go.sum" bash -c "test -s '${CASE}/scan-seen.txt' && ! grep -q corp.test '${CASE}/scan-seen.txt'"
   printf 'package main\n\nimport _ "corp.test/secret"\n' > "${PROJ}/more.go"
   silent
   lane run .

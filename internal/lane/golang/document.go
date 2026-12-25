@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
@@ -283,4 +284,133 @@ func (c *command) Graph(r *lane.Run, file string, hosts projectlane.Hosts) (proj
 		artifacts = append(artifacts, a)
 	}
 	return projectlane.NewGraph(ecosystem, artifacts, hosts)
+}
+
+// ForScan gives the project scan copies of go.mod and go.sum without the
+// modules that the lane treats as private.
+func (c *command) ForScan(r *lane.Run, name string, raw []byte) (filtered []byte, hidden int) {
+	if name != "go.mod" && name != "go.sum" {
+		return raw, 0
+	}
+	view := c.view
+	if r != nil {
+		v, stop := r.Private()
+		if stop != nil {
+			return nil, 1
+		}
+		view = v
+	}
+	private := func(path string) bool {
+		if view != nil && view.Match(ecosystem, path).Lane != "none" {
+			return true
+		}
+		return privtrust.MatchPrefixPatterns(c.operator.GONOSUMDB, path) ||
+			c.accepted[path] && privtrust.MatchPrefixPatterns(c.env.GONOSUMDB, path)
+	}
+	switch name {
+	case "go.sum":
+		return filterGoSum(raw, private)
+	case "go.mod":
+		return filterGoMod(raw, private)
+	}
+	return raw, 0
+}
+
+func filterGoSum(raw []byte, private func(string) bool) ([]byte, int) {
+	var out strings.Builder
+	removed := map[string]bool{}
+	for line := range strings.Lines(string(raw)) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			out.WriteString(line)
+			continue
+		}
+		if len(fields) != 3 {
+			return nil, 1
+		}
+		if private(fields[0]) {
+			removed[fields[0]] = true
+			continue
+		}
+		out.WriteString(line)
+	}
+	if len(removed) == 0 {
+		return raw, 0
+	}
+	return []byte(out.String()), len(removed)
+}
+
+func filterGoMod(raw []byte, private func(string) bool) ([]byte, int) {
+	mod, err := readModfile(raw)
+	if err != nil {
+		return nil, 1
+	}
+	hide := map[string]bool{}
+	for _, rep := range mod.replaces {
+		if private(rep.old.path) || (!rep.local() && private(rep.with.path)) {
+			hide[rep.old.path] = true
+		}
+	}
+	hidden := func(path string) bool { return private(path) || hide[path] }
+	var out strings.Builder
+	removed := map[string]bool{}
+	block := ""
+	for line := range strings.Lines(string(raw)) {
+		words, _, err := splitLine(line)
+		if err != nil {
+			return nil, 1
+		}
+		if len(words) == 0 {
+			out.WriteString(line)
+			continue
+		}
+		verb := block
+		rest := words
+		if block == "" {
+			verb, rest = words[0].text, words[1:]
+			if len(rest) == 1 && rest[0].is("(") {
+				block = verb
+				out.WriteString(line)
+				continue
+			}
+		} else if len(words) == 1 && words[0].is(")") {
+			block = ""
+			out.WriteString(line)
+			continue
+		}
+		switch verb {
+		case "module":
+			if len(rest) == 1 && private(rest[0].text) {
+				removed[rest[0].text] = true
+				out.WriteString("module safe-private-omitted\n")
+				continue
+			}
+		case "require", "exclude", "tool":
+			if len(rest) >= 1 && hidden(rest[0].text) {
+				removed[rest[0].text] = true
+				continue
+			}
+		case "replace":
+			arrow := -1
+			for i, w := range rest {
+				if w.is("=>") {
+					arrow = i
+					break
+				}
+			}
+			if arrow > 0 && arrow+1 < len(rest) {
+				oldPath, withPath := rest[0].text, rest[arrow+1].text
+				withLocal := len(rest)-(arrow+1) == 1
+				if hidden(oldPath) || (!withLocal && private(withPath)) {
+					removed[oldPath] = true
+					continue
+				}
+			}
+		}
+		out.WriteString(line)
+	}
+	if len(removed) == 0 {
+		return raw, 0
+	}
+	return []byte(out.String()), len(removed)
 }
