@@ -60,8 +60,10 @@ SUITES=(
   tests/install/project_lane_composer.sh
   tests/install/project_lane_uv.sh
   tests/install/project_lane_closure_records.sh
+  tests/install/project_lane_bun.sh
   tests/install/project_lane_yarn.sh
   tests/install/project_lane_go.sh
+  tests/install/project_lane_cargo.sh
   tests/audit/check_version_aware.sh
   tests/audit/socket_tier.sh
   tests/audit/evidence_only.sh

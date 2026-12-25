@@ -153,9 +153,6 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	if oneShot(r) {
 		return r.OneShot("the operator put this project on the one-shot route (safe run one-shot-project list)")
 	}
-	if r.Gate.AuditOnly && c.line.verb != "run" {
-		return c.beyond(r, "mise exec, after which mise runs the command itself,")
-	}
 	if name := redirected(r); name != "" {
 		return c.beyond(r, "the environment variable "+name)
 	}
@@ -166,9 +163,6 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 		r.Plan.Then = slices.Concat(c.args[:c.line.after], []string{"--no-sync"}, c.args[c.line.after:])
 		if c.fresh(r) {
 			return &lane.Stop{Route: lane.HandOver, Args: r.Plan.Then}
-		}
-		if r.Gate.AuditOnly {
-			return c.beyond(r, "mise exec, after which mise runs the command itself,")
 		}
 	}
 	if c.line.offline {
