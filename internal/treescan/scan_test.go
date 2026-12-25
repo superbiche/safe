@@ -167,6 +167,52 @@ func TestAStoredResultIsReplayedOnlyForTheSameEvidence(t *testing.T) {
 	}
 }
 
+func TestScanCacheInvalidatesOnIncludedPythonRequirements(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	m.stub(t, "pip-audit", `for arg; do [ ! -f "$arg" ] || cat "$arg" >> "$seen.input"; done
+if grep -q 'vuln-pkg' "$seen.target" 2>/dev/null; then
+  printf '{"dependencies":[{"name":"vuln-pkg","version":"1.0.0","vulns":[{"id":"PYSEC-1","severity":"critical"}]}]}'
+  exit 1
+fi
+printf '{"dependencies":[]}'`)
+	project := m.dir + "/py"
+	write(t, project+"/requirements.txt", "-r base.txt\n-c limits.txt\n")
+	write(t, project+"/base.txt", "safe-pkg==1.0.0\n")
+	write(t, project+"/limits.txt", "safe-pkg<2\n")
+	out := m.dir + "/result.json"
+	scan := func() int {
+		if code := Scan(m.h, "repo-audit", []string{project, "--deps-only", "--result-out", out}); code != 0 {
+			t.Fatal(m.stderr(t))
+		}
+		return strings.Count(m.seen(t, "pip-audit.args"), "-f json")
+	}
+	if n := scan(); n != 1 {
+		t.Fatalf("first scan count=%d", n)
+	}
+	if n := scan(); n != 1 {
+		t.Fatalf("unchanged project scanned again: %d", n)
+	}
+	// Editing an included -r file must invalidate the cache.
+	write(t, project+"/base.txt", "vuln-pkg==1.0.0\n")
+	if n := scan(); n != 2 {
+		t.Fatalf("stale cache hit after editing -r base.txt: count=%d", n)
+	}
+	// Editing an included -c file must invalidate the cache.
+	write(t, project+"/limits.txt", "vuln-pkg<2\n")
+	if n := scan(); n != 3 {
+		t.Fatalf("stale cache hit after editing -c limits.txt: count=%d", n)
+	}
+	// Remote URL includes must not be cached.
+	write(t, project+"/requirements.txt", "-r https://example.test/base.txt\n")
+	if n := scan(); n != 4 {
+		t.Fatalf("remote include count=%d", n)
+	}
+	if n := scan(); n != 5 {
+		t.Fatalf("remote include was cached: count=%d", n)
+	}
+}
+
 func TestANestedProjectOutsideTheWorkspaceIsLeftOutOfADependencyScan(t *testing.T) {
 	m := newMachine(t)
 	m.scanners(t)
