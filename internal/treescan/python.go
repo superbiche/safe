@@ -11,6 +11,7 @@ import (
 
 	"github.com/superbiche/safe/internal/discovery"
 	"github.com/superbiche/safe/internal/privtrust"
+	"github.com/superbiche/safe/internal/tomlread"
 )
 
 // pipTarget is one question to pip-audit.
@@ -43,7 +44,11 @@ func (p *private) pipTargets(dir string, extra []string) (targets []pipTarget, u
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, pins := range pinSets(string(raw)) {
+		sets, err := pinSets(raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, pins := range sets {
 			list, err := p.write("pins.", "requirements.txt", strings.Join(pins, "\n")+"\n")
 			if err != nil {
 				return nil, nil, err
@@ -73,19 +78,30 @@ func (p *private) pipTargets(dir string, extra []string) (targets []pipTarget, u
 // requirements. The packages of the project itself are not among them. A
 // lockfile can hold two versions of one package, for two platforms, and
 // pip-audit takes one version of each per file: the second goes to a second
-// set.
-func pinSets(text string) [][]string {
+// set. Malformed, empty or unextractable lockfiles return an error rather than
+// an empty list.
+func pinSets(raw []byte) ([][]string, error) {
+	doc, err := tomlread.Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(doc) == 0 {
+		return nil, errors.New("empty Python lockfile")
+	}
+	entries, whole := doc.Tables("package")
+	if !whole {
+		return nil, errors.New("package is not a list of tables")
+	}
 	var sets [][]string
 	versions := map[string][]string{}
-	for _, table := range packageTables(text) {
-		if !table.pkg {
+	for _, entry := range entries {
+		source := entry.Table("source")
+		if source != nil && (source["editable"] != nil || source["virtual"] != nil || source["directory"] != nil || source.Text("type") == "directory") {
 			continue
 		}
-		name, version := strings.Trim(table.value("name"), `"`), strings.Trim(table.value("version"), `"`)
-		source := table.value("source")
-		if name == "" || version == "" || strings.ContainsAny(name+version, " ;,#\\") ||
-			strings.HasPrefix(source, "{ editable") || strings.HasPrefix(source, "{ virtual") || strings.HasPrefix(source, "{ directory") {
-			continue
+		name, version := entry.Text("name"), entry.Text("version")
+		if name == "" || version == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name+version, " \t\r\n;,#\\") {
+			return nil, errors.New("unreadable package entry in Python lockfile")
 		}
 		// A build tag (+cu118) names a build of the version advisories speak of.
 		version, _, _ = strings.Cut(version, "+")
@@ -100,7 +116,7 @@ func pinSets(text string) [][]string {
 		}
 		sets[at] = append(sets[at], name+"=="+version)
 	}
-	return sets
+	return sets, nil
 }
 
 // requirements returns the requirements file itself when neither it nor a

@@ -11,6 +11,7 @@ import (
 
 	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/tomlread"
 )
 
 // omittedName stands where a private name stood in a file handed to a scanner.
@@ -212,7 +213,9 @@ func (p *private) filter(path string) publicFile {
 	case "pnpm-lock.yaml", "yarn.lock", "bun.lock":
 		text, removed = p.dropEntries(text)
 	case "uv.lock", "poetry.lock":
-		text, removed = p.dropTables(text)
+		if text, removed, err = p.dropTables(raw); err != nil {
+			return publicFile{}
+		}
 	case "Pipfile.lock":
 		if text, removed, err = p.dropMembers(raw); err != nil {
 			return publicFile{}
@@ -308,28 +311,61 @@ func (p *private) dropEntries(text string) (string, int) {
 
 // dropTables removes the [[package]] tables of private packages from a TOML
 // lockfile (uv, Poetry), and the lines that only name one as a dependency.
-func (p *private) dropTables(text string) (string, int) {
+func (p *private) dropTables(raw []byte) (string, int, error) {
+	if _, err := tomlread.Parse(raw); err != nil {
+		return "", 0, err
+	}
 	var out strings.Builder
 	removed := 0
-	for _, table := range packageTables(text) {
-		if table.pkg && p.starts("python", table.value("name")) {
-			removed++
-			continue
+	for _, table := range packageTables(string(raw)) {
+		if table.pkg {
+			doc, err := tomlread.Parse([]byte(table.text))
+			if err != nil {
+				return "", 0, err
+			}
+			pkgs, whole := doc.Tables("package")
+			if !whole || len(pkgs) != 1 {
+				return "", 0, errors.New("lockfile package table could not be parsed")
+			}
+			if p.starts("python", pkgs[0].Text("name")) {
+				removed++
+				continue
+			}
 		}
 		names := false // the lines of this table start with the name of a package
 		for line := range strings.Lines(table.text) {
 			body := strings.TrimSpace(line)
-			if strings.HasPrefix(line, "[") {
+			if strings.HasPrefix(body, "[") {
 				names = body == "[package.dependencies]"
 			}
-			dependency, inline := strings.CutPrefix(body, "{ name = ")
-			if names && p.starts("python", body) || inline && p.starts("python", dependency) {
+			if names && p.starts("python", body) || inlineDepMentions(body, p) {
 				continue
 			}
 			out.WriteString(line)
 		}
 	}
-	return out.String(), removed
+	result := out.String()
+	if removed > 0 && strings.TrimSpace(result) == "" {
+		result = "package = []\n"
+	}
+	return result, removed, nil
+}
+
+func inlineDepMentions(body string, p *private) bool {
+	if !strings.HasPrefix(body, "{") {
+		return false
+	}
+	rest := strings.TrimSpace(body[1:])
+	rest, ok := strings.CutPrefix(rest, "name")
+	if !ok {
+		return false
+	}
+	rest = strings.TrimSpace(rest)
+	rest, ok = strings.CutPrefix(rest, "=")
+	if !ok {
+		return false
+	}
+	return p.starts("python", strings.TrimSpace(rest))
 }
 
 // dropMembers removes the private packages of a Pipfile.lock.
@@ -445,26 +481,13 @@ func packageTables(text string) []table {
 	tables := []table{{}}
 	for line := range strings.Lines(text) {
 		head := strings.TrimSpace(line)
-		if head == "[[package]]" {
+		if head == "[[package]]" || strings.HasPrefix(head, "[[package]] ") || strings.HasPrefix(head, "[[package]]#") || strings.HasPrefix(head, "[[package]]\t") {
 			tables = append(tables, table{pkg: true})
-		} else if strings.HasPrefix(line, "[") && tables[len(tables)-1].pkg &&
+		} else if strings.HasPrefix(head, "[") && tables[len(tables)-1].pkg &&
 			!strings.HasPrefix(head, "[package.") && !strings.HasPrefix(head, "[[package.") {
 			tables = append(tables, table{})
 		}
 		tables[len(tables)-1].text += line
 	}
 	return tables
-}
-
-// value reads a key of the table itself, before the tables under it.
-func (t table) value(key string) string {
-	for i, line := range strings.Split(t.text, "\n") {
-		if i > 0 && strings.HasPrefix(line, "[") {
-			break
-		}
-		if value, ok := strings.CutPrefix(line, key+" = "); ok {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }

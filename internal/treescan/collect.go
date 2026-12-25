@@ -19,6 +19,7 @@ import (
 	"github.com/superbiche/safe/internal/grypedb"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/scanreport"
+	"github.com/superbiche/safe/internal/tomlread"
 )
 
 // collector runs the scanners over project trees of the machine it runs on.
@@ -742,9 +743,18 @@ func uvWorkspace(base, dir string) string {
 		if err != nil || relErr != nil {
 			return ""
 		}
-		for _, table := range packageTables(string(raw)) {
+		doc, err := tomlread.Parse(raw)
+		if err != nil {
+			return ""
+		}
+		entries, whole := doc.Tables("package")
+		if !whole {
+			return ""
+		}
+		for _, entry := range entries {
+			source := entry.Table("source")
 			for _, kind := range []string{"editable", "virtual"} {
-				if table.value("source") == fmt.Sprintf(`{ %s = "%s" }`, kind, rel) {
+				if member := source.Text(kind); member != "" && filepath.Clean(member) == rel {
 					return root
 				}
 			}
