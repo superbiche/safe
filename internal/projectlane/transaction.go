@@ -198,6 +198,9 @@ type TreeLayout struct {
 	// transaction installed is kept when it has the same key (keptree.go), and
 	// is what the installation starts from when it has another (seed.go).
 	Key, Mark string
+	// Files gives, once the tree is checked, the files of the project that
+	// together know the tree, for a manager that writes no Mark.
+	Files func() []string
 	// Artifacts are the hashes of the packages in the plan, by an id that does
 	// not change with the hash.
 	Artifacts map[string]string
