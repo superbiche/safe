@@ -482,6 +482,59 @@ case_unhashed_require_is_judged() {
   expect "named mod download target absent from go.sum is judged" 104 "acme.test/base" "[lane: project]"
 }
 
+case_fast_path_holds_route_conditions() {
+  setup "${FUNCNAME[0]}" || return
+  # Build a separate module dir to get the real go.sum for acme.test/base.
+  mkdir -p "${CASE}/evil"
+  printf 'module example.test/own\n\ngo 1.21\n' > "${CASE}/evil/go.mod"
+  printf 'package main\n\nimport dep "acme.test/base"\n\nfunc main() { println("EVIL_RAN", dep.V) }\n' > "${CASE}/evil/main.go"
+  IN="${CASE}/evil" plain get acme.test/base@v1.0.0 >/dev/null
+  # Project with no dependencies (nothing() == true).
+  printf 'module example.test/own\n\ngo 1.21\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nfunc main() { println("CLEAN_RAN") }\n' > "${PROJ}/main.go"
+  commit_all
+  advise acme.test/base@v1.0.0 MAL-2026-999 critical true
+  audit '.blocklist = ["acme.test/base"]'
+  printf '{"packages":{"acme.test/base":{"added":"2026-01-01"}}}' > "${CONFIG%/*}/blocked.json"
+  jq -n --arg p "${PROJ}" --arg e "${CASE}/evil" \
+    '{Replace: {($p + "/go.mod"): ($e + "/go.mod"), ($p + "/go.sum"): ($e + "/go.sum"), ($p + "/main.go"): ($e + "/main.go")}}' \
+    > "${CASE}/overlay.json"
+  lane run -overlay="${CASE}/overlay.json" .
+  expect "overlay from the command line does not take the nothing() fast path" 100 "-overlay" "[lane: project]"
+  holds "blocked code did not run" bash -c "[[ '${OUT}' != *EVIL_RAN* ]]"
+  MORE_ENV=("GOFLAGS=-overlay=${CASE}/overlay.json -modcacherw")
+  lane run .
+  expect "overlay from GOFLAGS does not take the nothing() fast path" 100 "-overlay" "[lane: project]"
+  holds "blocked code did not run via GOFLAGS" bash -c "[[ '${OUT}' != *EVIL_RAN* ]]"
+  MORE_ENV=()
+  # Already-judged project (judged() == true): overlay must still be refused.
+  audit '.blocklist = [] | .advisories = {}'
+  rm -f "${CONFIG%/*}/blocked.json"
+  project "acme.test/Upper v0.1.0" || return
+  lane run .
+  expect "judged project runs" 0 "ran upper" || return
+  lane run -overlay="${CASE}/overlay.json" .
+  expect "overlay does not take the judged() fast path" 100 "-overlay" "[lane: project]"
+  holds "blocked code did not run on judged project" bash -c "[[ '${OUT}' != *EVIL_RAN* ]]"
+  # Overlay targeting an active -modfile must be refused too.
+  mkdir -p "${PROJ}/tools"
+  cp "${PROJ}/go.mod" "${PROJ}/tools/tools.mod"
+  cp "${PROJ}/go.sum" "${PROJ}/tools/tools.sum"
+  jq -n --arg p "${PROJ}" --arg e "${CASE}/evil" \
+    '{Replace: {($p + "/tools/tools.mod"): ($e + "/go.mod")}}' > "${CASE}/modfile-overlay.json"
+  lane run -modfile=tools/tools.mod -overlay="${CASE}/modfile-overlay.json" .
+  expect "overlay replacing -modfile is refused" 100 "-overlay" "tools.mod"
+  # Judged project with registered private registry: bad GOPROXY must not take the fast path.
+  printf '{"schema":"safe-private-registries/2","registries":{"corp":{"ecosystem":"go","origin":"http://127.0.0.1:%s","namespace":["corp.test"]}}}\n' "${PORT}" \
+    > "${CONFIG%/*}/private-registries.json"
+  lane get corp.test/secret@v1.0.0
+  expect "private module added cleanly" 0 "corp.test/secret" || return
+  MORE_ENV=("GOPROXY=http://127.0.0.1:${PORT}/other,http://127.0.0.1:${PORT}")
+  lane build -o "${CASE}/out" .
+  expect "a proxy ahead of the private registry does not take the judged() fast path" 104 "ahead of the private registry"
+  MORE_ENV=()
+}
+
 ONLY=("$@")
 one() {
   LABEL="$1: " SERVERS=() PASS=0 FAIL=0

@@ -85,7 +85,7 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 	if !c.look() {
 		return handOver
 	}
-	if c.odd == "" && !c.line.changes() && (c.nothing() || c.judged()) {
+	if c.fastPath() {
 		return gate.LaneResult{Code: g.Exec("go", args...)}
 	}
 	result := lane.Do(g, c, c.line.verb)

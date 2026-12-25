@@ -8,7 +8,22 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/privtrust"
+	"github.com/superbiche/safe/internal/projectlane"
 )
+
+// fastPath reports whether the command holds every condition of Route and can
+// start go without entering the lane.
+func (c *command) fastPath() bool {
+	if c.odd != "" || c.line.changes() || c.line.overlay != "" || strings.Contains(c.root, "\n") {
+		return false
+	}
+	roots := c.gate.Host.Roots
+	if (projectlane.OneShotStore{Home: roots.Home, Config: roots.Config}).CheckDir(c.root) != projectlane.OneShotNotPin {
+		return false
+	}
+	return c.nothing() || c.judged()
+}
 
 // unhashedDownload reports whether "go mod download" names a module whose
 // content hash is not in go.sum.
@@ -66,6 +81,23 @@ func (c *command) judged() bool {
 	read, err := d.read()
 	if err != nil || len(read.unhashed) > 0 || c.unhashedDownload(read) {
 		return false
+	}
+	view, err := privtrust.LoadStrict(privtrust.StoresForConfigRoot(c.gate.Host.Roots.Config))
+	if err != nil {
+		return false
+	}
+	for _, f := range read.modules {
+		m := view.Match(ecosystem, f.path)
+		if m.Lane == "none" {
+			continue
+		}
+		origins := m.Origins
+		if m.Lane == "private" {
+			origins = []string{m.Origin}
+		}
+		if !slices.ContainsFunc(origins, func(origin string) bool { ok, _ := c.routed(m.Namespace[0], origin); return ok }) {
+			return false
+		}
 	}
 	contents := [][]byte{disk.Raw}
 	if !c.whole {

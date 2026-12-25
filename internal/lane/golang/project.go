@@ -194,9 +194,17 @@ func (c *command) overlaid(r *lane.Run) *lane.Stop {
 	if err != nil || json.Unmarshal(raw, &overlay) != nil {
 		return &lane.Stop{Route: lane.HandOver} // go refuses it
 	}
+	guarded := []string{"go.mod", "go.sum", "go.work", "go.work.sum", "modules.txt"}
+	for _, m := range c.modules {
+		guarded = append(guarded, filepath.Base(m.mod), filepath.Base(m.sum))
+	}
+	if c.workFile != "" {
+		guarded = append(guarded, filepath.Base(c.workFile), filepath.Base(c.workFile)+".sum")
+	}
 	for file := range overlay.Replace {
-		if slices.Contains([]string{"go.mod", "go.sum", "go.work", "go.work.sum", "modules.txt"}, filepath.Base(file)) {
-			return r.Unsupported("an -overlay that replaces " + filepath.Base(file)).As(lane.CommandForm)
+		base := filepath.Base(filepath.Clean(file))
+		if slices.Contains(guarded, base) {
+			return r.Unsupported("an -overlay that replaces " + base).As(lane.CommandForm)
 		}
 	}
 	return nil
