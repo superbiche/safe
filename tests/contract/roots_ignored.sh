@@ -44,8 +44,12 @@ out="$(env "${OLD[@]}" "$L/safe-run" --no-init status 2>/dev/null)"
 [[ "$out" == *"$CFG/run"* && "$out" == *"$DATA/run"* && "$out" != *"$OTHER"* ]] && pass "safe-run keeps its stores at <config>/run and <data>/run of the record" || fail "safe-run roots: $out"
 out="$(env "${OLD[@]}" SAFE_TEST_AUDIT="$L/safe-audit" bash -c 'set -- --no-init --version; source "$SAFE_TEST_AUDIT" >/dev/null; printf "%s\n%s\n%s\n%s\n" "$CONFIG_DIR" "$DATA_DIR" "$RUN_STORE_DIR" "$(socket_cache_dir)"' 2>/dev/null)"
 [[ "$out" == "$CFG/audit"$'\n'"$DATA/audit"$'\n'"$CFG/run"$'\n'"$(safe_test_root "$L" cache)/socket" ]] && pass "safe-audit keeps its state at <config>/audit, <data>/audit, <config>/run and <cache>/socket of the record" || fail "safe-audit roots: $out"
-out="$(env "${OLD[@]}" bash -c "SAFE_ROOT_RUN_CONFIG='$CFG/run'; source '$L/safe-gate-lib.sh'; if safe_gate_host_allow_matches elsewhere-pkg@1.0.0 npm; then echo MATCH; else echo NOMATCH; fi" 2>/dev/null)"
-[[ "$out" == NOMATCH ]] && pass "the install gate library takes no store from the environment" || fail "gate-lib: $out"
+# the gate, with an auditor that warns about every package: only a grant lets a version through
+G="$(safe_test_layout "$ROOT" "$W/gate" --root "config=$CFG" --root "data=$DATA")"; mkdir -p "$W/manager"
+printf '#!/usr/bin/env bash\nexit 10\n' > "$G/safe-audit"; printf '#!/usr/bin/env bash\n[[ "$1" != install ]] || echo started\n' > "$W/manager/npm"; chmod +x "$G/safe-audit" "$W/manager/npm"
+gate_answer() { ( cd "$W" && env "${OLD[@]}" PATH="$W/manager:/usr/bin:/bin" "$G/safe" gate npm -- install -g "$1" </dev/null 2>/dev/null ) || true; }
+printf '{"packages":{"here-pkg":{"version":"1.0.0","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$CFG/run/host-allow.json"
+[[ "$(gate_answer elsewhere-pkg@1.0.0)" == "" && "$(gate_answer here-pkg@1.0.0)" == started ]] && pass "the install gate reads the record's store and none the environment names" || fail "the gate's store"
 
 # the record's store decides for the dispatcher too: a grant in the record's store is honoured with the old variables pointing elsewhere
 printf '{"packages":{"home-pkg":{"version":"1.0.0","sha":"a","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$CFG/run/host-allow.json"
@@ -108,13 +112,13 @@ run_safe -- doctor
 grep -q 'NOT the defaults of the passwd home' "$W/o" && pass "doctor says so too" || fail "doctor text: $(sed -n 1,12p "$W/o")"
 
 # --- 4. a development checkout with no record never touches the home ---------------------------------------------------------------------------------
-DEV="$W/dev"; mkdir -p "$DEV/lib" "$DEV/cmd/safe-core"
+DEV="$W/dev"; mkdir -p "$DEV/cmd/safe-core"
 printf 'package main\n' > "$DEV/cmd/safe-core/main.go"
 for f in safe safe-run safe-audit; do safe_test_program "$ROOT" "$DEV/bin" "$f"; done
 install -m 0755 "$SAFE_TEST_CORE" "$DEV/bin/safe-core"
-if compgen -G "$ROOT/bin/safe-*" >/dev/null; then   # a program that is still Bash reads the library and the lists of the checkout
+if compgen -G "$ROOT/bin/safe-*" >/dev/null; then   # a program that is still Bash reads the lists of the checkout
   mkdir -p "$DEV/share" "$DEV/docs/contract"
-  cp "$ROOT/lib/gate-lib.sh" "$DEV/lib/"; cp "$ROOT/share/tools.list" "$DEV/share/"; cp "$ROOT/docs/contract/agent-contract.json" "$DEV/docs/contract/"
+  cp "$ROOT/share/tools.list" "$DEV/share/"; cp "$ROOT/docs/contract/agent-contract.json" "$DEV/docs/contract/"
 fi
 HOMEDIR="$W/dev-home"; mkdir -p "$HOMEDIR"
 RC=0; ( cd "$W" && env HOME="$HOMEDIR" "$DEV/bin/safe" status ) >"$W/o" 2>"$W/e" || RC=$?

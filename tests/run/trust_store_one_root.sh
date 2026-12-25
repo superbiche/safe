@@ -2,7 +2,7 @@
 # The trust stores have ONE root (ticket 1682, B2). Until B2 a constrained agent could point safe at a store it controlled (SAFE_RUN_CONFIG_DIR / SAFE_CONFIG_DIR) and the programs
 # defended against it with a canonical-versus-redirected comparison, a blessing token (SAFE_RUN_TRUST_OVERRIDE) and a union of the canonical blocklist into every redirect. With one root,
 # named by the record beside the programs, there is nothing to compare and nothing to bless: this suite holds the rule that replaced it. The stores of the record are read and written
-# by safe-run, the install gate (lib/gate-lib.sh) and the auditor alike; a grant is honoured from the record's store only; a block in the record's store is always consulted;
+# by safe-run, the install gate and the auditor alike; a grant is honoured from the record's store only; a block in the record's store is always consulted;
 # nothing is refused for being "redirected"; and a store that is absent, malformed or unreadable keeps the breakage framing the old suite pinned (N1-N3).
 set -euo pipefail
 
@@ -30,7 +30,7 @@ L="$(safe_test_layout "$ROOT" "$tmp/layout" --roots-under "$tmp/roots" --seam SA
 CFG="$(safe_test_root "$L" config)"; DATA="$(safe_test_root "$L" data)"
 STORE="$CFG/run"
 mkdir -p "$STORE" "$DATA"
-SAFE_RUN="$L/safe-run"; SAFE_AUDIT="$L/safe-audit"; GATE_LIB="$L/safe-gate-lib.sh"
+SAFE_RUN="$L/safe-run"; SAFE_AUDIT="$L/safe-audit"; 
 printf '{"packages":{}}\n' > "$STORE/host-allow.json"
 printf '{"packages":{}}\n' > "$STORE/scripts-allow.json"
 printf '{"packages":{}}\n' > "$STORE/blocked.json"
@@ -64,18 +64,21 @@ for p in malice-pkg:100 @evil/somepkg:100 fine-pkg:102; do
 done
 pass "run lane: a block in the record's store (a package and an @scope/* wildcard) is always consulted"
 
-# --- 4. the install gate (lib/gate-lib.sh) and the auditor read the same store ------------------------------------------------------------------------
+# --- 4. the install gate and the auditor read the same store ------------------------------------------------------------------------
 printf '{"packages":{"gpkg":{"version":"1.0.0","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$STORE/host-allow.json"
 printf '{"packages":{"gpkg":{"version":"1.0.0","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$STORE/scripts-allow.json"
-gate_probe() {
-  bash -c "SAFE_ROOT_RUN_CONFIG='$STORE'
-      source '$GATE_LIB'
-      if safe_gate_host_allow_matches 'gpkg@1.0.0' npm; then echo HA_MATCH; else echo HA_NOMATCH; fi
-      printf 'scripts=%s\n' \"\$(safe_gate_scripts_allow_version gpkg || echo none)\"" 2>"$tmp/gate.err"
-}
-out=$(gate_probe)
-grep -q HA_MATCH <<<"$out" && grep -q 'scripts=1.0.0' <<<"$out" || fail "the gate library must honour the record's host-allow and scripts-allow stores (got: $out)"
-[[ ! -s "$tmp/gate.err" ]] || fail "the gate library says nothing about a store it honours (got: $(cat "$tmp/gate.err"))"
+mkdir -p "$tmp/manager"
+printf '#!/usr/bin/env bash\ncase "$1" in --version) echo 12.2.3 ;; install) printf "%%s scripts=%%s\\n" "$*" "${npm_config_allow_scripts:-none}" ;; esac\n' > "$tmp/manager/npm"
+printf '#!/usr/bin/env bash\ncase " $* " in *" effective-sources "*) echo implicit-default ;; *) exit 10 ;; esac\n' > "$tmp/warning-audit"; chmod +x "$tmp/manager/npm" "$tmp/warning-audit"
+# the gate of a layout whose auditor warns about every package: only the grant lets the exact version through, and its scripts run
+G="$(safe_test_layout "$ROOT" "$tmp/gate" --root "config=$CFG" --root "data=$DATA")" || fail "layout of the gate"
+cp "$tmp/warning-audit" "$G/safe-audit"
+gate_probe() { ( cd "$tmp" && PATH="$tmp/manager:/usr/bin:/bin" "$G/safe" gate npm -- install -g "$1" </dev/null ) 2>"$tmp/gate.err"; }
+out=$(gate_probe gpkg@1.0.0) || fail "the gate must honour the record's host-allow store: $(cat "$tmp/gate.err")"
+[[ "$out" == 'install -g gpkg@1.0.0 scripts=gpkg@1.0.0' ]] || fail "the gate must honour the record's scripts-allow store (got: $out; $(cat "$tmp/gate.err"))"
+! gate_probe gpkg@1.0.1 >/dev/null || fail "a grant of one version let another through"
+printf '{"packages":{}}\n' > "$STORE/scripts-allow.json"
+[[ "$(gate_probe gpkg@1.0.0)" == 'install -g gpkg@1.0.0 scripts=none' ]] || fail "without a grant the scripts of a global install are not allowed"
 audit_probe() { SAFE_AUDIT_NO_INIT=1 bash -c "source '$SAFE_AUDIT' >/dev/null 2>&1; $1" 2>"$tmp/audit.err"; }
 [[ "$(audit_probe 'host_allow_matches_resolved npm gpkg 1.0.0 && echo HA_MATCH || echo HA_NOMATCH')" == HA_MATCH ]] || fail "the auditor must honour the record's host-allow store"
 printf '{"packages":{"malice-pkg":{"reason":"known-bad"}}}\n' > "$STORE/blocked.json"

@@ -35,7 +35,7 @@ directory holding the real package managers (a version-manager shim dir, for
 instance). Verify with:
 
 ```bash
-safe status   # wrappers: ok (12/12 installed in ~/.local/bin)
+safe status   # wrappers: ok (18/18 installed in ~/.local/bin)
 ```
 
 ## Unknown Package Execution
@@ -103,7 +103,7 @@ Flow:
    BLOCKs (20, class `private`) — see [private registries](private-registries.md).
 5. The real command runs through the first non-wrapper `npm` on PATH.
 
-Equivalent gate routing exists for pnpm, pnpx, yarn, bun, uv, pip, pip3, cargo, go, composer, and mise (Volta is retired).
+Equivalent gate routing exists for pnpm (`pn`), pnpx (`pnx`), yarn (`yarnpkg`), corepack, bun, vp (`vpx`), uv, pip, pip3, cargo, go, composer, and mise (Volta is retired).
 
 On the project lane (the default for npm project commands unless the operator switched it off), `npm install`, `update`, `dedupe` and `prune` in a
 project are judged on what they introduce over an established baseline (the committed

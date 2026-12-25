@@ -1,7 +1,6 @@
 package npmgate
 
 import (
-	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -64,71 +63,6 @@ func contains(list []string, word string) bool {
 		}
 	}
 	return false
-}
-
-// While lib/gate-lib.sh exists, its tables and these are one snapshot.
-func TestSnapshotMatchesTheBashTables(t *testing.T) {
-	text, err := os.ReadFile("../../../lib/gate-lib.sh")
-	if err != nil {
-		t.Skip("lib/gate-lib.sh is gone")
-	}
-	array := func(name string) []string {
-		start := strings.Index(string(text), "\n"+name+"=(\n")
-		if start < 0 {
-			t.Fatalf("%s not found", name)
-		}
-		body := string(text)[start+len(name)+4:]
-		body = body[:strings.Index(body, "\n)\n")]
-		var words []string
-		for _, f := range regexp.MustCompile(`'[^']*'|\S+`).FindAllString(body, -1) {
-			words = append(words, strings.Trim(f, "'"))
-		}
-		return words
-	}
-	tb := Shipped()
-	got := map[string]string{}
-	for _, w := range array("SAFE_GATE_NPM_OPTIONS") {
-		k, v, _ := strings.Cut(w, "=")
-		got[k] = strings.TrimSuffix(v, ":")
-	}
-	if len(got) != len(tb.options) {
-		t.Errorf("%d options in the Bash, %d here", len(got), len(tb.options))
-	}
-	for k, v := range got {
-		if tb.options[k].reading() != v {
-			t.Errorf("option %s: Bash %q, here %q", k, v, tb.options[k].reading())
-		}
-	}
-	shorts := array("SAFE_GATE_NPM_SHORTHANDS")
-	if len(shorts) != len(tb.shorts) {
-		t.Errorf("%d shorthands in the Bash, %d here", len(shorts), len(tb.shorts))
-	}
-	for _, w := range shorts {
-		k, v, _ := strings.Cut(w, "=")
-		if strings.Join(tb.shorts[k], " ") != v {
-			t.Errorf("shorthand %s: Bash %q, here %q", k, v, tb.shorts[k])
-		}
-	}
-	for _, w := range array("SAFE_GATE_NPM_VARIANT_OPTIONS") {
-		k, v, _ := strings.Cut(w, "=")
-		if strings.Join(tb.variantOptions[k], ";") != v {
-			t.Errorf("variant %s: Bash %q, here %q", k, v, tb.variantOptions[k])
-		}
-	}
-	var commands []string
-	for _, w := range array("SAFE_GATE_NPM_COMMANDS") {
-		commands = append(commands, w)
-	}
-	if strings.Join(commands, " ") != strings.Join(Commands, " ") {
-		t.Errorf("commands differ from the Bash")
-	}
-	var aliases []string
-	for _, a := range Aliases {
-		aliases = append(aliases, a[0]+"="+a[1])
-	}
-	if strings.Join(array("SAFE_GATE_NPM_ALIASES"), " ") != strings.Join(aliases, " ") {
-		t.Errorf("aliases differ from the Bash")
-	}
 }
 
 // nopt's facts the front door exists for: the values it leaves loose, its

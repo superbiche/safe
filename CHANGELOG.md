@@ -22,13 +22,16 @@
 - `safe install --host` takes npm's own reading of a package spec before the first audit, as the install itself does. The first audit could read a spec another way than npm then installed it.
 
 - `safe doctor --json` no longer has `dependencies.core.zsh`, `paths.safe.argv0` and `environment.install_wrappers.script_present`: safe uses no zsh, and the file the last one spoke of is gone.
+
+- npm: a command whose directory is written in one of npm's rarer ways (`npm install -C=dir <package>`, `--prefi dir`, `-EC dir`) is judged on the project of that directory. The gate scanned the project of the current one.
+
 - Security: commands that fetched packages with no audit are now gated: `pip download`, `pip wheel` and `pip lock`, `uv tool upgrade`, the dependencies that a Python script declares in its own text (`uv run`, `uv sync --script`, pip's `--requirements-from-script`, which was refused), and the files and packages that the environment names for pip and uv (`PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `UV_CONSTRAINT`...). `uv run -` works again: the gate refused it.
 
 - Security: the release of a package manager is audited when a command fetches it: `pnpm self-update`, `pnpm with <version>`, `yarn set version`, `yarn policies set-version`, and everything corepack downloads.
 
 - `corepack enable` and `corepack disable`, started through the gate, write their links beside the real corepack, and are refused a directory that holds the wrappers of safe: they would replace them.
 
-- Security: `safe gate` knows `pn`, `pnx`, `yarnpkg`, `corepack` and `vpx`, and gates `vp create` and `vp env`. A `pnpm` or `yarn` that is a shim of corepack is gated like corepack.
+- Security: `pn`, `pnx`, `yarnpkg`, `corepack`, `vp` and `vpx` have a wrapper: they installed packages, or fetched and started a package manager, with no audit. The gate knows them, and gates `vp create` and `vp env`. A `pnpm` or `yarn` that is a shim of corepack is gated like corepack.
 
 - Security: with pnpm 12, crates and Python packages (`pnpm add crate:<name>`, `pypi:<name>`, `pkg:cargo/...`) are audited as what they are, and `pnpm add -g a,b` as two packages. `--save-types` is refused and the setting `saveTypes` has no effect behind the gate: pnpm added `@types` packages that nobody had audited. `bun add --analyze`, which installs what a file imports, is refused.
 
@@ -67,6 +70,8 @@
 - `safe audit package-audit torch==2.4.1 --ecosystem python` reads the version. The whole text was taken for the name of the package.
 
 - The project lane for Yarn 3.3 to 4 is in the code, and no installed command uses it yet. It judges `yarn install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus` on what they introduce, and installs from the lockfile it judged. `safe gate yarn` keeps today's gate until a release runs the compiled gate. Yarn Classic stays with that gate.
+- pnpm 11 and 12 have the project lane, on by default and under the same `install.project_lane` switch as npm's. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. What it does not cover keeps the ordinary gate.
+- Yarn 3.3 to 4 has the project lane, on by default and under the same switch. It judges `yarn install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus` on what they introduce, and installs from the lockfile it judged. Yarn Classic keeps the ordinary gate. An install on an unchanged lockfile keeps the `node_modules` that the lane installed before, and another one starts from it: seconds, where a second whole tree took a minute on a large project.
 
 - Security: packages that pnpm, yarn and bun install through a longer spelling of a command are now audited: `pnpm add -w <package>` (the gate took the package for the value of `-w`), `pnpm recursive add` with its aliases, `pnpm with <version> add`, `yarn workspace <name> add`, `yarn workspaces foreach add`, `yarn global` with an option before `add`, and `bun a`. A command inside another one counts too (`pnpm with <version> recursive add`, `yarn workspaces foreach dlx`). `pnpm fetch`, `pnpm deploy`, `yarn workspaces focus` and the other names of `pnpm ci` now take the project scan. pnpm's `--config.registry=` counts as a source, and the project scan follows `--dir` and `--cwd`.
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 // mise puts the [env] _.path directories of its configuration before those of
@@ -23,7 +24,7 @@ const systemConfig = "MISE_SYSTEM_CONFIG_FILE"
 
 // frontTools are the package managers with a wrapper. mise itself and the
 // programs that run a package are found on the caller's PATH, as before.
-var frontTools = []string{"npm", "pnpm", "pnpx", "yarn", "bun", "pip", "pip3", "uv", "cargo", "go", "composer"}
+var frontTools = slices.DeleteFunc(slices.Clone(wrapper.Tools), func(name string) bool { return name == "mise" })
 
 // front writes the directory and the configuration that names it. It returns
 // that file and the tools that have a wrapper. Both stay on disk: the command

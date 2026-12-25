@@ -246,16 +246,11 @@ case_cargo_audit_never_generates_lockfiles() {
   printf 'version = 3\n' > "$CASE_PROJECT/locked/Cargo.lock"
   local before
   before=$(sha256sum "$CASE_PROJECT/locked/Cargo.lock")
-  # Model cargo-audit's default-file behavior. A request to generate evidence
-  # enters the REAL gate; its scanner stub bounds recursion at the first hop.
+  # Model cargo-audit's default-file behavior: without a lockfile it asks cargo to
+  # generate one, and that call would be on the list.
   cat > "$CASE_DIR/cargobin/cargo" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\t%s\n' "$PWD" "$*" >> "$CARGO_CALLS"
-if [[ "$1" == update ]]; then
-  source "$GATE_LIB"
-  safe_gate_cargo "$@"
-  exit $?
-fi
 [[ "$1" == audit ]] || exit 90
 if [[ "$*" != 'audit --json --file Cargo.lock' ]]; then
   cargo update --workspace
@@ -265,19 +260,9 @@ fi
 printf '{"vulnerabilities":{"list":[{"advisory":{"severity":"critical"}}]}}\n'
 exit 1
 STUB
-  cat > "$CASE_DIR/cargobin/safe-audit" <<'STUB'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$REENTRY_LOG"
-exit 2
-STUB
-  chmod +x "$CASE_DIR/cargobin/"*
-  run_scan PATH="$CASE_DIR/cargobin:$MOCKBIN:/usr/bin:/bin" \
-    GATE_LIB="$ROOT/tests/lib/gate-lib-under-test.sh" CARGO_CALLS="$CASE_DIR/cargo.calls" \
-    SAFE_DIR="$CASE_DIR/cargobin" REENTRY_LOG="$CASE_DIR/reentry"
-  [[ ! -e "$CASE_DIR/reentry" && ! -e "$CASE_PROJECT/Cargo.lock" ]] || {
-    printf 'cargo-audit re-entered the gate or created a lockfile\n' >&2
-    fail "$FUNCNAME"; return
-  }
+  chmod +x "$CASE_DIR/cargobin/cargo"
+  run_scan PATH="$CASE_DIR/cargobin:$MOCKBIN:/usr/bin:/bin" CARGO_CALLS="$CASE_DIR/cargo.calls"
+  [[ ! -e "$CASE_PROJECT/Cargo.lock" ]] || { printf 'cargo-audit created a lockfile\n' >&2; fail "$FUNCNAME"; return; }
   [[ "$(cat "$CASE_DIR/cargo.calls")" == "$CASE_PROJECT/locked"$'\t''audit --json --file Cargo.lock' \
     && "$(sha256sum "$CASE_PROJECT/locked/Cargo.lock")" == "$before" ]] || {
     printf 'unexpected cargo calls or lockfile mutation: %s\n' "$(cat "$CASE_DIR/cargo.calls")" >&2
@@ -456,7 +441,6 @@ case_project_mode_refuses_a_broken_scanner_under_yes() {
       SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
       SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
       SAFE_DATA_DIR="$CASE_DIR/safe-data" \
-      SAFE_AUDIT_SCAN_NO_CACHE=1 \
       NPM_RC=1 NPM_OUT='' \
       "${SAFE_AUDIT%/*}/safe" install --project --yes
   ) > "$CASE_DIR/install.out" 2> "$CASE_DIR/install.err"
@@ -483,7 +467,6 @@ case_project_mode_accepts_a_clean_python_project() {
       SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
       SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
       SAFE_DATA_DIR="$CASE_DIR/safe-data" \
-      SAFE_AUDIT_SCAN_NO_CACHE=1 \
       PIP_AUDIT_OUT='[{"name":"requests","version":"2.32.0","vulns":[]}]' \
       "${SAFE_AUDIT%/*}/safe" install --project
   ) > "$CASE_DIR/install.out" 2> "$CASE_DIR/install.err"
@@ -1717,8 +1700,8 @@ case_npm_workspace_membership_and_comparison_table() {
 }
 
 case_npm_workspace_gate_readers_and_non_workspace_control() {
-  # Change A: verify all three live gate-side readers on a covered 2-member workspace
-  # and a non-workspace control project (plus an out-of-step workspace member refusal).
+  # What reads the auditor's scan, on a covered 2-member workspace and on a project without
+  # workspaces: the install gate (the project scan of `npm ci`) and `safe install --project`.
   prepare_case "ws-gate-readers"
   local clean_npm='{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}}}'
   local ws="$CASE_DIR/ws" single="$CASE_DIR/single" ws_ahead="$CASE_DIR/ws-ahead" ws_unres="$CASE_DIR/ws-unres" ws_sel="$CASE_DIR/ws-sel"
@@ -1748,84 +1731,42 @@ JSON
   local layout_dir="${SAFE_AUDIT%/*}"
   local rc=0
 
-  # 1. safe_gate_lockdiff_scan_project (today's npm dedupe/prune path, lane off):
-  #    covered workspace passes (was false rc=100 on base), non-workspace passes, out-of-step refuses 100.
-  local ld_ws="$CASE_DIR/ld-ws" ld_single="$CASE_DIR/ld-single" ld_ahead="$CASE_DIR/ld-ahead"
-  mkdir -p "$ld_ws" "$ld_single" "$ld_ahead"
-  run_ld_reader() {
-    local proj="$1" scratch="$2" out="$3" err="$4"
-    (
-      export HOME="$CASE_DIR/home" PATH="$MOCKBIN:/usr/bin:/bin" \
-        SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
-        SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm"
-      # shellcheck source=/dev/null
-      source "$ROOT/tests/lib/gate-lib-under-test.sh"
-      SAFE_DIR="$TEST_ROOT/layout"
-      FRONT_LAYOUT="$SAFE_DIR"
-      FRONT_TEST_ROOT="$SAFE_TEST_ROOT"
-      source "$layout_dir/front-lib.sh"
-      front_bind || exit 1
-      SAFE_GATE_TOOL=npm
-      cp -- "$proj/package.json" "$scratch/package.json"
-      cp -- "$proj/package-lock.json" "$scratch/package-lock.json"
-      # as the gate does before it mirrors the manifests: the projection is scanned under the project's own npm configuration
-      [[ ! -f "$proj/.npmrc" ]] || cp -- "$proj/.npmrc" "$scratch/.npmrc"
-      safe_gate_npm_lockdiff_mirror_manifests "$proj" "$scratch" dedupe
-      safe_gate_lockdiff_scan_project "$scratch" dedupe
-    ) >"$out" 2>"$err"
-  }
-  rc=0; run_ld_reader "$ws" "$ld_ws" "$CASE_DIR/ld-ws.out" "$CASE_DIR/ld-ws.err" || rc=$?
-  [[ "$rc" -eq 0 && ! -s "$CASE_DIR/ld-ws.err" ]] || { printf 'lockdiff ws rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/ld-ws.err")" >&2; fail "$FUNCNAME (lockdiff ws)"; return; }
-  rc=0; run_ld_reader "$single" "$ld_single" "$CASE_DIR/ld-s.out" "$CASE_DIR/ld-s.err" || rc=$?
-  [[ "$rc" -eq 0 && ! -s "$CASE_DIR/ld-s.err" ]] || { printf 'lockdiff single rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/ld-s.err")" >&2; fail "$FUNCNAME (lockdiff single)"; return; }
-  rc=0; run_ld_reader "$ws_ahead" "$ld_ahead" "$CASE_DIR/ld-a.out" "$CASE_DIR/ld-a.err" || rc=$?
-  [[ "$rc" -eq 100 ]] && grep -Fq 'projected dependency scanner failure (npm-audit' "$CASE_DIR/ld-a.err" \
-    || { printf 'lockdiff ahead rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/ld-a.err")" >&2; fail "$FUNCNAME (lockdiff ahead)"; return; }
-
-  local ld_unres="$CASE_DIR/ld-unres"; mkdir -p "$ld_unres"
-  rc=0; run_ld_reader "$ws_unres" "$ld_unres" "$CASE_DIR/ld-u.out" "$CASE_DIR/ld-u.err" || rc=$?
-  [[ "$rc" -eq 100 ]] && grep -Fq 'projected dependency scanner failure (npm-audit' "$CASE_DIR/ld-u.err" \
-    || { printf 'lockdiff unresolved rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/ld-u.err")" >&2; fail "$FUNCNAME (lockdiff unresolved)"; return; }
-
-  local ld_sel="$CASE_DIR/ld-sel"; mkdir -p "$ld_sel"
-  rc=0; run_ld_reader "$ws_sel" "$ld_sel" "$CASE_DIR/ld-sel.out" "$CASE_DIR/ld-sel.err" || rc=$?
-  [[ "$rc" -eq 100 ]] && grep -Fq 'projected dependency scanner failure (npm-audit' "$CASE_DIR/ld-sel.err" \
-    || { printf 'lockdiff root-selects rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/ld-sel.err")" >&2; fail "$FUNCNAME (lockdiff root selects)"; return; }
-
-  # 2. safe_gate_scan_project (today's project preflight broken check): both pass with empty stderr.
+  # 1. The install gate, the project lane off: both pass and no check is said to be broken.
+  local gate_config="$CASE_DIR/gate-config"
+  mkdir -p "$gate_config" "$CASE_DIR/manager"
+  printf '{"install":{"project_lane":false}}\n' > "$gate_config/config.json"
+  cat > "$CASE_DIR/manager/npm" <<STUB
+#!/usr/bin/env bash
+case "\$1" in
+  ci) printf started > "\$PWD/started" ;;
+  config) printf '{"ignore-scripts":true}\n' ;;
+  *) exec "$MOCKBIN/npm" "\$@" ;;
+esac
+STUB
+  chmod +x "$CASE_DIR/manager/npm"
   run_gs_reader() {
     local proj="$1" out="$2" err="$3"
     (
       cd "$proj"
-      export HOME="$CASE_DIR/home" PATH="$MOCKBIN:/usr/bin:/bin" \
+      env HOME="$CASE_DIR/home" PATH="$CASE_DIR/manager:$MOCKBIN:/usr/bin:/bin" SAFE_RUN_CONFIG_DIR="$gate_config" \
         SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
-        SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm"
-      # shellcheck source=/dev/null
-      source "$ROOT/tests/lib/gate-lib-under-test.sh"
-      # The gate starts the layout's auditor directly. Bind the test stores
-      # here so this reader works independently of the preceding cases.
-      SAFE_DIR="$TEST_ROOT/layout"
-      FRONT_LAYOUT="$SAFE_DIR"
-      FRONT_TEST_ROOT="$SAFE_TEST_ROOT"
-      source "$layout_dir/front-lib.sh"
-      front_bind || exit 1
-      SAFE_GATE_TOOL=npm
-      safe_gate_scan_project npm
+        SAFE_DATA_DIR="$CASE_DIR/safe-data" NPM_RC=0 NPM_OUT="$clean_npm" \
+        "$layout_dir/safe" gate npm -- ci </dev/null
     ) >"$out" 2>"$err"
   }
   rc=0; run_gs_reader "$ws" "$CASE_DIR/gs-ws.out" "$CASE_DIR/gs-ws.err" || rc=$?
-  [[ "$rc" -eq 0 && ! -s "$CASE_DIR/gs-ws.err" ]] || { printf 'gate_scan ws rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/gs-ws.err")" >&2; fail "$FUNCNAME (gate_scan ws)"; return; }
+  [[ "$rc" -eq 0 && -e "$ws/started" ]] && ! grep -Eq 'npm-audit|could not|not audit' "$CASE_DIR/gs-ws.err" || { printf 'gate_scan ws rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/gs-ws.err")" >&2; fail "$FUNCNAME (gate_scan ws)"; return; }
   rc=0; run_gs_reader "$single" "$CASE_DIR/gs-s.out" "$CASE_DIR/gs-s.err" || rc=$?
-  [[ "$rc" -eq 0 && ! -s "$CASE_DIR/gs-s.err" ]] || { printf 'gate_scan single rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/gs-s.err")" >&2; fail "$FUNCNAME (gate_scan single)"; return; }
+  [[ "$rc" -eq 0 && -e "$single/started" ]] && ! grep -Eq 'npm-audit|could not|not audit' "$CASE_DIR/gs-s.err" || { printf 'gate_scan single rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/gs-s.err")" >&2; fail "$FUNCNAME (gate_scan single)"; return; }
 
-  # 3. safe install --project --yes (bin/safe broken_tools/unrun_tools): covered workspace has no `not run:` line.
+  # 2. safe install --project --yes: a covered workspace has no `not run:` line; one that is out of step, or that the root's npm configuration narrows, has it.
   run_si_reader() {
     local proj="$1" out="$2" err="$3"
     (
       cd "$proj"
       env HOME="$CASE_DIR/home" PATH="$MOCKBIN:/usr/bin:/bin" \
         SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
-        SAFE_DATA_DIR="$CASE_DIR/safe-data" SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm" \
+        SAFE_DATA_DIR="$CASE_DIR/safe-data" NPM_RC=0 NPM_OUT="$clean_npm" \
         "$layout_dir/safe" install --project --yes
     ) >"$out" 2>"$err"
   }

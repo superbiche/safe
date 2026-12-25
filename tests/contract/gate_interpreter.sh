@@ -26,10 +26,8 @@ fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
 finish() { printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$FAIL_COUNT" -eq 0 ]]; }
 
 TEST_ROOT="$(mktemp -d)"
-# the library is sourced by itself in a few white-box cases below: it takes the entry's accessors from the text of a program that has them (ticket 1682, B3)
-{ printf 'SAFE_ENTRY=0; SAFE_GATE_START_ERRFD=; declare -A SAFE_CALLER_ENV=(); SAFE_DELEGATE_OVERRIDES=(); SAFE_SYSTEM_PATH=/usr/bin:/bin\n'; sed -n '/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p' "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/bin/safe-run"; } > "$TEST_ROOT/accessors.sh"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
-PROGRAMS=(lib/gate-lib.sh bin/safe-audit)
+PROGRAMS=(bin/safe-audit)
 
 # ---- 1. the lint: every place a program starts a shell starts "$BASH" -p ----------------------------------------------------------------------
 # lint_shell_starts <file>: prints each command line that starts a shell by name (bash, sh, zsh, env bash) or by "${BASH}" without -p. Text sent to a
@@ -74,12 +72,12 @@ printf '{"packages":{"blockme":{"reason":"harness blocklist"}}}\n' > "$RUN_CONFI
 
 want='#!/usr/bin/bash -p'; [[ -x /usr/bin/bash ]] || want='#!/bin/bash -p'
 bad=""; n=0
-for f in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do
+for f in npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer mise; do
   [[ -f "$BIN/$f" ]] || { bad+=" $f(missing)"; continue; }
   n=$((n + 1))
   [[ "$(head -n 1 "$BIN/$f")" == "$want" ]] || bad+=" $f"
 done
-if [[ -z "$bad" && $n -ge 12 ]]; then pass "installed: the first line of every wrapper ($n files) is '$want'"; else fail "installed first line is not '$want' in:$bad"; fi
+if [[ -z "$bad" && $n -ge 18 ]]; then pass "installed: the first line of every wrapper ($n files) is '$want'"; else fail "installed first line is not '$want' in:$bad"; fi
 [[ "$(sed -n 2p "$BIN/npm")" == '# safe-gate-wrapper v1 tool=npm' ]] && pass "installed: the wrapper marker (line 2) is unchanged by the first-line rewrite" || fail "installed: the wrapper marker moved"
 
 # ---- 3. one case per vector, on the real installation -------------------------------------------------------------------------------------------
@@ -354,57 +352,5 @@ for i in 0 1 2 3 4 5; do
   else fail "a sandboxed run, hostile argument #$i: marker $([[ -e "$STRMARK" ]] && echo CREATED || echo absent); got '${got:0:120}'"; fi
 done
 
-# the lane's pin hop, white box (the route in needs the project lane with its switch on and a version manager's shim): the library's own function, started under each vector
-printf '#!/usr/bin/bash -p\nprintf "target-ran\\n"\n' > "$TEST_ROOT/target"; chmod +x "$TEST_ROOT/target"
-pin_hop() { # <vector>
-  local vec="$1"; shift
-  : > "$MARK/rc"; local -a vw=() pre=()
-  case "$vec" in
-    benv) vw=(BASH_ENV="$TEST_ROOT/planted/benv2.sh") ;;
-    ssh) vw=(SSH_CLIENT=x SHLVL=-1) ;;
-    sock) vw=(SHLVL=-1); pre=(/usr/bin/python3 -I "$TEST_ROOT/sock.py") ;;
-  esac
-  local script='
-    source "$3/accessors.sh"; source "$1"; root="$3"
-    SAFE_GATE_ENV_SCRUB=("npm_config_a-b")
-    SAFE_GATE_SUBCMD_IDX=1
-    safe_gate_resolve_delegate() { local __r="$2" __a="$3"; printf -v "$__r" "%s" "$root/target"; printf -v "$__a" "%s" "shim-name"; return 0; }
-    safe_gate_project_lane_pin_npm_line install "$root" install x
-    printf "ANSWER=%s\n" "$SAFE_GATE_PIN_ANSWER"'
-  if [[ "$vec" == sock ]]; then
-    env -i HOME="$INST" PATH=/usr/bin:/bin "${vw[@]}" "${pre[@]}" /usr/bin/bash --norc --noprofile -p -c "$script" _ "$ROOT/lib/gate-lib.sh" x "$TEST_ROOT" 2>&1
-  else
-    env -i HOME="$INST" PATH=/usr/bin:/bin ${vw[@]+"${vw[@]}"} /usr/bin/bash --norc --noprofile -p -c "$script" _ "$ROOT/lib/gate-lib.sh" x "$TEST_ROOT" </dev/null 2>&1
-  fi
-}
-scrub_hop() { # <vector>: the library's own scrub of a hyphenated npm_config name, then its exec of a version manager's shim as `npm`
-  local vec="$1"; : > "$MARK/rc"; : > "$TEST_ROOT/delegated"; local -a vw=() pre=()
-  case "$vec" in
-    benv) vw=(BASH_ENV="$TEST_ROOT/planted/benv2.sh") ;;
-    ssh) vw=(SSH_CLIENT=x SHLVL=-1) ;;
-    sock) vw=(SHLVL=-1); pre=(/usr/bin/python3 -I "$TEST_ROOT/sock.py") ;;
-  esac
-  local script='
-    source "$3/accessors.sh"; source "$1"; root="$3"
-    SAFE_SYSTEM_PATH=/usr/bin:/bin; SAFE_CALLER_PATH="$PATH"
-    safe_gate_resolve_delegate() { local __r="$2" __a="$3"; printf -v "$__r" "%s" "$root/misestubs/mise"; printf -v "$__a" "%s" "npm"; return 0; }
-    safe_gate_npm_scrub_script_env
-    (( ${#SAFE_GATE_ENV_SCRUB[@]} > 0 )) || { printf "NOSCRUB\n"; exit 3; }
-    safe_gate_exec_real npm install'
-  if [[ "$vec" == sock ]]; then
-    env -i HOME="$INST" PATH=/usr/bin:/bin "npm_config_ignore-scripts=false" "${vw[@]}" "${pre[@]}" /usr/bin/bash --norc --noprofile -p -c "$script" _ "$ROOT/lib/gate-lib.sh" x "$TEST_ROOT" 2>&1
-  else
-    env -i HOME="$INST" PATH=/usr/bin:/bin "npm_config_ignore-scripts=false" ${vw[@]+"${vw[@]}"} /usr/bin/bash --norc --noprofile -p -c "$script" _ "$ROOT/lib/gate-lib.sh" x "$TEST_ROOT" </dev/null 2>&1
-  fi
-}
-for vec in none benv ssh sock; do
-  scrub_hop "$vec" > "$TEST_ROOT/scrub.out" 2>&1 || true
-  if grep -q 'MISE as mise: install' "$TEST_ROOT/delegated" && ! grep -q NOSCRUB "$TEST_ROOT/scrub.out" && [[ ! -s "$MARK/rc" ]]; then pass "the library's scrub hop under $vec: the delegate ran and no planted file ran"; else fail "scrub hop under $vec: $(cat "$TEST_ROOT/scrub.out"); delegate: $(cat "$TEST_ROOT/delegated"); planted ran: $(sort -u "$MARK/rc" | paste -sd' ')"; fi
-done
-
-for vec in none benv ssh sock; do
-  if [[ "$vec" == sock ]]; then out="$(pin_hop sock 2>&1)"; else out="$(pin_hop "$vec" 2>&1)"; fi
-  if [[ "$out" == *"ANSWER=target-ran"* && ! -s "$MARK/rc" ]]; then pass "the lane's pin hop under $vec: it asked its question and no planted file ran"; else fail "pin hop under $vec: $out; planted ran: $(sort -u "$MARK/rc" | paste -sd' ')"; fi
-done
 
 finish

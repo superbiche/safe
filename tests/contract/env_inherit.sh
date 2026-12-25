@@ -499,9 +499,8 @@ for rel in empty relative; do
   else fail "doctor, version manager trust: ${rel} entry started: project=[$(cat "$MT_PROJ/project-mise.log" 2>/dev/null)] fake=[$(cat "$D/bin/started.log" 2>/dev/null)]"; fi
 done
 
-# the wrapper-marker check (safe_gate_is_wrapper, ticket 2938) uses pure bash builtins, so a missing plain tool (head, tr, sed, grep) never turns safe's own wrapper into "not a wrapper".
-# With every tool there, and with tr, sed or grep missing, safe's wrapper is skipped and the manager behind it is asked. With head missing, safe's wrapper is still skipped (never started),
-# the real manager is found, and safe_gate_manager_trust_ask reports NOT READ because head is unavailable to bound the manager's stdout.
+# A plain tool missing from the system path (head, tr, sed, grep) never turns safe's own wrapper into "not a wrapper": the wrapper is
+# skipped, never started, and the manager behind it is asked.
 MT_FARM="$MT/sys-farm"; mkdir -p "$MT_FARM"; for b in /usr/bin/*; do ln -s "$b" "$MT_FARM/${b##*/}" 2>/dev/null || true; done; rm -f "$MT_FARM/mise"
 cat > "$MT/wrapper-mise" <<'WRAPPER'
 #!/usr/bin/bash
@@ -516,18 +515,10 @@ if [[ -n "$LW" ]]; then
   mt_check "safe's wrapper first on PATH, every plain tool there: it is skipped and the manager behind it is asked" '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
   [[ ! -e "$D/wrap/wrapper.log" ]] && mt_started_ok "$D" 8 && pass "doctor, version manager trust: the wrapper was not started, the manager behind it was asked" || fail "doctor, version manager trust: wrapper first: wrapper=[$(cat "$D/wrap/wrapper.log" 2>/dev/null)] starts=[$(head -c 300 "$D/bin/started.log" 2>/dev/null)]"
   for tool in head tr sed grep; do
-    # The compiled dispatcher bounds what it reads itself, without head.
-    [[ "$tool" != head || "$(head -c 2 "$LW/safe")" == '#!' ]] || continue
     rm -f "$MT_FARM/$tool"
     D="$(mt_row_dir "wrapper_no_${tool}")"; mkdir -p "$D/wrap"; cp "$MT/wrapper-mise" "$D/wrap/mise"; mt_doctor "$LW" "$D" "$D/wrap:$D/bin"
-    if [[ "$tool" == head ]]; then
-      mt_check "safe's wrapper first on PATH and head missing: the wrapper is skipped, the manager behind it is found and not asked, the reason names head" \
-        '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == false and .yes == null and .trusted_config_paths == null and .reason == "the plain tool head is missing from safe'"'"'s system PATH, so it was not asked"' \
-        "$MT_UNREAD\"$D/bin/mise\"): the plain tool head is missing from safe's system PATH, so it was not asked; safe cannot say whether it runs a project's configuration nobody decided to trust"
-    else
-      mt_check "safe's wrapper first on PATH and ${tool} missing: wrapper skipped and the manager behind it is asked" \
-        '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
-    fi
+    mt_check "safe's wrapper first on PATH and ${tool} missing: wrapper skipped and the manager behind it is asked" \
+      '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
     if [[ ! -e "$D/wrap/wrapper.log" ]] && { if [[ "$tool" == head ]]; then mt_started_ok "$D" 0; else mt_started_ok "$D" 8; fi; }; then
       pass "doctor, version manager trust: ${tool} missing: safe's wrapper was never started$([[ "$tool" != head ]] || printf ', and the manager was not asked')"
     else
@@ -543,7 +534,7 @@ for b in /usr/bin/*; do ln -s "$b" "$WC/farm/${b##*/}" 2>/dev/null || true; done
 rm -f "$WC/farm/mise" "$WC/farm/npm" "$WC/farm/go"
 LC="$(safe_test_layout "$ROOT" "$W/layout-wc" --strict-env --system-path "$WC/farm" --roots-under "$W/roots-wc" --operator-home "$RH")" || { fail "layout-wc"; LC=""; }
 if [[ -n "$LC" ]]; then
-  for wt in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer; do
+  for wt in npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer; do
     cat > "$LC/$wt" <<'WRAP'
 #!/usr/bin/bash -p
 # safe-gate-wrapper v1 tool=__TOOL__
@@ -557,7 +548,7 @@ WRAP
 #!/usr/bin/bash -p
 # safe-gate-wrapper v1 tool=mise
 __safe_dispatcher="__DISP__"
-__safe_gated_argv0s=(npm pnpm pnpx yarn bun pip pip3 uv cargo go composer)
+__safe_gated_argv0s=(npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer)
 __safe_runner_argv0s=(npx bunx uvx)
 printf 'WRAPPER-RAN mise %s\n' "$*" >> "${BASH_SOURCE[0]%/*}/wrapper-ran.log"
 exit 99
@@ -628,9 +619,9 @@ BADMISE
       src=0
       st="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" status </dev/null 2>"$WC/err")" || src=$?
       if [[ "$src" == 0 && ! -e "$LC/wrapper-ran.log" ]] \
-        && grep -qE '^wrappers: +ok \(12/12 installed in ' <<<"$st" \
+        && grep -qE '^wrappers: +ok \(18/18 installed in ' <<<"$st" \
         && grep -qE '^runners: +ok \(3/3 resolve to the gate' <<<"$st"; then
-        pass "ticket 2938: safe status with ${tool} missing (CLAUDECODE=${cc_tag}): 12/12 wrappers ok, 3/3 runners ok, safe-run status never started mise wrapper"
+        pass "ticket 2938: safe status with ${tool} missing (CLAUDECODE=${cc_tag}): 18/18 wrappers ok, 3/3 runners ok, safe-run status never started mise wrapper"
       else
         fail "ticket 2938: safe status with ${tool} missing (CLAUDECODE=${cc_tag}): rc=${src} wrap_ran=[$(cat "$LC/wrapper-ran.log" 2>/dev/null)] lines=[$(grep -E '^(wrappers:|runners:)' <<<"$st" | tr '\n' ';')]"
       fi
@@ -1022,7 +1013,7 @@ JSON
       fi
 
       # 21h. Polyglot non-npm ecosystems (pip, composer) and pnpm/yarn/bun reaching npm audit inside repo-audit
-      n29_cfg true
+      n29_cfg false   # the ordinary gate: with the switch on, the lane of pnpm takes its install
       local_bad=""
       for eco_cmd in "pip|install|-r|requirements.txt" "composer|install" "pnpm|install"; do
         IFS='|' read -r -a eco_parts <<<"$eco_cmd"

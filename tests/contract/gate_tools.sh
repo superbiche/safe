@@ -27,7 +27,6 @@ finish() { printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$F
 TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 PROGRAMS=(bin/safe-audit)
-ALL_CODE=(bin/safe-audit lib/gate-lib.sh)
 
 # ---- 1. the lint --------------------------------------------------------------------------------------------------------------------------------
 # lint_path_first <file>: the line of `PATH="$SAFE_SYSTEM_PATH"` must come before the first line that runs anything (a command substitution, a backtick, a pipe to a tool)
@@ -44,15 +43,12 @@ for f in "${PROGRAMS[@]}"; do
   if lint_path_first "$mutant"; then fail "lint mutation: a command put before the PATH assignment in $f is not seen"; else pass "lint mutation: a command put before the PATH assignment in $f is seen"; fi
 done
 
-# Files covered by the out-variable caller-PATH accessor rule (ticket 2917): the programs and the library.
-CALLER_PATH_CODE=("${ALL_CODE[@]}")
-
 # lint_caller_reads <file>: every line that reads SAFE_CALLER_PATH other than its assignment at the top and its out-variable accessor
 lint_caller_reads() {
   grep -nE 'SAFE_CALLER_PATH' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' \
     | grep -vE '^[0-9]+:(SAFE_CALLER_PATH="\$\{PATH-\}"|safe_caller_path\(\) \{ printf -v "\$1" '\''%s'\'' "\$\{SAFE_CALLER_PATH-\$\{PATH-\}\}"; \})$' || true
 }
-for f in "${CALLER_PATH_CODE[@]}"; do
+for f in "${PROGRAMS[@]}"; do
   out="$(lint_caller_reads "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f reads the caller's PATH only in its out-variable accessor"; else printf '%s\n' "$out" >&2; fail "lint: $f reads SAFE_CALLER_PATH outside its accessor"; fi
   mutant="$TEST_ROOT/callerread-$(basename "$f")"
@@ -65,7 +61,7 @@ done
 # Every program and the library hold the exact same accessor definition
 accessor_want='safe_caller_path() { printf -v "$1" '\''%s'\'' "${SAFE_CALLER_PATH-${PATH-}}"; }'
 accessor_bad=""
-for f in "${CALLER_PATH_CODE[@]}"; do
+for f in "${PROGRAMS[@]}"; do
   def="$(grep -E '^safe_caller_path\(\)' "$ROOT/$f" || true)"
   [[ "$def" == "$accessor_want" ]] || accessor_bad+=" $f"
 done
@@ -85,7 +81,7 @@ lint_caller_path_subst() {
     printf '%s\n' "$hit"
   done || true
 }
-for f in "${CALLER_PATH_CODE[@]}"; do
+for f in "${PROGRAMS[@]}"; do
   out="$(lint_caller_path_subst "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f never reads the caller's PATH through a command substitution or pipe"; else printf '%s\n' "$out" >&2; fail "lint: $f reads the caller's PATH through a substitution or non-accessor form"; fi
 done
@@ -144,7 +140,7 @@ lint_caller_path_span() {
 lint_caller_env_path() {
   grep -nE 'SAFE_CALLER_ENV\[[[:space:]]*\$?["'\'']?PATH["'\'']?[[:space:]]*\]' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' || true
 }
-for f in "${CALLER_PATH_CODE[@]}"; do
+for f in "${PROGRAMS[@]}"; do
   out="$(lint_caller_path_span "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f calls the accessor inside no substitution opened on an earlier line"; else printf '%s\n' "$out" >&2; fail "lint: $f calls safe_caller_path inside a substitution that spans lines"; fi
   out="$(lint_caller_env_path "$ROOT/$f")"
@@ -255,10 +251,9 @@ lint_caller_path_sites() {
 # <function>:<variable>, in the order of the file; "-" is the top level. Each entry has its case in section 4 (named there by the reader's program).
 declare -A CALLER_PATH_SITES=(
   [bin/safe-audit]='resolve_local_tool:caller_path safe_tool_exec:caller_path missing_project_audit_tools_for_current_projects:caller_path private_real_tool:rest tools_report_command:caller_path'
-  [lib/gate-lib.sh]='safe_gate_resolve_real_into:_rr_rest safe_gate_exec_real:caller_path safe_gate_npm_delegate_run:caller_path'
 )
 caller_path_sites_of() { local got; got="$(lint_caller_path_sites "$1" | tr '\n' ' ')"; printf '%s' "${got% }"; }
-for f in "${CALLER_PATH_CODE[@]}"; do
+for f in "${PROGRAMS[@]}"; do
   out="$(caller_path_sites_of "$ROOT/$f")"
   if [[ "$out" == "${CALLER_PATH_SITES[$f]}" ]]; then pass "lint: $f calls the accessor exactly where the inventory says"
   else fail "lint: the calls of safe_caller_path in $f are not the inventory's: got '$out', the list holds '${CALLER_PATH_SITES[$f]}' (a new reader needs its case in section 4)"; fi
@@ -312,7 +307,7 @@ lint_path_reads() {
   grep -nE '\$\{?PATH\b' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' \
     | grep -vE 'SAFE_CALLER_PATH|ssh_batch|run_machine_capture|PATH="\$scanner_dir:\$PATH"|repair: PATH=|^[0-9]+:  __p="\$\{PATH-\}:"$' || true
 }
-for f in "${ALL_CODE[@]}"; do
+for f in "${PROGRAMS[@]}"; do
   out="$(lint_path_reads "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f looks nothing up through the PATH it was started with"; else printf '%s\n' "$out" >&2; fail "lint: $f reads \$PATH"; fi
   mutant="$TEST_ROOT/pathread-$(basename "$f")"
@@ -342,7 +337,7 @@ while IFS=$'\t' read -r n c p pd w nb rep extra; do
 done < "$ROOT/share/tools.list"
 [[ -z "$bad" ]] && pass "tools list: every row has a name, a known class, both packages for a plain tool, a start/use column, a needed-by text and a report flag" || fail "tools list rows:$bad"
 caller_class="$(awk -F'\t' '$1 !~ /^#/ && ($2=="delegate" || $2=="project") {print $1}' "$ROOT/share/tools.list" | sort | paste -sd' ')"
-[[ "$caller_class" == "bun cargo composer go mise node npm pip pip3 pnpm pnpx uv yarn" ]] && pass "tools list: what is found on the caller's PATH is the twelve delegates and node, nothing else ($caller_class)" || fail "tools list: the caller's PATH class is: $caller_class"
+[[ "$caller_class" == "bun cargo composer corepack go mise node npm pip pip3 pn pnpm pnpx pnx uv vp vpx yarn yarnpkg" ]] && pass "tools list: what is found on the caller's PATH is the eighteen delegates and node, nothing else ($caller_class)" || fail "tools list: the caller's PATH class is: $caller_class"
 for forbidden in podman python3 socket; do
   cls="$(awk -F'\t' -v t="$forbidden" '$1==t {print $2}' "$ROOT/share/tools.list")"
   [[ "$cls" != delegate && "$cls" != project ]] && pass "tools list: $forbidden (class ${cls:-none}) is not looked up on the caller's PATH" || fail "tools list: $forbidden is on the caller's PATH class"
@@ -523,9 +518,9 @@ jq -e '[.tools[] | select(.name == "curl")][0] | .present == false and .package 
 # the wrapper lines of `status` and `doctor` resolve each wrapper on the CALLER's PATH (where the operator's own bin directory is, not in /usr/bin:/bin): a healthy installation is
 # reported healthy. (A plain `command -v` inside the program looks in the gate's own PATH and reports every wrapper missing.)
 out="$(cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BIN:/usr/bin:/bin" LANG=C "$BIN/safe" status 2>/dev/null)" || true
-if grep -qE '^wrappers: +ok \(12/12 installed in ' <<<"$out"; then pass "status: every wrapper of a healthy installation is reported installed (12/12)"; else fail "status wrappers line: $(grep '^wrappers' <<<"$out")"; fi
+if grep -qE '^wrappers: +ok \(18/18 installed in ' <<<"$out"; then pass "status: every wrapper of a healthy installation is reported installed (18/18)"; else fail "status wrappers line: $(grep '^wrappers' <<<"$out")"; fi
 out="$(cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BIN:/usr/bin:/bin" LANG=C "$BIN/safe" doctor --json 2>/dev/null)" || true
-if jq -e '.environment.install_wrappers.gate_wrappers_healthy == true and ([.environment.install_wrappers.gate_wrappers[]] | length == 12 and all(. == "installed"))' <<<"$out" >/dev/null 2>&1; then pass "doctor --json: the twelve wrappers of a healthy installation are all 'installed'"; else fail "doctor --json wrappers: $(jq -c '.environment.install_wrappers.gate_wrappers // .' <<<"$out" 2>/dev/null | head -c 300)"; fi
+if jq -e '.environment.install_wrappers.gate_wrappers_healthy == true and ([.environment.install_wrappers.gate_wrappers[]] | length == 18 and all(. == "installed"))' <<<"$out" >/dev/null 2>&1; then pass "doctor --json: the eighteen wrappers of a healthy installation are all 'installed'"; else fail "doctor --json wrappers: $(jq -c '.environment.install_wrappers.gate_wrappers // .' <<<"$out" 2>/dev/null | head -c 300)"; fi
 
 # the commands that REPORT work with one plain tool missing, and say which. The dispatcher needs none of them; a Bash program behind it may not start without jq, and its missing-tool
 # line is then the last one. Each of the six reporting commands, for tools of different kinds.

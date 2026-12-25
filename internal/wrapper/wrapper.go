@@ -10,8 +10,10 @@ import (
 	"syscall"
 )
 
-// Tools are the package managers with a wrapper, in the order they are shown.
-var Tools = []string{"npm", "pnpm", "pnpx", "yarn", "bun", "pip", "pip3", "uv", "cargo", "go", "composer", "mise"}
+// Tools are the names with a wrapper, in the order they are shown: the package
+// managers with every name their package installs, and the programs that start
+// a manager themselves (corepack, vp, mise).
+var Tools = []string{"npm", "pnpm", "pn", "pnpx", "pnx", "yarn", "yarnpkg", "corepack", "bun", "vp", "vpx", "pip", "pip3", "uv", "cargo", "go", "composer", "mise"}
 
 // Runners are the fetch-and-execute names linked to safe-run. pnpx and
 // "bun x" are gate routes of the wrappers above.

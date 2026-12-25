@@ -37,7 +37,7 @@ PROGRAM_WORD = re.compile(r'"\$\{?(?:AUDIT_EXE|RUN_EXE|SAFE_GATE_AUDIT_EXE|SAFE_
 STARTERS = ("safe_start", "safe_exec", "safe_as_caller")
 NOT_A_START = re.compile(
     r'\[\[|\btest\b|\blocal\b|=\(|\bprintf\b|\bdie\b|\brefuse\b|\bcomponent_path_json\b|\bdirname\b|\bbasename\b|\breadlink\b|'
-    r'safe_gate_project_lane_(?:socket_call|store_call|audit_identity|as_operator|approve)|\bsafe_gate_resolve_|\brunner=|\baudit=|_exe=|_EXE=|--arg\b|\becho\b|\bcommand -v\b')
+    r'\brunner=|\baudit=|_exe=|_EXE=|--arg\b|\becho\b|\bcommand -v\b')
 
 
 def logical_lines(text):

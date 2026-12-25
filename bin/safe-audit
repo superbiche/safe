@@ -344,9 +344,7 @@ safe_roots_load() {
   unset SAFE_ROOT_SOURCE SAFE_ROOT_RECORD SAFE_ROOT_HOME SAFE_ROOT_CONFIG SAFE_ROOT_DATA SAFE_ROOT_BIN SAFE_ROOT_COMPLETIONS SAFE_ROOT_CACHE SAFE_ROOT_ZSHRC \
     SAFE_ROOT_RUN_CONFIG SAFE_ROOT_RUN_DATA SAFE_ROOT_AUDIT_CONFIG SAFE_ROOT_AUDIT_DATA
   file="$dir/safe-roots"
-  if [[ -e "$dir/safe-gate-lib.sh" ]]; then layout=installed
-  elif [[ -e "$dir/../lib/gate-lib.sh" ]]; then layout=dev
-  else layout=installed; fi
+  if [[ -e "$dir/../cmd/safe-core/main.go" ]]; then layout=dev; else layout=installed; fi
   if [[ ! -e "$file" && ! -L "$file" ]]; then
     [[ "$layout" == dev ]] || safe_roots_refuse "is missing beside $dir/ (an installed layout cannot run without it)"
     checkout="$(cd -- "$dir/.." && pwd -P)"

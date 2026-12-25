@@ -45,10 +45,10 @@ core_answer() { # $1 directory (a copy of the core sits there)
   ( set +e; out="$(timeout 10 "$1/safe-core" roots 2>&1)"; rc=$?; printf '%s\n%s\n' "$out" "$rc" )   # bounded: a reader that blocks (a FIFO opened) fails the case, it does not hang the suite
 }
 
-# an installed-shaped directory: the programs, the library beside them, the core
+# an installed-shaped directory: the core, and nothing of a checkout near it
 new_installed() { # $1 name [record text with @BIN@]
   local d="$W/$1"; rm -rf "$d"; mkdir -p "$d"
-  : > "$d/safe-gate-lib.sh"; cp "$W/safe-core" "$d/safe-core"
+  cp "$W/safe-core" "$d/safe-core"
   [[ $# -lt 2 ]] || printf '%s\n' "${2//@BIN@/$d}" > "$d/safe-roots"
   printf '%s' "$d"
 }
@@ -142,8 +142,8 @@ d="$(new_installed realbin)"; ln -s "$d" "$W/binlink"
 printf '%s\n' "${GOOD//@BIN@/$W/binlink}" > "$d/safe-roots"
 if ans="$(agree "$d")" && [[ "$(tail -n1 <<<"$ans")" == 0 ]]; then pass "a bin directory that is a symbolic link is accepted (resolved paths)"; else fail "a bin directory that is a link must be accepted: $ans"; fi
 
-# a development checkout: library in ../lib, no record -> its own git-ignored directory, and the reader creates nothing
-mk_dev() { local c="$W/$1"; rm -rf "$c"; mkdir -p "$c/bin" "$c/lib"; : > "$c/lib/gate-lib.sh"; cp "$W/safe-core" "$c/bin/safe-core"; printf '%s' "$c/bin"; }
+# a development checkout: the source of the program in ../cmd, no record -> its own git-ignored directory, and the reader creates nothing
+mk_dev() { local c="$W/$1"; rm -rf "$c"; mkdir -p "$c/bin" "$c/cmd/safe-core"; : > "$c/cmd/safe-core/main.go"; cp "$W/safe-core" "$c/bin/safe-core"; printf '%s' "$c/bin"; }
 d="$(mk_dev devcheckout)"
 if ans="$(agree "$d")" && grep -qx "config=$W/devcheckout/.safe-dev-roots/config" <<<"$ans" && grep -qx "source=dev-checkout" <<<"$ans" \
    && grep -qx "home=$W/devcheckout/.safe-dev-roots/home" <<<"$ans" && [[ ! -e "$W/devcheckout/.safe-dev-roots" ]]; then
