@@ -163,7 +163,9 @@ func (a *Auditor) batchFacts(ecosystem string, wanted []exactPackage) []socketFa
 	if err != nil {
 		return all("unavailable", exitInfra, "the private registries cannot be read, so no name was sent")
 	}
-	private := func(one exactPackage) bool { return view != nil && isPrivate(view.Match(ecosystem, one.Name)) }
+	private := func(one exactPackage) bool {
+		return view != nil && isPrivate(view.Match(registeredAs(ecosystem), one.Name))
+	}
 
 	var ask []cacheIdentity
 	foreign := map[cacheIdentity]socketReading{}

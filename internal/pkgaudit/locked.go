@@ -29,7 +29,7 @@ import (
 func (a *Auditor) lockedPackages(view *privtrust.View, file string) (found []cacheIdentity, read bool, err error) {
 	ecosystem := "npm"
 	keep := func(name, version string) {
-		if exactVersion(ecosystem, version) && (view == nil || !isPrivate(view.Match(ecosystem, name))) {
+		if exactVersion(ecosystem, version) && (view == nil || !isPrivate(view.Match(registeredAs(ecosystem), name))) {
 			found = append(found, cacheIdentity{ecosystem, name, version})
 		}
 	}

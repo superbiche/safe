@@ -188,6 +188,25 @@ func TestAPrivateNameIsNeverSent(t *testing.T) {
 	}
 }
 
+func TestAPrivateComposerNameIsNeverSentToSocketBatch(t *testing.T) {
+	d := newDesk(t)
+	d.configure(`{"install":{"cooldown_days":0,"socket":{"mode":"auto","ecosystems":["npm","python","php"]}}}`)
+	d.socket(rows())
+	d.private("composer", "acme/*")
+	d.give(`{"roots":[{"name":"acme/secret","version":"1.0.0"}],"cached":[]}`)
+	code, out, errOut := d.run(d.Package, "--ecosystem", "composer", "--evidence-only", "--batch")
+	d.readOnly = false
+	var answer struct {
+		Roots []socketFact `json:"roots"`
+	}
+	if err := json.Unmarshal([]byte(out), &answer); err != nil || code != 0 || len(answer.Roots) != 1 {
+		t.Fatalf("exit %d, %v\n%s%s", code, err, out, errOut)
+	}
+	if answer.Roots[0].Outcome != "unavailable" || d.socketQuestions() != 0 || strings.Contains(d.read("socket.log"), "acme") {
+		t.Errorf("private composer package sent to Socket: fact=%+v log=%q", answer.Roots[0], d.read("socket.log"))
+	}
+}
+
 func TestTheConfigurationCanKeepSocketOut(t *testing.T) {
 	for _, config := range []string{`{"install":{"socket":{"mode":"never"}}}`, `{"install":{"socket":{"ecosystems":["python"]}}}`} {
 		d := newDesk(t)
