@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -232,9 +233,11 @@ func (rt *runtime) start(dir string, more []string, args ...string) (said, out [
 // plan runs a uv that works before the judgement: nothing it starts may run
 // code of a package or of the project. --no-build alone does not hold that.
 // Since 0.12.20 uv builds the project's own packages in spite of it when it
-// needs their metadata, with build requirements that nobody judged.
+// needs their metadata, with build requirements that nobody judged. It builds
+// with the interpreter of the project's environment when there is one, so that
+// environment is the still one too.
 func (rt *runtime) plan(dir string, args ...string) (said, out []byte, code int) {
-	return rt.start(dir, []string{"UV_NO_BUILD_ISOLATION=1", "UV_PYTHON=" + rt.still}, args...)
+	return rt.start(dir, []string{"UV_NO_BUILD_ISOLATION=1", "UV_PYTHON=" + rt.still, "UV_PROJECT_ENVIRONMENT=" + path.Dir(path.Dir(rt.still))}, args...)
 }
 
 // stillSaid is what a build ends with that plan stopped.

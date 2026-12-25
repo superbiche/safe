@@ -611,6 +611,91 @@ usual_project() {
 }
 
 # builds_own_anyway: since 0.12.6 uv builds the project's own packages in spite of --no-build.
+# own_backend [more]: the project is built by a file of its own, which leaves a trace whenever it runs.
+own_backend() {
+  printf 'with open("%s", "a") as ran: ran.write("in the project\\n")\ndef prepare_metadata_for_build_editable(*_): raise SystemExit(1)\nprepare_metadata_for_build_wheel = prepare_metadata_for_build_editable\n' "${CASE}/ran" > "${1:-${PROJ}}/own_backend.py"
+  printf '[build-system]\nrequires = []\nbuild-backend = "own_backend"\nbackend-path = ["."]\n'
+}
+dynamic() { printf '[project]\nname = "%s"\ndynamic = ["version", "dependencies"]\nrequires-python = ">=3.11"\n' "${1:-demo}"; }
+case_the_fast_path_runs_no_backend() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  base_project '"acme-app"' "${OWN}" || return
+  lane sync
+  expect "an environment, and a judged uv.lock" 0
+  lane run python -c 1
+  expect "uv run takes the fast path" "${LEFT}"
+  : > "${CASE}/ran"
+  { dynamic; own_backend; } > "${PROJ}/pyproject.toml"
+  lane run python -c 1
+  expect "a build that nobody judged does not take it, though uv.lock is the judged one" 100 "uncommitted"
+  holds "and its code did not run in the environment that is there" test ! -s "${CASE}/ran"
+  printf '[tool.uv]\nno-build-isolation = false\n' >> "${PROJ}/pyproject.toml"
+  lane run python -c 1
+  expect "nor with a setting the lane refuses" 100
+  holds "nor did it run then" test ! -s "${CASE}/ran"
+}
+case_a_dynamic_package_is_held_to_its_committed_manifest() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  local words evil='[build-system]\nrequires = ["flit_core>=3", "evil-build==1.0.0"]\nbuild-backend = "flit_core.buildapi"\n'
+  base_project '"acme-app"' "${OWN}" || return
+  for words in "sync" "sync --locked" "add acme-dev" "lock"; do
+    { dynamic; printf '%b' "${evil}"; } > "${PROJ}/pyproject.toml"
+    # shellcheck disable=SC2086
+    lane ${words}
+    expect "an uncommitted change that has a build tell the metadata does not reach today's gate: ${words}" 100 "only a build can tell (demo)" "uncommitted"
+  done
+  { dynamic; own_backend; } > "${PROJ}/pyproject.toml"
+  lane sync
+  expect "nor does a build by a file of the project" 100 "only a build can tell (demo)" "uncommitted"
+
+  { dynamic; printf '%b[tool.uv]\ndev-dependencies = ["acme-dev"]\n' "${OWN}"; } > "${PROJ}/pyproject.toml"
+  plain lock; commit_all
+  for words in "sync --locked" "run --locked python -c 1"; do
+    # shellcheck disable=SC2086
+    lane ${words}
+    expect "a committed one goes to today's gate: ${words}" "${LEFT}" "only a build can tell (demo)"
+  done
+  printf '[tool.other]\nx = 1\n' >> "${PROJ}/pyproject.toml"
+  for words in "sync" "add acme-extra==4.0.0"; do
+    # shellcheck disable=SC2086
+    lane ${words}
+    expect "also with another change, whatever uv warns of first: ${words}" "${LEFT}" "only a build can tell (demo)"
+  done
+  { dynamic; printf '%b[tool.uv]\ndev-dependencies = ["acme-dev"]\n' "${evil}"; } > "${PROJ}/pyproject.toml"
+  lane sync
+  expect "but not with another build requirement" 100 "only a build can tell (demo)" "uncommitted"
+
+  git -C "${PROJ}" checkout -q .
+  mkdir -p "${PROJ}/packages/one" "${CASE}/beside"
+  printf '[project]\nname = "one"\nversion = "1"\nrequires-python = ">=3.11"\n%b' "${OWN}" > "${PROJ}/packages/one/pyproject.toml"
+  printf '[project]\nname = "beside"\nversion = "1"\nrequires-python = ">=3.11"\n%b' "${OWN}" > "${CASE}/beside/pyproject.toml"
+  manifest '"acme-app", "one", "beside"' "${OWN}[tool.uv.workspace]\nmembers = [\"packages/*\"]\n[tool.uv.sources]\none = {workspace = true}\nbeside = {path = \"../beside\"}\n"
+  plain lock; commit_all
+  { dynamic one; printf '%b' "${evil}"; } > "${PROJ}/packages/one/pyproject.toml"
+  lane sync
+  expect "a member is held to its own manifest" 100 "only a build can tell (one)" "packages/one/pyproject.toml" "uncommitted"
+  git -C "${PROJ}" checkout -q .
+  cp "${CASE}/beside/pyproject.toml" "${CASE}/beside.was"
+  { dynamic beside; printf '%b' "${evil}"; } > "${CASE}/beside/pyproject.toml"
+  lane sync
+  expect "a directory beside the project that no commit holds is taken as it is" "${LEFT}" "only a build can tell (beside)"
+  { dynamic beside; own_backend "${CASE}/beside"; } > "${CASE}/beside.dynamic"
+  cp "${CASE}/beside.was" "${CASE}/beside/pyproject.toml"
+  git -C "${CASE}/beside" init -q; git -C "${CASE}/beside" add -A; git -C "${CASE}/beside" -c user.name=t -c user.email=t@example.test commit -qm one
+  cp "${CASE}/beside.dynamic" "${CASE}/beside/pyproject.toml"
+  lane sync
+  expect "one that a commit holds is held to it" 100 "only a build can tell (beside)" "beside the project"
+  sed -e 's/^dynamic = .*/version = "1"/' "${CASE}/beside.dynamic" > "${CASE}/beside/pyproject.toml"
+  lane sync
+  expect "also when uv knows its metadata" 100 "beside with the build backend own_backend" "beside the project"
+}
+case_as_before_with_a_dynamic_version() {
+  usual_project "${FUNCNAME[0]}" || return
+  { dynamic; printf '%b' "${OWN}"; } > "${PROJ}/pyproject.toml"
+  plain lock; commit_all; start
+  as_before sync --locked
+  as_before run --locked python -c 1
+}
 builds_own_anyway() { [[ "$(printf 'uv 0.12.6\n%s\n' "$("${REAL_UV}" --version)" | sort -V | head -n 1)" == "uv 0.12.6" ]]; }
 
 case_as_before_sync() {

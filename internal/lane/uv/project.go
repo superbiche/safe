@@ -237,7 +237,7 @@ func (c *command) follow(r *lane.Run, dir string) *lane.Stop {
 	}
 	names, entries := m.sources()
 	for i, entry := range entries {
-		before := head.hadSource(names[i], entry)
+		before := c.held(r, dir, head.hadSource(names[i], entry))
 		switch {
 		case entry["git"] != nil:
 			c.collect(r, "a package from git ("+names[i]+")", before, files...)

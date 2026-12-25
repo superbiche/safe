@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/tomlread"
@@ -38,18 +39,31 @@ func (c *command) here(r *lane.Run, what string) *lane.Stop {
 }
 
 // collect notes a cause that files hold. before tells that the committed ones
-// held it too.
+// held it too. Without files it lies in a directory beside the project.
 func (c *command) collect(r *lane.Run, text string, before bool, files ...string) {
 	if before {
 		files = nil
+	} else if len(files) == 0 {
+		c.beside = append(c.beside, text)
 	}
 	r.Collect(text, files...)
+}
+
+// held is what the committed manifest of a directory tells. One beside the
+// project that no commit holds has no earlier state: it is taken as it is.
+func (c *command) held(r *lane.Run, dir string, before bool) bool {
+	_, own := rel(r.Project, dir)
+	return before || !own && c.head(r, dir, "pyproject.toml") == nil
 }
 
 // decide ends the routing. uv remove brings nothing in, and today's gate always
 // let it through: it goes there for any cause.
 func (c *command) decide(r *lane.Run, snapshot string) *lane.Stop {
 	stop := r.Decide(snapshot)
+	if stop != nil && stop.Route != lane.Refused && len(c.beside) > 0 && c.line.verb != "remove" {
+		return lane.Refusef(host.Policy, "commit the change there, or put the project in a form the lane covers, then retry",
+			"%s is not covered by the project lane, and only an uncommitted change in a directory beside the project brings it", c.beside[0]).As(lane.ProjectShape)
+	}
 	if stop != nil && stop.Route == lane.Refused && c.line.verb == "remove" {
 		return r.OneShot(stop.Stake)
 	}

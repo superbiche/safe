@@ -698,3 +698,24 @@ func TestEnclosingWorkspace(t *testing.T) {
 		t.Errorf("got %q, want %q", got, alone)
 	}
 }
+
+// What uv 0.11 and 0.13 say when a build is all they lack.
+func TestBuildMissing(t *testing.T) {
+	const stopped = "\n  cause: Call to `flit_core.buildapi.prepare_metadata_for_build_editable` failed (exit status: 1)\n         [stderr]\n         SystemExit: " + stillSaid + "\n"
+	for _, c := range []struct {
+		said, name string
+		missing    bool
+	}{
+		{"error: Failed to generate package metadata for `demo==0.1.0 @ editable+.`" + stopped, "demo", true},
+		{"warning: The `tool.uv.dev-dependencies` field (used in `pyproject.toml`) is deprecated\nerror: Failed to build `My_Demo @ file:///p`" + stopped, "my-demo", true},
+		{"error: Failed to build `outer @ file:///o`\n  cause: Failed to generate package metadata for `inner @ editable+i`" + stopped, "inner", true},
+		{"error: something new" + stopped, "", true},
+		{"error: Building source distributions for `demo` is disabled", "demo", true},
+		{"error: Distribution `demo==1 @ editable+.` can't be installed because it is marked as `--no-build` but has no binary distribution", "demo", true},
+		{"error: Failed to build `demo @ file:///p`\n  cause: another reason", "", false},
+	} {
+		if name, missing := buildMissing([]byte(c.said)); name != c.name || missing != c.missing {
+			t.Errorf("%q: %q %v, not %q %v", c.said, name, missing, c.name, c.missing)
+		}
+	}
+}

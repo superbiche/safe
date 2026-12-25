@@ -3,6 +3,7 @@
 package uv
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path"
@@ -77,6 +78,9 @@ func (c *command) keep(r *lane.Run) *lane.Stop {
 			return nil
 		}
 		if c.line.locked {
+			if _, missing := buildMissing(said); missing {
+				return c.unresolved(r, said, code)
+			}
 			if c.unregistered(r) {
 				say(r, said)
 				return c.decide(r, c.snapshot)
@@ -173,33 +177,64 @@ func (c *command) restore() *lane.Stop {
 var (
 	spaces      = regexp.MustCompile(`\s+`)
 	needsBuild  = regexp.MustCompile("(?:Wheels are required for|Building source distributions for) `([^`]+)`")
-	stoppedIt   = regexp.MustCompile("`([A-Za-z0-9._-]+)(?: @ [^`]*|==[^`]*)?`.*" + regexp.QuoteMeta(stillSaid))
+	failedBuild = regexp.MustCompile("Failed to (?:[a-z ]*build|generate package metadata for) `([A-Za-z0-9._-]+)[^`]*`")
 	hasNoWheel  = regexp.MustCompile("Distribution `([A-Za-z0-9._-]+)[^`]*` can't be installed because it is marked as `--no-build`")
 	installLine = regexp.MustCompile(`(?m)^ \+ ([A-Za-z0-9][A-Za-z0-9._-]*)(?:==(\S+))?(?: \(from (.+)\)| @ (.+))?$`)
 )
+
+// buildMissing reports whether all that a uv lacked was a build, and of which
+// package when it says so.
+func buildMissing(said []byte) (name string, missing bool) {
+	text := spaces.ReplaceAll(said, []byte(" "))
+	for _, words := range []*regexp.Regexp{needsBuild, hasNoWheel} {
+		if m := words.FindSubmatch(text); m != nil {
+			return requirementName(string(m[1])), true
+		}
+	}
+	before, _, stopped := bytes.Cut(text, []byte(stillSaid))
+	if !stopped {
+		return "", false
+	}
+	// The last one is the build that was stopped.
+	if all := failedBuild.FindAllSubmatch(before, -1); len(all) > 0 {
+		name = requirementName(string(all[len(all)-1][1]))
+	}
+	return name, true
+}
 
 // unresolved ends a resolution that failed. When all that is missing is a
 // build, the project's shape or the command's words are what the lane does not
 // cover.
 func (c *command) unresolved(r *lane.Run, said []byte, code int) *lane.Stop {
-	text := spaces.ReplaceAll(said, []byte(" "))
-	m := needsBuild.FindSubmatch(text)
-	if m == nil {
-		m = hasNoWheel.FindSubmatch(text)
-	}
-	if m == nil {
-		m = stoppedIt.FindSubmatch(text)
-	}
-	if m == nil {
+	name, missing := buildMissing(said)
+	if !missing {
 		if c.unregistered(r) {
 			say(r, said)
 			return c.decide(r, c.snapshot)
 		}
 		return failed(r, "the resolution failed", said, code, "fix the cause uv printed and retry")
 	}
-	name := requirementName(string(m[1]))
-	c.collect(r, "a package whose metadata only a build can tell ("+name+")", c.hadLocked(r, pkg{name: name}), "pyproject.toml", "uv.lock")
+	files := []string{"pyproject.toml", "uv.lock"}
+	before := c.hadLocked(r, pkg{name: name})
+	if dir := c.ownDirectory(r, name); dir != "" {
+		// A static package of the project was in the committed uv.lock as well:
+		// what tells is whether it was built the same way.
+		before = before && c.builtAsBefore(r, dir)
+		if inside, own := rel(r.Project, dir+"/pyproject.toml"); !own {
+			before, files = c.held(r, dir, before), nil
+		} else if inside != files[0] {
+			files = append(files, inside)
+		}
+	}
+	c.collect(r, "a package whose metadata only a build can tell"+named(name), before, files...)
 	return c.decide(r, c.snapshot)
+}
+
+func named(name string) string {
+	if name == "" {
+		return ""
+	}
+	return " (" + name + ")"
 }
 
 // planShape holds the plan to what the lane covers.

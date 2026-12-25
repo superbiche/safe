@@ -49,7 +49,7 @@ func (s *session) install() error {
 	if err := ensureDirs(r.Bin, r.Config, r.Completions); err != nil {
 		return err
 	}
-	s.closeRoots(r.Config, r.Config+"/run", r.Data, r.Cache)
+	s.closeRoots()
 	if err := s.installPrograms(); err != nil {
 		return err
 	}

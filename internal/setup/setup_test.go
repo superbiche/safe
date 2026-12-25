@@ -293,6 +293,24 @@ func TestRootsAreClosedToOtherWriters(t *testing.T) {
 	}
 }
 
+func TestRootsBehindALinkKeepTheirMode(t *testing.T) {
+	m := newMachine(t)
+	outside := []string{m.home + "/dotfiles/safe", m.home + "/dotfiles/safe/run", m.home + "/shared-cache"}
+	for _, dir := range outside {
+		if err := errors.Join(os.MkdirAll(dir, 0o755), os.Chmod(dir, 0o775)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.link("../dotfiles/safe", m.home+"/.config/safe")
+	m.link("../shared-cache", m.home+"/.cache/safe")
+	m.install()
+	for _, dir := range outside {
+		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o775 {
+			t.Errorf("%s changed: %v %v", dir, info.Mode(), err)
+		}
+	}
+}
+
 func TestNothingStagedIsLeft(t *testing.T) {
 	m := newMachine(t)
 	m.install("--review-timer", "--tools-scan-timer")

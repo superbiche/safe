@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	goruntime "runtime"
 	"slices"
 	"strconv"
@@ -122,11 +123,11 @@ func (c *command) readBuilds(r *lane.Run) *lane.Stop {
 		requires, why := m.buildRequirements()
 		if why != "" {
 			_, before := c.headManifest(r, own.from).buildRequirements()
-			c.collect(r, own.name+" with "+why, before == why, files...)
+			c.collect(r, own.name+" with "+why, c.held(r, own.from, before == why), files...)
 			continue
 		}
 		if name := setupRequires(own.from); name != "" {
-			c.collect(r, own.name+" with a setup_requires, which only a run can tell", strings.Contains(string(c.head(r, own.from, name)), setupWord), files...)
+			c.collect(r, own.name+" with a setup_requires, which only a run can tell", c.held(r, own.from, strings.Contains(string(c.head(r, own.from, name)), setupWord)), files...)
 			continue
 		}
 		asked := c.asksTheSame(r, own.from, requires)
@@ -166,6 +167,53 @@ func (c *command) asksTheSame(r *lane.Run, dir string, requires []string) bool {
 	head := c.headManifest(r, dir)
 	before, why := head.buildRequirements()
 	return len(head.Table) > 0 && why == "" && slices.Equal(before, requires)
+}
+
+// ownDirectory is where a package of the project's own lies: a member of the
+// workspace, or one that a manifest names by a path. "" for any other package.
+func (c *command) ownDirectory(r *lane.Run, name string) string {
+	if name == "" {
+		return ""
+	}
+	for _, file := range sortedKeys(c.taken) {
+		if path.Base(file) != "pyproject.toml" || c.taken[file] == "absent" {
+			continue
+		}
+		if m, err := readManifest(c.at(file)); err == nil && normal(m.Table.Table("project").Text("name")) == name {
+			return path.Dir(file)
+		}
+	}
+	for _, lock := range []*lockfile{c.before, c.headLock} { // one whose manifest has no name
+		if lock == nil {
+			continue
+		}
+		for _, p := range lock.find(name) {
+			if p.local() {
+				return path.Clean(join(r.Project, p.from))
+			}
+		}
+	}
+	return ""
+}
+
+// builtAsBefore reports whether the committed manifest of a directory leaves
+// the same to a build, and has it built with the same.
+func (c *command) builtAsBefore(r *lane.Run, dir string) bool {
+	m, err := readManifest(c.at(dir + "/pyproject.toml"))
+	if err != nil {
+		return false
+	}
+	head := c.headManifest(r, dir)
+	left := func(m manifest) []string {
+		words, _ := m.Table.Table("project").Strings("dynamic")
+		return slices.Sorted(slices.Values(words))
+	}
+	requires, why := m.buildRequirements()
+	had, whyThen := head.buildRequirements()
+	setup := setupRequires(dir)
+	return len(head.Table) > 0 && slices.Equal(left(m), left(head)) && slices.Equal(requires, had) && why == whyThen &&
+		reflect.DeepEqual(m.Table.Table("build-system"), head.Table.Table("build-system")) &&
+		(setup == "" || strings.Contains(string(c.head(r, dir, setup)), setupWord))
 }
 
 // resolveBuild has uv lock one set of build requirements, as the only
