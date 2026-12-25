@@ -1,6 +1,7 @@
 package cvss
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"strconv"
@@ -47,13 +48,15 @@ func TestScore4Exhaustive(t *testing.T) {
 	if len(lines) != 110096 { // 104976 base + 5120 BT/BTE
 		t.Fatalf("%d vectors", len(lines))
 	}
+	words := map[string]string{"moderate": "medium", "none": "unknown"} // FIRST's words and ours
 	for _, line := range lines {
 		want := strings.Split(line, "\t")
+		band := cmp.Or(words[want[2]], want[2])
 		tenths, err := strconv.ParseFloat(want[1], 64)
 		if err != nil {
 			t.Fatal(line, err)
 		}
-		if got, ok := Score4(want[0]); !ok || got != tenths/10 || Band(got) != want[2] {
+		if got, ok := Score4(want[0]); !ok || got != tenths/10 || Band(got) != band {
 			t.Errorf("%s => %v %v", line, got, ok)
 		}
 	}
