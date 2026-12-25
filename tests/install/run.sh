@@ -1565,9 +1565,10 @@ run_zsh() {
   fi
   # The one-shot cases ask about eligible refusals: an environment that names a configuration file is a start-up input and makes a
   # refusal never confirmable (a case for it sets one itself), so the suite's own hermetic configuration variables are left out here.
+  # env by its path: a case can put a program of that name first on the caller's PATH.
   local -a clean_env=()
   if [[ " ${FUNCNAME[*]} " == *" case_project_lane_oneshot_"* || " ${FUNCNAME[*]} " == *" oneshot_"* ]]; then
-    clean_env=(env -u npm_config_globalconfig -u npm_config_userconfig -u NPM_CONFIG_GLOBALCONFIG -u NPM_CONFIG_USERCONFIG)
+    clean_env=(/usr/bin/env -u npm_config_globalconfig -u npm_config_userconfig -u NPM_CONFIG_GLOBALCONFIG -u NPM_CONFIG_USERCONFIG)
   fi
   if [[ -r /proc/self/environ ]]; then
     local _ev _en
@@ -1576,7 +1577,7 @@ run_zsh() {
       _en="${_ev%%=*}"
       case "${_en}" in
         ''|[0-9]*|*[!A-Za-z0-9_]*)
-          (( ${#clean_env[@]} )) || clean_env=(env)
+          (( ${#clean_env[@]} )) || clean_env=(/usr/bin/env)
           clean_env+=(-u "${_en}")
           ;;
       esac
@@ -17719,9 +17720,9 @@ case_project_lane_tty2_a_failed_read_authorises_nothing_at_every_prompt() {
       malice) SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"clean","reason":"operator blocklist"}]' ;;
       gap) SAFE_AUDIT_EVIDENCE_MISSING='["clean@2.0.0"]' ;;
     esac
-    export SAFE_AUDIT_EVIDENCE_HITS SAFE_AUDIT_EVIDENCE_BLOCKLIST SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_SOCKET_OUTCOMES
+    export SAFE_AUDIT_EVIDENCE_HITS SAFE_AUDIT_EVIDENCE_BLOCKLIST SAFE_AUDIT_EVIDENCE_MISSING
     LANE_PTY=1 LANE_PTY_ANSWERS=$'\004' NPM_LOCK_MUTATION_JSON="${lock}" lane_run 'npm install clean@2.0.0'
-    unset SAFE_AUDIT_EVIDENCE_HITS SAFE_AUDIT_EVIDENCE_BLOCKLIST SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_SOCKET_OUTCOMES
+    unset SAFE_AUDIT_EVIDENCE_HITS SAFE_AUDIT_EVIDENCE_BLOCKLIST SAFE_AUDIT_EVIDENCE_MISSING
     assert_status 102 "$FUNCNAME: ${label}: end of input" || return
     assert_lane_final_line install "$FUNCNAME: ${label}" || return
     assert_err_contains_fragment 'end of input' "$FUNCNAME: ${label}" || return
@@ -17763,11 +17764,11 @@ case_project_lane_tty2_a_confirmed_gap_or_malice_override_leaves_no_receipt() {
       gap) SAFE_AUDIT_EVIDENCE_MISSING='["other@1.0.0"]' ;;
       malice) SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"other","reason":"operator blocklist"}]'; answers=$'other@1.0.0\ny\n' ;;
     esac
-    export SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_SOCKET_OUTCOMES SAFE_AUDIT_EVIDENCE_BLOCKLIST
+    export SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_EVIDENCE_BLOCKLIST
     LANE_PTY=1 LANE_PTY_ANSWERS="${answers}" SAFE_AUDIT_EVIDENCE_HITS="{\"risky@3.0.0\":${LANE_HIT_HIGH}}" \
       NPM_PROJECTION_MANIFEST_JSON='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","risky":"^3.0.0","other":"^1.0.0"}}' \
       NPM_LOCK_MUTATION_JSON="${lock}" lane_run 'npm install risky@3.0.0 other@1.0.0'
-    unset SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_SOCKET_OUTCOMES SAFE_AUDIT_EVIDENCE_BLOCKLIST
+    unset SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_EVIDENCE_BLOCKLIST
     assert_status 0 "$FUNCNAME: ${label}" || return
     [[ -z "$(lane_known risky)" && -z "$(lane_known other)" ]] || { fail "$FUNCNAME: ${label}: a receipt was written in a command with a command-wide exclusion: $(lane_known_all)"; return; }
     [[ "$(lane_approvals)" == *'npm:risky'* ]] || { fail "$FUNCNAME: ${label}: the acceptance given was not kept: $(lane_approvals)"; return; }

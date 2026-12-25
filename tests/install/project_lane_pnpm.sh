@@ -72,7 +72,7 @@ fi
 
 await() { local tries; for (( tries = 0; tries < 200; tries++ )); do [[ -s "$1" ]] && return 0; sleep 0.05; done; return 1; }
 
-# setup <case>: a layout, a registry and an empty project. Sets CASE, LAYOUT, PROJ, USER_HOME, CONFIG and AUDIT.
+# setup <case>: a layout, a registry and an empty project. Sets CASE, LAYOUT, PROJ, USER_HOME, CONFIG, AUDIT and START.
 setup() {
   CASE="${WORK}/$1" PROJ="${WORK}/$1/project" USER_HOME="${WORK}/$1/home" CONFIG="${WORK}/$1/roots/config/run/config.json" AUDIT="${WORK}/$1/audit.json"
   MORE_ENV=()

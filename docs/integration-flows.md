@@ -123,10 +123,10 @@ The same lane runs in front of the pnpm gate for pnpm 11 and 12 (`internal/lane/
 The same lane runs in front of the yarn gate for Yarn 3.3 to 4 (`internal/lane/yarn`). See [configuration](configuration.md#the-yarn-berry-project-lane),
 also for what it does with a `node_modules` that is already there.
 
-The same lane exists for Bun 1.4 and 1.5 with a text lockfile (`internal/lane/bun`), in front of the compiled gate only: `safe gate bun` keeps the
-gate above. See [configuration](configuration.md#the-bun-project-lane).
+The same lane runs in front of the bun gate for Bun 1.4 and 1.5 with a text lockfile (`internal/lane/bun`). See
+[configuration](configuration.md#the-bun-project-lane).
 
-Go and Cargo have it too (`internal/lane/golang`, `internal/lane/cargo`), also in front of the compiled gate only. A build whose lockfile was
+Go and Cargo have it too (`internal/lane/golang`, `internal/lane/cargo`). A build whose lockfile was
 judged before starts at once, with no scan and no network; one that brings new modules or crates is judged before anything compiles. See
 [configuration](configuration.md#the-go-project-lane).
 

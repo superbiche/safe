@@ -76,6 +76,9 @@ run "$SRC/install.sh" "${args[@]}" --no-wrappers
 if [[ $RC == 0 && "$(readlink "$BIN/safe")" == safe-core && "$("$BIN/safe-core" --version)" == "$(tr -d '[:space:]' < "$SRC/VERSION")" && -z "$(find "$H/.cache" -maxdepth 1 -name 'safe-build.*')" ]] \
    && grep -q "\"checkout\":\"$SRC\"" "$H/.config/safe/release-follow.json"; then pass "it installs what it built, at the version of the checkout, and records the checkout"
 else fail "the installation: rc=$RC $(cat "$W/out" "$W/err")"; fi
+# No LD_PRELOAD acts on a program without an interpreter and a dynamic section, and no test parameter reaches one that has no reader for it.
+if ( cd "$ROOT" && GOCACHE="${SAFE_TEST_GO_CACHE:-$W/go/go-build}" "$GO" run tests/go/checkstatic.go "$BIN/safe-core" ) >"$W/out" 2>&1; then pass "the program it installs is static, and is no test build"
+else fail "the installed program: $(cat "$W/out")"; fi
 
 installed() { ( cd "$H" && find . -type f -o -type l | LC_ALL=C sort | xargs -r -d '\n' sha256sum ); }
 before="$(installed)"
