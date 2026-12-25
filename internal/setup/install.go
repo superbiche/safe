@@ -257,7 +257,9 @@ func (s *session) checkResult() error {
 	if line != "safe "+s.h.Version {
 		return fail("the installed %s/safe does not answer as safe %s (exit %d, '%s'): this installation is not usable", s.roots.Bin, s.h.Version, host.ExitCode(err), line)
 	}
-	if !s.opt.wrappers {
+	// The lane runs the npm that the operator's PATH leads to. A PATH without
+	// the wrappers, such as the one of the release follower, is not theirs.
+	if !s.opt.wrappers || !slices.Contains(filepath.SplitList(s.h.Caller.Get("PATH")), s.roots.Bin) {
 		return nil
 	}
 	var doctor struct {

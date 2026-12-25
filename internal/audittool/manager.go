@@ -39,6 +39,7 @@ func (f *Finder) Manager(ctx context.Context, name, dir string) (string, error) 
 }
 
 func (f *Finder) manager(ctx context.Context, name, dir string, everyEntry bool) (string, error) {
+	displaced := ""
 	entries := strings.Split(f.Caller, ":")
 	if last := len(entries) - 1; !everyEntry && entries[last] == "" {
 		// A trailing empty entry never finds a package manager. The version
@@ -59,6 +60,14 @@ func (f *Finder) manager(ctx context.Context, name, dir string, everyEntry bool)
 		}
 		if !header.Wrapper {
 			return candidate, nil
+		}
+		// The only installation of a tool can sit where its wrapper goes: the
+		// installer moves it to <name>.original, and the gate starts it there
+		// when PATH has no other.
+		if original := candidate + ".original"; displaced == "" && regular(original) {
+			if header, err := wrapper.Read(original); err == nil && !header.Wrapper {
+				displaced = original
+			}
 		}
 		if name == "mise" || header.Tool != "mise" {
 			continue
@@ -84,6 +93,9 @@ func (f *Finder) manager(ctx context.Context, name, dir string, everyEntry bool)
 		if !header.Wrapper {
 			return real, nil
 		}
+	}
+	if displaced != "" {
+		return displaced, nil
 	}
 	return "", ErrNoManager
 }

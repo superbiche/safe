@@ -145,6 +145,11 @@ func TestTheCallersManagerIsNeverAWrapper(t *testing.T) {
 		write(t, path+"/mise", "#!/bin/sh\necho noise\necho "+answer+"\n", 0o755)
 		return path
 	}
+	alone := dir + "/alone"
+	write(t, alone+"/npm", marked+"npm\n", 0o755)
+	moved := write(t, alone+"/npm.original", "#!/usr/bin/env node\n", 0o755)
+	write(t, dir+"/twice/npm", marked+"npm\n", 0o755)
+	write(t, dir+"/twice/npm.original", marked+"npm\n", 0o755)
 	served, looping := mise(dir+"/served", node), mise(dir+"/looping", shims+"/npm")
 	t.Chdir(served)
 	for _, tc := range []struct {
@@ -153,6 +158,9 @@ func TestTheCallersManagerIsNeverAWrapper(t *testing.T) {
 	}{
 		{"wrapper skipped", dir + "/gate:" + dir + "/real", real, nil},
 		{"only wrappers", dir + "/gate", "", ErrNoManager},
+		{"the tool its wrapper displaced", alone, moved, nil},
+		{"a displaced tool comes after any other", alone + ":" + dir + "/real", real, nil},
+		{"a wrapper moved aside", dir + "/twice", "", ErrNoManager},
 		{"nothing", "", "", ErrNoManager},
 		{"shim served by the manager", shims + ":" + served, node, nil},
 		{"shim without a manager", shims + ":" + dir + "/real", real, nil},

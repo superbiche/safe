@@ -7126,7 +7126,7 @@ case_uv_tool_install_editable_is_a_switch() {
   # A comma inside a version or an extras list separates nothing.
   py_spelling 0 "uv tool install okpkg --with 'dep[a,b]>=1,<2,other'" "$FUNCNAME" || return
   assert_log_has $'\tother\t' "$FUNCNAME with list" || return
-  assert_log_has $'\tdep[a,b]>=1,<2\t' "$FUNCNAME with list" || return
+  assert_log_has $'\tdep>=1,<2\t' "$FUNCNAME with list" || return
   pass "$FUNCNAME"
 }
 

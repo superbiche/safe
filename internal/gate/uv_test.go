@@ -30,7 +30,7 @@ const script = `#!/usr/bin/env python3
 import requests
 `
 
-const scriptPackages = "requests<3 rich-text[extra]@1.0 https://h.example/at.whl git+https://h.example/own"
+const scriptPackages = "requests<3 rich-text@1.0 https://h.example/at.whl git+https://h.example/own"
 
 func TestThePackagesOfAScriptAreAudited(t *testing.T) {
 	t.Parallel()
@@ -54,8 +54,8 @@ func TestThePackagesOfAScriptAreAudited(t *testing.T) {
 		{"uv pip install -r tool.py a", scriptPackages + " a", nil},
 		{"uv tool install a --with-requirements tool.py", scriptPackages + " a", nil},
 		// pip does not read uv's settings.
-		{"pip install --requirements-from-script tool.py", "requests<3 rich-text[extra]@1.0 https://h.example/at.whl own local", nil},
-		{"pip lock --requirements-from-script=tool.py a", "requests<3 rich-text[extra]@1.0 https://h.example/at.whl own local a", nil},
+		{"pip install --requirements-from-script tool.py", "requests<3 rich-text@1.0 https://h.example/at.whl own local", nil},
+		{"pip lock --requirements-from-script=tool.py a", "requests<3 rich-text@1.0 https://h.example/at.whl own local a", nil},
 	} {
 		m := python(t)
 		m.file("work/tool.py", script)

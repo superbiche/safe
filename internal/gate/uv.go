@@ -229,14 +229,14 @@ func (s *Selectors) uvSettings(settings tomlread.Table) {
 
 // requirement is one package as Python tools name it.
 type requirement struct {
-	name, extras, specifier string
+	name, specifier string
 	// address is where it comes from when that is not a registry. local: it
 	// is a path of this machine.
 	address string
 	local   bool
 }
 
-var requirementParts = regexp.MustCompile(`^\s*([A-Za-z0-9._-]+)\s*(\[[^\]]*\])?\s*(.*)$`)
+var requirementParts = regexp.MustCompile(`^\s*([A-Za-z0-9._-]+)\s*(?:\[[^\]]*\])?\s*(.*)$`)
 
 var nameRuns = regexp.MustCompile(`[-_.]+`)
 
@@ -250,15 +250,15 @@ func readRequirement(text string) requirement {
 	if parts == nil {
 		return requirement{name: strings.TrimSpace(text)}
 	}
-	r := requirement{name: distribution(parts[1]), extras: strings.ReplaceAll(parts[2], " ", "")}
-	if address, ok := strings.CutPrefix(parts[3], "@"); ok {
+	r := requirement{name: distribution(parts[1])}
+	if address, ok := strings.CutPrefix(parts[2], "@"); ok {
 		// A marker after an address stands behind a space.
 		address, _, _ = strings.Cut(strings.TrimSpace(address), " ")
 		r.address = address
 		r.local = strings.HasPrefix(address, "file:") || !strings.Contains(address, "://")
 		return r
 	}
-	specifier, _, _ := strings.Cut(parts[3], ";")
+	specifier, _, _ := strings.Cut(parts[2], ";")
 	r.specifier = strings.Trim(strings.Join(strings.Fields(specifier), ""), "()")
 	return r
 }
@@ -268,7 +268,7 @@ func (r requirement) spec() string {
 	if r.address != "" {
 		return r.address
 	}
-	return PythonSpec(r.name + r.extras + r.specifier)
+	return PythonSpec(r.name + r.specifier)
 }
 
 // exact: only one version answers to it.

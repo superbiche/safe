@@ -1771,7 +1771,7 @@ In human output, `safe doctor` prints:
 
 In `safe doctor --json`, `.features.npm_project_lane` stays `"on"` or `"off"`, and `.features.npm_project_lane_readiness` carries `{state: "ready"|"not_ready"|"off", ready: true|false, npm_version: "<ver>"|null, causes: [{code, key, layer, variable, detail, remedy}]}`. Each cause's `remedy` is its specific machine fix; no configuration or environment value appears in any field.
 
-When `install.sh` installs wrappers and the lane is on, it runs the same bounded readiness reading and prints one warning line if the machine is not ready (`npm project lane is on but NOT READY for this machine (<N> cause(s)); run 'safe doctor' to read them`); it prints nothing when ready or off, and never fails or hangs installation beyond the reading's deadline.
+When `install.sh` installs wrappers, the lane is on and the `PATH` it runs with holds the wrappers, it runs the same bounded readiness reading and prints one warning line if the machine is not ready (`npm project lane is on but NOT READY for this machine (<N> cause(s)); run 'safe doctor' to read them`); it prints nothing when ready or off, and never fails or hangs installation beyond the reading's deadline.
 
 | Cause `code` | Layer | What it reports (`key` / `variable`) | Remedy |
 | --- | --- | --- | --- |

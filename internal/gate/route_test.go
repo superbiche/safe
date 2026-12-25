@@ -43,6 +43,7 @@ func TestASpecIsANameAndAnExactVersion(t *testing.T) {
 		{NpmSpec, "@s/x@1.0.0", "@s/x@1.0.0"}, {NpmSpec, "a@npm:x@1.0.0", "x@1.0.0"}, {NpmSpec, "a@npm:@s/x@1.0.0", "@s/x@1.0.0"},
 		{NpmSpec, "x:1.0.0", "x@1.0.0"}, {NpmSpec, "@s/x:1.0.0", "@s/x@1.0.0"}, {NpmSpec, "", ""},
 		{PythonSpec, "x==1.0", "x@1.0"}, {PythonSpec, "x@1.0", "x@1.0"}, {PythonSpec, "x>=1", "x>=1"}, {PythonSpec, "x", "x"},
+		{PythonSpec, "x[a,b]==1.0", "x@1.0"}, {PythonSpec, "x-y.z [a] ==1.0", "x-y.z@1.0"}, {PythonSpec, "x[a]", "x"}, {PythonSpec, "x[a]>=1", "x>=1"},
 		{GoSpec, "m.example/x@v1.0.0", "m.example/x@v1.0.0"}, {GoSpec, "m.example/x@latest", "m.example/x"},
 	} {
 		if got := c.read(c.word); got != c.want {

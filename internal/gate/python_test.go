@@ -84,7 +84,7 @@ func TestAPythonInstallIsReadAsItsToolReadsIt(t *testing.T) {
 		{"uv tool install -e . --with a", "a", ""},
 		{"uv tool install --from a==1.0 tool", "a@1.0", "-"},
 		{"uv tool install --from a tool==2", "a tool@2", "-"},
-		{"uv tool install x --with=a,b[c,d]>=1,<2,e -wf", "a b[c,d]>=1,<2 e f x", "-"},
+		{"uv tool install x --with=a,b[c,d]>=1,<2,e -wf", "a b>=1,<2 e f x", "-"},
 		{"uv tool install x --with-editable a,./sub --with-executables-from b", "b x a", ""},
 		{"uv tool install x --with-requirements ,req.txt,,deps/dev.txt,", "x", "req.txt|deps/dev.txt"},
 		{"uv tool install git+https://h.example/x", "git+https://h.example/x", "-"},
