@@ -1363,6 +1363,9 @@ harness_tools_dir() {
 put_auditor() {
   [[ "${SAFE_CORE_TEST_AVAILABLE}" != 1 ]] || install -m 0755 "${SAFE_CORE_TEST_BIN}" "$1/safe-audit"
 }
+put_runner() {
+  [[ "${SAFE_CORE_TEST_AVAILABLE}" != 1 ]] || install -m 0755 "${SAFE_CORE_TEST_BIN}" "$1/safe-run"
+}
 harness_lower_floor() {
   local f
   for f in "$@"; do
