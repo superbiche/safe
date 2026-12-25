@@ -335,6 +335,22 @@ func TestDisplacedToolComesBack(t *testing.T) {
 	}
 }
 
+// Safe moves only files aside. Another thing of that name stays, and does not
+// keep the wrapper in place.
+func TestForeignOriginalStays(t *testing.T) {
+	m := newMachine(t)
+	m.install()
+	m.write(m.bin("npm.original")+"/file", "mine")
+	m.link("npm.original/file", m.bin("yarn.original"))
+	m.uninstall()
+	if exists(m.bin("npm")) || exists(m.bin("yarn")) {
+		t.Error("a wrapper is still there")
+	}
+	if m.read(m.bin("npm.original")+"/file") != "mine" || m.read(m.bin("yarn.original")) != "mine" {
+		t.Error("what is not safe's was moved")
+	}
+}
+
 // safe-run finds a runner that was moved aside only through its configuration.
 func TestUnrecordedRunnerGoesBack(t *testing.T) {
 	name := displaced[1]
@@ -593,6 +609,23 @@ func TestWipeRemovesTheLinkOnly(t *testing.T) {
 	m.uninstall("--purge")
 	if exists(m.home+"/.config/safe") || m.read(mine+"/note") != "mine" {
 		t.Error("--purge goes through a link")
+	}
+}
+
+// "safe ref" takes the right to write from the clones it keeps.
+func TestWipeRemovesReadOnlyClones(t *testing.T) {
+	m := newMachine(t)
+	m.install()
+	clone := m.home + "/.local/share/safe/references/x/repo"
+	m.write(clone+"/dir/file", "text")
+	for _, dir := range []string{clone + "/dir", clone} {
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.uninstall("--purge")
+	if exists(m.home + "/.local/share/safe") {
+		t.Error("the clones are still there")
 	}
 }
 

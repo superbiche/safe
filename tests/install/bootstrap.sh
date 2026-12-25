@@ -109,5 +109,9 @@ printf '#!/usr/bin/env bash\nexit 1\n' > "$W/broken"; chmod 0755 "$W/broken"; mv
 run "$SRC/uninstall.sh" "${args[@]}"
 if [[ $RC == 0 && ! -e "$BIN/safe" && -z "$(find "$H/.cache" -maxdepth 1 -name 'safe-build.*')" ]]; then pass "where the installed program does not answer, uninstall.sh builds one"
 else fail "uninstall by a built program: rc=$RC $(ls -l "$BIN") $(cat "$W/out" "$W/err")"; fi
+mkdir -p "$W/rel"; printf '#!/bin/sh\n: > "%s/started"\n' "$W" > "$W/rel/safe-core"; chmod 0755 "$W/rel/safe-core"
+(cd "$W" && run "$SRC/uninstall.sh" --home-dir "$H" --bin-dir ./rel; printf '%s\n' "$RC" > "$W/rc")
+if [[ "$(cat "$W/rc")" == 100 && ! -e "$W/started" ]]; then pass "a program under a relative --bin-dir is not started"
+else fail "relative --bin-dir: rc=$(cat "$W/rc") $(cat "$W/err")"; fi
 
 finish

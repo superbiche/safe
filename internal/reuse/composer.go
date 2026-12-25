@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/superbiche/safe/internal/linkpath"
 )
 
 // The caches that a tool writes inside an installed Composer package. The
@@ -120,14 +123,20 @@ func (p *project) vendorProblem(vendor string) string {
 		if !within(path, vendor) || err != nil || !info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 			return fmt.Sprintf("package directory %s is missing or outside vendor/", *pkg.InstallPath)
 		}
+		for dir := filepath.Dir(path); within(dir, vendor); dir = filepath.Dir(dir) {
+			if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+				return fmt.Sprintf("package directory %s is reached through a link", *pkg.InstallPath)
+			}
+		}
 	}
 	for _, name := range []string{"autoload.php", "composer/autoload_real.php"} {
 		if info, err := os.Lstat(vendor + "/" + name); err != nil || !info.Mode().IsRegular() {
 			return fmt.Sprintf("vendor/%s is missing (the tree cannot autoload)", name)
 		}
 	}
+	links := linkpath.New(map[string]string{p.target + "/vendor": vendor})
 	for _, item := range vendorItems(vendor, inv) {
-		if problem := p.vendorLinks(vendor, item); problem != "" {
+		if problem := p.vendorLinks(links, vendor, item); problem != "" {
 			return problem
 		}
 	}
@@ -137,7 +146,7 @@ func (p *project) vendorProblem(vendor string) string {
 // vendorLinks checks the links below one copied item. A link stays inside
 // vendor/, or reaches a path of the project (a Composer path repository) that
 // is the same package here. Anything else would dangle or lead elsewhere.
-func (p *project) vendorLinks(vendor, item string) string {
+func (p *project) vendorLinks(links *linkpath.Resolver, vendor, item string) string {
 	problem := ""
 	filepath.WalkDir(vendor+"/"+item, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.Type()&os.ModeSymlink == 0 {
@@ -146,26 +155,27 @@ func (p *project) vendorLinks(vendor, item string) string {
 		}
 		dest, _ := os.Readlink(path)
 		where := strings.TrimPrefix(path, vendor+"/")
+		// Where the text of the link seems to lead, and where it does: another
+		// link on its way can take it elsewhere.
 		resolved := filepath.Join(p.target, "vendor", filepath.Dir(where), dest)
-		absolute := filepath.IsAbs(dest)
-		if !absolute && within(resolved, p.target+"/vendor") {
-			return nil
-		}
-		link, rel := fmt.Sprintf("symlink vendor/%s -> %s", where, dest), strings.TrimPrefix(resolved, p.target+"/")
-		_, missing := os.Stat(resolved)
-		// The real path too: a link of the target must not lead out either.
-		real, err := filepath.EvalSymlinks(resolved)
+		inside := within(resolved, p.target+"/vendor")
+		real, lost := links.Follow(p.target + "/vendor/" + where)
+		link, rel := fmt.Sprintf("symlink vendor/%s -> %s", where, dest), strings.TrimPrefix(real, p.target+"/")
 		switch {
-		case absolute || !within(resolved, p.target):
+		case filepath.IsAbs(dest) || !within(resolved, p.target):
 			problem = link + " points outside the project"
-		case missing != nil:
-			problem = link + " would dangle here (" + rel + " is absent)"
-		case err != nil || !within(real, p.target):
+		case lost != nil && !errors.Is(lost, fs.ErrNotExist):
+			problem = fmt.Sprintf("%s cannot be followed (%v)", link, lost)
+		case !within(real, p.target):
 			problem = link + " leads outside the project through another link"
+		case inside:
+			return nil
+		case lost != nil:
+			problem = link + " would dangle here (" + strings.TrimPrefix(resolved, p.target+"/") + " is absent)"
 		// A path repository is this checkout's own copy of the package, whose
 		// sources and autoload rules can differ between branches. It has to be
 		// the same package.
-		case packageName(p.source+"/"+rel) != packageName(resolved):
+		case packageName(p.source+"/"+rel) != packageName(real):
 			problem = link + " reaches " + rel + ", whose package name differs here"
 		default:
 			return nil

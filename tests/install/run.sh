@@ -833,11 +833,9 @@ if [[ "${1:-}" == "private-npm-project" && "${SAFE_AUDIT_REAL_PRIVATE:-0}" == "1
   exec "${SAFE_INSTALL_REAL_AUDIT:?}" ${LEAD[@]+"${LEAD[@]}"} "$@"
 fi
 {
-  printf 'AUDIT'
-  for arg in "$@"; do
-    printf '\t%s' "${arg}"
-  done
-  printf '\n'
+  line=AUDIT
+  for arg in "$@"; do line+=$'\t'"${arg}"; done
+  printf '%s\n' "${line}"
   # The mise routes overlay project [env] sources onto the audit process:
   # surface what this invocation actually saw so tests can assert it.
   for env_name in NPM_CONFIG_REGISTRY PIP_INDEX_URL PIP_CONFIG_FILE GOPROXY \
@@ -1080,14 +1078,10 @@ write_mise_stub() {
   cat > "${bin_dir}/mise" <<'STUB'
 #!/usr/bin/env bash
 log_line() {
-  {
-    printf '%s' "$1"
-    shift
-    for arg in "$@"; do
-      printf '\t%s' "${arg}"
-    done
-    printf '\n'
-  } >> "${SAFE_INSTALL_COMMAND_LOG}"
+  local line="$1"
+  shift
+  for arg in "$@"; do line+=$'\t'"${arg}"; done
+  printf '%s\n' "${line}" >> "${SAFE_INSTALL_COMMAND_LOG}"
 }
 if [[ -n "${HOME:-}" && -e "${HOME}/.stub-log-env" && -n "${SAFE_INSTALL_COMMAND_LOG:-}" ]]; then
   printf 'ENVSAFE\t%s\n' "$(env | grep -E '^(SAFE_GATE_|BASH_FUNC_|npm_test_family=|lane_rc=)' | LC_ALL=C sort | tr '\n' ' ')" >> "${SAFE_INSTALL_COMMAND_LOG}"
@@ -7100,6 +7094,7 @@ case_uv_pip_sync_audits_its_files() {
 case_uv_add_audits_files_and_packages() {
   local script
   py_case "uv-add-files-and-packages"
+  lane_off
   for script in 'uv add -r req.txt' 'uv add --requirements req.txt' 'uv add --requirements=req.txt' 'uv add --requirement req.txt' \
     'uv add -rreq.txt' 'uv add -qr req.txt' 'uv add --dev -r req.txt' 'uv add -r req.txt --group lint' 'uv --quiet add -r req.txt'; do
     py_scanned "${script}" "$FUNCNAME" req.txt || return
@@ -7180,6 +7175,7 @@ case_uv_options_between_the_command_words() {
 case_python_non_install_commands_untouched() {
   local script
   py_case "python-non-install-untouched"
+  lane_off # "uv lock" is a command of the lane
   printf '[project]\nname="x"\n' > "${WORK_DIR}/pyproject.toml"
   for script in 'pip list' 'pip --version' 'pip uninstall -r req.txt' 'pip show --files okpkg' \
     'pip install --help' 'uv pip list' 'uv pip --quiet list' 'uv pip compile req.txt' 'uv pip uninstall -r req.txt' 'uv pip freeze' 'uv lock' \
@@ -16864,7 +16860,8 @@ case_project_lane_tolerated_wait_receipt_follows_tolerance_and_approval_while_go
   pass "$FUNCNAME"
 }
 
-# Ticket 2116 (Group 7): a named root whose Socket reading was rate_limited or unavailable and passed on a command override produces no confirmed record, even alongside a confirmed adverse advisory on the same root.
+# A named root whose Socket reading was rate limited or unavailable leaves no receipt of its own: a receipt rests on that reading. The answer the operator
+# gave about its advisory is theirs all the same, and travels.
 case_project_lane_tty_rate_limited_or_unavailable_socket_override_produces_no_confirmed_record() {
   local hits="{\"risky@3.0.0\":${LANE_HIT_HIGH}}" export_doc
   # 1. adverse advisory + Socket rate_limited on the same root
@@ -16875,7 +16872,7 @@ case_project_lane_tty_rate_limited_or_unavailable_socket_override_produces_no_co
   assert_status 0 "$FUNCNAME: rate_limited" || return
   [[ -z "$(lane_known risky)" ]] || { fail "$FUNCNAME: rate_limited root produced a receipt: $(lane_known risky)"; return; }
   export_doc="$(lane_host_allow_export)" || export_doc=""
-  [[ "$(jq -c '.install_allowances' <<<"${export_doc}")" == '[]' ]] || { fail "$FUNCNAME: rate_limited exported: ${export_doc}"; return; }
+  [[ "$(jq -c '[.install_allowances[] | "\(.name)@\(.version) \(.verdict)"]' <<<"${export_doc}")" == '["risky@3.0.0 WARN_TOLERATED"]' ]] || { fail "$FUNCNAME: rate_limited exported: ${export_doc}"; return; }
   # 2. adverse advisory + Socket unavailable on the same root (already excluded by commandExcluded)
   lane_prepare "lane-2116-socket-unavail" kept@1.0.0
   lane_safe_run_stub
@@ -16884,7 +16881,7 @@ case_project_lane_tty_rate_limited_or_unavailable_socket_override_produces_no_co
   assert_status 0 "$FUNCNAME: unavailable" || return
   [[ -z "$(lane_known risky)" ]] || { fail "$FUNCNAME: unavailable root produced a receipt: $(lane_known risky)"; return; }
   export_doc="$(lane_host_allow_export)" || export_doc=""
-  [[ "$(jq -c '.install_allowances' <<<"${export_doc}")" == '[]' ]] || { fail "$FUNCNAME: unavailable exported: ${export_doc}"; return; }
+  [[ "$(jq -c '[.install_allowances[] | "\(.name)@\(.version) \(.verdict)"]' <<<"${export_doc}")" == '["risky@3.0.0 WARN_TOLERATED"]' ]] || { fail "$FUNCNAME: unavailable exported: ${export_doc}"; return; }
   pass "$FUNCNAME"
 }
 

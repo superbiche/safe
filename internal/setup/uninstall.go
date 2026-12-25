@@ -100,11 +100,12 @@ func (s *session) removeWrappers() {
 	s.list("restored displaced binaries", restored)
 }
 
-// giveBack removes what safe put at path. A program that safe moved aside takes
-// its place back in the same step.
+// giveBack removes what safe put at path. The program beside it, which the gate
+// ran as the real one, takes its place in the same step. Safe moves only files
+// aside: anything else of that name is not its own and stays.
 func (s *session) giveBack(path string) (restored bool) {
 	aside := path + ".original"
-	if !exists(aside) {
+	if !isFile(aside) {
 		s.remove(path)
 		return false
 	}

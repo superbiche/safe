@@ -93,8 +93,10 @@ func registryOptions(words []string) (privtrust.Registry, error) {
 		reg.Ecosystem = "go"
 	case "py", "python", "pip", "pypi", "uv", "pipx":
 		reg.Ecosystem = "python"
+	case "composer", "php":
+		reg.Ecosystem = "composer"
 	default:
-		return reg, fmt.Errorf("--ecosystem must be npm, go or python")
+		return reg, fmt.Errorf("--ecosystem must be npm, go, python or composer")
 	}
 	if reg.Origin == "" {
 		return reg, fmt.Errorf("--origin is required")

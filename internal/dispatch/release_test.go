@@ -106,6 +106,99 @@ func TestFollowRefusesHistoryThatCanLie(t *testing.T) {
 	}
 }
 
+// A checkout can name programs of its own in many places of its configuration.
+// None may start, before the signature is read and after it.
+func TestFollowStartsNoProgramOfTheCheckout(t *testing.T) {
+	h, checkout, stderr := followHost(t)
+	ran := t.TempDir()
+	program := func(name string) string {
+		path := t.TempDir() + "/" + name
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n: >"+ran+"/"+name+"\ncat\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write := func(path, text string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	origin := gitDo(t, checkout, "config", "remote.origin.url")
+	write(checkout+"/file", "one\n", 0o644)
+	gitDo(t, checkout, "add", "file")
+	gitDo(t, checkout, "commit", "--quiet", "-m", "two")
+	gitDo(t, checkout, "push", "--quiet", "origin", "main")
+	gitDo(t, checkout, "fetch", "--quiet", "origin")
+	gitDo(t, checkout, "remote", "set-head", "origin", "main")
+	other := t.TempDir()
+	gitDo(t, other, "clone", "--quiet", origin, ".")
+	write(other+"/file", "two\n", 0o644)
+	gitDo(t, other, "commit", "--quiet", "-am", "three")
+	gitDo(t, other, "tag", "v1.2.4")
+	gitDo(t, other, "push", "--quiet", "origin", "main", "v1.2.4")
+
+	for _, hook := range []string{"reference-transaction", "post-checkout", "post-index-change", "pre-auto-gc"} {
+		write(checkout+"/.git/hooks/"+hook, "#!/bin/sh\n: >"+ran+"/hook-file\n", 0o755)
+	}
+	for key, value := range map[string]string{
+		"core.fsmonitor": program("fsmonitor"), "core.sshCommand": program("ssh"), "core.askPass": program("askpass"), "credential.helper": program("credential"),
+		"filter.x.y.clean": program("clean"), "filter.x.y.smudge": program("smudge"), "filter.z.process": program("process"),
+		"hook.mine.command": program("configured-hook"), "gc.recentObjectsHook": program("gc"), "protocol.ext.allow": "always",
+		"remote." + origin + ".uploadpack": program("upload-pack"),
+	} {
+		gitDo(t, checkout, "config", key, value)
+	}
+	for _, event := range []string{"reference-transaction", "post-checkout", "post-index-change"} {
+		gitDo(t, checkout, "config", "--add", "hook.mine.event", event)
+	}
+	write(checkout+"/.git/info/attributes", "file filter=x.y\n", 0o644)
+	nothingRan := func(when string) {
+		t.Helper()
+		entries, err := os.ReadDir(ran)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			t.Errorf("%s: %s ran", when, entry.Name())
+			os.Remove(ran + "/" + entry.Name())
+		}
+	}
+
+	if code := Follow(h, []string{"--dry-run"}); code != 1 || !strings.Contains(stderr(), "candidate tag v1.2.4 is not a directly signed annotated commit tag") {
+		t.Errorf("%d %s", code, stderr())
+	}
+	nothingRan("before the signature")
+
+	f := &follower{h: h, ctx: t.Context(), checkout: checkout}
+	if _, err := f.checkCheckout(); err != nil {
+		t.Fatal(err)
+	}
+	commit, err := f.commit("refs/tags/v1.2.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.unpack(commit, t.TempDir()); err != nil {
+		t.Error(err)
+	}
+	f.advance(commit)
+	if text, _ := os.ReadFile(checkout + "/file"); string(text) != "two\n" {
+		t.Errorf("the checkout was not advanced: %q %s", text, stderr())
+	}
+	os.Chtimes(checkout+"/file", time.Now(), time.Now().Add(time.Hour)) // so that git reads the file again
+	if changes, err := f.read("status", "--porcelain"); err != nil || changes != "" {
+		t.Errorf("%q %v", changes, err)
+	}
+	nothingRan("after it")
+
+	for _, address := range []string{"ext::" + program("ext") + " %S", "ssh://127.0.0.1:1/safe", "--upload-pack=" + program("option")} {
+		if err := f.fetch(address); err == nil {
+			t.Errorf("fetched from %s", address)
+		}
+	}
+	nothingRan("other addresses")
+}
+
 func TestShellWord(t *testing.T) {
 	for word, want := range map[string]string{"/a/b-c": "/a/b-c", "": "''", "a b": "'a b'", "it's": `'it'\''s'`, "$(x)": "'$(x)'"} {
 		if got := shellWord(word); got != want {

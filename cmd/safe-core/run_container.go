@@ -30,7 +30,7 @@ type sandboxPackage struct {
 // The dispatcher's decision is not a new grant. Recheck the stores at
 // the process boundary, including the scope wildcard and the npm host tier.
 func sandboxPolicyAllows(dir string, p sandboxPackage) bool {
-	if blocked, err := packageBlocked(dir, p.name); err != nil || blocked {
+	if blocked, err := packageBlocked(dir, p.flags.Kind, p.name); err != nil || blocked {
 		return false
 	}
 	if p.flags.Kind == "npm" {

@@ -20,12 +20,12 @@ type packageRoute struct {
 	skippedPin   bool
 }
 
-func packageBlocked(dir, name string) (bool, error) {
+func packageBlocked(dir, kind, name string) (bool, error) {
 	raw, err := exportSnapshot(dir + "/blocked.json")
 	if err != nil {
 		return false, err
 	}
-	return runstore.Blocked(raw, name)
+	return runstore.Blocked(raw, name, kind == "uv" || kind == "pipx")
 }
 
 func packagePin(dir, name string) (string, bool, error) {
@@ -58,7 +58,7 @@ func localProjectBin(name string) (string, error) {
 // Consult only the stores needed for the selected tier. In particular a
 // local project command never needs host pins or sandbox history.
 func (p packageRequest) decide(dir string) packageRoute {
-	if blocked, err := packageBlocked(dir, p.name); err != nil {
+	if blocked, err := packageBlocked(dir, p.kind, p.name); err != nil {
 		return packageRoute{tier: "block-error"}
 	} else if blocked {
 		return packageRoute{tier: "blocked"}
