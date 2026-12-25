@@ -26,7 +26,7 @@ A program gets a `*host.Host` (`internal/host`). `host.Start` sets the caller's 
 | Need | Use | Not |
 | --- | --- | --- |
 | a variable of the caller | `h.Caller.Lookup`; a `SAFE_*` name must be on `share/env.list` | `os.Getenv`, `os.Environ` (`tests/contract/env_lint.sh` refuses them) |
-| a tool of safe's own (jq, curl, git, a scanner) | `h.Tool` and `h.Command`: the system path and the tools' environment | `exec.LookPath` |
+| a tool of safe's own (curl, git, gpg) | `host.Tool` and `h.Command`: the system path and the tools' environment | `exec.LookPath` |
 | another program of safe | `h.Sibling` | a path or a variable |
 | the real package manager | `h.ExecDelegate`, with the caller's environment as it came | the tools' environment |
 | scratch files | `h.MkdirTemp`, `h.CreateTemp` | `os.MkdirTemp("")` |

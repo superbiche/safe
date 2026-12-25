@@ -11,9 +11,6 @@ import (
 )
 
 func (s *session) uninstall() error {
-	if _, err := s.checkTools("nothing was removed"); err != nil {
-		return err
-	}
 	if err := s.chooseRoots(false); err != nil {
 		return err
 	}

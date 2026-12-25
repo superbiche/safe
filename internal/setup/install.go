@@ -21,7 +21,7 @@ import (
 )
 
 func (s *session) install() error {
-	features, err := s.checkTools("nothing was installed")
+	features, err := checkTools()
 	if err != nil {
 		return err
 	}
@@ -36,7 +36,7 @@ func (s *session) install() error {
 	// PATH must not decide what the gate is.
 	bash, err := host.Tool("bash")
 	if err != nil {
-		return fail("no bash in %s: the wrappers of safe start under it; nothing was installed", systemDirs())
+		return err
 	}
 	follow, err := s.followRecord()
 	if err != nil {

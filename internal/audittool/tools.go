@@ -32,9 +32,11 @@ type Finder struct {
 // New reads the tool cache of this machine. A cache that cannot be read hides
 // no tool: the directories are still searched.
 func New(h *host.Host) *Finder {
-	tools, err := auditmachine.ParseTools(share.Tools())
-	if err != nil {
-		panic("share/tools.list: " + err.Error()) // built into the binary, and tested
+	var tools []auditmachine.Tool
+	for _, row := range share.Tools() {
+		tools = append(tools, auditmachine.Tool{
+			Name: row.Name, Class: row.Class, Package: row.Package, Debian: row.Debian, When: row.When, Feature: row.Feature,
+		})
 	}
 	// No PATH at all is the system's. An empty one names the current directory.
 	caller, ok := h.Caller.Lookup("PATH")

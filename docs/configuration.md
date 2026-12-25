@@ -79,18 +79,19 @@ safe runs, each with a class:
 
 | class | looked up | tools |
 |---|---|---|
-| `plain` | `/usr/bin` and `/bin` only | `jq`, `timeout`, `sed`, `grep`, `awk`, `curl`, `git`, `flock`, `ssh`, `tar`, `podman`, `python3`, … (the file lists all of them) |
+| `plain` | `/usr/bin` and `/bin` only | `bash`, `curl`, `git`, `gpg`, `ssh`, `podman`, `systemctl`, … ([dependencies](dependencies.md#the-tools-of-the-system) says what needs each) |
 | `delegate` | the caller's PATH, first non-wrapper | `npm pnpm pn pnpx pnx yarn yarnpkg corepack bun vp vpx pip pip3 uv cargo go composer mise`: the tool the gate fronts is the operator's own installation of it, and it runs with the PATH the caller had |
 | `project` | the caller's PATH, beside `npm` | `node`: the project's own version |
 | `probed` | the tool cache, then the install directories; never the caller's PATH | `socket`, `osv-scanner`, `syft`, `grype`, `govulncheck`, `cargo-audit`, `pip-audit`, `bw-env-run` |
 
-A plain tool that is missing is a refusal (exit 100) naming the tool, the two directories and the package that provides it (the Fedora name, and the Debian one where it
-differs), wherever it is first needed. `install.sh` refuses, installing nothing, for a tool the gate cannot start without (the list's `start` rows), and warns, naming the
-feature, for a tool only a feature needs (`podman` for the sandbox, `gpg` for a signed release, `systemctl` for the timer ...): that feature refuses with the same line when
-it is used. `status`, `doctor` and `tools-report` still report with a tool missing (they say which, on stderr and per tool); only `jq`, `mkdir`, `basename`, `touch`, `cat` (the rows the list marks `needs`: the reports cannot be made without them) and `readlink` (which locates the program's own siblings) are the refusal, one line, with no output before it. Every other row needed at start may be missing: the report is full and names it. `safe status` prints one line, `safe doctor` the
+safe starts, reports and reads its stores without any plain tool. A feature that needs a missing one refuses and names the tool, the two directories
+and the package that provides it (the Fedora name, and the Debian one where it differs). A scan refuses with exit 100. An audit without `curl` has no
+answer to read: it ends as it does without a network (102 with no operator at the terminal) and says that `curl` is what is missing. `install.sh` refuses,
+installing nothing, only without `bash`, which the wrappers run under (the list's `start` row). It warns for each tool a feature needs, and names the
+feature. `status`, `doctor`, `tools-report` and `--version` say on one stderr line which plain tools are missing. `safe status` prints one line on them, `safe doctor` the
 path each tool resolved to and what is still looked up on the caller's PATH, and `safe doctor --json` carries, under `tools`, per
-tool its name, class, resolved path, package, Debian package, when it is needed, the feature that needs it and whether it is present. A `podman` or `python3` on the caller's PATH is not used: they
-are plain tools.
+tool its name, class, resolved path, package, Debian package, when it is needed, the feature that needs it and whether it is present. A `podman` or `curl`
+that is only on the caller's PATH is not used: they are plain tools.
 
 Deadlines are accepted from 5 to 99999 seconds (`SAFE_AUDIT_SOCKET_TIMEOUT`, `SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT`,
 `SAFE_INSTALL_TIMEOUT_SECONDS`, `SAFE_RUN_PREFLIGHT_TIMEOUT`, `SAFE_HOST_ALLOW_REVIEW_TIMEOUT`, `SAFE_AUDIT_SSH_CONNECT_TIMEOUT`; the
@@ -1836,7 +1837,7 @@ See [safe audit](safe-audit.md) for recovery and concurrency details.
 ## What safe takes from its environment
 
 Every program of safe (the dispatcher, `safe-run` under any runner name, `safe-audit`) starts by keeping the caller's environment aside and building the one its own tools run in:
-its own `PATH`, `HOME=/dev/null` (a home that holds nothing, so no `.jq`, `.curlrc` or git configuration is found), its own scratch directory `<cache root>/tmp`, and the C locale.
+its own `PATH`, `HOME=/dev/null` (a home that holds nothing, so no `.curlrc` or git configuration is found), its own scratch directory `<cache root>/tmp`, and the C locale.
 The tools of the probed class (the scanners, the Socket tool, the credential helper) run under the operator's own home, the record's, because a version manager behind a scanner's shim keeps its trust state there; the remote audit's `ssh` and `scp` run under it too (for the programs `ssh` starts, a `ProxyCommand` for one: `ssh` itself reads its configuration and the known hosts the remote host is checked against from the account's home, whatever `HOME` says), and the sandbox's `podman` and `gpg`. Every other tool of safe's keeps the home that holds nothing.
 The caller's environment goes back to the package manager the command asked for, to a project's already-installed `node_modules/.bin` binary started by `safe run`, and to the programs of safe it starts (those programs do the same entry); safe changes in it only what it sets on purpose (the install-script policy and the package-manager settings it pins, its scanner adapter, the isolation of a package manager's configuration where a lane needs it, the variables a version manager computes for the project), and does not hand back the names of its own state (`SAFE_GATE_*`, `SAFE_INSTALL_*`, `SAFE_REUSE_*`). The names safe takes
 from the caller are the ones of `share/env.list` (built into the program; its rows with the holder `ignored` are the names safe takes nothing from and says so about); `safe doctor` shows which of them are set in the session and which names were ignored:

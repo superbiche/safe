@@ -286,7 +286,7 @@ case_status_isolation_hides_the_system_scanners() {
   mkdir -p "$tree/tests/lib" "$tree/share"
   cp "$ROOT/tests/lib/test-isolation.sh" "$tree/tests/lib/"
   cp "$ROOT/share/env.list" "$tree/share/"   # the list the isolation reads (ticket 2114)
-  printf 'cat\tplain\tx\tx\tstart\tx\tx\n%s\tprobed\tx\tx\tuse\tx\tx\n' "$tool" > "$tree/share/tools.list"
+  printf 'cat\tplain\tx\tx\tstart\tx\n%s\tprobed\tx\tx\tuse\tx\n' "$tool" > "$tree/share/tools.list"
   # shellcheck disable=SC2016 # the child shell expands its own parameters
   local probe='. "$1"; safe_test_setup_isolation $2 || exit 1; [[ -f "/usr/bin/$3" ]] && printf "%s:" present; [[ -x "/usr/bin/$3" ]] && printf "executable" || printf "hidden"'
   out="$(env -u SAFE_TEST_MANAGER_MASKED /usr/bin/bash -c "$probe" _ "$tree/tests/lib/test-isolation.sh" status "$tool" 2>&1)"

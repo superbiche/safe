@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"strconv"
 	"strings"
 
@@ -41,7 +40,7 @@ func (r *run) diff(m auditmachine.Machine, c auditmachine.SetupDiff) error {
 			// Read again after a first scan, which can take a while.
 			epoch, err := r.since(c.Since)
 			if err != nil {
-				return "", fmt.Errorf("unsupported --since value: %s", c.Since)
+				return "", err
 			}
 			cutoff = &epoch
 		}
@@ -63,7 +62,7 @@ func (r *run) diff(m auditmachine.Machine, c auditmachine.SetupDiff) error {
 		}
 		return nil
 	case err != nil:
-		return fmt.Errorf("%s: cannot compare audit history: %v", m.Name, err)
+		return fmt.Errorf("%s: cannot compare audit history: %w", m.Name, err)
 	}
 	_, err = io.WriteString(r.h.Stdout, text)
 	return err
@@ -73,14 +72,14 @@ func (r *run) diff(m auditmachine.Machine, c auditmachine.SetupDiff) error {
 func (r *run) since(spec string) (int64, error) {
 	expression, err := scanreport.SinceExpression(spec)
 	if err != nil || expression == "" {
-		return 0, errors.New("not a duration or a date")
+		return 0, fmt.Errorf("unsupported --since value: %s", spec)
 	}
 	out, err := r.h.Command(r.ctx, "date", "-d", expression, "+%s").Output()
-	if missing := new(exec.Error); errors.As(err, &missing) {
+	if missing := new(host.MissingTool); errors.As(err, &missing) {
 		return 0, err
 	}
 	if err != nil {
-		return 0, errors.New("not a duration or a date")
+		return 0, fmt.Errorf("unsupported --since value: %s", spec)
 	}
 	return strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
 }

@@ -118,7 +118,7 @@ func obey(ctx context.Context, h *host.Host, o order, out io.Writer) error {
 		if root == "" {
 			root = h.Roots.Home
 		}
-		return reply(o.Indicators.search(ctx, h, root), nil)
+		return reply(o.Indicators.search(ctx, h, root))
 	}
 
 	work, err := h.MkdirTemp("scan.")

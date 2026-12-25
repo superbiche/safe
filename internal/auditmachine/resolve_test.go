@@ -78,14 +78,9 @@ func fixtureTool(t *testing.T, dir, name string) string {
 func TestToolResolution(t *testing.T) {
 	d := t.TempDir()
 	system, caller, probe := d+"/system", d+"/caller\n", d+"/probe with spaces"
-	list, err := os.ReadFile("../../share/tools.list")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := Resolver{System: system, Caller: caller, Dirs: []string{probe}}
-	if r.Tools, err = ParseTools(string(list)); err != nil {
-		t.Fatal(err)
-	}
+	r := Resolver{System: system, Caller: caller, Dirs: []string{probe}, Tools: []Tool{
+		{Name: "node", Class: "project"}, {Name: "npm", Class: "delegate"}, {Name: "syft", Class: "probed"}, {Name: "curl", Class: "plain"},
+	}}
 	for _, name := range []string{"node", "npm", "syft", "curl", "unknown"} {
 		fixtureTool(t, system, name)
 		fixtureTool(t, caller, name)
@@ -184,18 +179,6 @@ func TestTheProgramsOfAScannerAreNotTheCallers(t *testing.T) {
 	fixtureTool(t, probe, "safe-test-node")
 	if got := r.Unfound(); len(got) != 0 {
 		t.Errorf("the operator has it: %q", got)
-	}
-}
-
-func TestTheToolsListIsRead(t *testing.T) {
-	tools, err := ParseTools("#comment\tdelegate\n\nnode\tproject\tnode\tnode\tuse\tself\t-") // no newline at the end
-	if err != nil || len(tools) != 1 || tools[0].Name != "node" || tools[0].Class != "project" {
-		t.Error(tools, err)
-	}
-	for _, bad := range []string{"", "#only a comment\n", "node\tproject\n", "node\tother\tn\tn\tuse\tself\t-\n", "node\tproject\tn\tn\tuse\tself\t-\nnode\tproject\tn\tn\tuse\tself\t-\n"} {
-		if tools, err := ParseTools(bad); err == nil {
-			t.Errorf("%q: %v", bad, tools)
-		}
 	}
 }
 

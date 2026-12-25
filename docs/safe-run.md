@@ -1125,15 +1125,13 @@ malformed, or non-git checkout refuses with the manual `git pull --ff-only &&
 override and is useful when repairing a missing record; it does not change the
 record during a dry run.
 
-The installed dispatcher checks the checkout and flag list returned by Go
-against jq on the same document. Order and repeated flags are preserved.
+The order and the repeated flags of the record are preserved.
 An explicit checkout replaces only the path in an existing record. With
 no record it defaults to `--all`. An invalid flag, a second JSON document
-or a mismatched reply stops the update before Git runs. The release
-follower now checks the same full primary fingerprints as statement
-follow, including rejection of trailing newlines. Go also rejects invalid
-UTF-8 and duplicate JSON members. Standalone checkouts retain jq's input
-rules. The release follower still ignores a symlinked signer file.
+stops the update before Git runs, and so does invalid UTF-8 or a duplicate
+JSON member. The release follower checks the same full primary fingerprints
+as statement follow, including rejection of trailing newlines. It ignores a
+symlinked signer file.
 
 Follow fetches tags from the checkout's existing `origin` with a 30-second
 timeout. It considers only strict, non-pre-release `vX.Y.Z` tags newer than the
@@ -1155,10 +1153,7 @@ The follower resolves the selected ref once and uses that object ID to
 obtain both the commit and the signed tag bytes. The first three headers
 must name the same commit, its type and the selected tag, in that order.
 A blank line must separate the headers from the message and signature.
-The installed dispatcher checks the Go selection and signature start line
-against awk on the same files. Standalone copies use awk directly.
-A missing or inconsistent parser response exits 1 with the manual update
-command. The payload and signature sent to GPG retain their original bytes.
+Anything else exits 1 with the manual update command. The payload and signature sent to GPG retain their original bytes.
 
 The origin must be fetchable without an agent or credentials. Use an
 anonymous HTTPS fetch URL and a separate SSH push URL if needed.

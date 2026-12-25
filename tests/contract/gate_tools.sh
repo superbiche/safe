@@ -7,7 +7,7 @@
 #   1. a static lint: a program looks nothing up itself and starts by name only what the list holds; each rule has a fixture that fails it;
 #   2. a recording shim for EVERY plain name of the list, first on the caller's PATH, over the main flows of a real installation (a gated install, a pass-through,
 #      an audit, a doctor, a status): none ran;
-#   3. the missing-tool refusal, the real floor of the deadlines, and the doctor's per-tool report.
+#   3. a machine that has none of the tools: safe starts, reports and refuses, and a feature that needs a tool names it; the real floor of the deadlines.
 # The installer's own checks are in tests/install/setup.sh and tests/install/bootstrap.sh.
 
 set -euo pipefail
@@ -29,32 +29,29 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 
 # ---- 1. the list, and how a program starts a tool ------------------------------------------------------------------------------------------------
 # lint_tool_starts <root>: the entry (internal/host) empties the environment and sets PATH to the system directories; so a program that never sets PATH again and looks nothing
-# up itself finds a tool given by its name there alone. A tool started by its name is on share/tools.list.
-lint_tool_starts() {
-  local root="$1" name
+# up itself finds a tool given by its name there alone. A tool started by its name is on share/tools.list, and a plain tool of the list is named by a program.
+lint_tool_starts() { # <root> [list]
+  local root="$1" list="${2:-$ROOT/share/tools.list}" name
   ( cd "$root" && grep -rnE 'exec\.LookPath\(|Setenv\("PATH"' cmd internal --include='*.go' | grep -v '_test\.go:' ) || true
   while IFS= read -r name; do
-    [[ "$name" != bash ]] || continue   # what starts install.sh of a release (internal/dispatch); a machine without it has no use for that script
-    awk -F'\t' -v n="$name" '$1 == n { found = 1 } END { exit !found }' "$ROOT/share/tools.list" || printf 'not on share/tools.list: %s\n' "$name"
+    awk -F'\t' -v n="$name" '$1 == n { found = 1 } END { exit !found }' "$list" || printf 'not on share/tools.list: %s\n' "$name"
   done < <(cd "$root" && grep -rhoE '\bh\.Command\([A-Za-z.()]+, "[a-z][^"]*"|exec\.Command\("[a-z][^"]*"|\btool\("[a-z][^"]*"\)' cmd internal --include='*.go' --exclude='*_test.go' --exclude='*_safetest.go' | sed -E 's/^[^"]*"([^"]*)".*/\1/' | LC_ALL=C sort -u)
 }
-out="$(lint_tool_starts "$ROOT")"
-if [[ -z "$out" ]]; then pass "lint: no program looks a tool up or changes its PATH, and each tool started by its name is on share/tools.list"; else printf '%s\n' "$out" >&2; fail "lint: how a program starts a tool"; fi
+lint_unused_rows() { # [list]: the plain rows no program names
+  local name
+  while IFS= read -r name; do
+    grep -rqE "\"(/usr/bin/|/bin/)?$name\"" "$ROOT/cmd" "$ROOT/internal" --include='*.go' --exclude='*_test.go' --exclude='*_safetest.go' || printf 'no program starts it: %s\n' "$name"
+  done < <(awk -F'\t' '$1 !~ /^#/ && $2 == "plain" { print $1 }' "${1:-$ROOT/share/tools.list}")
+}
+out="$(lint_tool_starts "$ROOT"; lint_unused_rows)"
+if [[ -z "$out" ]]; then pass "lint: no program looks a tool up or changes its PATH, each tool started by its name is on share/tools.list, and each plain row is started"; else printf '%s\n' "$out" >&2; fail "lint: how a program starts a tool"; fi
 for fixture in 'x, _ := exec.LookPath("git")' 'os.Setenv("PATH", caller)' 'h.Command(ctx, "unlisted-tool", "-x")' 'exec.Command("unlisted-tool")'; do
   mutant="$TEST_ROOT/tool-start-mutant"; mkdir -p "$mutant/cmd/x" "$mutant/internal"; printf 'package x\n%s\n' "$fixture" > "$mutant/cmd/x/x.go"
   [[ -n "$(lint_tool_starts "$mutant")" ]] && pass "lint mutation: '$fixture' is seen" || fail "lint mutation: '$fixture' is not seen"
 done
+printf 'jq\tplain\tjq\tjq\tuse\tnothing\n' > "$TEST_ROOT/unused-row"
+[[ -n "$(lint_unused_rows "$TEST_ROOT/unused-row")" ]] && pass "lint mutation: a plain row no program starts is seen" || fail "lint mutation: a plain row no program starts is not seen"
 
-# the tools list: every row has seven columns and a known class; every plain tool the layout needs exists in the two directories on this machine (what the installer checks)
-bad=""
-while IFS=$'\t' read -r n c p pd w nb rep extra; do
-  [[ -z "$n" || "$n" == \#* ]] && continue
-  case "$c" in plain|delegate|project|probed) ;; *) bad+=" $n(class $c)" ;; esac
-  [[ -n "$p" && -n "$pd" || "$c" != plain ]] || bad+=" $n(no package)"
-  case "$w" in start|use) ;; *) bad+=" $n(when $w)" ;; esac
-  [[ -n "$nb" && "$rep" =~ ^(needs|-)$ && -z "$extra" ]] || bad+=" $n(columns)"
-done < "$ROOT/share/tools.list"
-[[ -z "$bad" ]] && pass "tools list: every row has a name, a known class, both packages for a plain tool, a start/use column, a needed-by text and a report flag" || fail "tools list rows:$bad"
 caller_class="$(awk -F'\t' '$1 !~ /^#/ && ($2=="delegate" || $2=="project") {print $1}' "$ROOT/share/tools.list" | sort | paste -sd' ')"
 [[ "$caller_class" == "bun cargo composer corepack go mise node npm pip pip3 pn pnpm pnpx pnx uv vp vpx yarn yarnpkg" ]] && pass "tools list: what is found on the caller's PATH is the eighteen delegates and node, nothing else ($caller_class)" || fail "tools list: the caller's PATH class is: $caller_class"
 for forbidden in podman python3 socket; do
@@ -75,7 +72,7 @@ LAYOUT_CORE="$SAFE_TEST_CORE"
 INST="$TEST_ROOT/inst"; mkdir -p "$INST"
 BIN="$INST/.local/bin"
 STUBS="$TEST_ROOT/stubs"; MARK="$TEST_ROOT/ran"; SHIMS="$TEST_ROOT/shims"; mkdir -p "$STUBS" "$MARK" "$SHIMS"
-printf '#!/usr/bin/env bash\nprintf "REAL npm %%s\\n" "$*" >> %q\nexit 0\n' "$TEST_ROOT/delegated" > "$STUBS/npm"; chmod +x "$STUBS/npm"
+printf '#!/usr/bin/bash\nprintf "REAL npm %%s\\n" "$*" >> %q\nexit 0\n' "$TEST_ROOT/delegated" > "$STUBS/npm"; chmod +x "$STUBS/npm"
 if ! safe_test_install "$ROOT" "$TEST_ROOT/installer" "$INST" --run --audit --wrappers >"$TEST_ROOT/install.log" 2>&1; then
   tail -n 20 "$TEST_ROOT/install.log" >&2; fail "the installer could not be run into the isolated home"; finish; exit 1
 fi
@@ -84,6 +81,7 @@ printf '{"packages":{"blockme":{"reason":"harness blocklist"}}}\n' > "$RUN_CONFI
 # from here the installed copies are the suite's own: the refusing curl stands in front of the system directories (no network in this suite)
 safe_test_deny_network "$BIN" "$TEST_ROOT/netdeny" || { fail "the installed copies could not be given the refusing curl"; finish; exit 1; }
 
+ROWS="$(grep -cvE '^(#|$)' "$ROOT/share/tools.list")"
 # a recording shim for EVERY plain name, first on the caller's PATH
 plain_names="$(awk -F'\t' '$1 !~ /^#/ && $2=="plain" {print $1}' "$ROOT/share/tools.list")"
 for n in $plain_names; do
@@ -114,10 +112,10 @@ rc="$(gated npm --version)"
 [[ "$rc" == 0 && "$(cat "$TEST_ROOT/delegated")" == "REAL npm --version" ]] && pass "a pass-through: the delegate (the caller's own npm) ran" || fail "pass-through: exit $rc; delegated: $(cat "$TEST_ROOT/delegated")"
 none_ran "pass-through"
 rc="$(gated "$BIN/safe-audit" tools-report --json)"
-[[ "$rc" == 0 ]] && jq -e '.tools | length > 60' "$TEST_ROOT/out" >/dev/null && pass "safe audit tools-report --json answers" || fail "tools-report: exit $rc; $(head -c 200 "$TEST_ROOT/err")"
+[[ "$rc" == 0 ]] && jq -e --argjson n "$ROWS" '.tools | length == $n' "$TEST_ROOT/out" >/dev/null && pass "safe audit tools-report --json answers" || fail "tools-report: exit $rc; $(head -c 200 "$TEST_ROOT/err")"
 none_ran "audit (tools-report)"
 rc="$(gated "$BIN/safe" doctor --json)"
-[[ "$rc" == 0 ]] && jq -e '.tools.tools | length > 60' "$TEST_ROOT/out" >/dev/null && pass "safe doctor --json answers" || fail "doctor: exit $rc; $(head -c 200 "$TEST_ROOT/err")"
+[[ "$rc" == 0 ]] && jq -e --argjson n "$ROWS" '.tools.tools | length == $n' "$TEST_ROOT/out" >/dev/null && pass "safe doctor --json answers" || fail "doctor: exit $rc; $(head -c 200 "$TEST_ROOT/err")"
 none_ran "doctor"
 rc="$(gated "$BIN/safe" status)"
 [[ "$rc" == 0 ]] && grep -q '^tools:' "$TEST_ROOT/out" && pass "safe status prints the tools line" || fail "status: exit $rc"
@@ -176,10 +174,10 @@ if grep -q 'OPERATOR-syft' "$MARK/srun" && ! grep -q PLANTED "$MARK/srun"; then 
 else fail "sandboxed run: scanners that ran: $(sort -u "$MARK/srun" | paste -sd' '); $(tail -n 3 "$TEST_ROOT/srun.out")"; fi
 
 # SAFE_AUDIT_SCANNER_DIR selected nothing from the environment any more (ticket 1682, B1): a directory of fake scanners (grype, osv-scanner, syft, socket) and fake plain tools
-# (timeout, jq, sed, curl), each recording its run, named by the variable, over a project install, a package install, `safe audit repo-audit` and a run. The result is the same
+# (curl, git, gpg), each recording its run, named by the variable, over a project install, a package install, `safe audit repo-audit` and a run. The result is the same
 # as without the variable, and none of them ran.
 ENVDIR="$TEST_ROOT/envdir"; mkdir -p "$ENVDIR" "$TEST_ROOT/scanproj" "$TEST_ROOT/ophome-empty"
-for n in grype osv-scanner syft socket timeout jq sed curl; do printf '#!/usr/bin/bash -p\nprintf "%%s\\n" %q >> %q\nexit 0\n' "$n" "$MARK/envdir" > "$ENVDIR/$n"; chmod +x "$ENVDIR/$n"; done
+for n in grype osv-scanner syft socket curl git gpg; do printf '#!/usr/bin/bash -p\nprintf "%%s\\n" %q >> %q\nexit 0\n' "$n" "$MARK/envdir" > "$ENVDIR/$n"; chmod +x "$ENVDIR/$n"; done
 printf '{"name":"scan-project","version":"1.0.0","lockfileVersion":3}\n' > "$TEST_ROOT/scanproj/package.json"
 printf '{"name":"scan-project","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"scan-project","version":"1.0.0"}}}\n' > "$TEST_ROOT/scanproj/package-lock.json"
 envdir_case() { # <label> <command...>: the same exit status and the same last stderr line with the variable as without it; nothing in the directory ran
@@ -219,26 +217,53 @@ status_out="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "
 grep -q 'NOT found by a scan: osv-scanner' <<<"$status_out" && pass "safe status names it too" || fail "safe status does not name the unrecorded scanner"
 [[ ! -e "$MARK/scanner" ]] && pass "and the scanner on the caller's PATH never ran" || fail "the scanner on the caller's PATH ran"
 
-# ---- 3. the refusal, the installer's check, the floor -------------------------------------------------------------------------------------------
-# a copy of the installation whose system directory lacks one plain tool
-NOTIME="$TEST_ROOT/notimeout-sys"; mkdir -p "$NOTIME"
-for b in /usr/bin/*; do ln -s "$b" "$NOTIME/$(basename "$b")" 2>/dev/null || true; done
-rm -f "$NOTIME/timeout"
-COPY="$TEST_ROOT/copy"; mkdir -p "$COPY"; cp -P "$BIN"/safe "$BIN"/safe-audit "$BIN"/safe-run "$BIN"/safe-core "$COPY/"; cp "$BIN/safe-roots" "$COPY/safe-roots"; sed -i "s#^bin=.*#bin=$COPY#" "$COPY/safe-roots"
-# The programs read where their tools are from the file beside them (test builds only).
-copy_looks_in() { printf 'system_path=%s\n' "$1" > "$COPY/safe-test-seams"; }
-copy_looks_in "$NOTIME"
-rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
-last="$(tail -n 1 "$TEST_ROOT/err")"
-# (neither the gate nor the auditor starts a timeout program: the deadlines are their own)
-if [[ "$rc" == 104 && "$last" == "safe: BLOCKED npm install of blockme"* ]] && ! grep -q 'is missing' "$TEST_ROOT/err"; then pass "a machine without timeout gets the audit's own verdict"; else fail "missing timeout: exit $rc; last line: $last"; fi
-[[ ! -s "$TEST_ROOT/delegated" ]] && pass "and nothing was delegated" || fail "a delegate ran after the refusal"
-# the same on a tool of the 'use' rows: the refusal comes where it is first needed (curl is not checked at start)
-NOCURL="$TEST_ROOT/nocurl-sys"; mkdir -p "$NOCURL"; for b in /usr/bin/*; do ln -s "$b" "$NOCURL/$(basename "$b")" 2>/dev/null || true; done; rm -f "$NOCURL/curl"
-copy_looks_in "$NOCURL"
-rc=0; out="$(env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" bash_probe 2>&1)" || rc=$?
-rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" tools-report --json </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ); 
-jq -e '[.tools[] | select(.name == "curl")][0] | .present == false and .package == "curl"' "$TEST_ROOT/out" >/dev/null && pass "the report of a layout without curl says curl is missing and names its package, without refusing" || fail "tools-report without curl: $(head -c 200 "$TEST_ROOT/out")"
+# ---- 3. a machine without the tools, and the floor ----------------------------------------------------------------------------------------------
+# A layout whose system directory is empty: not one plain tool. What starts safe, reports and refuses a blocklisted package needs none of them.
+NONE="$TEST_ROOT/none"; mkdir -p "$NONE/sys" "$NONE/home" "$NONE/proj"
+NL="$(safe_test_layout "$ROOT" "$NONE/lay" --system-path "$NONE/sys" --operator-home "$NONE/home" --roots-under "$NONE/roots")"
+mkdir -p "$NONE/roots/config/run" "$NONE/roots/config/audit"; cp "$RUN_CONFIG/blocked.json" "$NONE/roots/config/run/"
+bare() { # <program> <argument...>: exit status, $NONE/out, $NONE/err
+  local rc=0 prog="$1"; shift
+  ( cd "$NONE/proj" && env -i HOME="$NONE/home" PATH="$STUBS:/usr/bin:/bin" LANG=C "$NL/$prog" "$@" </dev/null >"$NONE/out" 2>"$NONE/err" ) || rc=$?
+  printf '%s' "$rc"
+}
+missing_all="$(awk -F'\t' '$1 !~ /^#/ && $2 == "plain" { printf "%s%s (%s)", sep, $1, $3 == $4 ? $3 : $3 " (Debian: " $4 ")"; sep = ", " }' "$ROOT/share/tools.list")"
+note="safe: note — $(wc -w <<<"$plain_names") plain tool(s) missing from $NONE/sys: $missing_all; a command that needs one refuses until it is installed; details: safe doctor"
+for cmd in "safe --version" "safe status" "safe doctor" "safe doctor --json" "safe audit tools-report" "safe audit tools-report --json" "safe audit --version" "safe-audit --version" "safe-audit status" "safe-run --version"; do
+  # shellcheck disable=SC2086
+  rc="$(bare $cmd)"
+  if [[ "$rc" == 0 && -s "$NONE/out" ]] && ! grep -q BLOCKED "$NONE/err" && { [[ "$cmd" != "safe "* ]] || grep -qxF "$note" "$NONE/err"; }; then pass "$cmd without any plain tool: the whole answer, exit 0"
+  else fail "$cmd without any plain tool: exit $rc, $(wc -c < "$NONE/out") bytes out: $(head -c 600 "$NONE/err")"; fi
+done
+rc="$(bare safe audit tools-report --json)"
+jq -e --argjson n "$(wc -w <<<"$plain_names")" '[.tools[] | select(.class == "plain" and (.present | not) and .path == null and .package != "" and .needed_by != "")] | length == $n' "$NONE/out" >/dev/null \
+  && pass "and the report says of each that it is missing, its package and what needs it" || fail "tools-report without tools: $(head -c 300 "$NONE/out")"
+rc="$(bare safe status)"
+grep -qF "tools:          MISSING from $NONE/sys: $(tr '\n' ' ' <<<"$plain_names" | sed 's/ $//') — a command that needs one refuses (100) until it is installed" "$NONE/out" && pass "safe status names them" || fail "safe status without tools: $(grep '^tools' "$NONE/out")"
+: > "$TEST_ROOT/delegated"; rc="$(bare safe gate npm -- install -g blockme)"
+[[ "$rc" == 104 && "$(tail -n 1 "$NONE/err")" == "safe: BLOCKED npm install of blockme"* && ! -s "$TEST_ROOT/delegated" ]] && pass "a gated install of the blocklisted fixture: the same verdict (104), nothing delegated" || fail "a gated install without tools: exit $rc: $(tail -n 2 "$NONE/err")"
+
+# A feature that needs one names it, whatever comes first in the feature. The commands that end in the missing-tool line itself:
+printf '{"machines":{"far":{"type":"ssh","host":"far.invalid"}}}\n' > "$NONE/roots/config/audit/machines.json"
+printf '{"id":"x","processes":["evil"]}\n' > "$NONE/list.json"
+refusal() { # <tool> <package text> <program> <argument...>
+  local tool="$1" package="$2" rc; shift 2; rc="$(bare "$@")"
+  if [[ "$rc" == 100 && "$(tail -n 1 "$NONE/err")" == "safe: BLOCKED — $tool is missing: safe looks for its tools only in $NONE/sys; install $package, then retry; details: safe doctor" ]]; then pass "without $tool: $* is the missing-tool refusal"
+  else fail "without $tool: $*: exit $rc: $(tail -n 2 "$NONE/err")"; fi
+}
+refusal ps "procps-ng (Debian: procps)" safe audit ioc --list "$NONE/list.json" --root "$NONE/proj" --machine local
+refusal ssh "openssh-clients (Debian: openssh-client)" safe audit setup --machine far
+refusal curl curl safe audit ioc CVE-2020-0001
+refusal date coreutils safe audit diff --machine local --since "last tuesday"
+# and those that have an end of their own:
+names() { # <tool> <status> <program> <argument...>: the command says that the tool is missing
+  local tool="$1" want="$2" rc; shift 2; rc="$(bare "$@")"
+  if [[ "$rc" == "$want" ]] && grep -qF "$tool is missing: safe looks for its tools only in $NONE/sys; install " "$NONE/err"; then pass "without $tool: $* says so (exit $rc)"
+  else fail "without $tool: $*: exit $rc: $(tail -n 3 "$NONE/err")"; fi
+}
+names curl 102 safe gate npm -- install -g cleanpkg@1.0.0
+names git 1 safe release follow
+names git 1 safe ref add https://example.invalid/x.git --for safe --why "a question"
 
 # the wrapper lines of `status` and `doctor` resolve each wrapper on the CALLER's PATH (where the operator's own bin directory is, not in /usr/bin:/bin): a healthy installation is
 # reported healthy. (A plain `command -v` inside the program looks in the gate's own PATH and reports every wrapper missing.)
@@ -246,77 +271,6 @@ out="$(cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BIN:/usr/bin:/bin" LANG=C "
 if grep -qE '^wrappers: +ok \(18/18 installed in ' <<<"$out"; then pass "status: every wrapper of a healthy installation is reported installed (18/18)"; else fail "status wrappers line: $(grep '^wrappers' <<<"$out")"; fi
 out="$(cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BIN:/usr/bin:/bin" LANG=C "$BIN/safe" doctor --json 2>/dev/null)" || true
 if jq -e '.environment.install_wrappers.gate_wrappers_healthy == true and ([.environment.install_wrappers.gate_wrappers[]] | length == 18 and all(. == "installed"))' <<<"$out" >/dev/null 2>&1; then pass "doctor --json: the eighteen wrappers of a healthy installation are all 'installed'"; else fail "doctor --json wrappers: $(jq -c '.environment.install_wrappers.gate_wrappers // .' <<<"$out" 2>/dev/null | head -c 300)"; fi
-
-# the commands that REPORT work with one plain tool missing, and say which. The dispatcher needs none of them; a Bash program behind it may not start without jq, and its missing-tool
-# line is then the last one. Each of the six reporting commands, for tools of different kinds.
-report_missing_case() { # <tool> <works|behind> <package text>
-  local tool="$1" expect="$2" pkg="$3" sys="$TEST_ROOT/report-$1-sys" cmd out_rc
-  mkdir -p "$sys"; for b in /usr/bin/*; do ln -s "$b" "$sys/$(basename "$b")" 2>/dev/null || true; done; rm -f "$sys/$tool"
-  copy_looks_in "$sys"
-  for cmd in "--version" "status" "doctor" "doctor --json" "audit tools-report" "audit tools-report --json"; do
-    out_rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" $cmd </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || out_rc=$?
-    if [[ "$expect" == behind && "$out_rc" != 0 ]]; then
-      if [[ "$out_rc" == 100 && "$(tail -n 1 "$TEST_ROOT/err")" == "safe: BLOCKED — $tool is missing: safe looks for its tools only in $sys; install $pkg, then retry; details: safe doctor" ]]; then
-        pass "safe $cmd without $tool: the missing-tool refusal of the program behind it is the last line, exit 100"
-      else fail "safe $cmd without $tool: exit $out_rc, stdout $(wc -c < "$TEST_ROOT/out") bytes, stderr: $(head -c 300 "$TEST_ROOT/err")"; fi
-    else
-      local ok=1
-      [[ "$out_rc" == 0 && -s "$TEST_ROOT/out" ]] || ok=0
-      grep -q "safe: note — 1 plain tool(s) missing from $sys: $tool ($pkg);" "$TEST_ROOT/err" || ok=0
-      ! grep -q 'BLOCKED' "$TEST_ROOT/err" || ok=0
-      case "$cmd" in
-        # doctor asks the auditor for this table: one that cannot start is said in its place
-        "doctor --json") jq -e --arg t "$tool" --arg expect "$expect" '([.tools.tools[] | select(.name == $t)][0] | .present == false) or ($expect == "behind" and .tools.error == "safe audit tools-report failed")' "$TEST_ROOT/out" >/dev/null 2>&1 || ok=0 ;;
-        "audit tools-report --json") jq -e --arg t "$tool" '[.tools[] | select(.name == $t)][0] | .present == false' "$TEST_ROOT/out" >/dev/null 2>&1 || ok=0 ;;
-      esac
-      (( ok )) && pass "safe $cmd without $tool: the whole report, exit 0, and the note names $tool" || fail "safe $cmd without $tool: exit $out_rc, stdout $(wc -l < "$TEST_ROOT/out") lines, stderr: $(head -c 300 "$TEST_ROOT/err")"
-    fi
-  done
-}
-report_missing_case tr works coreutils
-report_missing_case timeout works coreutils
-report_missing_case curl works curl
-report_missing_case jq behind jq
-# EVERY row needed at start, removed in turn from a layout's own system directory (a symlink farm of /usr/bin; the real directories are never touched): the six reporting commands, a bare
-# `safe audit`, both audit version spellings on both entry points, `safe-run --version` and one gated install, each classified. A report is a full one (exit 0, output); a refusal of a Bash program is the decided single
-# line, exit 100, and not one byte of output before it; nothing else is allowed: never 127, never a diagnosis that is false. The list says which rows the reports cannot be made without
-# (the `report` column); `readlink`, which locates the program's own siblings, is refused by the hard-wired line.
-SWEEP="$TEST_ROOT/sweep"; mkdir -p "$SWEEP/farm" "$SWEEP/ophome"
-for b in /usr/bin/*; do ln -s "$b" "$SWEEP/farm/${b##*/}" 2>/dev/null || true; done
-SWL="$(safe_test_layout "$ROOT" "$SWEEP/lay" --system-path "$SWEEP/farm" --operator-home "$SWEEP/ophome")"
-sweep_bad=""; sweep_n=0
-while IFS=$'\t' read -r n c p pd w nb rep; do
-  [[ "$c" == plain && "$w" == start ]] || continue
-  rm -f "$SWEEP/farm/$n"
-  for cmd in "safe --version" "safe status" "safe doctor" "safe doctor --json" "safe audit tools-report" "safe audit tools-report --json" "safe audit" "safe audit -v" "safe audit --version" "safe-run --version" "safe-audit -v" "safe-audit --version" "safe gate npm -- install -g blockme"; do
-    set -- $cmd; prog="$1"; shift
-    out_rc=0; ( set +e; cd "$SWEEP" && env -i HOME="$INST" PATH=/usr/bin:/bin LANG=C "$SWL/$prog" "$@" </dev/null >"$SWEEP/out" 2>"$SWEEP/err" ) || out_rc=$?
-    mapfile -t errlines < "$SWEEP/err"; last=""; (( ${#errlines[@]} )) && last="${errlines[${#errlines[@]}-1]}"
-    refusal=0; [[ "$out_rc" == 100 && ! -s "$SWEEP/out" && "${#errlines[@]}" == 1 && "$last" == "safe: BLOCKED — $n is missing: "* ]] && refusal=1
-    report=0; [[ "$out_rc" == 0 && -s "$SWEEP/out" ]] && report=1
-    sweep_n=$((sweep_n + 1))
-    if [[ "$prog" == safe-run || "$prog" == safe-audit ]]; then (( report )) || sweep_bad+=" [$n: $cmd: this program starts none of these tools to say its version: exit $out_rc]"
-    else
-      # the dispatcher starts without these tools: a program behind it may miss one, and its refusal stands on the last line, a gated install never goes through
-      # (this PATH has no npm of its own on a machine without a system npm: the gate says so, and nothing is installed)
-      if [[ "$out_rc" == 100 && "$last" == "safe: BLOCKED"* || "$cmd" == "safe gate"* && "$out_rc" == 127 && "$last" == *"no non-wrapper npm on PATH"* ]] || { (( report )) && [[ "$cmd" != "safe gate"* ]]; }; then :; else sweep_bad+=" [$n: $cmd: neither a refusal nor a full report: exit $out_rc: $last]"; fi
-    fi
-  done
-  ln -s "/usr/bin/$n" "$SWEEP/farm/$n"
-done < "$ROOT/share/tools.list"
-[[ -z "$sweep_bad" && "$sweep_n" -ge 250 ]] && pass "every row needed at start, missing in turn ($sweep_n runs of the reporting commands and a gated install): a full report, or a refusal that names what is missing; never 127" || fail "the missing-tool sweep:$sweep_bad (runs: $sweep_n)"
-
-# a missing tool in the EXIT trap of a run that succeeded does not replace its result with a refusal (ps and sleep serve the cleanup only)
-for t in ps sleep; do
-  sys="$TEST_ROOT/exit-$t-sys"; mkdir -p "$sys"; for b in /usr/bin/*; do ln -s "$b" "$sys/$(basename "$b")" 2>/dev/null || true; done; rm -f "$sys/$t"
-  copy_looks_in "$sys"
-  rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" status </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
-  [[ "$rc" == 0 && -s "$TEST_ROOT/out" ]] && ! grep -q BLOCKED "$TEST_ROOT/err" && pass "safe-audit status without $t: the run's own result stands (the exit cleanup is best effort)" || fail "safe-audit status without $t: exit $rc: $(head -c 300 "$TEST_ROOT/err")"
-done
-# the state that decides this is the gate's own: a caller's value of the old name or of the new one changes nothing
-copy_looks_in "$NOTIME"
-rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C SAFE_TOOLS_SOFT=1 SAFE_TOOLS_REPORT=1 "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
-[[ "$rc" == 104 && ! -s "$TEST_ROOT/delegated" ]] && pass "SAFE_TOOLS_SOFT and SAFE_TOOLS_REPORT in the caller's environment change nothing: the same verdict, and nothing was delegated" || fail "SAFE_TOOLS_*: exit $rc: $(tail -n 2 "$TEST_ROOT/err")"
 
 # the deadlines: the real floor on the real installation
 floor_case() { # <value> <expect line: yes|no>

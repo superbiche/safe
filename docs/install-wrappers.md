@@ -75,10 +75,7 @@ tool: `installed`, `shadowed` (something earlier on PATH wins),
 is missing from PATH), `missing` (no wrapper file), `foreign` (a file of
 that name exists but safe does not own it), or `unreadable` (a file
 exists at the wrapper path and could not be read to
-check for safe's wrapper marker). Wrapper-marker classification uses pure
-bash builtins bounded to 4096 bytes (stopping at the first NUL byte), so
-missing plain tools (`head`, `tr`, `sed`, `grep`) during reporting commands
-never mistake a wrapper for a real tool or a real wrapper for a foreign file.
+check for safe's wrapper marker).
 
 A lookup that meets a file it cannot read (a candidate named like the tool on
 `PATH` that fails to open, or whose read fails) does not guess: it neither

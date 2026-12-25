@@ -33,7 +33,7 @@ sig = "e814cb0beb2bd41b"
 [[bindings]]
 doc = "docs/dependencies.md"
 target = "share/tools.list"
-sig = "1094f5cff40b5c97"
+sig = "cccd4d5ea90ed98d"
 
 [[bindings]]
 doc = "docs/index.md"
@@ -63,7 +63,7 @@ sig = "4ad8355980556f05"
 [[bindings]]
 doc = "docs/installation.md"
 target = "internal/setup/options.go"
-sig = "5862a8e5ec60bc80"
+sig = "c2c3f4d6d29e9e8f"
 
 [[bindings]]
 doc = "docs/installation.md"

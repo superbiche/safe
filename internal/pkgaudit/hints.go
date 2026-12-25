@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+
+	"github.com/superbiche/safe/internal/host"
 )
 
 // outages are the causes that are a missing answer of a scanner and no
@@ -107,7 +109,11 @@ func (t *audit) hints(pin string, fixes []string) {
 		say("safe audit: inspect: safe audit package-audit %s@<x.y.z> --ecosystem %s", t.q.name, t.q.ecosystem)
 	}
 	if has("osv_unavailable") {
-		say("safe audit: OSV advisory service unreachable — retry; if persistent, operator review")
+		if _, err := host.Tool("curl"); err != nil {
+			say("safe audit: no advisory was read: %s, then retry", host.Remedy("curl"))
+		} else {
+			say("safe audit: OSV advisory service unreachable — retry; if persistent, operator review")
+		}
 	}
 	if has("socket_low_score", "socket_high_alert", "socket_critical_cve") {
 		say("safe audit: Socket reports behavioral risk — operator review required (not auto-allowable)")

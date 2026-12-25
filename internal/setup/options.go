@@ -4,8 +4,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-
-	"github.com/superbiche/safe/share"
 )
 
 const rootUsage = `[--home-dir D] [--bin-dir D] [--config-dir D] [--data-dir D] [--completions-dir D] [--zshrc F] [--cache-dir D] [--agent-skill-dir D]...`
@@ -168,22 +166,4 @@ func absolute(name, path string) (string, error) {
 		return trimmed, nil
 	}
 	return "/", nil
-}
-
-// systemTool is a row of share/tools.list that is looked up in the system
-// directories. start is a tool no program of safe starts without.
-type systemTool struct {
-	name, feature string
-	start         bool
-}
-
-func systemTools() []systemTool {
-	var list []systemTool
-	for line := range strings.Lines(share.Tools()) {
-		field := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
-		if len(field) >= 7 && field[1] == "plain" {
-			list = append(list, systemTool{field[0], field[5], field[4] == "start"})
-		}
-	}
-	return list
 }
