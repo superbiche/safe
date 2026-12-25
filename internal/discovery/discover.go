@@ -12,8 +12,8 @@ import (
 
 type Inventory struct {
 	Roots, Manifests, Lockfiles, Sources, Nested, Excludes []string
-	// Remote are the directories below the base that show the files of another
-	// machine, also where the walk does not go. They are not entered.
+	// Remote are the paths below the base that show the files of another
+	// machine, also where the walk does not go. They are not read.
 	Remote []string
 
 	outside map[string]bool // see OutsideWorkspace
@@ -169,10 +169,10 @@ func (w *walk) visit(dir, rel string, cfg *config, super string, pruned bool) er
 		path := filepath.Join(dir, name)
 		relative := w.relative(path)
 		skip := pruned || w.top != nil && (matches(w.top.byName, name) || matches(w.top.prune, relative))
+		if slices.Contains(w.Remote, path) { // a file can be a mount of its own
+			continue
+		}
 		if e.IsDir() {
-			if slices.Contains(w.Remote, path) {
-				continue
-			}
 			// An authored ignore limits the inventory only. Repository ancestry
 			// remains visible for the full-mode SBOM, even below an ignored path.
 			if err := w.visit(path, relative, cfg, super, skip); err != nil {

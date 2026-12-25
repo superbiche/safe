@@ -31,19 +31,23 @@ func at(id, parent int, path, kind string) string {
 // download it.
 func TestTheFilesOfAnotherMachineAreNotRead(t *testing.T) {
 	base := t.TempDir()
-	away := []string{"back\\slash", "mnt/a b", "mnt/dav", "mnt/drive", "mnt/later", "mnt/ssh", "out/build", "work\u00a0drive"}
+	away := []string{"app/yarn.lock", "back\\slash", "mnt/a b", "mnt/dav", "mnt/drive", "mnt/later", "mnt/ssh", "out/build", "work\u00a0drive"}
 	kinds := map[string]string{
 		"mnt/drive": "fuse.rclone", "mnt/a b": "nfs4", "mnt/ssh": "fuse.sshfs", "back\\slash": "cifs", "mnt/dav": "fuse", "mnt/later": "autofs",
 		"work\u00a0drive": "fuse.rclone", "out/build": "nfs", // no walk goes there, but Syft and a full scan do
-		"vault": "fuse.gocryptfs", "disk": "ext4", "usb": "fuseblk",
+		"app/yarn.lock": "nfs4", // one file
+		"vault":         "fuse.gocryptfs", "disk": "ext4", "usb": "fuseblk",
 	}
 	lines := []string{at(1, 1, "/", "btrfs"), "malformed", at(2, 1, base+"X/mnt", "nfs"), at(3, 1, base+"/over", "nfs"), at(4, 3, base+"/over", "btrfs")}
 	put(t, base, "over/package-lock.json", "{}")
 	put(t, base, "work/package-lock.json", "{}")
 	for dir, kind := range kinds {
 		lines = append(lines, at(len(lines)+10, 1, base+"/"+dir, kind))
-		put(t, base, dir+"/package-lock.json", "{}")
+		if !strings.HasSuffix(dir, ".lock") {
+			put(t, base, dir+"/package-lock.json", "{}")
+		}
 	}
+	put(t, base, "app/yarn.lock", "")
 	mounts(t, lines...)
 
 	v := inventory(t, base, Options{Home: base})

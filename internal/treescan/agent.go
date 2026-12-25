@@ -193,6 +193,7 @@ func stageFiles(base string, inv *discovery.Inventory, mode, own string) ([]stri
 				return nil // an unreadable subtree is not in the copy
 			case entry.IsDir() && (path == own || slices.Contains(inv.Nested, path) || slices.Contains(inv.Remote, path)):
 				return filepath.SkipDir
+			case slices.Contains(inv.Remote, path): // a file mounted from another machine
 			case entry.Name() == npmrc && !entry.Type().IsRegular():
 				files = append(files, path)
 				if entry.IsDir() {

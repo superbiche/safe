@@ -263,7 +263,7 @@ func (r *run) bind(request scancache.Request, base string, inv *discovery.Invent
 		return scancache.Binding{}, err
 	}
 	files = append(files, extra...)
-	in := scancache.Inputs{Root: base, Tools: map[string]string{}, Roots: inv.Roots, Files: files}
+	in := scancache.Inputs{Root: base, Tools: map[string]string{}, Roots: inv.Roots, Files: files, NotEntered: inv.Remote}
 	for _, tool := range cachedTools {
 		in.Tools[tool] = r.tools.Resolve(tool)
 	}
