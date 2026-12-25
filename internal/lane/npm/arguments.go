@@ -341,6 +341,8 @@ func carries(name, value string) bool {
 	switch name {
 	case "--omit", "--include":
 		return value == "dev" || value == "optional" || value == "peer"
+	case "--lockfile-version":
+		return value == "2" || value == "3"
 	case "--registry":
 		// A login in the address would be repeated in what the lane says.
 		return !strings.Contains(value, "@") && (strings.HasPrefix(value, "https://") || strings.HasPrefix(value, "http://"))

@@ -79,6 +79,7 @@ func TestAnOptionReachesBothNpmRunsOrIsRefused(t *testing.T) {
 		{"install a --registry=https://me:word@r.example/", "", "", "", "the option --registry, which cannot"},
 		{"ci --no-color --unicode", "ci", "", "", ""},
 		{"ci --json", "", "", "", "the option --json, which cannot"},
+		{"install --lockfile-version=1", "", "", "", "the option --lockfile-version, which cannot"},
 		{"install --install-strategy=nested", "", "", "", "the option --install-strategy, which cannot"},
 		{"--ignore-scripts --omit dev install a", "install --ignore-scripts --omit=dev a", "--omit=dev", "", ""},
 		{"install -D -- a b", "install -D a b", "", "", ""},

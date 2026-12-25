@@ -89,7 +89,8 @@ func (c *command) workspaces(r *lane.Run) *lane.Stop {
 		return stop
 	}
 	if !found.HasWorkspaces {
-		if c.choice.any {
+		// To take none of them is to say what is so.
+		if c.choice.any && (!c.choice.none || len(c.choice.named) > 0) {
 			return r.Unsupported("a workspace selection on a project whose package.json declares no workspaces").As(lane.CommandForm)
 		}
 		return nil
