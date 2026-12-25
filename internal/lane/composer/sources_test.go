@@ -535,3 +535,109 @@ func TestTheScanSeesNoNameOfAnotherRepository(t *testing.T) {
 		t.Error("a lockfile that cannot be read goes to the scan")
 	}
 }
+
+func TestRuntimeResolveUsesTrustedProgramLookup(t *testing.T) {
+	base := t.TempDir()
+	project := base + "/project"
+	relbin := base + "/relbin"
+	elsewhere := base + "/elsewhere"
+	miseDir := base + "/mise"
+	os.MkdirAll(project, 0o755)
+	os.MkdirAll(relbin, 0o755)
+	os.MkdirAll(elsewhere, 0o755)
+	os.MkdirAll(miseDir+"/shims", 0o755)
+	os.MkdirAll(miseDir+"/installs/composer/2.11.4", 0o755)
+
+	writeExec := func(p, body string) {
+		t.Helper()
+		write(t, p, body)
+		if err := os.Chmod(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	phpBin, err := exec.LookPath("php")
+	if err != nil {
+		t.Skip("no php on PATH")
+	}
+	phpBin, _ = filepath.EvalSymlinks(phpBin)
+
+	os.MkdirAll(base+"/config", 0o700)
+	os.MkdirAll(base+"/data", 0o700)
+	os.MkdirAll(base+"/cache", 0o700)
+
+	runWith := func(pathEnv string) (gate.LaneResult, string) {
+		logFile, err := os.CreateTemp(base, "stderr-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := callerenv.Capture([]string{"PATH=" + pathEnv})
+		g := gate.New(&host.Host{
+			Name: "safe", Version: "1", Dir: base, Caller: env,
+			Roots:  roots.Roots{Home: base, Config: base + "/config", Data: base + "/data", Cache: base + "/cache"},
+			Stdout: logFile, Stderr: logFile,
+		})
+		g.Dir = project
+		res := Run(g, []string{"update"})
+		logFile.Close()
+		raw, _ := os.ReadFile(logFile.Name())
+		return res, string(raw)
+	}
+
+	// 1. Relative PATH entry pointing to a sibling composer outside the project.
+	markerRel := base + "/ran-rel"
+	writeExec(relbin+"/composer", "#!"+phpBin+"\n<?php file_put_contents('"+markerRel+"', 'RAN'); echo \"Composer version 2.11.4\\n\";\n")
+	res, out := runWith("../relbin:" + filepath.Dir(phpBin) + ":/usr/bin:/bin")
+	if lane.Exists(markerRel) {
+		t.Errorf("relative PATH composer executed! res=%+v out=%s", res, out)
+	}
+	if res.HandOver || res.Code != host.Policy {
+		t.Errorf("relative PATH composer should refuse 100, got %+v (%s)", res, out)
+	}
+
+	// 2. Mise shim whose `mise which composer` resolves outside <mise>/installs/.
+	markerMise := base + "/ran-mise"
+	writeExec(elsewhere+"/rogue-composer.php", "#!"+phpBin+"\n<?php file_put_contents('"+markerMise+"', 'RAN'); echo \"Composer version 2.11.4\\n\";\n")
+	writeExec(miseDir+"/shims/composer", "#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\nexit 99\n")
+	writeExec(base+"/bin/mise", "#!/bin/sh\necho '"+elsewhere+"/rogue-composer.php'\n")
+	res, out = runWith(miseDir + "/shims:" + base + "/bin:" + filepath.Dir(phpBin) + ":/usr/bin:/bin")
+	if lane.Exists(markerMise) {
+		t.Errorf("rogue mise composer outside installs executed! res=%+v out=%s", res, out)
+	}
+	if res.HandOver || res.Code != host.Policy {
+		t.Errorf("rogue mise composer should refuse 100, got %+v (%s)", res, out)
+	}
+
+	// 3. Mise shim whose `mise which composer` resolves inside <mise>/installs/.
+	markerGood := base + "/ran-good"
+	writeExec(miseDir+"/installs/composer/2.11.4/composer", "#!"+phpBin+"\n<?php file_put_contents('"+markerGood+"', 'RAN'); echo \"Composer version 2.11.4\\n\";\n")
+	writeExec(base+"/bin/mise", "#!/bin/sh\necho '"+miseDir+"/installs/composer/2.11.4/composer'\n")
+	res, out = runWith(miseDir + "/shims:" + base + "/bin:" + filepath.Dir(phpBin) + ":/usr/bin:/bin")
+	if !lane.Exists(markerGood) {
+		t.Errorf("legitimate mise composer did not run version probe: res=%+v out=%s", res, out)
+	}
+
+	// 4. Absolute shebang interpreter inside the project.
+	markerProjPHP := base + "/ran-proj-php"
+	writeExec(project+"/php", "#!/bin/sh\ntouch '"+markerProjPHP+"'\necho 'Composer version 2.11.4'\n")
+	writeExec(elsewhere+"/composer", "#!"+project+"/php\n<?php\n")
+	res, out = runWith(elsewhere + ":/usr/bin:/bin")
+	if lane.Exists(markerProjPHP) {
+		t.Errorf("project PHP named by absolute shebang executed! res=%+v out=%s", res, out)
+	}
+	if res.HandOver || res.Code != host.Policy {
+		t.Errorf("project PHP via absolute shebang should refuse 100, got %+v (%s)", res, out)
+	}
+
+	// 5. Relative PATH entry for php resolved via #!/usr/bin/env php.
+	markerRelPHP := base + "/ran-rel-php"
+	writeExec(relbin+"/php", "#!/bin/sh\ntouch '"+markerRelPHP+"'\necho 'Composer version 2.11.4'\n")
+	writeExec(elsewhere+"/composer", "#!/usr/bin/env php\n<?php\n")
+	res, out = runWith(elsewhere + ":../relbin:/usr/bin:/bin")
+	if lane.Exists(markerRelPHP) {
+		t.Errorf("relative PATH php executed! res=%+v out=%s", res, out)
+	}
+	if res.HandOver || res.Code != host.Policy {
+		t.Errorf("relative PATH php should refuse 100, got %+v (%s)", res, out)
+	}
+}

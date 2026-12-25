@@ -4,7 +4,6 @@ package composer
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -43,8 +42,9 @@ var errNoComposer = errors.New("no non-wrapper composer on PATH, or none that an
 // unfit is a Composer that is there and that the lane cannot follow.
 type unfit struct {
 	why string
-	// file is its place in the project, for one that lies there.
-	file string
+	// refuse stops the command without routing to one-shot, even on an
+	// established project.
+	refuse bool
 }
 
 func (u unfit) Error() string { return u.why }
@@ -64,8 +64,21 @@ func (rt *runtime) resolve() error {
 	php := interpreter
 	if !filepath.IsAbs(php) {
 		if php, err = rt.find(interpreter); err != nil {
+			var odd unfit
+			if errors.As(err, &odd) {
+				return odd
+			}
 			return unfit{why: "a Composer whose PHP (" + interpreter + ") is not on PATH"}
 		}
+	} else {
+		real, err := filepath.EvalSymlinks(php)
+		if err != nil || !plainProgram(real) {
+			return unfit{why: "a Composer whose PHP (" + interpreter + ") cannot be started"}
+		}
+		if lane.Inside(real, rt.run.Project) {
+			return unfit{why: "a Composer whose PHP (" + interpreter + ") lies in the project", refuse: true}
+		}
+		php = real
 	}
 	if !plainProgram(php) {
 		return unfit{why: "a Composer whose PHP (" + interpreter + ") cannot be started"}
@@ -74,33 +87,18 @@ func (rt *runtime) resolve() error {
 	return nil
 }
 
-// find is the real file behind a name on the caller's PATH. Behind a version
-// manager's shim, the manager says which one it runs in the project. A program
-// that lies in the project is the project's, and nothing of that is judged
-// yet.
+// find is the real file behind a name on the caller's PATH, resolved through
+// lane.Program so relative PATH entries, project binaries and version-manager
+// answers outside the manager's installations are refused.
 func (rt *runtime) find(tool string) (string, error) {
-	g := rt.run.Gate
-	path, managed, err := g.Lookup(tool)
-	if err != nil {
+	path, why := lane.Program(rt.run.Gate, rt.run.Child, tool, rt.run.Project)
+	if why != "" {
+		return "", unfit{why: why, refuse: true}
+	}
+	if path == "" {
 		return "", errNoComposer
 	}
-	if managed {
-		manager, found, refusal := g.FindManager()
-		if refusal != nil {
-			return "", unfit{why: refusal.Reason}
-		}
-		if !found {
-			return "", errNoComposer
-		}
-		cmd := g.Host.AsCaller(context.Background(), manager, "which", tool)
-		var answer bytes.Buffer
-		cmd.Dir, cmd.Stdout = rt.run.Project, &answer
-		if rt.run.Child(cmd, managerLimit) != 0 {
-			return "", errNoComposer
-		}
-		path = strings.TrimRight(answer.String(), "\n")
-	}
-	real, err := filepath.EvalSymlinks(g.Path(path))
+	real, err := filepath.EvalSymlinks(path)
 	if err == nil {
 		real, err = filepath.Abs(real)
 	}
@@ -108,13 +106,10 @@ func (rt *runtime) find(tool string) (string, error) {
 		return "", errNoComposer
 	}
 	if lane.Inside(real, rt.run.Project) {
-		return "", unfit{"a " + tool + " that lies in the project", strings.TrimPrefix(real, rt.run.Project+"/")}
+		return "", unfit{why: "a " + tool + " that lies in the project", refuse: true}
 	}
 	return real, nil
 }
-
-// managerLimit ends a manager that waits for something.
-const managerLimit = time.Minute
 
 func plainProgram(path string) bool {
 	info, err := os.Stat(path)
