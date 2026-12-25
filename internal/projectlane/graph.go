@@ -106,6 +106,11 @@ type Occurrence struct {
 	// Artifact). npm's graph leaves it out: its paths say it.
 	NamedBy []string `json:"named_by,omitempty"`
 
+	// Unattested says why no public record speaks for the artifact, and
+	// Established that it is no introduction all the same (see Artifact).
+	Unattested  string `json:"unattested,omitempty"`
+	Established bool   `json:"established,omitempty"`
+
 	// coverName and coverVersion name the covering artifact of a covered
 	// member: the identity a standing acceptance has to match.
 	coverName, coverVersion string
@@ -477,6 +482,18 @@ func sortedIdentities(set map[Identity]struct{}) []Identity {
 		return identities[i].Version < identities[j].Version
 	})
 	return identities
+}
+
+// Branches are the distinct identities of the public registry's branches. No
+// advisory speaks for a branch, but a record of malware is about the package.
+func (g Graph) Branches() []Identity {
+	seen := map[Identity]struct{}{}
+	for _, occurrence := range g.Occurrences {
+		if occurrence.Unattested == UnattestedBranch {
+			seen[occurrence.Identity()] = struct{}{}
+		}
+	}
+	return sortedIdentities(seen)
 }
 
 // Names returns the distinct names of the graph's occurrences, sorted.

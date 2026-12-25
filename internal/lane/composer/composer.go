@@ -45,6 +45,12 @@ type command struct {
 	hasLock, auth bool
 
 	settings settings
+	// own is the project's composer.json, and known what a plan is compared
+	// with (sources.go).
+	own   manifest
+	known *states
+	// patches are what composer-patches puts in the packages of the plan.
+	patches map[string][]patch
 	// plan is what the judged composer.lock lists, and events what Composer
 	// would have run around the installation.
 	plan   *lockfile
@@ -86,11 +92,11 @@ func (*command) TreeDir() string   { return "vendor" }
 func (*command) TreeRecord() string { return "" }
 
 func (*command) Covered() string {
-	return "change the command, or the project, to a form the lane covers (composer install, update, require or remove on Packagist packages), then retry"
+	return "change the command, or the project, to a form the lane covers (composer install, update, require or remove with the default vendor directory), then retry"
 }
 
 func (*command) CoveredProject() string {
-	return "tagged packages from Packagist, the default vendor directory, plugins that change no installed package"
+	return "packages with a commit or an archive over TLS or SSH, path packages inside the project, the default vendor directory, plugins that change no installed package"
 }
 
 func (*command) Exact(version string) bool {
@@ -187,7 +193,11 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	case err == errNoComposer:
 		return &lane.Stop{Code: 127, Line: "safe: gate: composer: command not found (" + err.Error() + ")"}
 	case err != nil:
-		return r.Unsupported(err.Error()).As(lane.ManagerCapability)
+		var files []string
+		if odd, ok := err.(unfit); ok && odd.file != "" {
+			files = append(files, odd.file)
+		}
+		return r.OutOfReach(err.Error(), files...)
 	}
 	if r.Storage.Prepare("composer-cache", "composer-archives", "state") != nil {
 		return lane.Broken("safe's lane storage cannot be established as private", "fix the safe data directory and retry — safe doctor")
@@ -236,9 +246,9 @@ func pinned(r *lane.Run) bool {
 	return false
 }
 
-// Graph reads a composer.lock. An entry the lane cannot hold to Packagist is
-// kept as one of no registry: Read and Resolve end the command before a plan
-// has one, and in a baseline it is only what the plan is compared with.
+// Graph reads a composer.lock. An entry the lane cannot hold to its source is
+// kept as one of no kind: Read and Resolve end the command before a plan has
+// one, and in a baseline it is only what the plan is compared with.
 func (c *command) Graph(r *lane.Run, path string, hosts projectlane.Hosts) (projectlane.Graph, error) {
 	raw, err := lane.ReadFile(path)
 	if err != nil {
@@ -254,11 +264,17 @@ func (c *command) Graph(r *lane.Run, path string, hosts projectlane.Hosts) (proj
 	}
 	artifacts := make([]projectlane.Artifact, 0, len(lock.packages))
 	for _, p := range lock.packages {
-		a := projectlane.Artifact{Name: p.name, Version: p.version, Source: p.url, Hash: p.hash(), Path: p.path(), Dev: p.dev}
-		if p.problem() == "" {
+		a := projectlane.Artifact{Name: p.name, Version: p.version, Source: p.address(), Hash: p.hash(), Path: p.path(), Dev: p.dev, Unattested: p.unattested()}
+		switch {
+		case p.problem() != "":
+			a.Kind, a.Unattested = projectlane.KindUnknown, ""
+		case p.local():
+			a.Kind = projectlane.KindLocal
+		case p.packagist:
 			a.Registry = registryHost
-		} else {
-			a.Kind = projectlane.KindUnknown
+		}
+		if a.Unattested != "" && path == r.Plan.Lockfile {
+			a.Established = c.states(r).established(p)
 		}
 		if slices.Contains(named, p.name) {
 			a.NamedBy = []string{""}
