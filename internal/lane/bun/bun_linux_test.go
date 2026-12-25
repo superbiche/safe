@@ -1,6 +1,7 @@
 package bun
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -207,5 +208,64 @@ func TestReadSettingsRejectsCallerChosenXdgConfigHome(t *testing.T) {
 	r2 := &lane.Run{Gate: &gate.Gate{Host: h2}, Manager: c2, Project: proj}
 	if stop := c2.readSettings(r2); stop == nil {
 		t.Fatalf("readSettings accepted cafile from caller-chosen HOME: passed=%v", c2.settings.passed)
+	}
+}
+
+func TestPublicationHarvestsOnlyAfterVerification(t *testing.T) {
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	dataDir := dir + "/data"
+	storage, err := lane.NewStorage(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Prepare("bun-packages"); err != nil {
+		t.Fatal(err)
+	}
+	scratch := dir + "/scratch"
+	proj := dir + "/projection"
+	os.MkdirAll(scratch+"/home", 0o700)
+	os.MkdirAll(proj, 0o700)
+	hash := hashOf("l")
+	lock := `{"lockfileVersion":1,"configVersion":1,"workspaces":{"":{"name":"root","dependencies":{"left":"1.0.0"}}},"packages":{"left":["left@1.0.0","",{},"` + hash + `"]}}`
+	os.WriteFile(proj+"/bun.lock", []byte(lock), 0o644)
+	plan, err := readLockfile([]byte(lock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := noSettings()
+	s.public()
+	c := &command{
+		projection: proj,
+		plan:       plan,
+		settings:   s,
+		rt:         runtime{scratch: scratch, version: "1.5.0"},
+		live:       map[string]string{"bun.lock": "before"},
+	}
+	r := &lane.Run{Storage: storage, Scratch: scratch}
+	req, stop := c.Publication(r)
+	if stop != nil {
+		t.Fatalf("Publication stopped: %+v", stop)
+	}
+	// Simulate Bun having extracted a package into the command cache.
+	put(t, scratch+"/cache/left@1.0.0@@@1/package.json", `{"name":"left","version":"1.0.0"}`)
+	// A failing tree (wrong version) must NOT harvest into the shared store.
+	badTree := dir + "/bad-tree"
+	put(t, badTree+"/left/package.json", `{"name":"left","version":"9.9.9"}`)
+	report, err := req.Layout.Check(context.Background(), map[string]string{"": badTree})
+	if err != nil || len(report.Problems) == 0 {
+		t.Fatalf("expected verification failure on mismatched tree: err=%v report=%+v", err, report)
+	}
+	if entries, _ := os.ReadDir(storage.Dir("bun-packages")); len(entries) != 0 {
+		t.Fatalf("store harvested cache before tree verification succeeded: %v", entries)
+	}
+	// A valid tree DOES harvest into the shared store.
+	goodTree := dir + "/good-tree"
+	put(t, goodTree+"/left/package.json", `{"name":"left","version":"1.0.0"}`)
+	report, err = req.Layout.Check(context.Background(), map[string]string{"": goodTree})
+	if err != nil || len(report.Problems) != 0 {
+		t.Fatalf("expected clean verification on valid tree: err=%v report=%+v", err, report)
+	}
+	if entries, _ := os.ReadDir(storage.Dir("bun-packages")); len(entries) != 1 {
+		t.Fatalf("expected valid tree to harvest into store, got %d entries", len(entries))
 	}
 }
