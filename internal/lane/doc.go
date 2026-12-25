@@ -30,8 +30,8 @@
 //
 // A [Manager] brings what only it knows. npm's is internal/lane/npm,
 // Composer's internal/lane/composer, Yarn's internal/lane/yarn, Go's
-// internal/lane/golang, Cargo's internal/lane/cargo. For another
-// one:
+// internal/lane/golang, Cargo's internal/lane/cargo, uv's
+// internal/lane/uv. For another one:
 //
 //  1. Write a package next to it whose Run reads the command word and calls
 //     [Do]. Every exported method of the manager is called by [Do], in the
@@ -49,7 +49,8 @@
 //     run it: a signal then ends it and everything it started.
 //  5. Graph reads that plan, and the lockfiles it is compared with.
 //  6. Admit and Publication say what is published, which files must be
-//     unchanged, and which command installs the plan as it is.
+//     unchanged, and which command installs the plan as it is. A [Finisher]
+//     then does what is left in the project.
 //  7. Again words a command that asks for other versions, for a refusal to
 //     propose (candidates.go). Releases has a List then: the versions that
 //     exist.

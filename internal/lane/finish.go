@@ -54,10 +54,12 @@ func (r *Run) finish(stop *Stop, ended syscall.Signal) gate.LaneResult {
 		}
 	}
 	switch {
+	case stop == nil && r.Plan.Then != nil:
+		return gate.LaneResult{HandOver: true, Args: r.Plan.Then}
 	case stop == nil:
 		return gate.LaneResult{}
 	case stop.Route == HandOver:
-		return gate.LaneResult{HandOver: true}
+		return gate.LaneResult{HandOver: true, Args: stop.Args}
 	case stop.Route == Unresolved:
 		return gate.LaneResult{Unresolved: true}
 	}

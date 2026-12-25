@@ -146,6 +146,9 @@ Go and Cargo have it too (`internal/lane/golang`, `internal/lane/cargo`), also i
 judged before starts at once, with no scan and no network; one that brings new modules or crates is judged before anything compiles. See
 [configuration](configuration.md#the-go-project-lane).
 
+And uv (`internal/lane/uv`: `uv sync`, `add`, `remove`, `lock` and `run` in a project), on the same terms: dependencies are installed from
+wheels, and `.venv` is published only when it is the judged plan. See [configuration](configuration.md#the-uv-project-lane).
+
 ## Release Binaries
 
 Release binaries (GitHub, GitLab and similar release assets) are installed

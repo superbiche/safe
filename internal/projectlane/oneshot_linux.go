@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -517,8 +518,8 @@ func Resolve(dirs []string, needManifest bool) ([]OneShotPlan, error) {
 				info, err := os.Lstat(fmt.Sprintf("/proc/self/fd/%d/%s", file.Fd(), name))
 				return err == nil && info.Mode().IsRegular()
 			}
-			if !regular("package.json") && !regular("composer.json") {
-				err = fmt.Errorf("no package.json or composer.json in %q: only a project the lane covers can be put on the one-shot route", plan.Path)
+			if !slices.ContainsFunc([]string{"package.json", "composer.json", "pyproject.toml"}, regular) {
+				err = fmt.Errorf("no package.json, composer.json or pyproject.toml in %q: only a project the lane covers can be put on the one-shot route", plan.Path)
 			}
 		}
 		file.Close()

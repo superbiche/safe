@@ -1842,6 +1842,66 @@ When `install.sh` installs wrappers and the lane is on, it runs the same bounded
 | `non_canonical_registry` | `config` | `registry` — default registry is not `https://registry.npmjs.org/` | remove the default registry override (scope private registries via `safe run private-registry add`) |
 | `private_store_unreadable`, `invariant`, `changed_config`, `config_discover_failed`, `config_audit_failed`, `cooldown_policy` | `config` | config/store key (`private-registries`, `install.cooldown_days`, `npmrc`, etc.) that cannot be read or held across runs | fix the store or configuration, update npm, or rerun `install.sh` |
 
+### The uv project lane
+
+This lane is in front of the compiled gate, which no release runs yet: until then `safe gate uv` keeps the ordinary gate.
+
+`uv sync`, `add`, `remove`, `lock` and `run` in a project go through the project lane, on the same switch as npm's (`install.project_lane`).
+They are judged by what they introduce: an advisory that was there before the command is reported and does not stop it. The baseline, the
+evidence, the cooldown, the questions at the operator's terminal and the standing decision per project (`safe run one-shot-project add`) are the
+ones described above. `uv pip`, `uv tool` and `pip` keep the ordinary gate, and so do `uv run --no-project` and a script with its own list of
+dependencies.
+
+**Plan and installation.** A `uv.lock` that still fits the project is kept, byte for byte. Otherwise uv writes the plan in a copy of the project,
+with builds off. The judged plan is installed in a new `.venv` that takes the place of the old one, with `uv.lock` and `pyproject.toml`. Because
+the environment is new each time, packages added to it by hand (`uv pip install`) are not in it any more, and the report names them. The groups
+and extras that `uv sync --inexact`, `uv add` and `uv run` would leave there are installed again. uv 0.11 is the oldest release the lane follows.
+uv is found once, by absolute path, and one that lies in the project is not followed. Its cache is one of safe's own.
+
+**`uv run`.** When `uv.lock` fits the project and `.venv` fits `uv.lock`, by uv's own offline checks, there is nothing to judge and the program
+starts at once. Otherwise the missing packages are judged and installed first. In both cases the command then goes on with `--no-sync`, through
+the ordinary gate, which audits the packages of `--with`.
+
+**Wheels first, builds last.** No code of a package runs before the plan is judged, and none is built from source: every package the machine needs
+must have a wheel. The project's own packages (and those of the workspace, or of a directory named in `[tool.uv.sources]`) are built after the
+judged environment is in place, offline, with build requirements that were judged with the plan. That works for the backends hatchling,
+setuptools, flit, poetry-core, uv_build and pdm, whose demands are known without a run.
+
+**The interpreter.** The lane takes one that is on the machine: the one of `--python`, of `.python-version`, of your own configuration, or of the
+environment that is there. It downloads none itself.
+
+**Cooldown.** uv leaves out versions younger than your window when it writes the plan (`exclude-newer`), and that filter does not stay in
+`uv.lock`. It only helps uv choose. What decides is safe's own reading of PyPI, by the newest file of a release, since a file can be added to an
+old version.
+
+**What holds `.venv` to the plan.** Before it is published:
+
+- uv has checked each wheel it downloaded against the sha256 in the judged `uv.lock`;
+- the environment has exactly the packages, by name and version, that the plan installs on this machine;
+- every file is one that the `RECORD` of a wheel lists, with its digest, or one of the few a virtual environment consists of.
+
+Not proved: that a wheel already in the lane's cache still has the digest it had when uv fetched it; the programs in `.venv/bin`; the files
+`--compile-bytecode` writes; and what the build backend of the project's own packages does. A `.pth` file of a package runs whenever Python starts,
+so a package that has one runs code at the first `uv run`.
+
+**Not covered.** The ordinary gate takes the command, after one line that says so, when the project is an established one and the lane cannot
+carry one of these:
+
+- in the project: a package from git, from an address or from a file; a package without a wheel for this machine; another build backend (maturin,
+  for example); an index that you did not register; a `[tool.uv]` setting the lane does not know; an interpreter that is not on this machine;
+- in the command or the environment: `uv add` of a path, a git address or with `--editable`; `--find-links`, `--no-binary`, `--active`,
+  `--isolated`, `--offline`, `--no-build-isolation`; `UV_CONSTRAINT` (with `uv add`), `UV_FIND_LINKS`, `UV_PROJECT_ENVIRONMENT` and the like.
+
+What the project has counts as established when the committed files had the very same thing, whatever else was edited since. For the command and
+the environment, `pyproject.toml`, `uv.lock` and `uv.toml` must be the committed ones. Otherwise the command is refused, and the operator can
+confirm that one command at their terminal. `uv remove` is never refused for such a cause.
+A uv older than 0.11 and a `.venv` that is a link go to the ordinary gate in any case: they belong to the machine, not to a change.
+
+**Private indexes and credentials.** An index registered with `safe run private-registry add` is followed. `UV_INDEX_<NAME>_USERNAME` and
+`_PASSWORD` are given to uv only for an index that you registered or that your own `uv.toml` defines, so a project cannot name one to receive
+them. A keyring is asked when your configuration, the project or the command turns it on; it answers for the address a password was stored under.
+None of these values is printed or written.
+
 ## Audit Machine Config
 
 Default machine config:
