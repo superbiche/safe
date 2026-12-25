@@ -145,6 +145,8 @@ The Yarn Berry lane (`internal/lane/yarn`) is in front of the compiled gate and
 serves no installed command yet. Its acceptance is
 `tests/install/project_lane_yarn.sh`.
 
+So is the Bun lane (`internal/lane/bun`), for a text `bun.lock`. Its acceptance is `tests/install/project_lane_bun.sh`.
+
 ### pnpm acceptance tests for slice 1
 
 In pnpm 12.18.0 an existing critical advisory stopped an unattended,
