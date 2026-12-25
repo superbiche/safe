@@ -805,3 +805,20 @@ func TestACommandThatAnotherProgramStarts(t *testing.T) {
 		t.Errorf("%+v", stop)
 	}
 }
+
+func TestVerificationFailureNamesItsCauseWithoutEmptyParens(t *testing.T) {
+	r, _ := newRun(t, php{})
+	// When tree verification errors before producing a TreeReport, Detail holds the reason.
+	stop := r.bindOutcome(projectlane.BindRequest{}, projectlane.BindReport{
+		Outcome: "verification_failed",
+		Detail:  "the staged tree could not be verified: Composer installed no vendor directory",
+	})
+	if strings.Contains(stop.Stake, "()") || !strings.Contains(stop.Stake, "Composer installed no vendor directory") {
+		t.Errorf("with detail: %q", stop.Stake)
+	}
+	// When neither Problems nor Detail is present, no empty parentheses are printed.
+	stop = r.bindOutcome(projectlane.BindRequest{}, projectlane.BindReport{Outcome: "verification_failed"})
+	if strings.Contains(stop.Stake, "()") {
+		t.Errorf("without detail: %q", stop.Stake)
+	}
+}
