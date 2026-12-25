@@ -244,3 +244,21 @@ func TestPnpmUsesKnownTreesAndRejectsSymlinkedMemberTree(t *testing.T) {
 		t.Fatalf("symlinked member node_modules was not rejected: %+v", stop)
 	}
 }
+
+func TestCopyFileRejectsIntermediateSymlink(t *testing.T) {
+	proj, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	os.WriteFile(outside+"/secret.patch", []byte("OUTSIDE-SECRET"), 0o600)
+	if err := os.Symlink(outside, proj+"/patches"); err != nil {
+		t.Fatal(err)
+	}
+	c := &command{snapshot: t.TempDir(), live: map[string]string{}}
+	r := &lane.Run{Gate: &gate.Gate{Host: &host.Host{}}, Manager: c, Project: proj}
+	stop := c.copyFile(r, "patches/secret.patch")
+	if stop == nil {
+		t.Fatalf("copyFile read outside project through intermediate symlink: %q", c.read("patches/secret.patch"))
+	}
+}

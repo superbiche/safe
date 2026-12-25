@@ -131,10 +131,11 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 }
 
 func (c *command) copyFile(r *lane.Run, name string) *lane.Stop {
-	if !lane.Regular(r.Project + "/" + name) {
+	file := filepath.Clean(r.Project + "/" + name)
+	if !lane.Regular(file) || lane.Physical(file) != file {
 		return r.Unsupported("a " + laneredact.Text(name) + " that is missing, a link or a special file")
 	}
-	raw, err := lane.ReadFile(r.Project + "/" + name)
+	raw, err := lane.ReadFile(file)
 	if err == nil {
 		err = lane.WriteFile(c.snapshot+"/"+name, raw)
 	}
