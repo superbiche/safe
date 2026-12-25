@@ -15,6 +15,7 @@ import (
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/roots"
 )
 
@@ -210,5 +211,36 @@ func TestIgnoreWorkspaceWithWorkspaceFileIsCollected(t *testing.T) {
 	}
 	if stop := r.Decide(snap, ".npmrc"); stop == nil || !strings.Contains(stop.Stake, "--ignore-workspace") {
 		t.Errorf("expected --ignore-workspace decision, got %+v", stop)
+	}
+}
+
+func TestPnpmUsesKnownTreesAndRejectsSymlinkedMemberTree(t *testing.T) {
+	if _, ok := any(&command{}).(lane.Settler); ok {
+		t.Error("pnpm must rely on projectlane known trees instead of project-local Settler")
+	}
+	base := projectlane.BindRequest{Publish: []projectlane.File{{Rel: "pnpm-lock.yaml", Content: []byte("a")}}}
+	c1 := &command{rt: runtime{version: "12.30.1"}, age: map[string]json.RawMessage{"nodeLinker": json.RawMessage(`"isolated"`)}}
+	c2 := &command{rt: runtime{version: "12.30.1"}, age: map[string]json.RawMessage{"nodeLinker": json.RawMessage(`"hoisted"`)}}
+	c3 := &command{rt: runtime{version: "12.30.1"}, line: commandLine{prod: true}, age: map[string]json.RawMessage{"nodeLinker": json.RawMessage(`"isolated"`)}}
+	if k1, k2, k3 := c1.treeKey(base), c2.treeKey(base), c3.treeKey(base); k1 == "" || k1 == k2 || k1 == k3 {
+		t.Errorf("treeKey did not separate settings/groups: %q %q %q", k1, k2, k3)
+	}
+
+	proj := t.TempDir()
+	snap := t.TempDir()
+	outside := t.TempDir()
+	os.MkdirAll(proj+"/packages/one", 0o755)
+	os.WriteFile(proj+"/package.json", []byte(`{"name":"root"}`), 0o644)
+	os.WriteFile(proj+"/pnpm-workspace.yaml", []byte("packages:\n  - packages/*\n"), 0o644)
+	os.WriteFile(proj+"/packages/one/package.json", []byte(`{"name":"one"}`), 0o644)
+	if err := os.Symlink(outside, proj+"/packages/one/node_modules"); err != nil {
+		t.Fatal(err)
+	}
+	c := &command{snapshot: snap}
+	h := &host.Host{Roots: roots.Roots{Home: t.TempDir(), Config: t.TempDir()}}
+	r := &lane.Run{Gate: &gate.Gate{Host: h}, Manager: c, Project: proj}
+	stop := c.copyProject(r)
+	if stop == nil || !strings.Contains(stop.Stake, "packages/one/node_modules") {
+		t.Fatalf("symlinked member node_modules was not rejected: %+v", stop)
 	}
 }

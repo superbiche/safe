@@ -117,6 +117,11 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 	if stop := c.workspaces(r); stop != nil {
 		return stop
 	}
+	for _, dir := range c.members {
+		if info, err := os.Lstat(at(dir + "/node_modules")); !c.line.lockOnly && err == nil && !info.IsDir() {
+			return r.Unsupported("a " + laneredact.Text(dir+"/node_modules") + " that is a symbolic link or not a directory")
+		}
+	}
 	for _, file := range c.workspace.patches {
 		if stop := c.copyFile(r, file); stop != nil {
 			return stop

@@ -85,8 +85,6 @@ type command struct {
 
 	plan    *lockfile
 	changed []string
-	// inPlace: pnpm finds nothing to install for this command.
-	inPlace bool
 	// at is where each package of the plan is in the installed tree.
 	at map[string][]string
 	// rebuilds are the names of the packages the scripts report lists.

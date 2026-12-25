@@ -99,9 +99,6 @@ func (c *command) resolution(r *lane.Run) *lane.Stop {
 			return c.keep(r)
 		}
 		if hasLock && !c.line.resolve {
-			if c.nothingToDo(r) {
-				return nil
-			}
 			if _, code := c.rt.run(c.projection, c.ages(false), c.check()...); code == 0 && c.untouched(r) {
 				return nil
 			}
@@ -122,9 +119,6 @@ func (c *command) check() []string {
 // keep makes the lockfile on disk the plan, byte for byte, once pnpm's own
 // frozen check accepts it.
 func (c *command) keep(r *lane.Run) *lane.Stop {
-	if c.nothingToDo(r) {
-		return nil
-	}
 	if said, code := c.rt.run(c.projection, c.ages(false), c.check()...); code != 0 {
 		return failed(r, "pnpm's own frozen check failed", said, code, "run pnpm install first, so that the lockfile fits the manifests, then retry")
 	}
@@ -401,6 +395,14 @@ func (c *command) Publication(r *lane.Run) (request projectlane.BindRequest, sto
 	request.Layout.Members = c.members
 	request.Layout.Check = c.verify(r)
 	request.Layout.Assumptions = assumptions
+	request.Layout.Key = c.treeKey(request)
+	request.Layout.Mark = ".modules.yaml"
+	request.Layout.Fresh = slices.Contains(c.line.quiet, "--force")
+	request.Layout.NoSeed = true
+	request.Layout.Artifacts = map[string]string{}
+	for pkg, e := range c.plan.packages {
+		request.Layout.Artifacts[pkg] = e.integrity
+	}
 	request.Env = slices.Concat(c.rt.env, c.ages(false))
 	request.Argv = slices.Concat([]string{c.rt.path}, c.line.settings, []string{"install", "--frozen-lockfile"}, c.line.groupFlags(), c.line.both)
 	return request, stop
