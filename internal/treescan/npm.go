@@ -31,7 +31,8 @@ func npmRegistry(dir string) (flags []string, ok bool) {
 		return nil, false
 	}
 	for _, refusal := range projectlane.AdmitNpmrc(raw) {
-		if !otherSetting.MatchString(refusal.Text) || strings.EqualFold(strings.TrimSuffix(refusal.Text, "[]"), "registry") {
+		key := strings.ToLower(strings.TrimSuffix(refusal.Text, "[]"))
+		if !otherSetting.MatchString(refusal.Text) || key == "registry" || strings.HasSuffix(key, ":registry") {
 			return nil, false
 		}
 	}
@@ -43,9 +44,9 @@ func npmRegistry(dir string) (flags []string, ok bool) {
 	return nil, true
 }
 
-// otherSetting is the plain name of a setting. What the reader refuses under
-// any other text may be a registry npm would find there.
-var otherSetting = regexp.MustCompile(`^(@[A-Za-z0-9~][A-Za-z0-9._~-]*:registry|//\S+|_?[A-Za-z][A-Za-z0-9-]*(\[\])?)$`)
+// otherSetting is the plain name of a non-registry setting. What the reader
+// refuses under any other text may be a registry npm would find there.
+var otherSetting = regexp.MustCompile(`^(//\S+|_?[A-Za-z][A-Za-z0-9-]*(\[\])?)$`)
 
 // stageNpm writes the directory an npm audit runs in: the lockfile npm would
 // read, without the private packages, and the manifest. Nothing else of the
