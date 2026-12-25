@@ -26,8 +26,8 @@ type desk struct {
 	// answers are the documents of the network by address; a query of the
 	// advisory database is answered by its package and version.
 	answers map[string]string
-	asking  sync.Mutex
 	asked   []string // every address, with the body of a query
+	asking  sync.Mutex
 	// published counts how many times the peers were told of a change.
 	published int
 }

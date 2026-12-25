@@ -12,12 +12,26 @@ import (
 
 func TestParse(t *testing.T) {
 	words := func(line string) commandLine { return parse(strings.Fields(line)) }
+	// A word that is not pnpm's own help keeps the command in the lane.
+	for _, line := range []string{"add x -- --help", "add x --unknown -h"} {
+		if c := words(line); c.verb != "add" || c.refused == "" {
+			t.Errorf("%q is %q, refused: %q", line, c.verb, c.refused)
+		}
+	}
+	if c := words("add x --config.tag=next"); c.refused != "" {
+		t.Error("another tag than latest is refused:", c.refused)
+	}
 	for line, verb := range map[string]string{
 		"install": "install", "i": "install", "add x@1.0.0": "add", "install x@1.0.0": "add", "i -D x": "add", "up": "update", "upgrade x": "update", "un x": "remove", "rm x": "remove",
 		"uni x": "remove", "dedupe": "dedupe", "prune --prod": "prune", "ci": "ci", "clean-install": "ci", "it": "install-test", "-C packages/a add x": "add", "add -- x": "add", "--filter w... install": "install",
-		"--reporter silent update": "update",
+		"--reporter silent update": "update", "recursive install": "install", "m add x": "add",
+		// How or where the packages are put down, or a source that is judged.
+		"install --store-dir /tmp/x --offline --cpu=arm64 --ignore-scripts=false": "install", "install --filter [origin/main]": "install", "update -i": "update",
+		"add --allow-build=x x": "add", "add --prod x --config.registry=https://x --@s:registry https://y": "add", "install --config.offline=true --config.nodeLinker=pnp": "install",
+		"add x --userconfig f --no-proxy z": "add",
 		// Not the lane's: the gate has them as before.
 		"import": "", "run build": "", "exec x": "", "dlx x": "", "audit --fix": "", "": "", "--version": "",
+		"add --help": "", "install -h": "", "add -h x": "", "-r update --help": "", "install --version": "", "update --tag -h x": "update",
 	} {
 		c := words(line)
 		if c.verb != verb {
@@ -28,20 +42,30 @@ func TestParse(t *testing.T) {
 		}
 	}
 	for line, want := range map[string]string{
-		"add x -- --y": "a dash", "install --store-dir /tmp/x": "--store-dir", "install --config.registry=https://x": "--config.registry", "update -i": "-i", "ci x": "naming packages",
-		"install --filter": "without its value", "install --filter [origin/main]": "changed in git", "install --ignore-scripts=false": "--ignore-scripts=false", "install --virtual-store-dir=x": "--virtual-store-dir",
-		"add --lockfile-dir .. x": "--lockfile-dir", "install --new-option": "--new-option", "add --allow-build=x x": "--allow-build", "remove --save-exact x": "--save-exact", "add --prod x": "--prod",
+		"add x -- --y": "a dash", "ci x": "naming packages", "install --filter": "without its value", "add --lockfile-dir .. x": "--lockfile-dir", "install --new-option": "--new-option",
+		"install --config.pnpmfile=x": "--pnpmfile", "install --lockfile=false": "--no-lockfile", "add --config x": "a configuration dependency", "remove --save-exact x": "--save-exact",
+		"update -i --filter [main]": "changed in git", "install --env-file=x": "--env-file",
 	} {
 		if c := words(line); !strings.Contains(c.refused, want) {
 			t.Errorf("%q: %q does not name %q", line, c.refused, want)
 		}
 	}
 	c := words("-C a add --save-exact -D x@1.0.0 --filter=w y@2.0.0 --reporter=silent -r")
-	if c.dir != "a" || !slices.Equal(c.specs, []string{"x@1.0.0", "y@2.0.0"}) || !slices.Equal(c.projected, []string{"--save-exact", "-D", "--filter=w", "--recursive"}) {
+	if c.dir != "a" || !slices.Equal(c.specs, []string{"x@1.0.0", "y@2.0.0"}) || !slices.Equal(c.projected, []string{"--save-exact", "-D", "--recursive"}) || !slices.Equal(c.filters, []string{"--filter=w"}) || c.inGit {
 		t.Errorf("an add is read as %+v", c)
 	}
-	if c = words("-F w -r install --prod"); !slices.Equal(c.widened, []string{"-F=w"}) || len(c.projected) > 0 || c.groups() != (groups{prod: true, optional: true}) || !slices.Equal(c.groupFlags(), []string{"--prod"}) {
+	if c = words("-F w -r install --prod"); !slices.Equal(c.placed, []string{"--filter=w"}) || len(c.projected) > 0 || c.groups() != (groups{prod: true, optional: true}) || !slices.Equal(c.groupFlags(), []string{"--prod"}) {
 		t.Errorf("a selection of an install is read as %+v", c)
+	}
+	if c = words("add x --filter ...[main]"); !c.inGit || c.refused != "" {
+		t.Errorf("%+v", c)
+	}
+	c = words("ci -C a --store-dir /s --offline --prod --config.nodeLinker=hoisted --no-hoist --config.auto-install-peers --reporter=silent")
+	if got, want := strings.Join(c.install(), " "), "ci --frozen-lockfile --ignore-scripts --dir=a --prod --config.node-linker=hoisted --config.hoist=false --config.auto-install-peers=true --store-dir=/s --offline --reporter=silent"; got != want {
+		t.Errorf("pnpm installs with\n%s\nnot\n%s", got, want)
+	}
+	if c = words("add x --offline --no-ignore-scripts"); !slices.Equal(c.install(), []string{"install", "--frozen-lockfile", "--no-ignore-scripts"}) || !c.offline {
+		t.Errorf("%v", c.install())
 	}
 	if c = words("add -g x"); !c.global {
 		t.Error("a global add is not seen")
@@ -90,12 +114,17 @@ nodeLinker: hoisted
 		t.Errorf("%+v", w)
 	}
 	for text, doubt := range map[string]string{
-		"configDependencies:\n  x: 1.0.0+sha512-aa\n": "configDependencies", "settingOfTomorrow: true\n": "settingOfTomorrow", "nodeLinker: pnp\n": "nodeLinker: pnp",
-		"enableGlobalVirtualStore: true\n": "enableGlobalVirtualStore", "injectWorkspacePackages: true\n": "injectWorkspacePackages", "patchedDependencies:\n  a: ../a.patch\n": "no file of the project",
-		"registries:\n  default: https://evil.test/\n": "default registry", "- a\n": "not a map", "catalog: [a]\n": "not a map", "pnpmfile: x.cjs\n": "pnpmfile", "virtualStoreDir: ../x\n": "virtualStoreDir",
+		"configDependencies:\n  x: 1.0.0+sha512-aa\n": "configDependencies", "settingOfTomorrow: true\n": "settingOfTomorrow", "nodeLinker: other\n": "nodeLinker: other",
+		"injectWorkspacePackages: true\n": "injectWorkspacePackages", "patchedDependencies:\n  a: ../a.patch\n": "no file of the project",
+		"registries:\n  default: https://evil.test/\n": "default registry", "- a\n": "not a map", "catalog: [a]\n": "not a map", "pnpmfile: x.cjs\n": "pnpmfile",
 	} {
 		if w, err := readWorkspace([]byte(text)); err != nil || !strings.Contains(strings.Join(w.doubts, "\n"), doubt) {
 			t.Errorf("%q: %v %q", text, err, w.doubts)
+		}
+	}
+	for _, text := range []string{"nodeLinker: pnp\n", "enableGlobalVirtualStore: true\n", "virtualStoreDir: ../x\n", "symlink: false\n"} {
+		if w, err := readWorkspace([]byte(text)); err != nil || len(w.doubts) > 0 || len(w.placed) != 1 {
+			t.Errorf("%q is judged, and pnpm installs: %v %+v", text, err, w)
 		}
 	}
 	if w, err := readWorkspace(nil); err != nil || len(w.doubts) > 0 {
@@ -118,7 +147,7 @@ func TestGroupedSettings(t *testing.T) {
 }
 
 func TestFollows(t *testing.T) {
-	for name, want := range map[string]bool{"python_enabled": false, "node_linker": true, "minimum_release_age": true, "offline": false, "tag": false, "global_pnpmfile": false, "https_proxy": true, "modules_dir": false, "of_tomorrow": false} {
+	for name, want := range map[string]bool{"python_enabled": false, "node_linker": true, "minimum_release_age": true, "offline": false, "tag": true, "global_pnpmfile": false, "https_proxy": true, "modules_dir": false, "of_tomorrow": false} {
 		if follows(camel(name)) != want {
 			t.Errorf("%s (%s) is followed: %v", name, camel(name), !want)
 		}
@@ -312,11 +341,16 @@ func TestLockfileDoubts(t *testing.T) {
 	}
 	for name, text := range map[string]string{
 		"no package behind a snapshot": change("  c@2.0.0: {}\n", "  c@2.0.0: {}\n\n  d@1.0.0: {}\n"), "no snapshot of a package": change("  c@2.0.0: {}\n", ""),
-		"a dependency of nothing": change("p: 2.0.0", "p: 3.0.0"), "no project": change("  .:", "  packages/y:"), "nothing": "",
+		"a dependency of nothing": change("p: 2.0.0", "p: 3.0.0"), "nothing": "",
 	} {
 		if _, err := readLockfile([]byte(text)); err == nil {
 			t.Errorf("%s: it is read", name)
 		}
+	}
+	// A workspace can do without a manifest at its root: the lane compares the
+	// projects with those it found.
+	if l, err := readLockfile([]byte(change("  .:", "  packages/y:"))); err != nil || slices.Contains(l.projects(), "") || !slices.Contains(l.projects(), "packages/y") {
+		t.Error("a lockfile without the root project:", err)
 	}
 	if _, err := readLockfile([]byte(change("'9.0'", "'6.0'"))); !errors.Is(err, errLockVersion) {
 		t.Error(err)
@@ -343,6 +377,37 @@ func TestPlatform(t *testing.T) {
 	} {
 		if c.on.excludes(c.e) != c.want {
 			t.Errorf("%+v on %+v", c.e, c.on)
+		}
+	}
+}
+
+func TestInstalled(t *testing.T) {
+	lock := func(importers, packages, snapshots string) *lockfile {
+		l, err := readLockfile([]byte("lockfileVersion: '9.0'\nimporters:\n  .:\n" + importers + "packages:\n" + packages + "snapshots:\n" + snapshots))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	const (
+		a, b     = "    dependencies:\n      a: {specifier: 1.0.0, version: 1.0.0}\n", "    devDependencies:\n      b: {specifier: 1.0.0, version: 1.0.0}\n"
+		pa, pb   = "  a@1.0.0:\n    resolution: {integrity: sha512-a}\n", "  b@1.0.0:\n    resolution: {integrity: sha512-b}\n"
+		sa, sb   = "  a@1.0.0: {}\n", "  b@1.0.0: {}\n"
+		anotherA = "  a@1.0.0:\n    resolution: {integrity: sha512-other}\n"
+	)
+	all, prod := groups{true, true, true}, groups{prod: true, optional: true}
+	plan := lock(a+b, pa+pb, sa+sb)
+	for _, c := range []struct {
+		what string
+		tree *lockfile
+		g    groups
+		want bool
+	}{
+		{"the same", plan, all, true}, {"without the development ones, as asked", lock(a, pa, sa), prod, true}, {"without them, not asked", lock(a, pa, sa), all, false},
+		{"with them, not asked", plan, prod, false}, {"another archive", lock(a+b, anotherA+pb, sa+sb), all, false}, {"a package of an older lockfile", lock(a+b, pa+pb+"  c@1.0.0:\n    resolution: {integrity: sha512-c}\n", sa+sb+"  c@1.0.0: {}\n"), all, false},
+	} {
+		if got := plan.installed(c.tree, c.g); got != c.want {
+			t.Errorf("%s: %t", c.what, got)
 		}
 	}
 }

@@ -1,12 +1,14 @@
 package pkgaudit
 
 import (
+	"bytes"
 	"io"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -312,8 +314,7 @@ func (b *batch) classify(state string) {
 			}
 		}
 	}
-	bandsOf := map[string]map[string]string{}
-	var unread []string
+	read, wanted := map[string]map[string]string{}, []string{}
 	for _, id := range sortedKeys(carriers) {
 		bands, stamp := map[string]string{}, b.stamp(id)
 		for _, name := range names(carriers[id]) {
@@ -321,36 +322,36 @@ func (b *batch) classify(state string) {
 				bands[name] = band
 			}
 		}
-		if bandsOf[id] = bands; len(bands) < len(names(carriers[id])) {
-			unread = append(unread, id)
+		if read[id] = bands; len(bands) < len(names(carriers[id])) {
+			wanted = append(wanted, id)
 		}
 	}
+	records := b.fetchRecords(wanted, func(id string) []string { return names(carriers[id]) })
 	var fresh []projectlane.AdvisoryReading
-	at := b.now().Unix()
-	for i, answer := range b.fetchAll(unread, carriers) {
-		id := unread[i]
-		if answer.gap != "" {
-			b.lose(id+": "+answer.gap, carriers[id]...)
-			delete(carriers, id)
-			continue
+	for _, id := range sortedKeys(carriers) {
+		if b.stopped() {
+			return
 		}
-		bandsOf[id] = answer.bands
-		for name, band := range answer.bands {
-			reading := projectlane.AdvisoryReading{
-				AdvisoryKey: projectlane.AdvisoryKey{ID: id, Modified: b.stamp(id), Package: name}, Severity: band, Fetched: at,
+		bands := read[id]
+		if record := records[id]; record != nil {
+			b.host.Stderr.Write(record.said.Bytes()) //nolint:errcheck // nobody is left to tell
+			if record.gap != "" {
+				b.lose(id+": "+record.gap, carriers[id]...)
+				continue
 			}
-			if band == withdrawnBand {
-				reading.Severity, reading.Withdrawn = "", true
+			bands = record.bands
+			for name, band := range bands {
+				reading := projectlane.AdvisoryReading{
+					AdvisoryKey: projectlane.AdvisoryKey{ID: id, Modified: b.stamp(id), Package: name}, Severity: band, Fetched: record.at,
+				}
+				if band == withdrawnBand {
+					reading.Severity, reading.Withdrawn = "", true
+				}
+				fresh = append(fresh, reading)
 			}
-			fresh = append(fresh, reading)
 		}
-	}
-	if b.stopped() {
-		return
-	}
-	for id, packages := range carriers {
-		for _, p := range packages {
-			if band := bandsOf[id][p.Name]; band != withdrawnBand {
+		for _, p := range carriers[id] {
+			if band := bands[p.Name]; band != withdrawnBand {
 				p.bands[id] = band
 			}
 		}
@@ -370,34 +371,62 @@ func names(packages []*batchPackage) []string {
 	return slices.Compact(all)
 }
 
-type bandsRead struct {
+// recordsAtOnce is how many records are fetched at the same time.
+const recordsAtOnce = 8
+
+const recordNotFetched = "OSV advisory fetch failed"
+
+// advisoryRecord is what one fetch gave.
+type advisoryRecord struct {
 	bands map[string]string
 	gap   string
+	said  bytes.Buffer // by curl, on stderr
+	at    int64
 }
 
-// fetchAll reads the records of several advisories side by side: the database
-// gives one record for each request.
-func (b *batch) fetchAll(ids []string, carriers map[string][]*batchPackage) []bandsRead {
-	answers := make([]bandsRead, len(ids))
-	slots := make(chan struct{}, 8)
-	var all sync.WaitGroup
-	for i, id := range ids {
-		slots <- struct{}{}
-		all.Go(func() {
-			defer func() { <-slots }()
-			answers[i].bands, answers[i].gap = b.fetchBands(id, names(carriers[id]))
+// fetchRecords fetches the records of these advisories, a few at a time, in
+// their order. It decides nothing: the caller reads the results in that order,
+// so that the first failure is the same one whichever answer came first. When
+// a failure stops the batch, no fetch starts after it, and what was not
+// fetched has a gap.
+func (b *batch) fetchRecords(ids []string, names func(id string) []string) map[string]*advisoryRecord {
+	records := make([]*advisoryRecord, len(ids))
+	for i := range records {
+		records[i] = &advisoryRecord{gap: recordNotFetched}
+	}
+	var next atomic.Int64
+	var failed atomic.Bool
+	var fetchers sync.WaitGroup
+	for range min(recordsAtOnce, len(ids)) {
+		fetchers.Go(func() {
+			for b.ctx.Err() == nil && !failed.Load() {
+				i := int(next.Add(1)) - 1
+				if i >= len(ids) {
+					return
+				}
+				record := records[i]
+				record.at = b.now().Unix()
+				record.bands, record.gap = b.fetchBands(&record.said, ids[i], names(ids[i]))
+				if record.gap != "" && !b.evidence {
+					failed.Store(true)
+				}
+			}
 		})
 	}
-	all.Wait()
-	return answers
+	fetchers.Wait()
+	byID := map[string]*advisoryRecord{}
+	for i, id := range ids {
+		byID[id] = records[i]
+	}
+	return byID
 }
 
 // fetchBands reads the record of an advisory, and gives its band for each
 // package. A record that is not the one asked for says nothing.
-func (b *batch) fetchBands(id string, names []string) (map[string]string, string) {
-	raw, err := b.get(osvAPI+"vulns/"+url.PathEscape(id), 8)
+func (b *batch) fetchBands(stderr io.Writer, id string, names []string) (map[string]string, string) {
+	raw, err := b.getSaying(stderr, osvAPI+"vulns/"+url.PathEscape(id), 8)
 	if err != nil {
-		return nil, "OSV advisory fetch failed"
+		return nil, recordNotFetched
 	}
 	value, err := decode(raw)
 	record, isObject := value.(map[string]any)

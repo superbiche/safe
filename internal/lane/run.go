@@ -89,6 +89,12 @@ type Manager interface {
 	StartupInput(*Run) bool
 }
 
+// Settler is a manager that can tell that the installed tree is already the
+// one of the plan. The lane then installs nothing.
+type Settler interface {
+	Settled(*Run) bool
+}
+
 // Plan is what a manager established about the command.
 type Plan struct {
 	// Frozen: the command installs the lockfile as it is and introduces nothing
@@ -98,6 +104,9 @@ type Plan struct {
 	// the option the manager has for it asked.
 	DryRun, LockOnly bool
 	LockOnlyOption   string
+	// InstalledBy says what installs the published lockfile after a lane that
+	// only judges it.
+	InstalledBy string
 	// Roots are the packages the command names with an exact version.
 	Roots []projectlane.NamedRoot
 	// Targets are the workspaces the named packages go to, "" for the root.
@@ -414,4 +423,14 @@ func (r *Run) left(limit time.Duration) time.Duration {
 		return limit
 	}
 	return min(limit, time.Until(r.until))
+}
+
+// Converse runs a command of the manager that asks at the terminal. It stays
+// in the lane's process group, or it could not read there, and has no limit: a
+// person answers.
+func (r *Run) Converse(cmd *exec.Cmd) int {
+	r.checkpoint()
+	code := host.ExitCode(cmd.Run())
+	r.checkpoint()
+	return code
 }
