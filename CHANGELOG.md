@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- OSV advisory matching compares package names in their ecosystem's normal form (PEP 503 for PyPI, lowercase for Packagist, hyphen/underscore-folded for crates.io), and malformed range annotations no longer downgrade a valid severity band.
 - Security: registry and package URLs whose username or password holds `@` (or a uv named index) no longer leak credentials into audit output, logs, receipts, check files or `curl` process arguments.
 - Security: empty or dangling private-registry trust stores and repeated `follow.signers` keys in `config.json` now fail closed instead of reverting private namespaces to public.
 - Security: when the local blocklist cannot be read, prior approvals, host-allow pins and followed or peer decisions no longer let an install pass unattended; the operator terminal keeps its confirmation.

@@ -7,6 +7,7 @@ import (
 
 	"github.com/superbiche/safe/internal/cvss"
 	"github.com/superbiche/safe/internal/kev"
+	"github.com/superbiche/safe/internal/privtrust"
 )
 
 // Bands of severity, by rank. An unknown one can be anything: it ranks just
@@ -55,15 +56,30 @@ func objects(value any) ([]map[string]any, error) {
 	return out, nil
 }
 
+// normalAdvisoryName is the normal form of a package name in its OSV ecosystem.
+func normalAdvisoryName(ecosystem, name string) string {
+	switch ecosystem {
+	case "PyPI":
+		return privtrust.NormalizeName("python", name)
+	case "Packagist":
+		return strings.ToLower(name)
+	case "crates.io":
+		return strings.ReplaceAll(strings.ToLower(name), "_", "-")
+	}
+	return name
+}
+
 // affectedEntries are the parts of an OSV record about one package.
 func affectedEntries(record map[string]any, ecosystem, name string) ([]map[string]any, error) {
 	all, err := objects(record["affected"])
 	if err != nil {
 		return nil, err
 	}
+	want := normalAdvisoryName(ecosystem, name)
 	var own []map[string]any
 	for _, entry := range all {
-		if text(member(entry, "package", "ecosystem")) == ecosystem && text(member(entry, "package", "name")) == name {
+		if text(member(entry, "package", "ecosystem")) == ecosystem &&
+			normalAdvisoryName(ecosystem, text(member(entry, "package", "name"))) == want {
 			own = append(own, entry)
 		}
 	}
