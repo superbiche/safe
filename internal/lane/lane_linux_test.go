@@ -498,6 +498,10 @@ func TestThePreviousTreesRecordIsReadOnceAndNeverThroughALink(t *testing.T) {
 	}
 	unreadable("a pipe")
 	os.Remove(record)
+	write(t, record, "{}")
+	os.Truncate(record, maxTreeRecord+1)
+	unreadable("a record above the limit")
+	os.Remove(record)
 	os.Symlink(os.DevNull, record)
 	unreadable("a link")
 	os.RemoveAll(r.Project + "/node_modules")

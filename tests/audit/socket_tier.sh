@@ -1018,7 +1018,7 @@ expect_rc 20 'a real malware BLOCK still exits 20, distinct from infrastructure 
 # Infra-only WARN at the INSTALL GATE is exit 11 — a missing signal the operator
 # may deliberately override at the TTY, distinct from a plain WARN (10) that
 # routes to host-allow. safe/AGENTS.md "Operator override is mandatory at every
-# terminus" (2026-09-07). The override itself lives in bin/safe / gate-lib; here
+# terminus" (2026-09-07). The override itself is the gate's (internal/gate); here
 # we only prove the audit CLASSIFIES and SIGNALS it.
 prepare_case infra-only-gate-fail
 run_check fail --gate install --op install

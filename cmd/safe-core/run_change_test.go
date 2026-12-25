@@ -14,52 +14,13 @@ import (
 	"github.com/superbiche/safe/internal/runstore"
 )
 
-func TestRetiredWriterProtocols(t *testing.T) {
-	previous := loadRoots
-	loadRoots = func() (roots.Roots, error) {
-		t.Fatal("looked up roots for a retired writer")
-		return roots.Roots{}, os.ErrInvalid
-	}
-	t.Cleanup(func() { loadRoots = previous })
-	reject := func(args ...string) {
-		t.Helper()
-		in := strings.NewReader("caller")
-		var out, diag strings.Builder
-		if rc := run(args, in, &out, &diag); rc != 2 || in.Len() != 6 || out.Len() != 0 || diag.Len() != 0 {
-			t.Fatalf("%q: rc=%d, remaining=%d, stdout=%q, stderr=%q", args, rc, in.Len(), out.String(), diag.String())
-		}
-	}
-	for _, verb := range []string{"link", "link-force", "unlink"} {
-		reject("run-link", verb)
-		reject("run-link", verb, "--checked")
-	}
-	for _, label := range []string{"interactive", "non-tty"} {
-		reject("run-change", "block", "add", label, "90", "pkg")
-		reject("run-change", "host-allow", "remove", label, "90", "pkg")
-		reject("run-change", "scripts-allow", "remove", label, "90", "pkg")
-		reject("run-change", "one-shot-project", "add", label, "90")
-		reject("run-change", "private-registry", "remove", label, "90", "init", "id")
-	}
-}
-
 func TestNativeGrantBoundary(t *testing.T) {
 	home := t.TempDir()
 	useRoots(t, home)
 	for _, args := range [][]string{{"host-allow", "add", "example@1.2.3", "--accept-block"}, {"host-allow", "update", "example@1.2.3", "--bad"}, {"one-shot-project", "add"}, {"one-shot-project", "rm", "--", "a\nb"}, {"one-shot-project", "remove"}, {"scripts-allow", "add", "example@1.2.3", "--bad"}} {
-		nativeList(t, 102, append([]string{"--no-init"}, args...)...)
-		var reply, diag bytes.Buffer
-		if args[1] == "rm" {
-			args[1] = "remove"
-		}
-		argv := append([]string{"run-change", args[0], args[1], "checked-interactive", "90"}, args[2:]...)
-		in := strings.NewReader("operator input")
-		if rc := run(argv, in, &reply, &diag); rc != 0 || reply.String() != "run-change/2\x00"+args[0]+"\x00"+args[1]+"\x00102\x00end\x00" || !strings.Contains(diag.String(), "operator terminal") || in.Len() != 14 {
-			t.Fatal(args, rc, reply.String(), diag.String())
-		}
-	}
-	for _, words := range []string{"", "host-allow add checked-interactive 90", "host-allow update checked-interactive 90", "host-allow remove checked-interactive 90", "host-allow remove checked-non-tty 90 a b", "scripts-allow add checked-interactive 1 pkg", "scripts-allow remove checked-interactive 90", "one-shot-project list checked-interactive 90", "one-shot-project add bad 90", "scripts-allow remove checked-interactive 90 a b"} {
-		if rc := runChange(strings.Fields(words), nil, io.Discard, io.Discard); rc != 2 {
-			t.Fatal(words, rc)
+		_, diag := nativeList(t, 102, append([]string{"--no-init"}, args...)...)
+		if !strings.Contains(diag, "operator terminal") {
+			t.Fatal(args, diag)
 		}
 	}
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
@@ -311,74 +272,5 @@ func TestScriptFollowedRegistry(t *testing.T) {
 				t.Error("grant store changed")
 			}
 		})
-	}
-}
-
-func TestCheckRunChange(t *testing.T) {
-	for _, tc := range []struct {
-		family, verb string
-		operator     bool
-	}{
-		{"block", "add", false}, {"block", "remove", false}, {"block", "import", false},
-		{"host-allow", "add", true}, {"host-allow", "update", true}, {"host-allow", "remove", false},
-		{"scripts-allow", "add", true}, {"scripts-allow", "remove", false},
-		{"one-shot-project", "add", true}, {"one-shot-project", "remove", true},
-		{"private-registry", "add", true}, {"private-registry", "remove", true}, {"private-registry", "forget-origin", true},
-	} {
-		t.Run(tc.family+"/"+tc.verb, func(t *testing.T) {
-			check := func(body, code string) {
-				t.Helper()
-				var out, diag bytes.Buffer
-				rc := run([]string{"run-change-check", tc.family, tc.verb}, strings.NewReader(body), &out, &diag)
-				wantRC, want := 3, ""
-				if code != "" {
-					wantRC = 0
-					want = strings.Join([]string{"run-change-check/1", tc.family, tc.verb, code, "end", ""}, "\x00")
-				}
-				if rc != wantRC || out.String() != want || diag.Len() != 0 {
-					t.Fatalf("rc=%d out=%q diag=%q for %q", rc, out.String(), diag.String(), body)
-				}
-			}
-			frame := func(code string) string {
-				return strings.Join([]string{"run-change/2", tc.family, tc.verb, code, "end", "rc=0", "end", ""}, "\x00")
-			}
-			for _, code := range []string{"0", "1", "4", "102", "100", "00", "-1", ""} {
-				want := ""
-				if code == "0" || code == "1" || (code == "4" && tc.family == "one-shot-project") || (code == "102" && tc.operator) {
-					want = code
-				}
-				check(frame(code), want)
-			}
-			good := frame("0")
-			for _, bad := range []string{"", good[:len(good)-1], good + good, strings.Replace(good, "/2", "/1", 1),
-				strings.Replace(good, tc.family, "other", 1), strings.Replace(good, "\x00"+tc.verb+"\x00", "\x00list\x00", 1),
-				strings.Replace(good, "end", "private-marker", 1), strings.Replace(good, "rc=0", "rc=3", 1)} {
-				check(bad, "")
-			}
-		})
-	}
-	for _, args := range [][]string{nil, {"block"}, {"unknown", "add"}, {"block", "update"}, {"host-allow", "list"}, {"one-shot-project", "add", "extra"}} {
-		if rc := checkRunChange(args, nil, io.Discard); rc != 2 {
-			t.Fatal(args, rc)
-		}
-	}
-}
-
-func TestCheckedChangeWriter(t *testing.T) {
-	home := t.TempDir()
-	useRoots(t, home)
-	for _, context := range []string{"interactive", "non-tty"} {
-		var reply, diag bytes.Buffer
-		input := strings.NewReader("caller")
-		rc := run([]string{"run-change", "scripts-allow", "add", "checked-" + context, "90", "pkg@1.2.3"}, input, &reply, &diag)
-		if rc != 0 || reply.String() != "run-change/2\x00scripts-allow\x00add\x00102\x00end\x00" || input.Len() != 6 || !strings.Contains(diag.String(), "operator terminal") {
-			t.Fatal(context, rc, reply.String(), diag.String())
-		}
-	}
-	if rc := runChange([]string{"block", "add", "checked-", "90", "pkg"}, nil, io.Discard, io.Discard); rc != 2 {
-		t.Fatal(rc)
-	}
-	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
-		t.Fatal(entries, err)
 	}
 }

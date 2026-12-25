@@ -34,12 +34,6 @@ func parseHostExport(raw []byte) (map[string]json.RawMessage, string, error) {
 	return doc, day, nil
 }
 
-// ValidHostExport checks the unsigned v1 envelope without changing its bytes.
-func ValidHostExport(raw []byte) bool {
-	_, _, err := parseHostExport(raw)
-	return err == nil
-}
-
 // SignedHostExport adds origin metadata to the checked portable export.
 func SignedHostExport(raw []byte, host, stamp string) ([]byte, error) {
 	doc, day, err := parseHostExport(raw)

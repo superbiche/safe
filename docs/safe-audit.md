@@ -1147,6 +1147,12 @@ appends each root's document as it completes, so a supervising process keeps wha
 batch. The answer of the batch has `schema_version`, `roots`, `cached_blocks` and `cache_gap` and no other member (what the gate could not tie to its plan is the gate's own statement, never asked of this reader). The mode is set by the parsed flag alone: a value of its internal variable in the environment is overwritten at
 start-up and reaches nothing. The normal paths of `package-audit` are unchanged.
 
+With `--batch`, the reading of the compiled lane, one call of `socket package shallow` scores up to 1,024 `roots` that have no
+score in the cache, and the scores are written to the cache. The answer has the same members and outcomes, except
+`consent_required`: a batch asks for no consent, since it costs what one package costs. Only an alert of type `malware` is
+`blocked`, in `roots` and in `cached_blocks`; every other finding is `adverse`. A package Socket has no reading of, or whose
+files it does not hold, is `pending`. After a call that fails, no other call is made. A private name is never sent.
+
 ### Project lane doors: `lane-acceptances` and `lane-revoke`
 
 Both commands require one JSON object on non-terminal stdin. The entire

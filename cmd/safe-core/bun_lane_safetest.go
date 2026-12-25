@@ -12,12 +12,9 @@ import (
 // safe-bun-lane is Bun's project lane in front of a gate that only says it was
 // reached, by a status of its own.
 func init() {
-	ports["safe-bun-lane"] = port{
-		start: func(h *host.Host, _ string, args []string) int {
-			g := gate.New(h)
-			g.Tools["bun"] = lane.Before(func(*gate.Gate, []string) int { return laneHandOver }, bun.Covers, bun.Run)
-			return g.Dispatch("bun", args)
-		},
-		covers: func(string, []string) bool { return true },
+	programs["safe-bun-lane"] = func(h *host.Host, _ string, args []string) int {
+		g := gate.New(h)
+		g.Tools["bun"] = lane.Before(func(*gate.Gate, []string) int { return laneHandOver }, bun.Covers, bun.Run)
+		return g.Dispatch("bun", args)
 	}
 }

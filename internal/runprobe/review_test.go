@@ -3,8 +3,6 @@ package runprobe
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,11 +10,7 @@ import (
 )
 
 func TestReviewClassification(t *testing.T) {
-	script, err := os.ReadFile("../../bin/safe-run")
 	set, _ := json.Marshal(infrastructure)
-	if err != nil || !strings.Contains(string(script), "HOST_ALLOW_REVIEW_INFRA_CAUSES='"+string(set)+"'\n") {
-		t.Fatal("infrastructure causes drift")
-	}
 	for _, tc := range []struct {
 		code         int
 		data, status string

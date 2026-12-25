@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -59,6 +60,7 @@ func Uninstall(version string, args []string) int {
 }
 
 func run(name, version string, args []string, usage string, do func(*session) error) int {
+	defer removeBuild()
 	h, code := host.StartInstaller(name, version)
 	if h == nil {
 		return code
@@ -91,6 +93,13 @@ func run(name, version string, args []string, usage string, do func(*session) er
 		return f.code
 	}
 	return 1
+}
+
+// removeBuild removes the directory install.sh built this program in.
+func removeBuild() {
+	if exe, err := os.Executable(); err == nil && strings.HasPrefix(filepath.Base(filepath.Dir(exe)), "safe-build.") {
+		os.RemoveAll(filepath.Dir(exe))
+	}
 }
 
 func (s *session) info(format string, args ...any) { s.say("36", format, args...) }

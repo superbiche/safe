@@ -66,7 +66,7 @@ Refusals are agent-legible. They start with `safe: BLOCKED` or `safe run: BLOCKE
 Install from source with Bash 5+, `jq` and a local Go toolchain that meets
 [go.mod](go.mod). The installer builds `safe-core` offline. The npm project
 lane requires npm 11.17.0 or newer. The wrappers work in any shell that
-finds them first on PATH. The installer also provides zsh completion.
+finds them first on PATH. The installer also provides bash completion.
 
 Recommended: Podman for sandboxed execution, `curl`, `tar`, `ssh`, and
 user-managed scanner binaries such as `osv-scanner`, `grype`, `syft`,

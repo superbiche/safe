@@ -124,11 +124,10 @@ mkdir -p "${WORK}/safe/bin" "${WORK}/control" "${WORK}/independent" "${WORK}/ins
 # shellcheck source=tests/lib/safe-core.sh
 . "${ROOT}/tests/lib/safe-core.sh"
 # An installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots. SAFE_TEST_PORT=safe starts the compiled dispatcher.
-programs() { # <dir> <program...>: the programs of the checkout, with the library beside them
+programs() { # <dir> <program...>: the programs of the checkout, with their lists beside them
   local dir="$1" prog
   shift
   for prog in "$@"; do safe_test_program "${ROOT}" "${dir}" "${prog}" || return 1; done
-  [[ ! -f "${ROOT}/lib/gate-lib.sh" ]] || ln -sf "${ROOT}/lib/gate-lib.sh" "${dir}/safe-gate-lib.sh"
   cp "${ROOT}/share/tools.list" "${dir}/safe-tools.list" && cp "${ROOT}/share/env.list" "${dir}/safe-env.list" && cp "${ROOT}/docs/contract/agent-contract.json" "${dir}/safe-agent-contract.json"
 }
 programs "${WORK}/safe/bin" safe safe-run || { fail "the programs of the layout"; exit 1; }

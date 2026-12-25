@@ -8,7 +8,6 @@ set -euo pipefail
 safe_test_setup_isolation || exit 1
 export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_RUN="$ROOT/bin/safe-run"
 . "$ROOT/tests/lib/safe-core.sh"
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
@@ -36,8 +35,8 @@ ln -s "$GNUPGHOME" "$HOME/.gnupg" || exit 1
 export PATH="$tmp/bin:$PATH"
 # the core is built once for the layout: a statement that carries closure_allowances is read through its repeated-key checker (ticket 1711)
 safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail 'the core could not be built'
-# a copy of safe-run that looks for its plain tools (the stub hostname and curl) in $tmp/bin first: the programs read no PATH of the caller's
-SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin" --seam SAFE_RUN_NO_INIT)")/safe-run"
+# safe_test_signed_runner puts the stub curl, with its parameters, in the place of the system's: the layout names no directory of stubs, which would be found first
+SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --seam SAFE_RUN_NO_INIT)")/safe-run"
 SAFE_AUDIT="${SAFE_RUN%/*}/safe-audit"
 cat > "$tmp/bin/hostname" <<'STUB'
 #!/usr/bin/env bash
@@ -62,7 +61,7 @@ native_follow() (
   file="$inbox/host-allow.fixture-peer.json"
   printf '%s\n' '{"schema":"safe-host-allow-export/2","host":"fixture-peer","exported_at":"2026-12-11T00:00:00Z","packages":{},"install_allowances":[{"ecosystem":"npm","name":"tool","version":"1.0.0","verdict":"GO"}]}' >"$file"
   gpg --no-options --batch --yes --armor --local-user "$fingerprint" --detach-sign --output "$file.asc" -- "$file"
-  follow() { PATH=/missing "$native/safe-core" run host-allow follow --from "$inbox" "$@" >"$tmp/body" 2>"$tmp/diag"; }
+  follow() { PATH=/missing "$native/safe-run" --no-init host-allow follow --from "$inbox" "$@" >"$tmp/body" 2>"$tmp/diag"; }
   rc=0
   follow || rc=$?
   [[ $rc == 1 && ! -s $tmp/body && ! -e $cfg/follow-state.json ]]
@@ -1036,28 +1035,6 @@ if pty_run "$SAFE_RUN" host-allow follow-signer add "$expiring_fingerprint" > "$
 cmp "$tmp/config-before.json" "$SAFE_RUN_CONFIG_DIR/config.json" || fail 'expired signer admission changed config'
 pass 'follow-signer add refuses revoked and expired primary keys at a real TTY'
 
-# Independently exercise the verification-status belt, including expired
-# signatures and adverse subkeys even when a primary itself is still usable.
-SAFE_TEST_RUN="$tmp/layout.front/safe-run" STATUS_FIXTURE_DIR="$tmp" SAFE_RUN_NO_INIT=1 bash -c '
-  set -euo pipefail
-  set -- version
-  source "$SAFE_TEST_RUN" >/dev/null
-  printf -v fp "%040X" 10
-  pins="[\"$fp\"]"
-  printf "[GNUPG:] VALIDSIG %s\n" "$fp" > "$STATUS_FIXTURE_DIR/status"
-  if follow_verified_primary "$STATUS_FIXTURE_DIR" "$pins" result; then exit 1; fi
-  for adverse in REVKEYSIG EXPKEYSIG EXPSIG; do
-    printf "[GNUPG:] GOODSIG fixture\n[GNUPG:] %s fixture\n[GNUPG:] VALIDSIG %s\n" "$adverse" "$fp" > "$STATUS_FIXTURE_DIR/status"
-    if follow_verified_primary "$STATUS_FIXTURE_DIR" "$pins" result; then exit 1; fi
-  done
-  for harmless in KEYEXPIRED KEYREVOKED; do
-    printf "[GNUPG:] GOODSIG fixture\n[GNUPG:] %s fixture\n[GNUPG:] VALIDSIG %s\n" "$harmless" "$fp" > "$STATUS_FIXTURE_DIR/status"
-    follow_verified_primary "$STATUS_FIXTURE_DIR" "$pins" result || exit 1
-    [[ $result == "$fp" ]] || exit 1
-  done
-' safe-run || fail 'verification-status belt accepted adverse status or rejected good-only status'
-pass 'verification status rejects adverse signature tokens but accepts key-level tokens with GOODSIG'
-
 # A trust change on an origin republishes its signed export in the same
 # gesture (operator ruling 2026-10-05). The host is an origin when its own
 # signed export already exists; follow.auto_export=false opts out.
@@ -1349,24 +1326,15 @@ cl_repeat() { # <label> <sed expression over the compact statement>
 }
 cl_repeat 'a repeated key in an entry' 's/"wait":true,/"wait":true,"wait":false,/'
 cl_repeat 'a repeated member' 's/}$/,"closure_allowances":[]}/'
-# no checker, no confirmations: the member grants nothing and one line says why (the runner finds the core beside itself)
-cl_sign '.'
-cl_core="$tmp/layout"   # the suite's own copy of the programs (safe_test_layout above)
-[[ -x "$cl_core/safe-core" ]] || fail "closure follow: the layout's core is not where the case looks ($cl_core)"
-mv "$cl_core/safe-core" "$cl_core/safe-core.off"
-rc=0; "$SAFE_RUN" host-allow follow --from "$cl_in" > "$tmp/output" 2>&1 </dev/null || rc=$?
-mv "$cl_core/safe-core.off" "$cl_core/safe-core"
-[[ "$rc" == 1 ]] && [[ "$(grep -c 'safe-core is not beside the runner' "$tmp/output")" == 1 ]] && jq -e '.origins.rainbow.closure_allowances == {}' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail "closure follow: without the core: $rc $(cat "$tmp/output")"
-pass 'a refused closure confirmation grants nothing, warns with its reason, and fails the follow while the valid entries commit; two entries for one artifact grant nothing; a member that is not a list, a repeated key and a missing checker grant nothing'
+pass 'a refused closure confirmation grants nothing, warns with its reason, and fails the follow while the valid entries commit; two entries for one artifact grant nothing; a member that is not a list, a repeated key grant nothing'
 
 # ---- Ticket 1711: the followers in the field ignore the member cleanly -----------------------------------------------------------------------------
 # A statement of this tree, with a closure_allowances member and an install allowance, is followed by the releases in the field (1.76.0, 1.77.0) as it
 # is today: exit 0, no warning, the install allowance kept, nothing granted from the new member. Their programs run only as release_follow.sh plays
 # an old one: extracted by `git archive` under this case's scratch, installed by their own installer, every command under `env -i` with HOME a
 # directory of the case. 1.76.0 takes its roots from HOME and the environment (the case asserts first that the stores it reads are under the case's
-# home and that it writes no roots record); 1.77.0 asks the system for the user's home, so its installer is a COPY whose lookup answers the case's
-# home (checked by safe_test_installer_copy) and every root is an argument, and the case reads the record it wrote and fails unless every path in it
-# is under the case.
+# home and that it writes no roots record); 1.77.0 asks the system for the user's home, so every root is an argument, and the case reads the record it
+# wrote and fails unless every path in it is under the case.
 printf '#!/usr/bin/env bash\nprintf "cl-oldfix\\n"\n' > "$tmp/bin/hostname"
 printf '{"packages":{}}\n' > "$SAFE_RUN_CONFIG_DIR/host-allow.json"
 jq -n --argjson c "$cl_valid" '{packages: {"npm:fresh-tool": {version: "2.0.0", verdict: "GO", reasons: [], evidence: "x", source: "implicit-default", first_allowed: "2026-10-01T00:00:00+00:00", last_used: "2026-10-01", times_used: 1}}, closure_confirmed: $c}' > "$SAFE_RUN_CONFIG_DIR/install-known.json"
@@ -1387,16 +1355,13 @@ old_follower_case() { # <commit> <version>
   H="$t/home"; rm -rf "$t"; mkdir -p "$H" "$t/tree" "$t/tmp" "$t/in"
   git -C "$ROOT" archive "$pin" | tar -x -C "$t/tree" || fail "$version: git archive failed"
   [[ "$(tr -d '[:space:]' < "$t/tree/VERSION")" == "$version" ]] || fail "$version: $pin is not that release"
-  local installer="$t/tree"
   local -a rootargs=()
   if grep -q '^safe_installer_passwd_home()' "$t/tree/install.sh"; then
-    safe_test_installer_copy "$t/tree" "$t/installer" "$H" || fail "$version: the passwd-home lookup of the installer copy was not replaced"
-    installer="$t/installer"
     rootargs=(--home-dir "$H" --bin-dir "$H/.local/bin" --config-dir "$H/.config/safe" --data-dir "$H/.local/share/safe")
   fi
   # GOFLAGS and the empty .git: as in old_updater_case of release_follow.sh (ticket 2564), v1.76.0 builds with Go's VCS stamp, which asks git about a directory above the scratch tree
   mkdir "$t/.git"
-  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" GOCACHE="$t/gocache" GOFLAGS=-buildvcs=false bash "$installer/install.sh" "${rootargs[@]}" --run > "$t/install.log" 2>&1 || fail "$version: the release's own installation failed: $(tail -n 3 "$t/install.log")"
+  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" GOCACHE="$t/gocache" GOFLAGS=-buildvcs=false bash "$t/tree/install.sh" "${rootargs[@]}" --run > "$t/install.log" 2>&1 || fail "$version: the release's own installation failed: $(tail -n 3 "$t/install.log")"
   # first, where it reads and writes: nothing outside the case
   if [[ -e "$H/.local/bin/safe-roots" ]]; then
     while IFS='=' read -r key path; do

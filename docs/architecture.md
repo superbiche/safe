@@ -8,6 +8,7 @@ safe
   audit    -> evidence and verdict engine
   install  -> audited npm host install, or safe run install with --sandbox
   vendor   -> safe vendor update
+  ref      -> reference clones of other projects
   setup    -> safe audit setup
   status   -> combined status
   doctor   -> local readiness diagnostics
@@ -18,14 +19,10 @@ runner invocations without changing their meaning. Direct binaries remain
 installed for compatibility and for scripts that intentionally call `safe-run`
 or `safe-audit`.
 
-The Bash entry point prepares the environment and locates its siblings.
-The installed Go dispatcher (`safe-core dispatch`) selects a fixed handler
-and how many leading words it consumes. Bash checks both against the
-invocation and hands the original remaining arguments and stdin to that
-handler. A malformed reply stops execution with exit 100. Help, version,
-status, doctor and explain keep their Bash routes for recovery. A checkout
-without a built core uses the same local routing table. Individual handlers
-can still require the core.
+All of them are one static binary, `safe-core`. `safe`, `safe-run` and
+`safe-audit` are links to it, and the name a program is started under selects
+what it does (`cmd/safe-core/programs.go`). `internal/dispatch` holds the
+commands that are the dispatcher's own.
 
 ## Components
 
@@ -80,7 +77,7 @@ as not advisory-audited.
 
 Unless the operator switched it off (`install.project_lane` is `false`, see
 [configuration](configuration.md)) the gate calls these commands for npm project commands (`install`, `update`, `ci`, `dedupe`, `prune`); with the switch off nothing calls them. Where each refusal of the lane leaves the operator is the table in [configuration](configuration.md#the-npm-project-lane-where-each-refusal-leaves-the-operator). The lane's own order of
-steps is the header comment of "Project lane (npm)" in `lib/gate-lib.sh`. The
+steps is `internal/lane/run.go`, and what a manager brings to it is in `internal/lane/doc.go`. The
 project lane judges an npm command on what it introduces and must then
 install exactly what was judged. That last step is `safe-core project-bind`
 (`internal/projectlane/transaction.go`), and the tree check it relies on is
@@ -198,12 +195,21 @@ mount. Any other `.safe-bind-*` directory (a name copied from a repository, one
 holding a journal, a link, a kept one) is left untouched and named in
 `recovery.left` with the reason. The record of a run killed after publication
 began says so; once a later run has published a whole tree, its reason says
-that too. Pruning removes only records it validated
+that too. The next command of the lane on the project says it first, before
+anything can refuse it: the manifest and the lockfile may be newer than what is
+installed, and which `npm install` to run before any code of the project. Pruning removes only records it validated
 (regular file of the user, right name, strict JSON, this project's identity)
 whose directory is gone. This run's own cleanup removes the directory it holds
 only if the name still refers to it. Limit: the record is not defended against a
 writer running as the same user, nor against an inode reused under the same
 128-bit random name.
+
+**Why every command builds the whole tree.** npm could start from a copy of the
+installed tree and fetch only the difference. The lane does not do it, because npm
+does not read the content of a package that is already there: a file someone changed
+in the old tree would be published as part of a judged one. Measured on npm 11.20.0
+and 12.2.3, `npm install` on such a copy keeps the changed file, `npm ci` restores it,
+and `project-tree` accepts both trees, since it compares identities and not content.
 
 **Files-only publication** (`project-bind --files-only --project <dir> (--lock-fd <n> |
 --take-lock) --state-dir <dir> --publish ... [--copy ...] --live ...`, with neither
@@ -378,8 +384,8 @@ run from the workspace root.
 
 - **npm aliases.** An alias dependency (`"string-width-cjs": "npm:string-width@^4.2.0"`) of an installed lockfile entry (a path with a `node_modules/` segment) is a registry package mounted under another directory name, and `project-admit` admits it (`checkAliasDep` in `internal/projectlane/admit.go`): the target after `npm:` must be one valid package name with a registry version, range or tag, or none (a nested alias, a file, URL or git target, an invalid name or a spelling npm rejects refuse, with the reason); the entry the edge reaches must be that package under its real name and not a link (`checkAliasEdges`): npm itself checks only the version there (arborist's `dep-valid.js`), so that a package published under the name of an alias directory and required by anything else in the graph would take the alias's place. The entry is found by npm's lookup (arborist's `node.js`: the node's own `node_modules`, then its resolve parent's, the nearest directory above that is itself a node, so a member inside a member looks in the enclosing member), with the walk the tree verifier's optional set uses (`walkLockEdges` in `optionalset.go`): one walk for every edge, bounded by the lockfile's bytes. Both names enter the set the registry rules and the private-namespace case folding apply to, and npm's own parser is asked about the alias exactly as the lockfile spells it (`checked` kind `alias`: it must read an alias for the same registry package) and about the target as a dependency (kind `dep`, never the `npm:` spelling); `tests/live/npm_spec_oracle.sh` holds the Go reading of an alias target to npm-package-arg's on its whole table of spellings. The root entry, a workspace member's entry, the manifests, the overrides and the command line keep refusing aliases in the lane; `project-admit --allow-registry-aliases` (`AllowRegistryAliases`), which only the gate's lockfile-only route sets (ticket 2479), extends the same reading of an alias (`checkAliasDep`, through `checkDep`) to a manifest and to the lockfile's root and member entries, never to an override, and changes nothing for an installed entry. After admission nothing else is alias-aware by exception: the graph reader already names the occurrence by its real name (`Name`) with the directory as `Alias`, the binding check holds the canonical tarball of the real name and version, evidence, cooldown, the Socket request and the difference are keyed by `(name, version)` of the real package, the blocklist is read on the real name and on the directory's (`blocklist_names`, `MaliceItem.Mounts`), the tree verifier compares the installed `package.json` with the entry's real name under the directory and follows edges by the directory's name, and the report carries the directories an introduced artifact is installed as (`installed_as`, omitted when empty) while refusals name both (`name@version installed as <directory>`).
 - **Selection options and working directory.** `-w`/`--workspace`, `--workspaces`/`--ws`, `--no-workspaces`, `--include-workspace-root`/`--iwr`, and `--no-include-workspace-root`/`--no-iwr` are accepted from the workspace root. `-w <value>` matches an exact member name, a normalized relative member path (collapsing repeated `/`, stripping leading `./` and trailing `/`), or members exactly one segment below a parent directory (matching npm's `lib/utils/get-workspaces.js`; a value that is both a member name and a directory matches both); glob/escape characters (`* ? [ ] { } ( ) ! \`), absolute paths, and `..` segments refuse. `-ws` (single-dash, which npm 12 rejects) refuses naming `--ws` or `--workspaces`. Workspace selections from the environment (`npm_config_workspace`, `npm_config_workspaces`, `npm_config_include_workspace_root`, any case) or configuration files (`.npmrc`) refuse before npm runs. `npm update --save` / `-S` in a workspace refuses because npm rewrites manifests across all workspace members regardless of selection. The lane supplies the parsed CLI workspace flags to npm's loader for the phases that use them. It compares all other configuration settings across phases.
-- **Projects under an ancestor `package.json` (ticket 2123).** Before judging a project, the lane checks every ancestor directory to `/` (without consulting `.git`). With no ancestor `package.json`, no extra work runs and no pin is added. When an ancestor `package.json` exists, the lane branches on whether the project's own manifest declares `workspaces` (`safe-core project-workspaces --check-only`). A falsy value there declares none too; npm itself stops on it with `EWORKSPACESCONFIG`, and the lane relays that. The gate's listing keeps what it saw of each entry (that it resolves, to a regular file, that the user may read), and `safe-core` reads the entry a moment later. An entry the two do not see alike refuses in both branches, with a line that says what changed and a way out that is to retry: listed and gone at the read (the entry or its directory), a link whose target was there and is not, a manifest that was regular or readable and is not. It is never taken for a manifest that declares no workspaces, because one reading cannot tell a shape that stands (a dangling link, a manifest nobody may read: npm ignores both, and the lane skips them) from the same shape held for the time of the read. A directory the user may search and not read refuses too, without claiming a change: npm reads its `package.json` by path, and the lane's reader, which opens the directory first, cannot. What stays out of reach is the content: a regular `package.json` created or rewritten above the project between the reading and npm's run is not held, and a workspace root, a project with no ancestor `package.json` at the listing and the lane's scratch runs carry no pin (ticket 2134). The two branches:
-  - **Standalone project (no `workspaces` of its own):** two layers protect it. **Layer (a)** runs `safe-core project-workspaces --ancestor` on each ancestor `package.json` and, for every ancestor with a `workspaces` field, resolves its members with npm's `@npmcli/map-workspaces` over the snapshot. Ancestor manifests that npm's `loadLocalPrefix()` ignores (dangling symlink, directory, special file, `EACCES`/`EPERM`, non-JSON, non-object JSON, falsy `workspaces`) are skipped when the gate's listing saw them in that same shape, so a stray unreadable ancestor never blocks a standalone project; if the project is a resolved member of an ancestor workspace root (nearest matching root wins), the lane refuses (never confirmable) naming that root and `-w <member>` (even when the user passed `--no-workspaces`/`--workspaces=false`); if membership cannot be determined (symlink to regular file, UTF-8 BOM, malformed truthy `workspaces`, discovery cap exceeded, or `@npmcli/map-workspaces` failure), the lane refuses accurately without claiming the ancestor is a workspace root. Otherwise, **Layer (b)** pins every npm invocation whose cwd lies under the project's ancestors (frozen config probe, frozen `ci --dry-run`, projection, and `project-bind` `npm ci`) with CLI `--no-workspaces`, asserts `workspaces == false` in the configuration audit, and verifies `workspaces` in `safe_gate_lane_capability`. Because no pinned npm invocation reifies onto an existing `node_modules` (projections use `--package-lock-only` in a scratch directory without `node_modules`; `project-bind` runs `npm ci` in a fresh empty staging directory), `@npmcli/arborist`'s on-disk `--no-workspaces` prune quirks cannot trigger.
+- **Projects under an ancestor `package.json` (ticket 2123).** Before judging a project, the lane checks every ancestor directory to `/` (without consulting `.git`). With no ancestor `package.json`, no extra work runs. When an ancestor `package.json` exists, the lane branches on whether the project's own manifest declares `workspaces` (`safe-core project-workspaces --check-only`). A falsy value there declares none too; npm itself stops on it with `EWORKSPACESCONFIG`, and the lane relays that. The gate's listing keeps what it saw of each entry (that it resolves, to a regular file, that the user may read), and `safe-core` reads the entry a moment later. An entry the two do not see alike refuses in both branches, with a line that says what changed and a way out that is to retry: listed and gone at the read (the entry or its directory), a link whose target was there and is not, a manifest that was regular or readable and is not. It is never taken for a manifest that declares no workspaces, because one reading cannot tell a shape that stands (a dangling link, a manifest nobody may read: npm ignores both, and the lane skips them) from the same shape held for the time of the read. A directory the user may search and not read refuses too, without claiming a change: npm reads its `package.json` by path, and the lane's reader, which opens the directory first, cannot. What stays out of reach is the content: a regular `package.json` created or rewritten above the project between the reading and npm's run is not held, and a workspace root, a project with no ancestor `package.json` at the listing and the lane's scratch runs carry no pin (ticket 2134). The two branches:
+  - **Standalone project (no `workspaces` of its own):** two layers protect it. **Layer (a)** runs `safe-core project-workspaces --ancestor` on each ancestor `package.json` and, for every ancestor with a `workspaces` field, resolves its members with npm's `@npmcli/map-workspaces` over the snapshot. Ancestor manifests that npm's `loadLocalPrefix()` ignores (dangling symlink, directory, special file, `EACCES`/`EPERM`, non-JSON, non-object JSON, falsy `workspaces`) are skipped when the gate's listing saw them in that same shape, so a stray unreadable ancestor never blocks a standalone project; if the project is a resolved member of an ancestor workspace root (nearest matching root wins), the lane refuses (never confirmable) naming that root and `-w <member>` (even when the user passed `--no-workspaces`/`--workspaces=false`); if membership cannot be determined (symlink to regular file, UTF-8 BOM, malformed truthy `workspaces`, discovery cap exceeded, or `@npmcli/map-workspaces` failure), the lane refuses accurately without claiming the ancestor is a workspace root. Otherwise, **Layer (b)** pins every npm invocation whose cwd lies under the project's ancestors, whether or not one of them holds a `package.json` (so that one which appears during the command changes nothing): (frozen config probe, frozen `ci --dry-run`, projection, and `project-bind` `npm ci`) with CLI `--no-workspaces`, asserts `workspaces == false` in the configuration audit, and requires an npm that defines `workspaces` (`runtime.capability`, `internal/lane/npm/config.go`). Because no pinned npm invocation reifies onto an existing `node_modules` (projections use `--package-lock-only` in a scratch directory without `node_modules`; `project-bind` runs `npm ci` in a fresh empty staging directory), `@npmcli/arborist`'s on-disk `--no-workspaces` prune quirks cannot trigger.
   - **Nested workspace root (own manifest declares `workspaces`):** stays on the conservative rule (`safe-core project-workspaces --strict-ancestor`): plain readable non-workspace ancestors (a falsy `workspaces`, `null`, `false`, `""` or `0`, declares none, as npm reads an ancestor) skip so the root is served unchanged; any ancestor workspace root refuses (naming `-w <member>` if it is a member of the outer root, or naming the nested-root refusal if outside the outer root's members); any unreadable/symlink/malformed ancestor manifest refuses naming that `<ancestor>/package.json`.
 - **Changed-manifest belt.** Only the manifests that the verb and selection may legitimately change are published; any unexpected edit by projection refuses before publication:
   - `ci`, `prune`, `dedupe`, `update`, bare `install` (no package specs): no manifest (`package-lock.json` only).
@@ -398,8 +404,8 @@ run from the workspace root.
 
 Ticket 2601; what it refuses is in [configuration](configuration.md). npm fetches and Go reads, so no HTTP client, credential or
 registry rule is duplicated. `safe-core project-bundles --list <lockfile>` prints the registry artifacts that cover a bundled
-entry, each with an `id` made of its name, version, location and integrity. `safe_gate_npm_bundles_read` (`lib/gate-lib.sh`), which the lane
-and the two older npm routes share, runs `npm pack` once per artifact into `<dir>/<id>/` with the npm and the configuration of
+entry, each with an `id` made of its name, version, location and integrity. `Run.readBundles` (`internal/lane/judge.go`)
+runs `npm pack` once per artifact into `<dir>/<id>/` with the npm and the configuration of
 its caller. `safe-core project-bundles --tarballs <dir> <lockfile>` (`internal/projectlane/bundles.go`) prints one reading per
 bundled entry: a `reason` when the tarball does not hold it as stated, a `gap` when that could not be established, neither when it
 does. It opens each tarball without following a link, compares its bytes with the integrity first (the strongest algorithm it names,
@@ -419,20 +425,18 @@ defined once in `tests/lib/lane_auditor_shapes.json`, and every stand-in a suite
 | entry | the gate hands it | the consumer |
 |---|---|---|
 | `scanner-batch --evidence` | the identities of the plan and the names to check against the blocklist | `safe-core project-decide --evidence` |
-| `package-audit --ecosystem npm --evidence-only` (no roots) | the identities whose cached Socket result may block | `safe_gate_project_lane_socket_cache_doc` |
-| `package-audit --ecosystem npm --evidence-only` (named roots) | the named roots | `safe_gate_project_lane_socket_roots_doc` |
+| `package-audit --ecosystem npm --evidence-only` (no roots) | the identities whose cached Socket result may block | `cachedBlocks` (`internal/lane/socket.go`) |
+| `package-audit --ecosystem npm --evidence-only` (named roots) | the named roots | `socketResults` (`internal/lane/socket.go`) |
 | `lane-acceptances` | the artifacts the decision left outstanding | `safe-core project-decide --acceptances` |
-| `lane-revoke` | the identities adverse evidence touches, with whether the operator's own authority cleared every adverse signal (`own_cleared`) | `safe_gate_project_lane_revoke` (its reading of `.revoked`) |
-| `package-audit <spec> --gate install --op install` | a named root, after a verified publication | its exit, and the receipt it leaves (`safe_gate_project_lane_receipt`) |
+| `lane-revoke` | the identities adverse evidence touches, with whether the operator's own authority cleared every adverse signal (`own_cleared`) | `Run.revoke` (its reading of `.revoked`) |
+| `package-audit <spec> --gate install --op install` | a named root, after a verified publication | its exit, and the receipt it leaves (`Run.receipt`) |
 | `package-audit <spec> --ecosystem npm --json` | the audit `safe-run host-allow add` runs before it writes (closed stdin, no initialisation) | `safe-run host-allow review` and the grant's preflight (`.verdict`, `.warn_causes`, `.block`, `.resolved_versions`) |
-| `repo-audit . --deps-only --result-out` | the project, after a verified publication | `safe_gate_project_lane_scan_report` (`safe-core project-scan-summary` on success, `safe-core project-scan-incomplete` on failure or reader timeout) |
+| `repo-audit . --deps-only --result-out` | the project, after a verified publication | `Run.scan` (`internal/lane/finish.go`) |
 | `record-installed`, `safe-run` host-allow | an answer the operator gave at a terminal (a closure confirmation of an unnamed dependency included) | the stores the gate reads back (the follower's ledger, `closure_allowances`, is read by the project lane alone); refuse in an agent session |
 
 The Socket entry answers `schema_version`, `roots`, `cached_blocks` and `cache_gap`. The request carries what the reader is asked (`roots` and
 `cached`) and nothing else. The operands the gate could not tie to the plan (`untied`) are the gate's own statement, kept in a file of its own that
-the reader never sees; the gate does not ask the reader for them. With the final answer accepted, it alone decides for a completed call; a root
-for which it and a row the reader appended as it went DISAGREE (or that the answer lacks and a row holds) is an unavailable result, never the
-weaker of the two.
+the reader never sees; the gate does not ask the reader for them.
 
 What each entry answers is not described by hand anywhere: `tests/contract/lane_auditor.sh` runs every real entry on fixtures that fill every
 array, computes the member paths and types of the real answers, and holds them byte for byte to `tests/lib/lane_auditor_shapes.json`, which it
@@ -441,55 +445,47 @@ held to that file: no path and no type the real answers lack, every path they al
 That comparison is a first net, not the hold: a stand-in is held by what it does to the gate's consumer. For each situation a suite scripts on a
 stand-in (a clean answer, a block, a gap, each Socket outcome, each scanner status, an acceptance, a revocation), the consumer is given the stand-in's
 answer and the real entry's answer to the same request, and gives the same documents, the same decision (exit and class) and the same line. Every
-request the lane sends the Socket reader is built by a function of `lib/gate-lib.sh` that the lane and the suite both call
-(`safe_gate_project_lane_socket_cache_read` for the cache alone, `safe_gate_project_lane_socket_roots_read` for the named roots,
-`safe_gate_project_lane_socket_reread_request` for a consent). `SAFE_TEST_LANE_SHAPES_UPDATE=1` shows what changed, writes nothing when a case failed, and
+request the lane sends the Socket reader is built by a function of `internal/lane/socket.go` that the lane and the suite both call
+(`Run.readSocketCache` for the cache alone, `Run.readScores` for the named roots). `SAFE_TEST_LANE_SHAPES_UPDATE=1` shows what changed, writes nothing when a case failed, and
 the run is red whatever happens: the file is confirmed by a run without the variable.
 
 ## Where the components come from
 
-`safe`, `safe-run` and `safe-audit` each find their siblings (the others, `safe-core`, and for the dispatcher
-the gate library) from their own resolved location (`readlink -f`), and from nothing else: no environment variable, no
-directory under `HOME` and no `PATH` lookup. `install.sh` lays them side by side in the binaries directory; the wrappers name
+The program that runs finds the others in the directory its own file resolves to, and nowhere else: no environment variable, no
+directory under `HOME` and no `PATH` lookup (`host.Sibling`). The installer lays them side by side in the binaries directory; the wrappers name
 the dispatcher by the absolute path it wrote; the Bun scanner adapter names the auditor by the absolute path written into it.
-The tests do not reach this by a variable: `tests/lib/safe-core.sh` (`safe_test_layout`) lays out copies of the components with
-the built core beside them, and a fixture is placed by overwriting the file there. `tests/contract/gate_components.sh` is the
-lint and the bypass cases.
-`safe-audit` is a link to `safe-core`: the binary picks its program from the name it is started with.
+The tests do not reach this by a variable: `tests/lib/safe-core.sh` (`safe_test_layout`) lays out the built program under its names,
+and a fixture is placed by overwriting the file there. `tests/contract/gate_components.sh` holds the bypass cases.
 
 ## Where the roots come from
 
 Where safe reads and writes its configuration, its stores (host-allow, scripts-allow, the blocklist, the follow ledger), receipts, logs, caches, the tool cache, the lane's state and the exports under the
-home is named by **one record**, `safe-roots`, beside the dispatcher (ticket 1682, B2). Each program (`safe`, `safe-run`, `safe-audit`, and the Go core through `internal/roots`) reads the record beside its
-own resolved location with one reader (three byte-identical bash copies, held by `tests/contract/drift.sh`, and a Go twin held to the same answers by `tests/contract/roots_record.sh`); the library takes
-what the dispatcher read. `install.sh` is the only writer, from the passwd home of the user who runs it and from arguments for another layout. The reader refuses (exit 100, one line) a record that is
-unreadable, malformed, a symbolic link or that names a relative path, and an installed layout (the library beside the dispatcher) with no record; a development checkout (the library in `lib/`) with no record
+home is named by **one record**, `safe-roots`, beside the programs. Each program reads the record beside its
+own resolved location with one reader (`internal/roots`, held by `tests/contract/roots_record.sh`). The installer (`internal/setup`) is the only writer, from the passwd home of the user who runs it and from arguments for another layout. The reader refuses (exit 100, one line) a record that is
+unreadable, malformed, a symbolic link or that names a relative path, and an installed layout with no record; a development checkout with no record
 uses the git-ignored `.safe-dev-roots` inside the checkout. There is no second record, no `--roots` argument between the programs and no redirect: a variable that names another directory is not read,
 and `tests/contract/roots_lint.sh` holds that no file expands a root selector, `HOME` or `XDG_*` outside the functions listed (with their reason) in `tests/contract/roots-allow.txt`.
 
 ## What the programs run under
 
-Each program is started as `#!<system bash> -p` (so `BASH_ENV`, an exported function, `SHELLOPTS` and a `bash` on `PATH` change nothing); a shell a program starts itself is `"$BASH" --norc --noprofile -p -c`, because `-p` does not stop a `bash -c` that takes bash's remote-shell path (a socket for stdin, or `SSH_CLIENT`) from sourcing `$HOME/.bashrc`, and the auditor's local runner is no login shell; and
-assigns its own PATH, `/usr/bin:/bin`, before its first external command. The PATH the caller had is kept in `SAFE_CALLER_PATH` and read by
-one out-variable accessor per program (`safe_caller_path <var>`, never through a command substitution, so trailing newlines stay intact and never collapse into the current directory; ticket 2917; the directories of Node, npm and safe's own programs are read the same way, ticket 2951); what is the caller's own (a delegate, the project's `node`) is looked up and run through it, everything else is not.
-`share/tools.list` (installed beside the dispatcher) is the one source of what the programs run and of its class: plain tools from the two
+A program of safe is a static binary: the dynamic loader and the shell have no part in its start, so `LD_PRELOAD`, `BASH_ENV`, an exported function, `SHELLOPTS` and a `bash` on
+`PATH` change nothing in it. The wrapper in front of it is a shell file, and [Installation](installation.md#the-interpreter) says what that leaves open.
+
+`host.Start` runs before anything else. It sets the environment of the caller aside, empties the environment of the process and reads the roots record. The process then has a PATH of its own,
+`/usr/bin:/bin`. What is the caller's own (a delegate, the project's `node`) is looked up on the PATH the caller had and run through it, everything else is not.
+`share/tools.list` (built into the program) is the one source of what the programs run and of its class: plain tools from the two
 system directories, delegates and `node` from the caller's PATH, scanners from the tool cache and the install directories. The tests reach
-none of this by a variable: `safe_test_layout --tools-dir` / `--probe-dir` / `--system-path` lay out copies whose PATH or probe directories
-are edited, and `tests/contract/gate_tools.sh` is the lint and the bypass cases.
+none of this by a variable: `safe_test_layout --tools-dir` / `--probe-dir` / `--system-path` lay out copies with other directories, and `tests/contract/gate_tools.sh` holds the bypass cases.
 
-### The environment entry (ticket 1682, B3)
+### The environment
 
-`safe-audit` is Go and does the same in `host.Start` (`internal/host`). The first statements of `safe` and `safe-run` (one text, held identical by `tests/contract/drift.sh`; inline, before the first function call, and not run when
-the file is sourced) read the environment the process started with (`/proc/self/environ`, builtins only: no process), keep it in `SAFE_CALLER_ENV`, neutralise the shell's own variables
-(`BASH_COMPAT`, `FUNCNEST`, `POSIXLY_CORRECT`, `GLOBIGNORE`, `CDPATH`, `TMOUT`, ...) and remove every exported variable that `share/env.list` does not name as taken: the tools the program runs
-(`jq`, `curl`, `git`, a scanner, `podman`) inherit `HOME=/dev/null`, the C locale, a scratch directory under the cache root and nothing else. What is the caller's own is read through
-`safe_caller_var` / `safe_caller_val` / `safe_caller_home` (a delegate's registry and configuration, a home file the delegate will read) and given back by one function:
-`safe_caller_env_restore`, behind `safe_start` (a program of safe started by a program of safe, which does its own entry), `safe_exec` (the same, replacing the process) and
-`safe_as_caller` (a tool that must see what the delegate will see: `go env`, `mise which`, `npm config`) and at the delegate's own `exec`. What the gate changes on purpose in the
-delegate's environment (an allowed script, a Python isolation, mise's `[env]`, the scanner adapter) is a change of that copy (`safe_delegate_set`, `SAFE_DELEGATE_OVERRIDES`), never of the
-process the gate's own tools run in. `tests/contract/env_lint.sh` derives from the code that every `SAFE_*` name a program expands is assigned by it or on the list, and that a program of safe is
-started only through the three functions; `tests/contract/env_inherit.sh` runs each entry under a second tree of forged names. The tests that need a name back lay out a copy with `safe_test_layout
---seam NAME` (or `--strict-env`, which asks for the entry exactly as installed).
+The tools a program runs (`curl`, `git`, a scanner, `podman`) inherit `HOME=/dev/null`, the C locale, a scratch directory under the cache root and nothing else (`h.Command`). A variable of the
+caller is read by name (`h.Caller.Lookup`), and a `SAFE_*` name must be on `share/env.list`; a name that is not there, or that the list marks as ignored, is not read, and the dispatcher says so in one line.
+Three things get the environment the caller had, as it came: a program of safe that another one starts (`h.Sibling`: it does its own start), the package manager the gate stands in front of (`h.ExecDelegate`), and a
+question that must be answered as the package manager would see it (`go env`, `mise which`, `npm config`). What the gate changes on purpose in the environment of the package manager (an allowed script, a Python
+isolation, mise's `[env]`, the scanner adapter) is a change of that copy, never of the environment its own tools run in. `tests/contract/env_lint.sh` holds the names to the list, and
+`tests/contract/env_inherit.sh` runs each entry under a second tree of forged names. The tests that need a name back lay out a copy with `safe_test_layout --seam NAME` (or `--strict-env`, which
+asks for the environment exactly as installed).
 
 ## Trust Tiers
 

@@ -32,15 +32,14 @@ require() {
 require bash
 require jq
 
-bash -n "$ROOT/bin/safe"
-pass "dispatcher syntax"
-
-completion_file="$ROOT/lib/completions/_safe"
+completed() { # <words...>: what the completion offers for the last word
+  /usr/bin/bash -c 'source "$1"; shift; COMP_WORDS=(safe "$@"); COMP_CWORD=$#; _safe; printf "%s\n" "${COMPREPLY[@]}"' _ "$ROOT/share/completions/safe.bash" "$@"
+}
 grep -Fq 'safe doctor [--json]' < <("$SAFE" --help) || fail "safe help missing doctor"
 grep -Fq 'safe run host-allow' < <("$SAFE" run --no-init help) || fail "safe run help missing dispatcher form"
 grep -Fq 'safe audit machine-audit' < <("$SAFE" audit --no-init help) || fail "safe audit help missing dispatcher form"
-grep -Fq "'doctor:show local readiness diagnostics'" "$completion_file" || fail "top-level completion missing doctor"
-grep -Fq "doctor option' '--json'" "$completion_file" || fail "doctor completion missing --json"
+[[ "$(completed doc)" == doctor ]] || fail "top-level completion missing doctor"
+[[ "$(completed doctor --)" == --json ]] || fail "doctor completion missing --json"
 pass "help and completion"
 
 tmp="$(mktemp -d)"
@@ -50,9 +49,6 @@ shim="$tmp/bin"
 mkdir -p "$shim"
 safe_test_program "$ROOT" "$shim" safe || fail "lay out the dispatcher"
 safe_test_env_passthrough "$shim/safe" || fail "the copy of the dispatcher takes no fixture variables"   # the stub auditor reads its parameters from the environment (SAFE_TEST_*)
-mkdir -p "$tmp/lib"
-cp "$ROOT/lib/gate-lib.sh" "$tmp/lib/gate-lib.sh"
-cp "$ROOT/lib/gate-lib.sh" "$shim/safe-gate-lib.sh"   # installed-shaped: the library beside the dispatcher
 safe_test_write_roots "$shim" "$tmp/shim-roots" || fail "record for the shim directory"
 SHIMF="$(safe_test_front "$shim")"   # the cases name their stores per command (test parameters): the front binds them into the record
 
@@ -152,15 +148,15 @@ ln -s npm "$shim/composer"
 [[ "$("$SHIMF/safe" run --version)" == "safe-run mock" ]] || fail "safe run did not route"
 [[ "$("$SHIMF/safe" audit --version)" == "safe-audit mock" ]] || fail "safe audit did not route"
 [[ "$("$SHIMF/safe" install --allow-scripts cowsay@1.6.0)" == $'safe-run\tinstall\t--allow-scripts\tcowsay@1.6.0' ]] || fail "safe install did not route to safe run install"
-# Help and sandbox dispatch do not depend on the host gate library.
-nolib="$tmp/no-gate-lib"
-mkdir -p "$nolib/bin"
-safe_test_program "$ROOT" "$nolib/bin" safe || fail "lay out the dispatcher with no gate library"
-cp "$shim/safe-run" "$nolib/bin/safe-run"
-safe_test_write_roots "$nolib/bin" "$nolib/roots" || fail "record for the layout with no gate library"   # the record is not the gate library: help and sandbox dispatch still need it
-SAFE_CONFIG_DIR="$nolib/config" "$nolib/bin/safe" install --help >/dev/null || fail "install help requires gate-lib"
-[[ "$(SAFE_CONFIG_DIR="$nolib/config" "$nolib/bin/safe" install --sandbox cowsay@1.6.0)" == $'safe-run\tinstall\tcowsay@1.6.0' ]] || fail "sandbox dispatch requires gate-lib"
-pass "help and sandbox dispatch work without host gate library"
+# Help and sandbox dispatch need no auditor.
+alone="$tmp/no-auditor"
+mkdir -p "$alone/bin"
+safe_test_program "$ROOT" "$alone/bin" safe || fail "lay out the dispatcher with no auditor"
+cp "$shim/safe-run" "$alone/bin/safe-run"
+safe_test_write_roots "$alone/bin" "$alone/roots" || fail "record for the layout with no auditor"
+"$alone/bin/safe" install --help >/dev/null || fail "install help requires the auditor"
+[[ "$("$alone/bin/safe" install --sandbox cowsay@1.6.0)" == $'safe-run\tinstall\tcowsay@1.6.0' ]] || fail "sandbox dispatch requires the auditor"
+pass "help and sandbox dispatch work without an auditor"
 
 host_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes -g cowsay@1.6.0)"
 # the gate's result file is the leading ARGUMENT --result-out of the auditor (ticket 1682, B3): it sits between the program and its command
@@ -171,11 +167,8 @@ trust_install_output="$(PATH="$shim:$PATH" SAFE_CONFIG_DIR="$trust_config" \
   SAFE_RUN_CONFIG_DIR="$trust_config/run" SAFE_RUN_DATA_DIR="$tmp/trust-data" \
   "$SHIMF/safe" install --yes --trust-host -g cowsay@1.6.0)"
 grep -Fq $'npm\tinstall\t-g\tcowsay@1.6.0' <<<"$trust_install_output" || fail "safe install --trust-host did not install package"
-if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then   # the port asks the runner, whose audit and questions a grant owes
-  grep -Fxq $'safe-run\thost-allow\tadd\tcowsay@1.6.0' <<<"$trust_install_output" || fail "safe install --trust-host did not ask for the exact host-allow entry"
-else
-  jq -e '.packages.cowsay.version == "1.6.0" and .packages.cowsay.ecosystem == "npm"' "$trust_config/run/host-allow.json" >/dev/null || fail "safe install --trust-host did not add exact host-allow entry"
-fi
+# The runner is asked: a grant owes its audit and its questions.
+grep -Fxq $'safe-run\thost-allow\tadd\tcowsay@1.6.0' <<<"$trust_install_output" || fail "safe install --trust-host did not ask for the exact host-allow entry"
 
 # (the #87 F4 / F1 cases, an unblessed redirected store refusing --trust-host with exit 100, held the redirect machinery; with one root there is no such store: the variables are ignored,
 # held by tests/run/trust_store_one_root.sh)
@@ -329,21 +322,6 @@ PROJECT_ARGS=(--yes)
 project_case unknown-verdict 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=PROBABLY_FINE
 grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "unknown verdict was not refused as unreadable"
 
-if [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]]; then   # the compiled program reads the document itself
-# Reader failure after a plausible response must not authorize --yes.
-mv "$shim/safe-core" "$shim/real-scan-core"
-cat > "$shim/safe-core" <<'STUB'
-#!/usr/bin/env bash
-if [[ $1 == dispatch ]]; then exec "${0%/*}/real-scan-core" "$@"; fi
-printf 'audit|GO|0||\n  verdict:   GO\t\n'
-exit 3
-STUB
-chmod +x "$shim/safe-core"
-project_case reader-failed 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=GO
-grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "failed reader supplied a verdict"
-mv -f "$shim/real-scan-core" "$shim/safe-core"
-fi
-
 project_case unreadable-status 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_TOOL_STATUS='{"syft":{"status":null}}'
 grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "invalid status accepted under --yes"
 
@@ -378,9 +356,8 @@ grep -Fq 'cargo-audit' "$PROJECT_OUT" || fail "project summary does not name the
 # bare usage error.
 PROJECT_ARGS=()
 # (a dispatcher with no auditor beside it: the one on PATH, the stub above, is never looked at)
-mkdir -p "$tmp/noaudit/bin" "$tmp/noaudit/lib"
+mkdir -p "$tmp/noaudit/bin"
 safe_test_program "$ROOT" "$tmp/noaudit/bin" safe || fail "lay out the dispatcher with no auditor"
-cp "$ROOT/lib/gate-lib.sh" "$tmp/noaudit/bin/safe-gate-lib.sh"
 safe_test_write_roots "$tmp/noaudit/bin" "$tmp/noaudit/roots" || fail "record for the layout with no auditor"
 PROJECT_SAFE="$(safe_test_front "$tmp/noaudit/bin")/safe" project_case audit-missing 100 "$project_dir" env
 grep -Fq 'safe: BLOCKED project audit' "$PROJECT_ERR" || fail "missing safe audit did not use the BLOCKED contract"
@@ -457,7 +434,7 @@ grep -Fq $'bun\tadd\t-g\tcowsay@1.6.0' <<<"$bun_install_output" || fail "safe in
 composer_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes --composer -g vendor/pkg:^1)"
 grep -Eq $'safe-audit(\t--result-out\t[^\t]+)?\tpackage-audit\tvendor/pkg@\\^1\t--ecosystem\tcomposer' <<<"$composer_install_output" || fail "safe install did not audit global composer package"
 grep -Fq $'composer\tglobal\trequire\tvendor/pkg:^1' <<<"$composer_install_output" || fail "safe install did not translate global composer install"
-expected_safe_version="$(awk -F'"' '/^SAFE_VERSION=/ {print $2; exit}' "$ROOT/bin/safe")"
+expected_safe_version="$(cat "$ROOT/VERSION")"
 grep -q "^safe ${expected_safe_version}$" < <("$SHIMF/safe" version) || fail "safe version missing top-level version"
 grep -q '^=== audit ===$' < <("$SHIMF/safe" status) || fail "safe status missing audit section"
 pass "dispatcher routes"

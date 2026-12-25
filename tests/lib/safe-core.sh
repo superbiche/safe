@@ -50,7 +50,7 @@ safe_core_test_prepare() {
 
 # safe_test_layout <repo-root> <dir> [--tools-dir <dir>] [--floor <N>] [--roots-under <dir>] [--root key=<dir>]...
 # Lays out an installed-shaped copy of safe in <dir>: the dispatcher, safe-run,
-# safe-audit, the gate library, the agent contract and the tools list beside them (as install.sh writes them) and the
+# safe-audit, the agent contract and the tools list beside them (as install.sh writes them) and the
 # core built by safe_core_test_prepare (when it was built). Copies, never
 # links: a component finds its siblings from its own RESOLVED location, so a
 # link would resolve back into the checkout. Prints <dir>.
@@ -66,14 +66,8 @@ safe_core_test_prepare() {
 #   --floor N      the copies accept a deadline of N seconds or more instead of the floor of 5 (ticket 1682, B1): for a case that needs a short deadline.
 # safe_test_env_passthrough <program file>: edits a COPY of a program so that its entry passes on the variables of a fixture program's parameters (every non-SAFE name and SAFE_TEST_*)
 # instead of removing them (ticket 1682, B3). A layout does it unless asked --strict-env; a suite that copies a program by hand calls it on its copy.
-# safe_test_installed_interpreter_line <repo root>: the first line install.sh writes on a program (stage_program: `#!<bash> -p`, the bash chosen by the installer's own loop, read out of
-# install.sh itself so that there is one text). A strict layout starts its programs the way an installation does.
-safe_test_installed_interpreter_line() {
-  local root="$1" SAFE_BASH=""
-  eval "$(sed -n '/^SAFE_BASH=""$/,/^unset _candidate$/p' "$root/install.sh")"
-  [[ -n "$SAFE_BASH" ]] || return 1
-  printf '#!%s -p' "$SAFE_BASH"
-}
+# The first line of the programs that are still Bash, as the wrappers of an installation have it. A strict layout starts its programs that way.
+SAFE_TEST_INTERPRETER_LINE='#!/usr/bin/bash -p'
 
 safe_test_env_passthrough() {
   local f="$1" seams
@@ -154,7 +148,6 @@ safe_test_layout() {
     if [[ -f "$dir/$prog.bash" ]]; then shell_programs+=("$prog.bash")
     elif [[ -f "$root/bin/$prog" ]]; then shell_programs+=("$prog"); fi
   done
-  [[ ! -f "$root/lib/gate-lib.sh" ]] || install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
   install -m 0644 "$root/docs/contract/agent-contract.json" "$dir/safe-agent-contract.json" || return 1
   install -m 0644 "$root/share/tools.list" "$dir/safe-tools.list" || return 1
   install -m 0644 "$root/share/env.list" "$dir/safe-env.list" || return 1
@@ -192,9 +185,7 @@ safe_test_layout() {
   done
   # a strict layout is the programs as installed: the interpreter line the installer writes (BASH_ENV, an exported function and a `bash` on PATH then change nothing, as installed)
   if (( strict_env )); then
-    local interp
-    interp="$(safe_test_installed_interpreter_line "$root")" || return 1
-    for prog in ${shell_programs[@]+"${shell_programs[@]}"}; do sed -i "1s|.*|${interp}|" "$dir/$prog" || return 1; done
+    for prog in ${shell_programs[@]+"${shell_programs[@]}"}; do sed -i "1s|.*|${SAFE_TEST_INTERPRETER_LINE}|" "$dir/$prog" || return 1; done
   fi
   # The KEV address is a constant of the auditor, and a parameter of its test build. Since ticket 2331 the advisory readers fetch the catalog themselves when it is due: a layout that names no address gets a closed loopback port
   # (connection refused at once), so that no suite reaches CISA and none waits on the network; the readers then keep the most severe band.
@@ -334,35 +325,10 @@ safe_test_set_system_path() {
   done
 }
 
-# safe_test_as_dispatcher <dir> <audit stub> [<run stub>]
-# For a suite that SOURCES the dispatcher's definitions (`source <(sed '/^argv0=/,$d' bin/safe)`) and the gate library into its own shell: the
-# sourced code takes its siblings from the directory the dispatcher was run from. The dispatcher assigns that directory (SAFE_DIR) and the
-# components under it from its own resolved location; a sourced copy has no location of its own, so the suite assigns the same variables
-# here, over <dir>, where <audit stub> (and <run stub>) are linked as `safe-audit` and `safe-run`. White-box: nothing the environment holds
-# is read, and nothing an installed gate can reach.
-safe_test_as_dispatcher() {
-  local dir="$1"
-  mkdir -p "$dir" || return 1
-  [[ "$2" -ef "$dir/safe-audit" ]] || ln -sf "$2" "$dir/safe-audit" || return 1
-  [[ -z "${3:-}" || "$3" -ef "$dir/safe-run" ]] || ln -sf "$3" "$dir/safe-run" || return 1
-  SAFE_DIR="$dir"
-  AUDIT_EXE="$dir/safe-audit"
-  RUN_EXE="$dir/safe-run"
-  CORE_EXE="$dir/safe-core"
-  export SAFE_DIR
-  # the roots (ticket 1682, B2): the sourced dispatcher text reads no record at source time (the suites drop that one line: a sourced copy has no location of its own); this directory
-  # gets a record of its own, as a layout does, and the sourced reader reads it
-  [[ -f "$dir/safe-roots" ]] || safe_test_write_roots "$dir" "${dir%/}.roots" || return 1
-  # the case's own names for the stores (the test parameters a front translates) go into this record the same way; in a subshell: the suite keeps its own variables
-  local front; front="$(safe_test_front "$dir")" || return 1
-  ( FRONT_LAYOUT="$dir"; FRONT_TEST_ROOT="${SAFE_TEST_ROOT:?}"; . "$front/front-lib.sh"; front_bind ) || return 1
-  safe_roots_load "$dir"
-}
-
-# safe_test_ported_installer <repo-root> <dest> [<passwd-home>]
+# safe_test_installer <repo-root> <dest> [<passwd-home>]
 # <dest>/install.sh and <dest>/uninstall.sh that start the installer of the built core, as the bootstraps of a release do after their build. With <passwd-home> the installer takes that
 # directory for the home the system gives the user.
-safe_test_ported_installer() {
+safe_test_installer() {
   local root="$1" dest="$2" home="${3:-}"
   mkdir -p "$dest/built" || return 1
   [[ -n "${SAFE_TEST_CORE:-}" ]] || safe_core_test_prepare "$root" "${dest%/}.core" || return 1
@@ -373,19 +339,17 @@ safe_test_ported_installer() {
   chmod 0755 "$dest/install.sh" "$dest/uninstall.sh"
 }
 
-# safe_test_installer_copy <repo-root> <dest> <passwd-home>
-# A COPY the suite owns of everything the installer and the uninstaller read, whose ONE passwd-home lookup (safe_installer_passwd_home) answers <passwd-home>
-# (ticket 1682, B2): the real installer writes the passwd home's defaults, so a suite never runs it unmodified over anything but --print-record. The edit is
-# checked: a copy whose lookup did not change is a failure, never a run against the real home.
-safe_test_installer_copy() {
-  local root="$1" dest="$2" fake="$3" f
-  rm -rf "$dest"; mkdir -p "$dest" || return 1
-  for f in install.sh uninstall.sh VERSION go.mod bin lib share docs config systemd cmd internal; do
-    [[ -e "$root/$f" ]] && { cp -a "$root/$f" "$dest/" || return 1; }
-  done
-  for f in install.sh uninstall.sh; do
-    sed -i "s#^safe_installer_passwd_home() { .*\$#safe_installer_passwd_home() { printf '%s' '$fake'; }#" "$dest/$f" || return 1
-    grep -qF "safe_installer_passwd_home() { printf '%s' '$fake'; }" "$dest/$f" || { printf 'not ok - the passwd-home lookup of %s was not replaced\n' "$dest/$f" >&2; return 1; }
+# safe_test_install <repo root> <installer dir> <home> [installer options...]: an installation in a scratch home, by the installer of this tree. What it says is on stdout and stderr.
+# A program that is still Bash takes the place of its link, with the lists it reads beside it.
+safe_test_install() {
+  local root="$1" dir="$2" home="$3" prog bin="$3/.local/bin"
+  shift 3
+  [[ -x "$dir/install.sh" ]] || safe_test_installer "$root" "$dir" "$home" || return 1
+  env -i HOME="$home" PATH=/usr/bin:/bin "$dir/install.sh" --home-dir "$home" "$@" || return 1
+  for prog in safe-run safe-audit; do
+    [[ -f "$root/bin/$prog" && -e "$bin/$prog" ]] || continue
+    rm -f -- "$bin/$prog"
+    install -m 0755 "$root/bin/$prog" "$bin/$prog" && sed -i '1s|.*|#!/usr/bin/bash -p|' "$bin/$prog" && install -m 0644 "$root/share/tools.list" "$bin/safe-tools.list" && install -m 0644 "$root/share/env.list" "$bin/safe-env.list" || return 1
   done
 }
 

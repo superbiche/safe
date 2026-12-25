@@ -247,7 +247,7 @@ func (p parity) word() string {
 func (r runnerReport) words() string {
 	at := "?"
 	if r.Resolved != nil {
-		at = printable(*r.Resolved)
+		at = shownPath(*r.Resolved)
 	}
 	switch r.State {
 	case "gated":

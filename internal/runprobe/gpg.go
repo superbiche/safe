@@ -16,7 +16,7 @@ func SignExport(r roots.Roots, keyring, key string, document []byte) ([]byte, er
 	if key != "" {
 		args = append(args, "--local-user", key)
 	}
-	cmd := exec.Command("/usr/bin/gpg", append(args, "--output", "-", "--", "-")...)
+	cmd := exec.Command(tool("gpg"), append(args, "--output", "-", "--", "-")...)
 	cmd.Env = environment(r)
 	cmd.Stdin = bytes.NewReader(document)
 	sig, err := cmd.Output()

@@ -5,7 +5,7 @@
 // combine. A name in a registered namespace fetched from its origin is trusted
 // like a local artifact; there is no per-version pin or integrity ledger.
 //
-// The package reads two stores, both owned by bin/safe-run's trust root:
+// The package reads two stores, both owned by the runner's trust root:
 //
 //   - private-registries.json: the local registry policy (operator TTY only);
 //   - private-follow-state.json: the last verified signed statement accepted

@@ -699,33 +699,33 @@ case_same_name_different_versions_stay_distinct() {
 # --- cases: gate env injection -----------------------------------------------
 
 case_gate_injects_scanner_env() {
-  # The adapter is the file beside the dispatcher (ticket 1682, part A fix round): SAFE_CONFIG_DIR and HOME name nothing of it; the gate's adapter
-  # is ALWAYS the delegate's scanner when it is installed (a caller's value is overwritten, ticket 1682, B3); no file beside the dispatcher (a development checkout) → no export, and
-  # the caller's own value is left.
+  # The adapter is the file beside the dispatcher: SAFE_CONFIG_DIR and HOME name nothing of it. The gate's adapter is always the delegate's scanner when it is installed (a caller's value
+  # is overwritten); with no file beside the dispatcher (a development checkout) nothing is set, and the caller's own value is left.
   setup_case gateinj
   local confdir="$TEST_ROOT/gateconf" tooldir="$TEST_ROOT/gatetools" disp="$TEST_ROOT/gatedisp" bare="$TEST_ROOT/gatebare"
-  mkdir -p "$confdir" "$tooldir" "$disp" "$bare" "$TEST_ROOT/gatehome/.config/safe"
+  mkdir -p "$confdir" "$tooldir" "$TEST_ROOT/gatehome/.config/safe"
+  safe_test_layout "$ROOT" "$disp" --strict-env >/dev/null && safe_test_layout "$ROOT" "$bare" --strict-env >/dev/null || { fail "the two layouts"; return; }
   printf '// planted adapter\n' > "$confdir/scanner.mjs"
   printf '// planted adapter\n' > "$TEST_ROOT/gatehome/.config/safe/scanner.mjs"
   printf '// rendered adapter\n' > "$disp/safe-scanner.mjs"
   printf '// a file of another program of the same short name\n' > "$disp/scanner.mjs"
-  cat > "$tooldir/faketool" <<'STUB'
+  cat > "$tooldir/npm" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "${AUBE_SECURITY_SCANNER:-UNSET}"
 STUB
-  chmod +x "$tooldir/faketool"
-  local lib="$ROOT/lib/gate-lib.sh" out ok=1
+  chmod +x "$tooldir/npm"
+  local out ok=1
   out=$(PATH="$tooldir:/usr/bin:/bin" SAFE_CONFIG_DIR="$confdir" HOME="$TEST_ROOT/gatehome" \
-    bash -c "SAFE_DIR='$disp'; source '$ROOT/tests/lib/gate-lib-under-test.sh'; safe_gate_exec_real faketool")
+    "$disp/safe" gate npm -- run build 2>/dev/null)
   [[ "$out" == "$disp/safe-scanner.mjs" ]] || { printf 'beside the dispatcher: %s\n' "$out" >&2; ok=0; }
   out=$(PATH="$tooldir:/usr/bin:/bin" AUBE_SECURITY_SCANNER=/caller/own.mjs \
-    bash -c "SAFE_DIR='$disp'; source '$ROOT/tests/lib/gate-lib-under-test.sh'; safe_gate_exec_real faketool")
+    "$disp/safe" gate npm -- run build 2>/dev/null)
   [[ "$out" == "$disp/safe-scanner.mjs" ]] || { printf 'caller-set, adapter installed: %s\n' "$out" >&2; ok=0; }
   out=$(PATH="$tooldir:/usr/bin:/bin" AUBE_SECURITY_SCANNER=/caller/own.mjs \
-    bash -c "SAFE_DIR='$bare'; source '$ROOT/tests/lib/gate-lib-under-test.sh'; safe_gate_exec_real faketool")
+    "$bare/safe" gate npm -- run build 2>/dev/null)
   [[ "$out" == "/caller/own.mjs" ]] || { printf 'caller-set, no adapter: %s\n' "$out" >&2; ok=0; }
   out=$(PATH="$tooldir:/usr/bin:/bin" SAFE_CONFIG_DIR="$confdir" HOME="$TEST_ROOT/gatehome" \
-    bash -c "SAFE_DIR='$bare'; source '$ROOT/tests/lib/gate-lib-under-test.sh'; safe_gate_exec_real faketool")
+    "$bare/safe" gate npm -- run build 2>/dev/null)
   [[ "$out" == "UNSET" ]] || { printf 'nothing beside the dispatcher (planted ones elsewhere): %s\n' "$out" >&2; ok=0; }
   if [[ "$ok" == "1" ]]; then
     pass "gate injects AUBE_SECURITY_SCANNER from beside the dispatcher only (config dir and HOME name nothing; the adapter wins over a caller's value; none beside, the caller's value is left)"
@@ -746,7 +746,7 @@ node_missing() { # <label>
   if [[ "${SAFE_TEST_STRICT:-}" == "1" ]]; then fail "$1: node is not available and SAFE_TEST_STRICT=1 (the adapter cases must run)"; else pass "$1 (SKIPPED: node not available)"; fi
 }
 
-# The adapter names its auditor by an absolute path that install.sh writes into it (no environment variable, no PATH): a copy rendered the same
+# The adapter names its auditor by an absolute path that the installer writes into it (no environment variable, no PATH): a copy rendered the same
 # way, naming <exe>, is what each case runs. (An adapter that was never rendered refuses: case_adapter_unrendered_refuses.)
 adapter_run() { # <exe> <command...>
   local exe="$1" exe_json

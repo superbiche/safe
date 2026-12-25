@@ -365,8 +365,8 @@ suite.
 Before committing documentation or shell changes, run the smoke checks that match the touched area:
 
 ```bash
-bash -n bin/safe bin/safe-run install.sh uninstall.sh
-zsh -n lib/install-wrappers.zsh lib/completions/_safe
+bash -n install.sh uninstall.sh
+go vet ./... && go vet -tags safetest ./... && go test ./...
 bash tests/integration/dispatcher.sh
 bash tests/install/run.sh
 bash tests/audit/smoke.sh
@@ -374,4 +374,4 @@ bash tests/run/safe_audit_integration.sh
 git diff --check
 ```
 
-Some tests require optional tools such as `zsh`, `curl`, `tar`, `sha256sum`, or `timeout`. `safe doctor` reports feature readiness for the same operational dependencies.
+Some tests require optional tools such as `curl`, `tar`, `sha256sum`, or `timeout`. `safe doctor` reports feature readiness for the same operational dependencies.

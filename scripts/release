@@ -36,8 +36,9 @@ require_cmd() {
 check_version_sync() {
   local v
   v="$(version)"
-  grep -q "SAFE_VERSION=\"$v\"" "$ROOT/bin/safe" || {
-    printf 'VERSION does not match bin/safe SAFE_VERSION\n' >&2
+  # The build stamps the binary with this file (install.sh), so it is the one source of the version.
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+    printf 'VERSION is not MAJOR.MINOR.PATCH: %s\n' "$v" >&2
     exit 1
   }
 }

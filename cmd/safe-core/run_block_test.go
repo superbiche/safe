@@ -14,13 +14,12 @@ func TestNativeBlock(t *testing.T) {
 		t.Helper()
 		var out, diag strings.Builder
 		in := strings.NewReader("caller")
-		if rc := run(append([]string{"run"}, args...), in, &out, &diag); rc != want || out.Len() != 0 || diag.Len() == 0 || in.Len() != 6 {
+		if rc := startRunner("safe-run", nil, args, in, &out, &diag); rc != want || out.Len() != 0 || diag.Len() == 0 || in.Len() != 6 {
 			t.Fatalf("%q: %d %q %q", args, rc, out.String(), diag.String())
 		}
 		return diag.String()
 	}
-	invoke(2, "block", "remove", "key", "extra")
-	invoke(2, "block", "import", "input", "extra")
+	invoke(1, "--no-init", "block", "import", "input", "extra")
 	invoke(1, "--no-init", "block", "add", "pkg")
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 		t.Fatal("cold writes", entries, err)
@@ -84,26 +83,21 @@ func TestNativeBlock(t *testing.T) {
 	}
 }
 
-func TestBlockChangeReceipt(t *testing.T) {
+func TestBlockChanges(t *testing.T) {
 	home := t.TempDir()
 	useRoots(t, home)
 	dir := home + "/.config/safe/run"
 	file := dir + "/blocked.json"
 	input := home + "/input file"
-	change := func(want int, status string, words ...string) {
+	change := func(want int, words ...string) {
 		t.Helper()
 		var out, diag strings.Builder
 		in := strings.NewReader("caller")
-		args := append([]string{"run-change", "block", words[0], "checked-non-tty", "90"}, words[1:]...)
-		reply := ""
-		if want == 0 {
-			reply = "run-change/2\x00block\x00" + words[0] + "\x00" + status + "\x00end\x00"
-		}
-		if rc := run(args, in, &out, &diag); rc != want || out.String() != reply || in.Len() != 6 {
+		if rc := startRunner("safe-run", nil, append([]string{"--no-init", "block"}, words...), in, &out, &diag); rc != want || out.Len() != 0 || in.Len() != 6 {
 			t.Fatalf("%q: %d %q %q", words, rc, out.String(), diag.String())
 		}
 	}
-	change(0, "1", "add", "p")
+	change(1, "add", "p")
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatal("unexpected initialization", err)
 	}
@@ -125,23 +119,25 @@ func TestBlockChangeReceipt(t *testing.T) {
 		return string(raw)
 	}
 	write(file, `{"packages":{"Legacy!":{},"peer":{}}}`)
-	change(0, "0", "add", "@ORG/*")
-	change(0, "0", "remove", "Legacy!")
+	change(0, "add", "@ORG/*")
+	change(0, "remove", "Legacy!")
 	write(input, "Foo\nbad name\n")
-	change(0, "0", "import", input)
+	change(0, "import", input)
 	saved := read()
 	if strings.Contains(saved, "Legacy!") || !strings.Contains(saved, `"@org/*"`) || !strings.Contains(saved, `"foo"`) || !strings.Contains(saved, `"peer"`) {
 		t.Fatal(saved)
 	}
 	for _, op := range []string{"add", "remove", "import"} {
-		change(2, "", op)
-		change(2, "", op, "")
-		change(2, "", op, "peer", "extra")
+		change(1, op)
+		change(1, op, "")
+		if op != "remove" { // what follows the package of a removal is ignored
+			change(1, op, "peer", "extra")
+		}
 	}
-	change(2, "", "update", "peer")
+	change(1, "update", "peer")
 	write(input, `{"packages":{"p":{},"p":{}}}`)
-	change(0, "1", "import", input)
-	change(0, "1", "add", "bad name")
+	change(1, "import", input)
+	change(1, "add", "bad name")
 	if read() != saved {
 		t.Fatal("failed request changed blocklist")
 	}

@@ -94,7 +94,7 @@ func VersionDocument(r roots.Roots, ecosystem, name, version string) ([]byte, er
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := Command(ctx, r, "/usr/bin/curl", "-q", "-fsSL", "--proto", "=https", "--max-time", "10", url)
+	cmd := Command(ctx, r, tool("curl"), "-q", "-fsSL", "--proto", "=https", "--max-time", "10", url)
 	cmd.Env = append(cmd.Env, registryEnv(cfg)...)
 	return cmd.Output()
 }

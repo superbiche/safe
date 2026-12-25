@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -56,33 +57,43 @@ func (c *command) pinned(r *lane.Run) bool {
 	return ok && store.VerifyAnswer(prefix, root) == projectlane.OneShotPinned
 }
 
-// askWhere runs the npm of the command with word in place of the command's
-// own. npm's configuration has not been judged yet: npm must not write to the
-// operator's cache or ask a registry for its own update. The first options are
-// out of reach of any option of the command that takes a word.
+// askWhere asks npm one of the two questions.
 func (c *command) askWhere(r *lane.Run, word, scratch string, until time.Time) (answer []byte, ok bool) {
-	// The environment is the one the command would get.
-	env := gate.StepEnv(r.Gate.Host.Caller)
-	npmgate.DropWidening(env)
-	inner := r.Gate.In("", env)
-	npm, refusal := inner.FindDelegate("npm")
-	if refusal != nil {
+	cmd, finish, ok := c.whereCommand(r, word, scratch)
+	if !ok {
 		return nil, false
 	}
-	args := append([]string{}, c.args...)
-	args[c.at-1] = word
-	cmd, finish := inner.DelegateCommand(context.Background(), npm,
-		append([]string{"--cache=" + scratch, "--logs-dir=" + scratch + "/_logs", noUpdateCheck}, withoutUpdateCheck(args)...)...)
 	defer finish()
-	if cmd.Err != nil {
-		return nil, false
-	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if r.Child(cmd, time.Until(until)) != 0 || out.Len() > 4096 {
 		return nil, false
 	}
 	return out.Bytes(), true
+}
+
+// whereCommand is the npm of the command with word in place of the command's
+// own. npm's configuration has not been judged yet: npm must not write to the
+// operator's cache or ask a registry for its own update. The first options are
+// out of reach of any option of the command that takes a word.
+func (c *command) whereCommand(r *lane.Run, word, scratch string) (cmd *exec.Cmd, finish func(), ok bool) {
+	// The environment is the one the command would get.
+	env := gate.StepEnv(r.Gate.Host.Caller)
+	npmgate.DropWidening(env)
+	inner := r.Gate.In("", env)
+	npm, refusal := inner.FindDelegate("npm")
+	if refusal != nil {
+		return nil, nil, false
+	}
+	args := append([]string{}, c.args...)
+	args[c.at-1] = word
+	cmd, finish = inner.DelegateCommand(context.Background(), npm,
+		append([]string{"--cache=" + scratch, "--logs-dir=" + scratch + "/_logs", noUpdateCheck}, withoutUpdateCheck(args)...)...)
+	if cmd.Err != nil {
+		finish()
+		return nil, nil, false
+	}
+	return cmd, finish, true
 }
 
 const noUpdateCheck = "--update-notifier=false"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The roots record (ticket 1682, B2): the one file beside the dispatcher that names where safe keeps its configuration, stores, receipts, logs, caches and
-# state. This suite holds the reader: the bash programs and the Go core give the same answer for the same directory, a record that cannot be used is a
+# state. This suite holds the reader of the Go core: a record that cannot be used is a
 # refusal (exit 100, one line, nothing printed after it) and never a fallback, an installed layout without a record is breakage, a development checkout without
 # one uses its own git-ignored directory and creates nothing, and an inherited variable of the reader's own names is never read.
 set -euo pipefail
@@ -45,10 +45,10 @@ core_answer() { # $1 directory (a copy of the core sits there)
   ( set +e; out="$(timeout 10 "$1/safe-core" roots 2>&1)"; rc=$?; printf '%s\n%s\n' "$out" "$rc" )   # bounded: a reader that blocks (a FIFO opened) fails the case, it does not hang the suite
 }
 
-# an installed-shaped directory: the programs, the library beside them, the core
+# an installed-shaped directory: the core, and nothing of a checkout near it
 new_installed() { # $1 name [record text with @BIN@]
   local d="$W/$1"; rm -rf "$d"; mkdir -p "$d"
-  : > "$d/safe-gate-lib.sh"; cp "$W/safe-core" "$d/safe-core"
+  cp "$W/safe-core" "$d/safe-core"
   [[ $# -lt 2 ]] || printf '%s\n' "${2//@BIN@/$d}" > "$d/safe-roots"
   printf '%s' "$d"
 }
@@ -64,7 +64,7 @@ zshrc=/h/.zshrc'
 agree() { # $1 directory: every program and the core answer the same; prints the answer
   local d="$1" a b p
   a="$(core_answer "$d")"
-  for p in safe safe-run; do
+  for p in; do
     b="$(bash_answer "$p" "$d")"
     # the Go refusal line starts with safe-core:, the bash one with safe:; the rest of the sentence is the same
     [[ "${a//safe-core: BLOCKED/safe: BLOCKED}" == "$b" ]] || { printf 'DIFF %s:\n--core--\n%s\n--%s--\n%s\n' "$p" "$a" "$p" "$b" >&2; return 1; }
@@ -74,8 +74,8 @@ agree() { # $1 directory: every program and the core answer the same; prints the
 
 d="$(new_installed good "$GOOD")"
 if ans="$(agree "$d")" && grep -qx "config=/h/.config/safe" <<<"$ans" && grep -qx "source=record" <<<"$ans" && [[ "$(tail -n1 <<<"$ans")" == 0 ]]; then
-  pass "a good record: the shell programs and the core read the same seven roots"
-else fail "a good record is read the same by the shell programs and the core"; fi
+pass "a good record: the core reads the seven roots"
+else fail "a good record is read by the core"; fi
 
 refusal_case() { # $1 label, $2 directory: all refuse 100 on ONE line
   local label="$1" dir="$2" ans lines
@@ -142,8 +142,8 @@ d="$(new_installed realbin)"; ln -s "$d" "$W/binlink"
 printf '%s\n' "${GOOD//@BIN@/$W/binlink}" > "$d/safe-roots"
 if ans="$(agree "$d")" && [[ "$(tail -n1 <<<"$ans")" == 0 ]]; then pass "a bin directory that is a symbolic link is accepted (resolved paths)"; else fail "a bin directory that is a link must be accepted: $ans"; fi
 
-# a development checkout: library in ../lib, no record -> its own git-ignored directory, and the reader creates nothing
-mk_dev() { local c="$W/$1"; rm -rf "$c"; mkdir -p "$c/bin" "$c/lib"; : > "$c/lib/gate-lib.sh"; cp "$W/safe-core" "$c/bin/safe-core"; printf '%s' "$c/bin"; }
+# a development checkout: the source of the program in ../cmd, no record -> its own git-ignored directory, and the reader creates nothing
+mk_dev() { local c="$W/$1"; rm -rf "$c"; mkdir -p "$c/bin" "$c/cmd/safe-core"; : > "$c/cmd/safe-core/main.go"; cp "$W/safe-core" "$c/bin/safe-core"; printf '%s' "$c/bin"; }
 d="$(mk_dev devcheckout)"
 if ans="$(agree "$d")" && grep -qx "config=$W/devcheckout/.safe-dev-roots/config" <<<"$ans" && grep -qx "source=dev-checkout" <<<"$ans" \
    && grep -qx "home=$W/devcheckout/.safe-dev-roots/home" <<<"$ans" && [[ ! -e "$W/devcheckout/.safe-dev-roots" ]]; then
@@ -157,7 +157,7 @@ refusal_case "a development record naming the checkout's tracked bin/ as bin" "$
 
 # the reader's own names are assigned, never read: an inherited value is overwritten
 d="$(new_installed inherit "$GOOD")"
-got="$(SAFE_ROOT_CONFIG=/evil SAFE_ROOT_SOURCE=evil bash -c 'set -euo pipefail; eval "$1"; safe_roots_load "$2"; printf "%s %s" "$SAFE_ROOT_CONFIG" "$SAFE_ROOT_SOURCE"' _ "$(reader_of safe)" "$d")"
+got="$(SAFE_ROOT_CONFIG=/evil SAFE_ROOT_SOURCE=evil bash -c 'set -euo pipefail; eval "$1"; safe_roots_load "$2"; printf "%s %s" "$SAFE_ROOT_CONFIG" "$SAFE_ROOT_SOURCE"' _ "$(reader_of safe-run)" "$d")"
 [[ "$got" == "/h/.config/safe record" ]] && pass "an inherited SAFE_ROOT_* variable is overwritten by the record" || fail "inherited variable read: $got"
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"

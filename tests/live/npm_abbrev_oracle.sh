@@ -17,12 +17,6 @@ FAIL=0
 pass() { printf 'ok - %s\n' "$1"; PASS=$((PASS + 1)); }
 fail() { printf 'FAIL - %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
-# shellcheck source=/dev/null
-source "$ROOT/lib/gate-lib.sh" >/dev/null 2>&1 || {
-  printf 'FAIL - cannot source lib/gate-lib.sh\n'
-  exit 1
-}
-
 # The npm to read: SAFE_LIVE_NPM_DIR (the directory holding npm's package.json), else the npm the live oracles share.
 # shellcheck source=tests/lib/real-tool.sh
 source "$ROOT/tests/lib/real-tool.sh"
@@ -44,7 +38,6 @@ fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/safe-live-npm-abbrev.XXXXXX") || exit 1
 safe_test_compose_exit_trap "rm -rf -- \"\$WORK\""
 
-safe_gate_npm_dispatch_snapshot | LC_ALL=C sort > "$WORK/shipped"
 if ! node - "$cmd_list" > "$WORK/installed" <<'NODE'
 const { commands, aliases } = require(process.argv[2])
 for (const command of commands) process.stdout.write(`command\t${command}\n`)
@@ -54,26 +47,21 @@ for (const [alias, target] of Object.entries(aliases)) {
 NODE
 then
   fail "installed npm cmd-list.js could not be read by Node"
-elif diff -u "$WORK/shipped" <(LC_ALL=C sort "$WORK/installed"); then
-  pass "shipped command and alias snapshot matches the real npm delegate"
-else
-  fail "npm command or alias map drifted; update the snapshot and classifier deliberately"
 fi
 
-# The Go classifier (internal/gate/npmgate), through safe-core's hidden `npm-reading`: the same snapshot and the
-# same dereferences below.
+# The gate's classifier (internal/gate/npmgate), through safe-core's hidden `npm-reading`.
 # shellcheck source=tests/lib/safe-core.sh
 source "$ROOT/tests/lib/safe-core.sh"
 core=""
 if safe_core_test_prepare "$ROOT" "$WORK/safe-core"; then
   core="$WORK/safe-core"
   if diff -u <("$core" npm-reading dispatch | LC_ALL=C sort) <(LC_ALL=C sort "$WORK/installed"); then
-    pass "the Go command and alias snapshot matches the real npm delegate"
+    pass "the command and alias snapshot matches the real npm"
   else
-    fail "the Go npm command or alias map drifted; update internal/gate/npmgate/commands.go deliberately"
+    fail "the npm command or alias map drifted; update internal/gate/npmgate/commands.go deliberately"
   fi
 else
-  fail "safe-core could not be built for the Go classifier"
+  fail "safe-core could not be built for the classifier"
 fi
 # go_classes <class|target> < words: one class per line, "passthrough" for none
 go_classes() { "$core" npm-reading "$1" | sed 's/^$/passthrough/'; }
@@ -100,30 +88,19 @@ NODE
 then
   fail "installed npm cmd-list.js could not generate camel-case dereferences"
 else
-  camel_bad=""
-  while IFS=$'\t' read -r token target; do
-    expected="$(safe_gate_npm_target_class "$target" 2>/dev/null || true)"
-    actual="$(safe_gate_npm_subcommand_class "$token" 2>/dev/null || true)"
-    [[ "$actual" == "$expected" ]] || camel_bad="${camel_bad} ${token}=${actual:-passthrough}/${expected:-passthrough}"
-  done < "$WORK/camel"
-  if [[ -z "$camel_bad" ]]; then
-    pass "camel-case gated dispatch matches the real npm dereference"
-  else
-    fail "npm camel-case classifier drift:${camel_bad}"
-  fi
   if [[ -n "$core" ]]; then
     go_bad="$(paste <(cut -f1 "$WORK/camel" | go_classes class) <(cut -f2 "$WORK/camel" | go_classes target) <(cut -f1 "$WORK/camel") \
       | awk -F'\t' '$1 != $2 { printf " %s=%s/%s", $3, $1, $2 }')"
     if [[ -z "$go_bad" ]]; then
-      pass "the Go camel-case gated dispatch matches the real npm dereference"
+      pass "camel-case gated dispatch matches the real npm dereference"
     else
-      fail "Go npm camel-case classifier drift:${go_bad}"
+      fail "npm camel-case classifier drift:${go_bad}"
     fi
   fi
 fi
 
 # Ticket 1693: every npm command whose source reifies, rebuilds, or runs
-# audit-fix/dedupe/prune must be classified in safe_gate_npm_target_class
+# audit-fix/dedupe/prune must be classified by TargetClass
 # (either a gated install route or the script-hold class), so a new npm
 # command that can run dependency install scripts cannot slip past unrouted.
 cmd_dir="${npm_dir%/}/lib/commands"
@@ -144,28 +121,14 @@ NODE
 then
   fail "installed npm command sources could not be scanned by Node"
 else
-  reify_missing=""
-  reify_count=0
-  while IFS= read -r cmd_name; do
-    [[ -n "$cmd_name" ]] || continue
-    reify_count=$((reify_count + 1))
-    if ! safe_gate_npm_target_class "$cmd_name" >/dev/null 2>&1; then
-      reify_missing="${reify_missing} ${cmd_name}"
-    fi
-  done < "$WORK/reify_cmds"
-  if (( reify_count == 0 )); then
-    fail "reify/rebuild command scan found zero commands in $cmd_dir"
-  elif [[ -z "$reify_missing" ]]; then
-    pass "every npm command that reifies or rebuilds (${reify_count}) is routed by safe_gate_npm_target_class"
-  else
-    fail "unrouted npm command(s) that reify or rebuild:${reify_missing}"
-  fi
+  reify_count="$(grep -vc '^$' "$WORK/reify_cmds")"
+  (( reify_count > 0 )) || fail "reify/rebuild command scan found zero commands in $cmd_dir"
   if [[ -n "$core" ]]; then
     go_missing="$(grep -v '^$' "$WORK/reify_cmds" | paste - <(grep -v '^$' "$WORK/reify_cmds" | go_classes target) | awk -F'\t' '$2 == "passthrough" { printf " %s", $1 }')"
     if [[ -z "$go_missing" ]]; then
-      pass "every npm command that reifies or rebuilds is routed by the Go classifier"
+      pass "every npm command that reifies or rebuilds (${reify_count}) is routed by the classifier"
     else
-      fail "npm command(s) that reify or rebuild and the Go classifier does not route:${go_missing}"
+      fail "npm command(s) that reify or rebuild and the classifier does not route:${go_missing}"
     fi
   fi
 fi

@@ -13,32 +13,6 @@ import (
 	"github.com/superbiche/safe/internal/runhistory"
 )
 
-// The shell has already checked the plan and handled startup. Write log
-// bytes directly to its saved output, separate from the receipt. A broken
-// pipe on this descriptor is a write error, not a SIGPIPE exit on stdout.
-func runAuditStream(args []string, fd int, receipt, stderr io.Writer) int {
-	if len(args) != 2 || (args[0] != "0" && args[0] != "1") {
-		return 2
-	}
-	stream := reportOutput(fd)
-	if stream == nil {
-		return 3
-	}
-	r, err := loadRoots()
-	if err != nil {
-		stream.Close()
-		fmt.Fprintln(stderr, err)
-		return 3
-	}
-	opts := runcli.AuditOptions{Blocked: args[0] == "1", Since: args[1]}
-	rc := nativeAudit(opts, r.Data+"/run/audit.log", stream, stderr)
-	if err := stream.Close(); err != nil && rc == 0 {
-		fmt.Fprintln(stderr, runError+"cannot finish writing runner audit output")
-		rc = 1
-	}
-	return writeToolFields(receipt, []string{"run-audit/1", args[0], strconv.Itoa(rc)})
-}
-
 func nativeAudit(opts runcli.AuditOptions, path string, out, stderr io.Writer) int {
 	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 		if _, err := fmt.Fprintln(out, "no audit log yet"); err != nil {

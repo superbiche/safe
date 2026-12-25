@@ -316,46 +316,39 @@ printf '#!/usr/bin/env bash\nprintf ran >> "%s/helper.ran"\nshift 3\nexec "$@"\n
 audit clean - fixture@1.0.0 --ecosystem npm --evidence-only
 if [[ "$(jq -r .outcome <<<"$OUT")" == clear && -e "$CASE/helper.ran" ]]; then pass 'the helper in the operator'"'"'s locations is the one used'; else fail "operator helper: $OUT"; fi
 
-# --- 9. the lane's call: bounded, owned scratch, completed results survive -----------------------------------------------
-# shellcheck source=lib/gate-lib.sh
-( . "$ROOT/tests/lib/gate-lib-under-test.sh"; declare -F safe_gate_project_lane_socket_call >/dev/null ) && pass 'the lane helpers load' || fail 'the lane helpers do not load'
+# --- 9. the lane's call: bounded, completed results survive -----------------------------------------------
+. "$ROOT/tests/lib/lane-calls.sh"
+lane_call_layout "$TEST_ROOT/lane-call" || exit 1
+printf 'env_passthrough=all\ndeadline_floor=1\nsystem_path=%s:/usr/bin:/bin\n' "$MOCKBIN" > "$TEST_ROOT/lane-call/safe-test-seams"
 # each call has a directory of its own, named by a counter: never `$RANDOM`, whose two draws can be equal (ticket 2220)
 CALL_SEQ=0
-lane_call() { # <mode> <request-json> <deadline> <extra env...> ; sets CALL_RC, CALL_OUT, CALL_PROGRESS, CALL_DIR, CALL_TMP
+lane_call() { # <mode> <request-json> <deadline> <extra env...> ; sets CALL_RC, CALL_DIR, CALL_TMP; what the call says is in $CASE/call.err
   local mode="$1" request="$2" deadline="$3"; shift 3
   prepare_case "call-$(( ++CALL_SEQ ))"
   CALL_DIR="$CASE/lane-scratch"; CALL_TMP="$CASE/auditor-tmp"; mkdir -p "$CALL_DIR" "$CALL_TMP"
   printf '%s' "$request" > "$CASE/req.json"; : > "$CALL_DIR/progress"
   CALL_RC=0
-  ( . "$ROOT/tests/lib/gate-lib-under-test.sh"
-    export HOME="$CASE_HOME" PATH="$MOCKBIN:/usr/bin:/bin" SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" \
-      SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_CACHE" MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_MODE="$mode" \
-      SAFE_RUN_TRUST_OVERRIDE=1 TMPDIR="$CALL_TMP" "$@"
-    safe_gate_project_lane_socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/req.json" "$CASE/out.json" "$deadline" "$CALL_DIR" "$CALL_DIR/progress" ) || CALL_RC=$?
+  env HOME="$CASE_HOME" PATH="$MOCKBIN:/usr/bin:/bin" SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" \
+    SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_CACHE" MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_MODE="$mode" \
+    SAFE_RUN_TRUST_OVERRIDE=1 TMPDIR="$CALL_TMP" SAFE_INSTALL_TIMEOUT_SECONDS="$deadline" "$@" \
+    "$LANE_CALL" socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/req.json" "$CASE/out.json" "$deadline" "$CALL_DIR" "$CALL_DIR/progress" 2>"$CASE/call.err" || CALL_RC=$?
 }
+# the reader did not end by itself: the lane ended it and says so
+ended_by_the_deadline() { [[ "$CALL_RC" == 1 ]] && grep -q '^safe: .*the Socket evidence reader ran out of time' "$CASE/call.err"; }
 two_roots='{"roots":[{"name":"fixture","version":"1.0.0"},{"name":"other","version":"1.0.0"}],"cached":[]}'
 lane_call pending '{"roots":[{"name":"fixture","version":"1.0.0"}],"cached":[]}' 2 MOCK_RELEASE_FRESH=1
-[[ "$CALL_RC" == 124 ]] && pass 'a stalled reader is ended by its deadline (124)' || fail "deadline: rc=$CALL_RC"
+ended_by_the_deadline && pass 'a stalled reader is ended by its deadline' || fail "deadline: rc=$CALL_RC $(cat "$CASE/call.err")"
 [[ -z "$(ls -A "$CALL_DIR" | grep -v '^progress$')" && -z "$(ls -A "$CALL_TMP")" ]] && pass 'the call'"'"'s private directory and the temporary directory hold nothing afterwards' || fail "scratch left behind: $(ls -A "$CALL_DIR" "$CALL_TMP")"
 lane_call reflect-then-stall "$two_roots" 4 SOCKET_SECURITY_API_TOKEN="$MARKER" MOCK_SOCKET_STALL_NAME=fixture
-if [[ "$CALL_RC" == 124 ]] && ! grep -rqF "$MARKER" "$CASE" "$CALL_TMP" 2>/dev/null && [[ -z "$(ls -A "$CALL_TMP")" ]]; then pass 'the reflected marker is on no file after a deadline'; else fail "marker after a deadline (rc=$CALL_RC)"; fi
-# no deadline utility: the reader is not started
-NOTIMEOUT="$TEST_ROOT/no-timeout-bin"; mkdir -p "$NOTIMEOUT"
-for b in /usr/bin/* /bin/*; do [[ -e "$NOTIMEOUT/${b##*/}" ]] || ln -s "$b" "$NOTIMEOUT/${b##*/}" 2>/dev/null || true; done
-rm -f "$NOTIMEOUT/timeout"
-prepare_case no-timeout-utility
-printf '%s' "$two_roots" > "$CASE/req.json"
-rc=0; ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; PATH="$NOTIMEOUT" safe_gate_project_lane_socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/req.json" "$CASE/out.json" 5 "$CASE" ) || rc=$?
-[[ "$rc" == 126 && ! -e "$CASE/out.json" && "$(calls)" == 0 ]] && pass 'with no deadline utility the reader is not started (126), no call is made' || fail "no timeout utility: rc=$rc"
+if ended_by_the_deadline && ! grep -rqF "$MARKER" "$CASE" "$CALL_TMP" 2>/dev/null && [[ -z "$(ls -A "$CALL_TMP")" ]]; then pass 'the reflected marker is on no file after a deadline'; else fail "marker after a deadline (rc=$CALL_RC)"; fi
 # completed results survive a later root's stall: the block read first is kept, the unfinished root is unavailable
 lane_call malware "$two_roots" 12 MOCK_SOCKET_STALL_NAME=other
-if [[ "$CALL_RC" == 124 ]]; then
-  printf '%s' "$two_roots" > "$CASE/req.json"
-  ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; printf '[]' > "$CASE/untied.json"
-    safe_gate_project_lane_socket_roots_doc "$CASE/req.json" "$CASE/out.json" "$CASE/doc.json" "the Socket evidence reader ran out of time" "$CALL_DIR/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" )
+if ended_by_the_deadline; then
+  printf '[]' > "$CASE/untied.json"
+  "$LANE_CALL" socket_roots_doc "$CASE/req.json" "$CASE/out.json" "$CASE/doc.json" "the Socket evidence reader ran out of time" "$CALL_DIR/progress" "$CASE/untied.json" "$SAFE_TEST_CORE"
   [[ "$(jq -r '[.roots[] | "\(.name)=\(.outcome)"] | join(",")' "$CASE/doc.json")" == "fixture=blocked,other=unavailable" ]] && pass 'a block classified before a later root stalls survives; only the unfinished root is unavailable' || fail "progress: $(cat "$CASE/doc.json") / $(cat "$CALL_DIR/progress")"
 else
-  fail "stall after a block: rc=$CALL_RC"
+  fail "stall after a block: rc=$CALL_RC $(cat "$CASE/call.err")"
 fi
 
 # --- the batch: one call for all that a project command introduces ---------------------------------------------------------

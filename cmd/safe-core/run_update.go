@@ -154,7 +154,7 @@ func reviewHostGrant(r roots.Roots, verb string, args []string, tty io.Reader, p
 		fmt.Fprintln(display, runWarning+"host-allow: another writer is running (lock timeout after 10s); wait for it to finish and retry")
 		return 1
 	case err != nil:
-		return fail("cannot update host-allow; check " + file + " for changes and retry with matching safe-run and safe-core")
+		return fail("cannot update host-allow; check " + file + " for changes and retry")
 	case !logged:
 		return fail("host-allow changed locally; check the audit log and pin before refreshing any signed export")
 	}

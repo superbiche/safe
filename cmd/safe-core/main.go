@@ -7,10 +7,8 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/superbiche/safe/internal/auditremote"
-	"github.com/superbiche/safe/internal/dispatch"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lockdiff"
 	"github.com/superbiche/safe/internal/projectlane"
@@ -35,56 +33,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, version)
 		return 0
 	}
-	if len(args) > 0 && (args[0] == "run-install" || args[0] == "run-package") {
-		return runContainer(args[0], args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-notice" {
-		return runNotice(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-refuse" {
-		return runRefuse(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-launch" {
-		return runLaunch(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-link" {
-		return runLink(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-present" {
-		return runPresent(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-report" {
-		return runReport(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run" {
-		return nativeRunWithTimeout(args[1:], stdin, stdout, stderr, 90*time.Second)
-	}
-	if len(args) > 0 && args[0] == "run-transfer" {
-		return runTransfer(args[1:], stdin, stdout, stderr)
-	}
 	if len(args) > 0 && args[0] == "install-sync" {
 		return installSync(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-refresh" {
-		return runRefresh(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-change" {
-		return runChange(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "report-fp" {
-		return runProgram("safe", func(h *host.Host, _ string, args []string) int { return dispatch.ReportFP(h, args) }, args)
 	}
 	if len(args) > 0 && args[0] == "self-install" {
 		return setup.Install(release(), args[1:])
 	}
 	if len(args) > 0 && args[0] == "self-uninstall" {
 		return setup.Uninstall(release(), args[1:])
-	}
-	if len(args) > 0 && args[0] == "explain" {
-		return explain(args[1:], stdin, stdout)
-	}
-	if len(args) > 0 && args[0] == "dispatch" {
-		return dispatchCommand(args[1:], stdin, stdout)
 	}
 	if len(args) > 0 && args[0] == "gate-confirm" {
 		return gateConfirm(args[1:], stdin, stdout, stderr)
@@ -103,9 +59,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) == 1 && args[0] == auditremote.AgentCommand {
 		return treescan.Agent(version)
-	}
-	if len(args) > 0 && args[0] == "node-tree" {
-		return nodeTree(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "repeated-members" {
 		return repeatedMembers(args[1:], stdin, stdout, stderr)
@@ -148,30 +101,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
-		case "release-state":
-			return releaseState(args[1:], stdin, stdout)
-		case "release-tag":
-			return releaseTag(args[1:], stdin, stdout)
 		case "gpg-status":
 			return gpgStatus(args[1:], stdin, stdout)
-		case "run-history":
-			return runHistory(args[1:], stdin, stdout)
-		case "run-config-check":
-			return 2 // Retired settings and limits. Leave the input and both outputs untouched.
-		case "run-link-check":
-			return checkRunLink(args[1:], stdin, stdout)
-		case "run-link-aliases":
-			return runLinkAliases(args[1:], stdout, stderr)
-		case "run-link-plan":
-			return runLinkPlan(args[1:], stdin, stdout, stderr)
-		case "run-change-check":
-			return checkRunChange(args[1:], stdin, stdout)
-		case "run-transfer-check":
-			return checkRunTransfer(args[1:], stdin, stdout)
-		case "run-config":
-			return runConfig(args[1:], stdin, stdout)
-		case "run-dispatch":
-			return runDispatch(args[1:], stdin, stdout)
 		}
 	}
 	if len(args) > 0 && args[0] == "scan-report" {
@@ -222,7 +153,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "safe-core: usage: safe-core lockdiff [--registry-host <host>]... <old-lockfile> <new-lockfile>")
 		fmt.Fprintln(stderr, reifyCandidatesUsage)
 		fmt.Fprintln(stderr, privateTrustUsage)
-		fmt.Fprintln(stderr, nodeTreeUsage)
 		fmt.Fprintln(stderr, projectGraphUsage)
 		fmt.Fprintln(stderr, projectDiffUsage)
 		fmt.Fprintln(stderr, projectDecideUsage)

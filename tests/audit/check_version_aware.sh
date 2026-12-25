@@ -2126,31 +2126,40 @@ fi
 # 62. Writer/reader loop: the gate's stale-evidence reader honors the exact
 #     source identity safe-audit stamped on the receipt.
 #
-# The receipt producer and the offline-fallback consumer live in different
-# programs (safe-audit, and lib/gate-lib.sh safe_gate_known_matches). Testing them apart let provenance be lost at the
-# boundary: an unscoped receipt read as "default" let a custom-index receipt
-# vouch for a default-index install (PR#30 delta finding 1). These cases run
-# the REAL writer and then the REAL reader over the receipt it wrote.
+# The auditor writes the receipt and the gate reads it when a later audit runs
+# out of time. Tested apart, provenance was once lost between the two: an
+# unscoped receipt read as "default" let a custom-index receipt vouch for a
+# default-index install. These cases run the real writer, then the real gate
+# over the receipt it wrote.
 # ---------------------------------------------------------------------------
 
-# gate_known_rc <spec> <ecosystem> [VAR=value ...] -> prints the reader's rc.
-# PROBE_SOURCE_SET stands in for the argv-derived source set the gate
-# accumulates from --registry/--index-url/... selectors.
+# A layout whose auditor runs out of time for a package and answers the rest, and two managers that note that they were started.
+KNOWN="$(safe_test_layout "$ROOT" "$TEST_ROOT/known" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")"
+printf '#!/usr/bin/env bash\ncase " $* " in *" package-audit "*) exit 124 ;; esac\nexec %q "$@"\n' "$LAYOUT/safe-audit" > "$KNOWN/safe-audit"
+mkdir -p "$TEST_ROOT/managers"
+printf '#!/usr/bin/env bash\n[[ "$1" != install ]] || : > "$STARTED"\n' > "$TEST_ROOT/managers/npm"
+cp "$TEST_ROOT/managers/npm" "$TEST_ROOT/managers/cargo"
+chmod +x "$KNOWN/safe-audit" "$TEST_ROOT/managers/npm" "$TEST_ROOT/managers/cargo"
+
+# gate_known_rc <spec> <npm|cargo> [SOURCE=<registry>] [VAR=value ...] -> prints 0 when the gate started the manager on the strength of the receipt.
 gate_known_rc() {
-  local spec="$1" eco="$2"
+  local spec="$1" tool="$2" rc=0
+  local -a words=(install) envs=()
   shift 2
-  local rc=0
+  [[ "$tool" != npm ]] || words+=(-g)
+  words+=("$spec")
+  while (( $# )); do
+    case "$1" in SOURCE=*) words+=(--registry "${1#*=}") ;; *) envs+=("$1") ;; esac
+    shift
+  done
+  mkdir -p "$CASE_DIR/known-config"; ln -sfn "$CASE_RUN_CONFIG" "$CASE_DIR/known-config/run"
+  safe_test_write_roots "$KNOWN" "$CASE_HOME" "home=$CASE_HOME" "config=$CASE_DIR/known-config" "data=$CASE_DIR/known-data" "cache=$CASE_DIR/known-cache" || return 1
+  rm -f "$CASE_DIR/started"
   (
     cd "$CASE_PROJECT" || exit 99
-    env HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" \
-      SAFE_DIR="$LAYOUT" "$@" \
-      bash -c '
-        set -u
-        . "$0"
-        SAFE_GATE_REGISTRY="${PROBE_SOURCE_SET:-}"
-        safe_gate_known_matches "$1" "$2"
-      ' "$ROOT/tests/lib/gate-lib-under-test.sh" "$spec" "$eco"
-  ) >/dev/null 2>&1 || rc=$?
+    env HOME="$CASE_HOME" PATH="$TEST_ROOT/managers:$MOCKBIN:/usr/bin:/bin" STARTED="$CASE_DIR/started" ${envs[@]+"${envs[@]}"} "$KNOWN/safe" gate "$tool" -- "${words[@]}" </dev/null
+  ) >"$CASE_DIR/known.log" 2>&1 || rc=$?
+  if (( rc == 0 )) && [[ ! -e "$CASE_DIR/started" ]]; then rc=98; fi
   printf '%s' "$rc"
 }
 
@@ -2192,7 +2201,7 @@ fi
 rm -f "$CASE_PROJECT/.npmrc"
 
 # An explicit selector (what --registry would accumulate) invalidates it.
-if [[ "$(gate_known_rc brace-expansion@2.1.4 npm PROBE_SOURCE_SET=https://evil.example)" != "0" ]]; then
+if [[ "$(gate_known_rc brace-expansion@2.1.4 npm SOURCE=https://evil.example)" != "0" ]]; then
   pass "an explicit source selector invalidates a default-source receipt"
 else
   fail "an explicit source selector invalidates a default-source receipt"
@@ -2231,7 +2240,7 @@ if [[ "$(gate_known_rc ripgrep@14.1.1 cargo)" != "0" ]]; then
 else
   fail "explicit:cargo-registry:default never satisfies an implicit-default request"
 fi
-if [[ "$(gate_known_rc ripgrep@14.1.1 cargo PROBE_SOURCE_SET=default)" == "0" ]]; then
+if [[ "$(gate_known_rc ripgrep@14.1.1 cargo SOURCE=default)" == "0" ]]; then
   pass "the reader derives the same opaque identity from the same selector"
 else
   fail "the reader derives the same opaque identity from the same selector"
@@ -2248,7 +2257,7 @@ run_check \
   MOCK_OSV_FIXTURE="$fixture" \
   MOCK_SOCKET_MODE=ok \
   -- brace-expansion@2.1.4 --ecosystem npm --registry https://mirror.example --gate install
-if [[ "$(gate_known_rc brace-expansion@2.1.4 npm PROBE_SOURCE_SET=https://mirror.example)" == "0" ]]; then
+if [[ "$(gate_known_rc brace-expansion@2.1.4 npm SOURCE=https://mirror.example)" == "0" ]]; then
   pass "a custom-source receipt is reusable from the same source"
 else
   cat "$CASE_RUN_CONFIG/install-known.json" >&2
@@ -2279,7 +2288,7 @@ else
   cat "$CASE_RUN_CONFIG/install-known.json" >&2
   fail "a trailing-slash selector is canonicalized on the receipt"
 fi
-if [[ "$(gate_known_rc brace-expansion@2.1.4 npm PROBE_SOURCE_SET=https://mirror.example/)" == "0" ]]; then
+if [[ "$(gate_known_rc brace-expansion@2.1.4 npm SOURCE=https://mirror.example/)" == "0" ]]; then
   pass "the reader canonicalizes a trailing-slash selector the same way"
 else
   fail "the reader canonicalizes a trailing-slash selector the same way"

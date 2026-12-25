@@ -3,72 +3,10 @@ package main
 import (
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 
 	"github.com/superbiche/safe/internal/roots"
-	"github.com/superbiche/safe/internal/runcli"
 )
-
-// runRefuse reports an already denied invocation. It never consults policy
-// again, prompts, or launches anything. Only the kind and reason travel on
-// argv. The context and the operands for that reason come from a private pipe.
-func runRefuse(args []string, in io.Reader, out, stderr io.Writer) int {
-	if len(args) != 2 || runnerLabel(args[0]) == "" {
-		return 2
-	}
-	fields, ok := toolFields(in)
-	if !ok || len(fields) == 0 || (fields[0] != "interactive" && fields[0] != "non-tty") {
-		return 3
-	}
-	var code int
-	if key, ok := strings.CutPrefix(args[1], "operator:"); ok {
-		if !reportOperatorRefusal(stderr, args[0], key, fields[1:]) {
-			return 3
-		}
-		code = 102
-	} else if strings.HasPrefix(args[1], "syntax-") {
-		problem := syntaxProblem(args[0], args[1], fields[1:])
-		if problem == "" {
-			return 3
-		}
-		if _, err := fmt.Fprintln(stderr, runError+problem); err != nil {
-			return 3
-		}
-		code = 1
-	} else {
-		r, err := loadRoots()
-		if err != nil {
-			return 3
-		}
-		code = reportRefusal(r, args[0], args[1], fields[0], fields[1:], stderr)
-		if code == 0 {
-			return 3
-		}
-	}
-	return writeToolFields(out, []string{"run-refusal/1", args[0], args[1], strconv.Itoa(code)})
-}
-
-// Reparse only the stage that failed. In particular, a missing leading
-// operand must never cause us to interpret later trust options.
-func syntaxProblem(kind, reason string, words []string) string {
-	if key, ok := strings.CutPrefix(reason, "syntax-options:"); ok {
-		if kind != "npm" || !trustOptionKey(key) || len(words) == 0 || words[0] != key {
-			return ""
-		}
-		_, problem := runcli.ParseTrustOptions(key, words[1:])
-		return problem
-	}
-	p := runcli.Dispatch("safe-run", words)
-	if p.Prefix != 0 || p.Kind != kind || "syntax-"+p.Action != reason {
-		return ""
-	}
-	switch p.Operation {
-	case "invalid", "usage", "unknown":
-		return p.Problem
-	}
-	return ""
-}
 
 func reportRefusal(r roots.Roots, kind, reason, context string, f []string, stderr io.Writer) int {
 	label := runnerLabel(kind)
@@ -112,7 +50,7 @@ func reportRefusal(r roots.Roots, kind, reason, context string, f []string, stde
 	case "host-error":
 		say("BLOCKED: cannot verify an exact npm host pin in " + dir + "host-allow.json; check the store and the package ecosystem, then retry")
 	case "known-error":
-		say("BLOCKED — cannot use sandbox-known; check " + dir + "sandbox-known.json and retry with matching safe-run and safe-core; details: safe explain")
+		say("BLOCKED — cannot use sandbox-known; check " + dir + "sandbox-known.json and retry; details: safe explain")
 	case "changed":
 		say("BLOCKED: package execution decision changed; check the blocklist, local binary and host pin, then retry")
 	case "invalid-spec":

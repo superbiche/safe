@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# What the auditor accepts as the record of an install (`safe audit record-installed`): only a confirmation of the gate that fits its result
+# document, for one exact version, from the operator's terminal. What the gates do with an accepted artifact is held by internal/gate,
+# internal/gate/misegate and internal/dispatch.
 set -euo pipefail
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
@@ -7,40 +10,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/tests/lib/safe-core.sh"
 tmp=$(mktemp -d)
 safe_test_compose_exit_trap 'rm -rf "$tmp"'
-safe_core_test_prepare "$ROOT" "$tmp/safe-core"
-AUDIT_FRONT="$(safe_test_front "$(safe_test_default_layout "$ROOT")")"   # the real auditor of a layout of its own (never bin/ of the checkout)
-source "$ROOT/tests/lib/gate-lib-under-test.sh"
-source "$ROOT/tests/lib/safe-core.sh"
-safe_gate_audit_available() { return 0; }
-safe_gate_audit_op() { printf install; }
-safe_gate_run_audit() { return 22; }
-safe_gate_audit_log() { :; }
-safe_gate_operator_terminal() { return 1; }
-safe_gate_mise_apply_overlay() { :; }
-for eco in npm python cargo go composer; do
-  safe_gate_check accepted@1.2.3 "$eco" || exit 1
-  safe_gate_mise_check_with_env '' accepted@1.2.3 "$eco" || exit 1
-done
-printf 'ok - wrappers and isolated mise audits consume local approval without a terminal\n'
-export ROOT tmp
-bash <<'INNER'
-source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/tests/lib/gate-lib-under-test.sh"
-source "$ROOT/tests/lib/safe-core.sh"
-SAFE_TEST_AUDIT="$tmp/audit"
-printf '#!/bin/sh\nexit 22\n' > "$SAFE_TEST_AUDIT"
-chmod +x "$SAFE_TEST_AUDIT"
-safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
-safe_install_gate_log() { :; }
-safe_gate_operator_terminal() { return 1; }
-for eco in npm python cargo go composer; do
-  SAFE_INSTALL_LOCAL_APPROVAL=0
-  safe_install_audit_package accepted@1.2.3 "$eco" || exit 1
-  [[ "$SAFE_INSTALL_LOCAL_APPROVAL" == 1 ]]
-done
-INNER
-printf 'ok - CLI consumes local approval as authorized non-green evidence\n'
-# Exercise durable receipt plumbing with the actual auditor (no network).
+pass() { printf 'ok - %s\n' "$*"; }
+fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+! safe_test_ported safe-audit || safe_core_test_prepare "$ROOT" "$tmp/safe-core"
+AUDIT_FRONT="$(safe_test_front "$(safe_test_default_layout "$ROOT")")"   # the auditor of a layout of its own (never bin/ of the checkout)
 mkdir -p "$tmp/run"
 for decision in '11 INFRA_TTY_OVERRIDE' '12 SOCKET_RATE_LIMIT_COMMAND_OVERRIDE' '13 GO_SOCKET_CONFIRMED' '14 GO_PENDING_CONFIRMED' '15 TOLERATED_WARN_TTY_OVERRIDE' '17 RECORDED_BLOCK_OVERRIDE_TTY'; do
   read -r code token <<<"$decision"
@@ -80,20 +53,30 @@ approvals safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" approvals
 approvals safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" approvals remove python:accepted@1.2.3 --source explicit:https://fixture.example >/dev/null
 [[ -z "$(kept)" ]]
 printf 'ok - the operator lists the approvals and takes back exactly the one they name; nobody else can\n'
-# A successful Y recheck must preserve consent even after its cache expires;
-# a failed recheck must never turn acceptance of a scan into install authority.
-printf '{"gate_exit":13,"ecosystem":"python","package":"accepted","source_identity":"explicit:https://fixture.example","resolved_versions":["1.2.3"]}\n' > "$tmp/recheck.json"
-safe_gate_mark_installed() {
-  [[ "$4" == GO_SOCKET_CONFIRMED ]]
-  jq -e '.gate_exit == 13 and .source_identity == "explicit:https://fixture.example"' "$3" >/dev/null
-  printf 'marked\n' >> "$tmp/recheck-mark"
-}
-recheck() { rm -f "$tmp/recheck.json"; return "${recheck_status:-0}"; }
-safe_gate_socket_recheck accepted@1.2.3 python "$tmp/recheck.json" recheck
-[[ $(wc -l < "$tmp/recheck-mark") == 1 ]]
-printf '{"gate_exit":13}\n' > "$tmp/recheck.json"
-recheck_status=104
-rc=0
-safe_gate_socket_recheck accepted@1.2.3 python "$tmp/recheck.json" recheck || rc=$?
-[[ "$rc" == 104 && $(wc -l < "$tmp/recheck-mark") == 1 ]]
-printf 'ok - successful Socket Y recheck retains consent; failed recheck cannot mint it\n'
+
+# The record-installed plumbing itself (the real auditor): the token must
+# match the document's gate_exit transition, GO can never be minted here,
+# and the recorded source identity is the caller's.
+PLUMB_DIR="$tmp/plumb"
+mkdir -p "$PLUMB_DIR/run"
+printf '{"gate_exit":13,"ecosystem":"npm","package":"fresh","resolved_versions":["0.9.0"],"warn_causes":[]}\n' > "$PLUMB_DIR/result13.json"
+SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$PLUMB_DIR/run" SAFE_AUDIT_DATA_DIR="$PLUMB_DIR/audit" \
+  safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" record-installed --result "$PLUMB_DIR/result13.json" \
+    --verdict GO_SOCKET_DECLINED --source-id implicit-default >/dev/null 2>&1 \
+  || fail "plumbing: a consent-declined install was not recorded"
+jq -e '.packages["npm:fresh"] | .version == "0.9.0" and .verdict == "GO_SOCKET_DECLINED" and .source == "implicit-default"' \
+  "$PLUMB_DIR/run/install-known.json" >/dev/null || fail "plumbing: recorded entry differs"
+for bad in "GO" "WARN_TTY_OVERRIDE"; do
+  SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$PLUMB_DIR/run" SAFE_AUDIT_DATA_DIR="$PLUMB_DIR/audit" \
+    safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" record-installed --result "$PLUMB_DIR/result13.json" \
+      --verdict "$bad" --source-id implicit-default >/dev/null 2>&1 \
+    && fail "plumbing: verdict $bad accepted for a gate_exit-13 document"
+done
+printf '{"gate_exit":10,"ecosystem":"npm","package":"multi","resolved_versions":["1.0.0","1.0.1"]}\n' > "$PLUMB_DIR/result-multi.json"
+SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$PLUMB_DIR/run" SAFE_AUDIT_DATA_DIR="$PLUMB_DIR/audit" \
+  safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" record-installed --result "$PLUMB_DIR/result-multi.json" \
+    --verdict WARN_TTY_OVERRIDE --source-id implicit-default >/dev/null 2>&1 \
+  && fail "plumbing: a multi-version document was recorded"
+jq -e '.packages | has("npm:multi") | not' "$PLUMB_DIR/run/install-known.json" >/dev/null \
+  || fail "plumbing: rejected documents still wrote install-known"
+pass "record-installed accepts only gate-confirmed tokens bound to their result document"

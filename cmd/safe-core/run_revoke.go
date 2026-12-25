@@ -39,7 +39,7 @@ func revokeHost(r roots.Roots, name string, interactive bool, stderr io.Writer) 
 	case errors.Is(err, runstore.ErrHostName):
 		fmt.Fprintln(stderr, runError+"REJECTED: invalid package name: "+name)
 	default:
-		fmt.Fprintln(stderr, runError+"cannot update host-allow; check "+file+" and its lock for changes and retry with matching safe-run and safe-core")
+		fmt.Fprintln(stderr, runError+"cannot update host-allow; check "+file+" and its lock for changes and retry")
 	}
 	return false, 1
 }

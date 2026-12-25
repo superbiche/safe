@@ -1,13 +1,14 @@
 package runcli
 
 import (
-	"os"
 	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 func TestRunnerTarget(t *testing.T) {
-	for _, name := range strings.Fields(GateTools) {
+	for _, name := range wrapper.Tools {
 		for _, c := range []struct {
 			args []string
 			want string
@@ -130,15 +131,5 @@ func TestRunnerOptions(t *testing.T) {
 				t.Errorf("%s %q: %+v, want %d flags and %+v", name, c.args, p, c.flags, c.want)
 			}
 		}
-	}
-}
-
-func TestHelp(t *testing.T) {
-	b, err := os.ReadFile("../../bin/safe-run")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasSuffix(Help, "\n") || !strings.Contains(string(b), "standalone_usage() {\n  cat <<'EOF'\n"+Help+"EOF\n}") {
-		t.Fatal("run scripts/render-run-help to refresh the standalone usage")
 	}
 }

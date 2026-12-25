@@ -3,7 +3,7 @@ version = 1
 [[bindings]]
 doc = "docs/agents.md"
 target = "docs/contract/agent-contract.json"
-sig = "93f892df5a3cd505"
+sig = "24daadf0e0edf729"
 
 [[bindings]]
 doc = "docs/agents.md"
@@ -13,17 +13,17 @@ sig = "eabbb0c056fe84d1"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "install.sh"
-sig = "9ef5d7acde02b124"
+sig = "4ad8355980556f05"
 
 [[bindings]]
 doc = "docs/command-reference.md"
-target = "lib/completions/_safe"
-sig = "b85258ccc1afcfc2"
+target = "share/completions/safe.bash"
+sig = "0c6006b87444c58b"
 
 [[bindings]]
 doc = "docs/configuration.md"
-target = "bin/safe-run"
-sig = "f320a19811bd1042"
+target = "cmd/safe-core/program_run.go"
+sig = "6927772cb412df9d"
 
 [[bindings]]
 doc = "docs/configuration.md"
@@ -33,57 +33,72 @@ sig = "e814cb0beb2bd41b"
 [[bindings]]
 doc = "docs/dependencies.md"
 target = "share/tools.list"
-sig = "01fe083e77aea428"
+sig = "1094f5cff40b5c97"
 
 [[bindings]]
 doc = "docs/index.md"
 target = "install.sh"
-sig = "9ef5d7acde02b124"
+sig = "4ad8355980556f05"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "install.sh"
-sig = "9ef5d7acde02b124"
+sig = "4ad8355980556f05"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
-target = "lib/gate-lib.sh"
-sig = "27f5e15cb086f9a4"
+target = "internal/gate/check.go"
+sig = "0503041e5fbee53f"
+
+[[bindings]]
+doc = "docs/install-wrappers.md"
+target = "internal/gate/npmgate/gate.go"
+sig = "e0ce5dfb182d3ea7"
 
 [[bindings]]
 doc = "docs/installation.md"
 target = "install.sh"
-sig = "9ef5d7acde02b124"
+sig = "4ad8355980556f05"
+
+[[bindings]]
+doc = "docs/installation.md"
+target = "internal/setup/options.go"
+sig = "5862a8e5ec60bc80"
 
 [[bindings]]
 doc = "docs/installation.md"
 target = "uninstall.sh"
-sig = "92cab5e9f6c81979"
+sig = "131b6fed0cd1b90e"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "install.sh"
-sig = "9ef5d7acde02b124"
+sig = "4ad8355980556f05"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
-target = "lib/gate-lib.sh"
-sig = "27f5e15cb086f9a4"
+target = "internal/gate/check.go"
+sig = "0503041e5fbee53f"
 
 [[bindings]]
 doc = "docs/operations.md"
-target = "bin/safe-run"
-sig = "f320a19811bd1042"
-
-[[bindings]]
-doc = "docs/private-registries.md"
-target = "bin/safe-run"
-sig = "f320a19811bd1042"
+target = "cmd/safe-core/program_run.go"
+sig = "6927772cb412df9d"
 
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "cmd/safe-core/private_trust.go"
 sig = "d2fb42bd31a9d268"
+
+[[bindings]]
+doc = "docs/private-registries.md"
+target = "cmd/safe-core/program_run.go"
+sig = "6927772cb412df9d"
+
+[[bindings]]
+doc = "docs/private-registries.md"
+target = "internal/gate/private.go"
+sig = "0f0d30b32ace2169"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -93,17 +108,12 @@ sig = "79eef37721ddd028"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "internal/privtrust/privtrust.go"
-sig = "3479a02f582f4b4e"
+sig = "111bc7837246e6df"
 
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "internal/privtrust/store.go"
 sig = "6feed8466d1fc0c7"
-
-[[bindings]]
-doc = "docs/private-registries.md"
-target = "lib/gate-lib.sh"
-sig = "27f5e15cb086f9a4"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
@@ -122,8 +132,8 @@ sig = "06592133c2df48cf"
 
 [[bindings]]
 doc = "docs/safe-run.md"
-target = "bin/safe-run"
-sig = "f320a19811bd1042"
+target = "cmd/safe-core/program_run.go"
+sig = "6927772cb412df9d"
 
 [[bindings]]
 doc = "docs/tools-scan.md"
