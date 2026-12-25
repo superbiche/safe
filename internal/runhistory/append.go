@@ -6,8 +6,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/superbiche/safe/internal/laneredact"
 )
 
 // jq writes these Unicode characters literally and escapes DEL. Match
@@ -22,6 +25,10 @@ var jqJSON = strings.NewReplacer(
 func Append(path, kind string, fields []string) error {
 	if !filepath.IsAbs(path) {
 		return os.ErrInvalid
+	}
+	fields = slices.Clone(fields)
+	for i := range fields {
+		fields[i] = laneredact.Lines(fields[i])
 	}
 	var record []byte
 	switch kind {

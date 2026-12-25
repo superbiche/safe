@@ -9,6 +9,7 @@ import (
 
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/jsonfile"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/verdict"
 )
 
@@ -172,7 +173,7 @@ func (t *audit) logAudit() {
 // print writes the report for a person.
 func (t *audit) print() {
 	var b strings.Builder
-	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", laneredact.Args(args)...) }
 	line("[safe audit] checking %s (%s)\n", audittool.Clean(t.q.spec), audittool.Clean(t.q.ecosystem))
 	if t.resolved.ok {
 		how := t.resolved.method
