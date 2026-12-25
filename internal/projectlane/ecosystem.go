@@ -50,6 +50,8 @@ var ecosystems = map[string]Ecosystem{
 		under: privtrust.UnderComposerOrigin, home: privtrust.ComposerHome,
 		verbs:  setOf("install", "update", "require", "remove", "reinstall", "bump"),
 		events: setOf("pre-install-cmd", "post-install-cmd", "pre-update-cmd", "post-update-cmd", "pre-autoload-dump", "post-autoload-dump", "post-root-package-install", "post-create-project-cmd")},
+	"python": {Name: "python", Receipts: "python", Registry: "pypi.org", name: validPythonName, version: validPythonVersion, hash: validPythonHash,
+		verbs: setOf("sync", "add", "remove", "lock", "run")},
 	"go": {Name: "go", Receipts: "go", Registry: "proxy.golang.org", name: validModulePath, version: validModuleVersion, hash: validModuleHash,
 		verbs: setOf("get", "build", "test", "vet", "run", "install", "tool", "mod download", "mod tidy", "mod vendor")},
 	"cargo": {Name: "cargo", Receipts: "rust", Registry: "index.crates.io", name: validCrateName, version: validVersion, hash: validCrateHash,
@@ -139,6 +141,21 @@ func ComposerBranch(version string) bool { return composerBranch.MatchString(ver
 // commit an archive is made from, the digest of an archive, or, where the
 // repository gives neither, the digest of what the lockfile says of it.
 func validComposerHash(hash string) bool { return composerHash.MatchString(hash) }
+
+// Python's identities. A name is in its normalized form, and a version in the
+// one of PEP 440. A release has several files, so what stands for its hash is
+// the digest of their digests.
+var (
+	pythonName    = regexp.MustCompile(`\A[a-z0-9]+(?:-[a-z0-9]+)*\z`)
+	pythonVersion = regexp.MustCompile(`\A(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[a-z0-9]+(?:\.[a-z0-9]+)*)?\z`)
+	pythonHash    = regexp.MustCompile(`\Afiles-sha256:[0-9a-f]{64}\z`)
+)
+
+func validPythonName(name string) bool { return len(name) <= 214 && pythonName.MatchString(name) }
+func validPythonVersion(version string) bool {
+	return len(version) <= 128 && pythonVersion.MatchString(version)
+}
+func validPythonHash(hash string) bool { return pythonHash.MatchString(hash) }
 
 // Go's identities. A module path starts with a domain, and a version has its
 // "v". The hash is the one of go.sum. A vendored module has none there when

@@ -45,6 +45,9 @@ type Stop struct {
 	Stake, Todo string
 	Kind        Kind
 	Route       Route
+	// Args are the words the ordinary gate gets on a HandOver, nil for the
+	// command's own.
+	Args []string
 	// Line replaces the lane's form of the last line.
 	Line string
 }
