@@ -241,6 +241,53 @@ func TestAnAuditThatReadsNothingWritesNothing(t *testing.T) {
 	}
 }
 
+func TestBlocklistNormalizesPythonAndPackagistNames(t *testing.T) {
+	d := newDesk(t)
+	d.write("config/run/blocked.json", `{"packages":{"evil-pkg":{"reason":"no"},"vendor/bad":{"reason":"no"}}}`)
+	// Python package-audit: PEP 503 spellings of evil-pkg must all block.
+	for _, spec := range []string{"Evil_Pkg==1.0.0", "evil.pkg==1.0.0", "EVIL--PKG==1.0.0"} {
+		if code, _, errOut := d.run(d.Package, spec, "--ecosystem", "python", "--gate", "install"); code != exitBlock {
+			t.Errorf("python package-audit %s: exit %d, want %d\n%s", spec, code, exitBlock, errOut)
+		}
+	}
+	// Python private lane must also block PEP 503 spellings.
+	dPriv := newDesk(t)
+	dPriv.private("python", "evil-pkg")
+	dPriv.write("config/run/blocked.json", `{"packages":{"evil-pkg":{"reason":"no"}}}`)
+	if code, _, errOut := dPriv.run(dPriv.Package, "Evil_Pkg==1.0.0", "--ecosystem", "python", "--python-isolated", "--registry", "https://npm.example/r/simple", "--gate", "install"); code != exitBlock {
+		t.Errorf("python private lane Evil_Pkg: exit %d, want %d\n%s", code, exitBlock, errOut)
+	}
+	// Python scanner-batch (verdict and evidence) must block Evil_Pkg and Evil.Pkg.
+	d.answers["querybatch"] = `{"results":[{},{}]}`
+	d.give(`{"packages":[{"name":"Evil_Pkg","version":"1.0.0"},{"name":"Evil.Pkg","version":"1.0.0"}]}`)
+	if code, out, errOut := d.run(d.Batch, "--ecosystem", "python"); code != exitGO || !strings.Contains(out, `"level":"fatal"`) || !strings.Contains(out, `"Evil_Pkg"`) || !strings.Contains(out, `"Evil.Pkg"`) {
+		t.Errorf("python batch verdict: exit %d out=%s err=%s", code, out, errOut)
+	}
+	d.answers["querybatch"] = `{"results":[{}]}`
+	d.give(`{"packages":[{"name":"Evil_Pkg","version":"1.0.0"}],"blocklist_names":["Evil.Pkg"]}`)
+	if code, out, errOut := d.run(d.Batch, "--ecosystem", "python", "--evidence"); code != exitGO || !strings.Contains(out, `"Evil_Pkg"`) || !strings.Contains(out, `"Evil.Pkg"`) || !strings.Contains(out, `"blocklist":[{"name"`) {
+		t.Errorf("python batch evidence: exit %d out=%s err=%s", code, out, errOut)
+	}
+	// Normalization applies on both sides: a mixed-case entry stops its canonical spelling.
+	d.write("config/run/blocked.json", `{"packages":{"Evil_Pkg":{"reason":"no"}}}`)
+	if code, _, errOut := d.run(d.Package, "evil-pkg==1.0.0", "--ecosystem", "python", "--gate", "install"); code != exitBlock {
+		t.Errorf("python package-audit evil-pkg against Evil_Pkg: exit %d, want %d\n%s", code, exitBlock, errOut)
+	}
+	// Packagist/Composer compares in lower case.
+	d.write("config/run/blocked.json", `{"packages":{"vendor/bad":{"reason":"no"}}}`)
+	if code, _, errOut := d.run(d.Package, "Vendor/Bad@1.0.0", "--ecosystem", "composer", "--gate", "install"); code != exitBlock {
+		t.Errorf("composer package-audit Vendor/Bad: exit %d, want %d\n%s", code, exitBlock, errOut)
+	}
+	// npm stays exact (case-sensitive) and keeps @scope/* wildcards.
+	d.write("config/run/blocked.json", `{"packages":{"evil-pkg":{"reason":"no"},"@bad/*":{"reason":"scope"}}}`)
+	if code, errOut := d.gateNpm("evil_pkg@1.0.0"); code != exitLocalApproval {
+		t.Errorf("npm evil_pkg should not match evil-pkg: exit %d\n%s", code, errOut)
+	}
+	if code, errOut := d.gateNpm("@bad/one@1.0.0"); code != exitBlock {
+		t.Errorf("npm scope wildcard @bad/one: exit %d, want %d\n%s", code, exitBlock, errOut)
+	}
+}
+
 func (d *desk) tree() string {
 	var all []string
 	for _, root := range []string{"config", "data", "cache"} {

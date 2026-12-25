@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Security: local blocklist matching in `safe-audit` now compares Python names under PEP 503 normalization (`evil-pkg`, `Evil_Pkg`, `evil.pkg`) and Packagist names in lower case.
 - OSV advisory matching compares package names in their ecosystem's normal form (PEP 503 for PyPI, lowercase for Packagist, hyphen/underscore-folded for crates.io), and malformed range annotations no longer downgrade a valid severity band.
 - Security: registry and package URLs whose username or password holds `@` (or a uv named index) no longer leak credentials into audit output, logs, receipts, check files or `curl` process arguments.
 - Security: empty or dangling private-registry trust stores and repeated `follow.signers` keys in `config.json` now fail closed instead of reverting private namespaces to public.
