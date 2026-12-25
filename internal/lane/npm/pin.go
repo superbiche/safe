@@ -27,7 +27,7 @@ const pinLimit = 10 * time.Second
 // says which directory the command works on, by `npm prefix` and `npm root`
 // with the command's own words: the pin counts only for that directory.
 //
-// Under mise exec the npm that runs is not the one that would answer, so the
+// Behind corepack the npm that runs is not the one that would answer, so the
 // decision is not used there.
 func (c *command) pinned(r *lane.Run) bool {
 	if r.Gate.AuditOnly || c.at == 0 {

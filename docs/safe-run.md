@@ -1245,7 +1245,7 @@ committed path in the audit log. A log failure produces a warning and leaves the
 means the decision is visible but the directory sync failed. The entry is the physical path of the directory with
 its device and inode, in `one-shot-projects.json` under the run store of the roots record (`~/.config/safe/run` by default), with no reason: the audit log
 (`ONE_SHOT_PROJECT_ADD` / `ONE_SHOT_PROJECT_REMOVE`, written after the commit) records who and when. `list` creates nothing. It matters unless the operator switched the lane off (`install.project_lane` is `false`, where every project is already on today's gate). The pin serves plain project commands: not served are a command that selects a workspace, a pin on a
-workspace member where npm acts on the root above, a command under `mise exec`, and a global command. The lane asks the npm that will run
+workspace member where npm acts on the root above, and a global command. The lane asks the npm that will run
 (`npm prefix` and `npm root`, with a cache and a logs directory of safe's own in a scratch directory, the caller's environment and files untouched, under one deadline); the only anchor of the store is `HOME`. Accepted residuals: a remount at the same path with the same device and inode, or a reused inode, cannot be told from the
 pinned directory; a process allowed to write files as the operator can write the store.
 

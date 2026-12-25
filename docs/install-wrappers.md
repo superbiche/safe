@@ -128,12 +128,16 @@ check read access to the binary and the procfs mount (exit 126).
 `cargo:*`, `go:*`) are audited on `mise install`/`up`/`use` — bare
 invocations preflight the configured tools and audit not-yet-installed (and,
 on `up`, non-exactly-pinned; on `up --bump`, all) backend entries — and a
-gated command behind `mise exec --` gets the routing/audit pass while mise
-keeps the execution. The inner command is classified exactly as the direct
-gate classifies it: the pass ends where the direct gate would have delegated,
-so a verb that installs nothing (`pnpm run check:docs`, `pnpm pack
---pack-destination out/`) is not audited as a package under `mise exec`
-either, while `mise exec -- pnpm add <pkg>` is audited as before. `mise exec` also preflights configured tools unless
+package manager behind `mise exec --` starts through its own gate: mise builds
+its environment, then starts `safe gate <tool> -- …` in place of the tool. The
+command is judged once, as if it were typed in that environment: the version
+mise selects is the one that runs, mise's variables apply, and the project lane
+takes the commands it covers. Behind `corepack` it still refuses them. When another program of that name comes before
+mise's shims on `PATH`, safe has mise put its own tools first for that command.
+A sandbox that hides safe's files (`--deny-read`, `--deny-all`, `--allow-read`)
+keeps the gate from starting: exit 102, and an operator can confirm at their
+terminal; with `--deny-write` a refusal is not written to the audit log.
+`mise exec` also preflights configured tools unless
 `exec_auto_install` is verifiably disabled, since exec installs missing
 tools on demand. Bare shorthands (`mise install prettier`) resolve to their
 effective backend via `mise registry` before the runtime-vs-package call is
@@ -592,7 +596,7 @@ disk, and malice is read over the whole graph. A shape the lane cannot judge tha
 file it comes from committed and unchanged: a recognised legacy lockfile, a source that is not a registry
 package, a committed `.npmrc` setting outside the allow-list) goes to the checks below after a
 `[lane: one-shot, …]` line, as do the `install-test` families. A flag or environment setting, a failed guard, an npm without
-the capabilities the lane needs, `mise exec -- npm <lane command>`, `ci` or `prune` with `--package-lock-only` and the same
+the capabilities the lane needs, `ci` or `prune` with `--package-lock-only` and the same
 shapes in uncommitted changes refuse with `[lane: project]`; a global command, in the plain form `-g` or
 `--global` only, keeps the checks below ([routing](configuration.md)). Private names matching an
 operator-authorized private registry are judged inside the lane by their origin binding without
@@ -629,8 +633,7 @@ installs `evil`, `npm exec --json=evil` fetches and runs it, and the short forms
 value back to the parser as that flag. The gate's scanners read an `=` form as one unambiguous word, so any of
 these hid the real command or package from them.
 
-Before any scanner reads the arguments, the `npm` wrapper (the `npm exec`/`x` family, the audit-only pass under
-`mise exec -- npm …`, and every other path that reads an npm argument vector) reads the vector the way nopt does
+Before any scanner reads the arguments, the `npm` wrapper (the `npm exec`/`x` family and every other path that reads an npm argument vector) reads the vector the way nopt does
 whenever an argument before the option terminator starts with a dash (a single-dash cluster such as `--Cq` or
 `-gf` included; a vector with no such argument is not read, which costs about 3 ms on `npm --version` and 10 ms
 on `npm run build --silent` in a gated shell). Then:

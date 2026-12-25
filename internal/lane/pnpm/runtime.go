@@ -4,7 +4,6 @@ package pnpm
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -51,9 +50,7 @@ type unfit struct{ why string }
 
 func (u unfit) Error() string { return u.why }
 
-// resolve finds the program the caller's pnpm is in this project. A version
-// manager's shim is asked once, and its answer must lie among the manager's
-// own installations. No program of the project is taken for pnpm.
+// resolve finds the program the caller's pnpm is in this project.
 func (rt *runtime) resolve(project string) error {
 	path, err := rt.program("pnpm", project)
 	if err != nil {
@@ -64,40 +61,12 @@ func (rt *runtime) resolve(project string) error {
 }
 
 func (rt *runtime) program(name, project string) (string, error) {
-	path, shim, err := rt.gate.Lookup(name)
-	if err != nil {
+	path, why := lane.Program(rt.gate, rt.child, name, project)
+	switch {
+	case why != "":
+		return "", unfit{why}
+	case path == "":
 		return "", errNoPnpm
-	}
-	if !shim {
-		if !filepath.IsAbs(path) || lane.Inside(path, project) {
-			return "", unfit{"a " + name + " that PATH finds in the project or through a relative entry"}
-		}
-		return path, nil
-	}
-	installs, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(path), "../installs"))
-	if err != nil || filepath.Base(filepath.Dir(path)) != "shims" {
-		return "", unfit{"a version manager's shim whose installation directory cannot be established"}
-	}
-	manager, found, refusal := rt.gate.FindManager()
-	if refusal != nil {
-		return "", unfit{refusal.Reason}
-	}
-	if !found {
-		return "", errNoPnpm
-	}
-	cmd := rt.gate.Host.AsCaller(context.Background(), manager, "which", name)
-	var answer bytes.Buffer
-	cmd.Dir, cmd.Stdout = project, &answer
-	if rt.child(cmd, answerLimit) != 0 {
-		return "", errNoPnpm
-	}
-	path = strings.TrimRight(answer.String(), "\n")
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil || !filepath.IsAbs(path) || !host.Executable(path) {
-		return "", errNoPnpm
-	}
-	if !strings.HasPrefix(real, installs+"/") {
-		return "", unfit{"a version manager's " + name + " answer outside the manager's installation directory"}
 	}
 	return path, nil
 }
