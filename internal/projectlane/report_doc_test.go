@@ -150,8 +150,15 @@ func TestReportPromptsAreClassesAndHowTheyEnded(t *testing.T) {
 	if doc := mustBuild(t, in); doc.End != "dry_run" || doc.Passed {
 		t.Fatalf("dry run: %s", doc.End)
 	}
-	in.DryRun = false
+	in.DryRun, in.Published = false, "unchanged"
+	if doc := mustBuild(t, in); doc.End != "unchanged" || !doc.Passed {
+		t.Fatalf("a tree that was already the judged one: %s", doc.End)
+	}
 	in.Status = 1
+	if doc := mustBuild(t, in); doc.End != "refused" || doc.Passed {
+		t.Fatalf("such a tree with a status: %s", doc.End)
+	}
+	in.Published = ""
 	if doc := mustBuild(t, in); doc.End != "stopped" {
 		t.Fatalf("a clear decision that ended before the binder: %s", doc.End)
 	}

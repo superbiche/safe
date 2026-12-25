@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The project lane for pnpm 11 and 12 is in the code, and no installed command uses it yet. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. An option or a setting that says only where or how packages are put down (`--store-dir`, `--offline`, `enableGlobalVirtualStore`) keeps the judgement, and pnpm itself then installs the judged lockfile. `safe gate pnpm` keeps today's gate until a release installs the compiled one, which has the lane in front of it.
 - The project lanes for Go and Cargo are in the code, and no installed command uses them yet. `go build` and `cargo build`, with the other commands that compile, start at once when their lockfile was judged before: no scan, no question, no network. When a module or a crate is new, it is judged before anything compiles. `go get`, `go mod tidy`, `cargo add` and `cargo update` are judged on what they introduce. `safe gate go` and `safe gate cargo` keep today's gate until a release runs the compiled gate.
 - npm: a command whose directory is written in one of npm's rarer ways (`npm install -C=dir <package>`, `--prefi dir`, `-EC dir`) is judged on the project of that directory. The gate scanned the project of the current one.
 
