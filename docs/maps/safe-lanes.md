@@ -123,7 +123,8 @@ finding.
    ([origin](https://superbiche.fibery.io/Superbiche/Tasks/1506),
    [host update path](https://superbiche.fibery.io/Superbiche/Tasks/1507)).
 6. Risk context: the development-scope preset and not-affected statements
-   ([risk context](https://superbiche.fibery.io/Superbiche/Tasks/1504)).
+   ([risk context](https://superbiche.fibery.io/Superbiche/Tasks/1504)). The
+   preset is in the project lanes of npm's managers, Composer and uv.
 7. Custody: the proxy, npm with release binaries first, then Composer, then
    Python ([custody](https://superbiche.fibery.io/Superbiche/Tasks/1508)).
 

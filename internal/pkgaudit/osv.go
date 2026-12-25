@@ -131,7 +131,10 @@ func malwareID(id string) bool { return strings.HasPrefix(id, "MAL-") }
 // classify reads the records OSV gave for one version of a package. A record
 // that is malformed loses only its own severity: it stays an advisory, of
 // unknown severity.
-func classify(vulns []any, ecosystem, name string, catalog *kev.Catalog) classification {
+//
+// alias gives the severity of a record whose own database has none; nil: it
+// stays unknown.
+func classify(vulns []any, ecosystem, name string, catalog *kev.Catalog, alias func(map[string]any) string) classification {
 	out := newClassification()
 	for _, vuln := range vulns {
 		record, _ := vuln.(map[string]any)
@@ -146,7 +149,9 @@ func classify(vulns []any, ecosystem, name string, catalog *kev.Catalog) classif
 		affected, err := affectedEntries(record, ecosystem, name)
 		if err == nil {
 			if band, sevErr := severity(record, affected, catalog); sevErr == nil {
-				row.Severity = band
+				if row.Severity = band; band == "unknown" && alias != nil && record != nil {
+					row.Severity = alias(record)
+				}
 			}
 			if record != nil {
 				fixed, known, rangeErr := fixedVersion(affected)

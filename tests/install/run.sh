@@ -9189,6 +9189,30 @@ case_project_lane_below_high_introduction_informs_and_passes() {
   pass "$FUNCNAME"
 }
 
+case_project_lane_low_impact_on_a_development_dependency_informs() {
+  local hit='[{"id":"GHSA-high-0001","severity":"high","malware":false,"low_impact":true}]'
+  lane_prepare "lane-development" kept@1.0.0
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 tool@1.0.0:dev)" \
+    SAFE_AUDIT_EVIDENCE_HITS="{\"tool@1.0.0\":${hit}}" \
+    lane_run 'npm install -D tool@1.0.0'
+  assert_status 0 "$FUNCNAME" || return
+  assert_err_contains_fragment 'INFO: only development dependencies carry tool@1.0.0 GHSA-high-0001 (high)' "$FUNCNAME" || return
+  assert_err_contains_fragment '1 introduced of low impact on development dependencies' "$FUNCNAME" || return
+  # the same advisory on a dependency that ships stops an agent
+  lane_prepare "lane-development-ships" kept@1.0.0
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 tool@1.0.0)" \
+    SAFE_AUDIT_EVIDENCE_HITS="{\"tool@1.0.0\":${hit}}" \
+    lane_run 'npm install tool@1.0.0'
+  assert_status 100 "$FUNCNAME: a dependency that ships" || return
+  # and so does another weakness on a development dependency
+  lane_prepare "lane-development-other" kept@1.0.0
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 tool@1.0.0:dev)" \
+    SAFE_AUDIT_EVIDENCE_HITS="{\"tool@1.0.0\":${LANE_HIT_HIGH}}" \
+    lane_run 'npm install -D tool@1.0.0'
+  assert_status 100 "$FUNCNAME: another weakness" || return
+  pass "$FUNCNAME"
+}
+
 case_project_lane_known_malware_on_an_untouched_package_blocks() {
   lane_prepare "lane-malware-untouched" kept@1.0.0 old@1.0.0
   local before
@@ -19851,6 +19875,7 @@ main() {
     case_project_lane_tty_a_bundle_that_was_not_read_is_confirmed_for_this_command_only \
     case_project_lane_a_block_ends_the_command_before_the_bundles_are_read \
     case_project_lane_below_high_introduction_informs_and_passes \
+    case_project_lane_low_impact_on_a_development_dependency_informs \
     case_project_lane_known_malware_on_an_untouched_package_blocks \
     case_project_lane_blocklisted_untouched_package_blocks \
     case_project_lane_alias_dependency_installs_through_the_lane \

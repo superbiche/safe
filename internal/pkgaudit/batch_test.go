@@ -36,7 +36,10 @@ func (d *desk) private(ecosystem string, namespace ...string) {
 func (d *desk) evidence(t *testing.T, request string, args ...string) (int, evidenceDocument, string) {
 	t.Helper()
 	d.give(request)
-	code, out, errOut := d.run(d.Batch, append([]string{"--evidence"}, args...)...)
+	if len(args) < 2 || args[0] != "--ecosystem" { // which goes first
+		args = append([]string{"--ecosystem", "npm"}, args...)
+	}
+	code, out, errOut := d.run(d.Batch, slices.Insert(args, 2, "--evidence")...)
 	var document evidenceDocument
 	if code == exitGO {
 		if err := json.Unmarshal([]byte(out), &document); err != nil {
@@ -241,6 +244,48 @@ func TestTheEvidenceOfAnotherEcosystem(t *testing.T) {
 	d.give(packages("a/b"))
 	if code, out, _ := d.run(d.Batch, "--ecosystem", "nope", "--evidence"); code != 2 || out != "" || len(d.asked) != 0 {
 		t.Errorf("an unknown ecosystem: exit %d, %q, asked %q", code, out, d.asked)
+	}
+}
+
+func TestLowImpactIsReadInThreeEcosystemsAndKeptInTheCache(t *testing.T) {
+	d := newDesk(t)
+	d.write("data/audit/ioc/catalogs/cisa-kev.json", `{"count":1,"vulnerabilities":[{"cveID":"CVE-2020-0002"}]}`)
+	d.answers["querybatch"] = `{"results":[{"vulns":[{"id":"GHSA-1","modified":"m"},{"id":"GHSA-2","modified":"m"}]}]}`
+	d.answers[osvAPI+"vulns/GHSA-1"] = `{"id":"GHSA-1","database_specific":{"severity":"HIGH","cwe_ids":["CWE-400"]}}`
+	d.answers[osvAPI+"vulns/GHSA-2"] = `{"id":"GHSA-2","aliases":["CVE-2020-0002"],"database_specific":{"severity":"HIGH","cwe_ids":["CWE-400"]}}`
+	state := d.path("state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for ecosystem, want := range map[string]bool{"npm": true, "composer": true, "python": true, "cargo": false, "go": false} {
+		for _, when := range []string{"read", "stored"} {
+			_, document, errOut := d.evidence(t, packages("left"), "--ecosystem", ecosystem, "--state-dir", state)
+			got := document.Identities[0].Advisories
+			if len(got) != 2 || got[0].LowImpact != want || got[1].LowImpact {
+				t.Errorf("%s, %s: %+v\n%s", ecosystem, when, got, errOut)
+			}
+		}
+	}
+}
+
+func TestARecordWithoutASeverityTakesGitHubsLabel(t *testing.T) {
+	d := newDesk(t)
+	d.write("data/audit/ioc/catalogs/cisa-kev.json", `{"count":1,"vulnerabilities":[{"cveID":"CVE-2020-0002"}]}`)
+	d.answers["querybatch"] = `{"results":[{"vulns":[{"id":"GO-1","modified":"m"}]}]}`
+	github := osvAPI + "vulns/GHSA-1"
+	for name, one := range map[string]struct{ own, alias, want string }{
+		"a label":                    {`{"id":"GO-1","aliases":["CVE-1","GHSA-1"]}`, `{"id":"GHSA-1","database_specific":{"severity":"MODERATE"}}`, "moderate"},
+		"its own label first":        {`{"id":"GO-1","aliases":["GHSA-1"],"database_specific":{"severity":"HIGH"}}`, `{"id":"GHSA-1","database_specific":{"severity":"LOW"}}`, "high"},
+		"no alias":                   {`{"id":"GO-1"}`, "", "unknown"},
+		"another record":             {`{"id":"GO-1","aliases":["GHSA-1"]}`, `{"id":"GHSA-2","database_specific":{"severity":"LOW"}}`, "unknown"},
+		"a withdrawn record":         {`{"id":"GO-1","aliases":["GHSA-1"]}`, `{"id":"GHSA-1","withdrawn":"2026-01-01T00:00:00Z","database_specific":{"severity":"LOW"}}`, "unknown"},
+		"an alias that is exploited": {`{"id":"GO-1","aliases":["CVE-2020-0002","GHSA-1"]}`, `{"id":"GHSA-1","database_specific":{"severity":"LOW"}}`, "high"},
+	} {
+		d.answers[osvAPI+"vulns/GO-1"], d.answers[github] = one.own, one.alias
+		_, document, errOut := d.evidence(t, packages("left"), "--ecosystem", "go")
+		if got := document.Identities[0]; got.Coverage != "complete" || len(got.Advisories) != 1 || got.Advisories[0].Severity != one.want {
+			t.Errorf("%s: %+v\n%s", name, got, errOut)
+		}
 	}
 }
 

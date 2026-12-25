@@ -116,6 +116,10 @@ type AdvisoryHit struct {
 	ID       string `json:"id"`
 	Severity string `json:"severity"`
 	Malware  bool   `json:"malware"`
+	// LowImpact marks an advisory that does not gate on a development
+	// dependency: every weakness it names is on GitHub's list for its
+	// Dependabot preset, and it is not known to be exploited. Optional.
+	LowImpact bool `json:"low_impact,omitempty"`
 }
 
 // BlocklistHit is an operator blocklist entry that names a package. It is
@@ -211,6 +215,7 @@ func requireShape(raw []byte) error {
 					if !ok {
 						return fmt.Errorf("%sadvisories[%d] must be an object", prefix, j)
 					}
+					delete(hitObject, "low_impact") // an optional member; decoding checks its type
 					if err := requireKeys(hitObject, fmt.Sprintf("%sadvisories[%d].", prefix, j), "id", "severity", "malware"); err != nil {
 						return err
 					}

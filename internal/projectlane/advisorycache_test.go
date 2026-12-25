@@ -147,7 +147,7 @@ func TestAdvisoryCacheIgnoresWhatFailsItsChecks(t *testing.T) {
 		return asked(state)
 	}
 	good := func(extra string) string {
-		return fmt.Sprintf(`{"schema_version":1,"classifier":"c","id":"GHSA-aaaa","modified":"stamp","package":"pkg","severity":"critical","withdrawn":false,"fetched":%d%s}`, advisoryNow.Unix(), extra)
+		return fmt.Sprintf(`{"schema_version":2,"classifier":"c","id":"GHSA-aaaa","modified":"stamp","package":"pkg","severity":"critical","low_impact":false,"withdrawn":false,"fetched":%d%s}`, advisoryNow.Unix(), extra)
 	}
 	if !rewrite(good("")) {
 		t.Fatal("the reference document was ignored")
@@ -158,13 +158,13 @@ func TestAdvisoryCacheIgnoresWhatFailsItsChecks(t *testing.T) {
 		"a second document":              good("") + good(""),
 		"an unknown member":              good(`,"extra":1`),
 		"a repeated member":              good(`,"severity":"low"`),
-		"another schema":                 fmt.Sprintf(`{"schema_version":2,"classifier":"c","id":"GHSA-aaaa","modified":"stamp","package":"pkg","severity":"critical","withdrawn":false,"fetched":%d}`, advisoryNow.Unix()),
-		"another advisory":               fmt.Sprintf(`{"schema_version":1,"classifier":"c","id":"GHSA-zzzz","modified":"stamp","package":"pkg","severity":"critical","withdrawn":false,"fetched":%d}`, advisoryNow.Unix()),
-		"another stamp":                  fmt.Sprintf(`{"schema_version":1,"classifier":"c","id":"GHSA-aaaa","modified":"other","package":"pkg","severity":"critical","withdrawn":false,"fetched":%d}`, advisoryNow.Unix()),
-		"another classifier":             fmt.Sprintf(`{"schema_version":1,"classifier":"d","id":"GHSA-aaaa","modified":"stamp","package":"pkg","severity":"critical","withdrawn":false,"fetched":%d}`, advisoryNow.Unix()),
-		"a band safe never writes":       fmt.Sprintf(`{"schema_version":1,"classifier":"c","id":"GHSA-aaaa","modified":"stamp","package":"pkg","severity":"unknown","withdrawn":false,"fetched":%d}`, advisoryNow.Unix()),
-		"a withdrawn record with a band": fmt.Sprintf(`{"schema_version":1,"classifier":"c","id":"GHSA-aaaa","modified":"stamp","package":"pkg","severity":"critical","withdrawn":true,"fetched":%d}`, advisoryNow.Unix()),
-		"no fetch time":                  `{"schema_version":1,"classifier":"c","id":"GHSA-aaaa","modified":"stamp","package":"pkg","severity":"critical","withdrawn":false}`,
+		"another schema":                 fmt.Sprintf(`{"schema_version":9,"classifier":"c","id":"GHSA-aaaa","modified":"stamp","package":"pkg","severity":"critical","low_impact":false,"withdrawn":false,"fetched":%d}`, advisoryNow.Unix()),
+		"another advisory":               fmt.Sprintf(`{"schema_version":2,"classifier":"c","id":"GHSA-zzzz","modified":"stamp","package":"pkg","severity":"critical","low_impact":false,"withdrawn":false,"fetched":%d}`, advisoryNow.Unix()),
+		"another stamp":                  fmt.Sprintf(`{"schema_version":2,"classifier":"c","id":"GHSA-aaaa","modified":"other","package":"pkg","severity":"critical","low_impact":false,"withdrawn":false,"fetched":%d}`, advisoryNow.Unix()),
+		"another classifier":             fmt.Sprintf(`{"schema_version":2,"classifier":"d","id":"GHSA-aaaa","modified":"stamp","package":"pkg","severity":"critical","low_impact":false,"withdrawn":false,"fetched":%d}`, advisoryNow.Unix()),
+		"a band safe never writes":       fmt.Sprintf(`{"schema_version":2,"classifier":"c","id":"GHSA-aaaa","modified":"stamp","package":"pkg","severity":"unknown","low_impact":false,"withdrawn":false,"fetched":%d}`, advisoryNow.Unix()),
+		"a withdrawn record with a band": fmt.Sprintf(`{"schema_version":2,"classifier":"c","id":"GHSA-aaaa","modified":"stamp","package":"pkg","severity":"critical","low_impact":false,"withdrawn":true,"fetched":%d}`, advisoryNow.Unix()),
+		"no fetch time":                  `{"schema_version":2,"classifier":"c","id":"GHSA-aaaa","modified":"stamp","package":"pkg","severity":"critical","low_impact":false,"withdrawn":false}`,
 	} {
 		if rewrite(content) {
 			t.Fatalf("%s: trusted", name)
@@ -379,7 +379,7 @@ func TestAdvisoryCacheIgnoresAnEntryThatIsNotWholeOrNotTyped(t *testing.T) {
 	key := adv("GHSA-aaaa", "stamp", "pkg")
 	now := advisoryNow.Unix()
 	doc := func(withdrawn, severity string) string {
-		parts := []string{`"schema_version":1`, `"classifier":"c"`, `"id":"GHSA-aaaa"`, `"modified":"stamp"`, `"package":"pkg"`, fmt.Sprintf(`"fetched":%d`, now)}
+		parts := []string{`"schema_version":2`, `"low_impact":false`, `"classifier":"c"`, `"id":"GHSA-aaaa"`, `"modified":"stamp"`, `"package":"pkg"`, fmt.Sprintf(`"fetched":%d`, now)}
 		if withdrawn != "-" {
 			parts = append(parts, `"withdrawn":`+withdrawn)
 		}
@@ -399,8 +399,10 @@ func TestAdvisoryCacheIgnoresAnEntryThatIsNotWholeOrNotTyped(t *testing.T) {
 		"a withdrawn entry with no severity":  {doc("true", "-"), false},
 		"a null severity":                     {doc("false", "null"), false},
 		"a string withdrawn":                  {doc(`"false"`, `"high"`), false},
-		"a case variant of a required member": {`{"schema_version":1,"classifier":"c","id":"GHSA-aaaa","modified":"stamp","package":"pkg","Severity":"high","withdrawn":false,"fetched":` + fmt.Sprint(now) + `}`, false},
+		"a case variant of a required member": {`{"schema_version":2,"classifier":"c","id":"GHSA-aaaa","modified":"stamp","package":"pkg","Severity":"high","low_impact":false,"withdrawn":false,"fetched":` + fmt.Sprint(now) + `}`, false},
 		"a stray closing delimiter":           {doc("false", `"high"`) + "}", false},
+		"no low_impact member":                {strings.Replace(doc("false", `"high"`), `"low_impact":false,`, "", 1), false},
+		"a withdrawn entry of low impact":     {strings.Replace(doc("true", `""`), `"low_impact":false`, `"low_impact":true`, 1), false},
 		"a float fetch time":                  {strings.Replace(doc("false", `"high"`), fmt.Sprint(now), fmt.Sprint(now)+".5", 1), false},
 	} {
 		state := privateState(t)
@@ -498,7 +500,7 @@ func prefill(t *testing.T, state, classifier string, from, n int) {
 	}
 	for i := from; i < from+n; i++ {
 		key := adv(fmt.Sprintf("GHSA-pre-%06d", i), "s", "p")
-		raw, _ := json.Marshal(advisoryEntry{AdvisoryCacheSchema, classifier, key, "low", false, advisoryNow.Unix()})
+		raw, _ := json.Marshal(advisoryEntry{AdvisoryCacheSchema, classifier, key, "low", false, false, advisoryNow.Unix()})
 		if err := os.WriteFile(filepath.Join(dir, advisoryEntryName(classifier, key)), append(raw, '\n'), 0o600); err != nil {
 			t.Fatal(err)
 		}

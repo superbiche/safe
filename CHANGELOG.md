@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project lane: a high or critical advisory that a command introduces no longer stops it when GitHub lists its weakness as of low impact for development dependencies (denial of service and the like) and only development dependencies carry it. The command names it in an `INFO` line. For npm, pnpm, Yarn, Bun, Composer and uv; never for an advisory known to be exploited, nor for malware.
+- Go and RustSec advisories, whose databases give no severity, take the one of GitHub's record of the same vulnerability. A RustSec record that says only that nobody maintains a crate informs. Both stopped an agent before.
 - Security: the Cargo lane reads every place cargo takes settings from, for a project it judged before too. A `[source]` replacement that is not committed, a `--config`, a `CARGO_HOME` other than your own or a `CARGO_SOURCE_*` variable could put other files in the place of a judged crate. They are refused now; a committed `cargo vendor` configuration keeps working, and `--config` for anything else (`net`, `build`, `term`) passes.
 - The project scan after `cargo add` no longer sends the names of crates from other registries or git repositories to a public service.
 - `cargo` aliases (`cargo xtask`, `cargo i`) are gated as the command they stand for, and a program that extends cargo (`cargo nextest`, `cargo miri`) starts once the project's `Cargo.lock` is judged. `cargo package`, `cargo publish` and `cargo install --path` are judged too: they compile the same crates. Neither was gated before.

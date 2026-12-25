@@ -118,10 +118,14 @@ func (t *audit) readAdvisories() {
 		return
 	}
 	catalog, _ := t.kev()
+	var alias func(map[string]any) string
+	if catalog != nil { // without the catalog nothing may be lowered
+		alias = func(record map[string]any) string { return t.aliasBand(t.host.Stderr, record) }
+	}
 	failed := false
 	for i, version := range t.resolved.versions {
 		answer := t.queryOSV(newQuery(q.ecosystem, q.name, version))
-		found := classify(answer.Vulns, advisoryEcosystem(q.ecosystem), q.name, catalog)
+		found := classify(answer.Vulns, advisoryEcosystem(q.ecosystem), q.name, catalog, alias)
 		t.versions = append(t.versions, versionAdvisories{version, found})
 		t.advisories.merge(found)
 		failed = failed || !answer.ok()

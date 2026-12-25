@@ -3,11 +3,15 @@ package pkgaudit
 import (
 	"cmp"
 	"errors"
+	"io"
+	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/superbiche/safe/internal/cvss"
 	"github.com/superbiche/safe/internal/kev"
 	"github.com/superbiche/safe/internal/privtrust"
+	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // Bands of severity, by rank. An unknown one can be anything: it ranks just
@@ -155,6 +159,9 @@ func severity(record map[string]any, affected []map[string]any, catalog *kev.Cat
 			scored = append(scored, band)
 		}
 	}
+	if len(database)+len(ecosystem)+len(scored) == 0 && noVulnerability(affected) {
+		scored = []string{"low"}
+	}
 	if catalog == nil {
 		return worst(append(append(database, ecosystem...), scored...)), nil
 	}
@@ -164,14 +171,83 @@ func severity(record map[string]any, affected []map[string]any, catalog *kev.Cat
 	} else if len(ecosystem) > 0 {
 		band = worst(ecosystem)
 	}
+	if catalog.Lists(knownAs(record)...) && bandRank[band] < bandRank["high"] {
+		band = "high"
+	}
+	return band, nil
+}
+
+// knownAs are the identifiers of a record: its own, then its aliases.
+func knownAs(record map[string]any) []string {
 	ids := []string{text(record["id"])}
 	for _, alias := range list(record["aliases"]) {
 		ids = append(ids, text(alias))
 	}
-	if catalog.Lists(ids...) && bandRank[band] < bandRank["high"] {
-		band = "high"
+	return ids
+}
+
+// noVulnerability reports a record that RustSec keeps for information: nobody
+// maintains the package any more, or a notice about it. An "unsound" one is
+// about a defect of the code.
+func noVulnerability(affected []map[string]any) bool {
+	return len(affected) > 0 && !slices.ContainsFunc(affected, func(entry map[string]any) bool {
+		kind := text(member(entry, "database_specific", "informational"))
+		return kind != "unmaintained" && kind != "notice"
+	})
+}
+
+// lowImpactWeaknesses is the list of GitHub's preset "Dismiss low impact
+// issues for development-scoped dependencies" for Dependabot, as published on
+// https://docs.github.com/en/code-security/reference/supply-chain-security/criteria-for-preset-rules
+// (read on 2026-12-25). Most are ways to waste resources or to fail.
+var lowImpactWeaknesses = strings.Fields(`CWE-178 CWE-185 CWE-248 CWE-252 CWE-377 CWE-391 CWE-400 CWE-409 CWE-451 CWE-544 CWE-665 CWE-668
+	CWE-674 CWE-696 CWE-703 CWE-754 CWE-755 CWE-770 CWE-835 CWE-908 CWE-1119 CWE-1254 CWE-1333`)
+
+// presetEcosystems are those where the preset applies: GitHub's npm, and the
+// two that the operator added (ticket 1504).
+var presetEcosystems = []string{"npm", "python", "php"}
+
+// lowImpact reports whether every weakness of a record is on that list. It
+// says nothing of a record without weaknesses, of one the KEV catalog lists,
+// or while the catalog cannot be read.
+func lowImpact(record map[string]any, catalog *kev.Catalog) bool {
+	weaknesses := list(member(record, "database_specific", "cwe_ids"))
+	return catalog != nil && !catalog.Lists(knownAs(record)...) && len(weaknesses) > 0 &&
+		!slices.ContainsFunc(weaknesses, func(id any) bool { return !slices.Contains(lowImpactWeaknesses, text(id)) })
+}
+
+// aliasBand is the severity of a vulnerability whose own database gives none,
+// as Go's and RustSec's: the label in GitHub's record of the same one. A
+// record that cannot be read leaves it unknown.
+func (a *Auditor) aliasBand(stderr io.Writer, record map[string]any) string {
+	var bands []string
+	for _, id := range knownAs(record) {
+		if !strings.HasPrefix(id, "GHSA-") || id == record["id"] || !advisoryName.MatchString(id) {
+			continue
+		}
+		raw, err := a.getSaying(stderr, osvAPI+"vulns/"+url.PathEscape(id), 8)
+		if err != nil {
+			return "unknown"
+		}
+		other := osvRecord(raw, id)
+		if other == nil {
+			return "unknown"
+		}
+		if text(other["withdrawn"]) == "" {
+			bands = append(bands, label(member(other, "database_specific", "severity"))...)
+		}
 	}
-	return band, nil
+	return worst(bands)
+}
+
+// osvRecord reads one record of OSV, nil when it is not the one asked for.
+func osvRecord(raw []byte, id string) map[string]any {
+	value, err := decode(raw)
+	record, _ := value.(map[string]any)
+	if err != nil || strictjson.ExactDocument(raw) != nil || record["id"] != id {
+		return nil
+	}
+	return record
 }
 
 // moderate is the advisory databases' word for a medium band.

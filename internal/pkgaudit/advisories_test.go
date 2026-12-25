@@ -43,6 +43,9 @@ func TestOneSourceDecidesTheSeverity(t *testing.T) {
 		{"a 4.0 vector nobody can score", `{` + score("CVSS_V4", "CVSS:4.0/AV:N") + `}`, "high", "high"},
 		{"nothing", `{}`, "unknown", "unknown"},
 		{"a word nobody knows", `{"database_specific":{"severity":"spicy"}}`, "unknown", "unknown"},
+		{"nobody maintains it", `{"affected":[{"package":{"ecosystem":"npm","name":"left"},"database_specific":{"informational":"unmaintained"}}]}`, "low", "low"},
+		{"unsound code", `{"affected":[{"package":{"ecosystem":"npm","name":"left"},"database_specific":{"informational":"unsound"}}]}`, "unknown", "unknown"},
+		{"a notice with a severity", `{"database_specific":{"severity":"HIGH"},"affected":[{"package":{"ecosystem":"npm","name":"left"},"database_specific":{"informational":"notice"}}]}`, "high", "high"},
 		{"an exploited one", `{"aliases":["CVE-2024-0001"],"database_specific":{"severity":"LOW"}}`, "high", "low"},
 		{"an exploited critical one", `{"id":"CVE-2024-0001","database_specific":{"severity":"CRITICAL"}}`, "critical", "critical"},
 	} {
@@ -61,20 +64,44 @@ func TestOneSourceDecidesTheSeverity(t *testing.T) {
 	}
 }
 
+func TestOnlyGitHubsListIsOfLowImpact(t *testing.T) {
+	catalog, err := kev.Parse([]byte(`{"count":1,"vulnerabilities":[{"cveID":"CVE-2024-0001"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for raw, want := range map[string]bool{
+		`{"database_specific":{"cwe_ids":["CWE-400","CWE-1333"]}}`: true,
+		`{"database_specific":{"cwe_ids":["CWE-400","CWE-22"]}}`:   false,
+		`{"database_specific":{"cwe_ids":["CWE-400",400]}}`:        false,
+		`{"database_specific":{"cwe_ids":[]}}`:                     false,
+		`{"database_specific":{"cwe_ids":"CWE-400"}}`:              false,
+		`{}`: false,
+		`{"aliases":["CVE-2024-0001"],"database_specific":{"cwe_ids":["CWE-400"]}}`:          false,
+		`{"aliases":["CVE-2024-0002"],"database_specific":{"cwe_ids":["CWE-400"]},"id":"x"}`: true,
+	} {
+		if got := lowImpact(object(t, raw), catalog); got != want {
+			t.Errorf("%s: %v", raw, got)
+		}
+		if lowImpact(object(t, raw), nil) {
+			t.Errorf("%s: of low impact while nothing says whether it is exploited", raw)
+		}
+	}
+}
+
 func TestAMalformedRecordStaysAnAdvisory(t *testing.T) {
 	catalog := &kev.Catalog{}
 	for _, raw := range []string{
 		`{"id":"A","severity":"high"}`, `{"id":"A","severity":[1]}`, `{"id":"A","affected":{}}`, `{"id":"A","severity":[{"type":"CVSS_V3","score":9}]}`,
 	} {
-		out := classify([]any{object(t, raw)}, "npm", "left", catalog)
+		out := classify([]any{object(t, raw)}, "npm", "left", catalog, nil)
 		if len(out.Affecting) != 1 || out.Affecting[0].Severity != "unknown" || !out.Affecting[0].Affects {
 			t.Errorf("%s: %+v", raw, out.Affecting)
 		}
 	}
-	if out := classify([]any{"text", nil}, "npm", "left", catalog); len(out.Affecting) != 2 || out.Affecting[0].ID != "unknown" {
+	if out := classify([]any{"text", nil}, "npm", "left", catalog, nil); len(out.Affecting) != 2 || out.Affecting[0].ID != "unknown" {
 		t.Errorf("records that are not objects: %+v", out)
 	}
-	if out := classify([]any{object(t, `{"id":"A\u001b[2J\u202eB"}`)}, "npm", "left", catalog); strings.ContainsAny(out.Affecting[0].ID, "\x1b\u202e") {
+	if out := classify([]any{object(t, `{"id":"A\u001b[2J\u202eB"}`)}, "npm", "left", catalog, nil); strings.ContainsAny(out.Affecting[0].ID, "\x1b\u202e") {
 		t.Errorf("an identifier reaches the terminal as %q", out.Affecting[0].ID)
 	}
 }
@@ -178,7 +205,7 @@ func TestAffectedNamesNormalizeByEcosystemAndMalformedRangesKeepSeverity(t *test
 	} {
 		raw := fmt.Sprintf(`{"id":"ADV-1","affected":[{"package":{"ecosystem":%q,"name":%q},"ecosystem_specific":{"severity":"CRITICAL"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"2.0.0"}]}]}]}`,
 			one.eco, one.advisoryName)
-		out := classify([]any{object(t, raw)}, one.eco, one.queryName, catalog)
+		out := classify([]any{object(t, raw)}, one.eco, one.queryName, catalog, nil)
 		if len(out.Affecting) != 1 || out.Affecting[0].Severity != "critical" || out.Affecting[0].Fixed != "2.0.0" {
 			t.Errorf("%s (%s vs %s): %+v", one.eco, one.queryName, one.advisoryName, out.Affecting)
 		}
@@ -192,7 +219,7 @@ func TestAffectedNamesNormalizeByEcosystemAndMalformedRangesKeepSeverity(t *test
 		{`{"id":"GHSA-crit-events","database_specific":{"severity":"CRITICAL"},"affected":[{"package":{"ecosystem":"npm","name":"left"},"ranges":[{"type":"SEMVER","events":7}]}]}`, "critical"},
 		{`{"id":"GHSA-low-range","database_specific":{"severity":"LOW"},"affected":[{"package":{"ecosystem":"npm","name":"left"},"ranges":[7]}]}`, "low"},
 	} {
-		out := classify([]any{object(t, one.raw)}, "npm", "left", catalog)
+		out := classify([]any{object(t, one.raw)}, "npm", "left", catalog, nil)
 		if len(out.Affecting) != 1 || out.Affecting[0].Severity != one.want || out.Affecting[0].Fixed != nil || out.Affecting[0].Ambiguous {
 			t.Errorf("%s: %+v", one.raw, out.Affecting)
 		}
