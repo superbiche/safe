@@ -1802,7 +1802,7 @@ ones described above. `uv pip`, `uv tool` and `pip` keep the ordinary gate, and 
 dependencies.
 
 **Plan and installation.** A `uv.lock` that still fits the project is kept, byte for byte. Otherwise uv writes the plan in a copy of the project,
-with builds off. The judged plan is installed in a new `.venv` that takes the place of the old one, with `uv.lock` and `pyproject.toml`. Because
+with builds off and an interpreter that runs nothing: some versions of uv build the project's own packages in spite of `--no-build`. The judged plan is installed in a new `.venv` that takes the place of the old one, with `uv.lock` and `pyproject.toml`. Because
 the environment is new each time, packages added to it by hand (`uv pip install`) are not in it any more, and the report names them. The groups
 and extras that `uv sync --inexact`, `uv add` and `uv run` would leave there are installed again. uv 0.11 is the oldest release the lane follows.
 uv is found once, by absolute path, and one that lies in the project is not followed. Its cache is one of safe's own.

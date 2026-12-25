@@ -185,10 +185,10 @@ func (c *command) resolveBuild(r *lane.Run, i int) *lane.Stop {
 	words := []string{"lock", "--no-build", "--no-config", "--default-index", publicIndex}
 	cooldown := time.Duration(r.Policy.CooldownDays) * 24 * time.Hour
 	cutoff := time.Now().Add(-cooldown).UTC()
-	said, _, code := c.rt.start(dir, nil, append(slices.Clone(words), "--exclude-newer", cutoff.Format(time.RFC3339))...)
+	said, _, code := c.rt.plan(dir, append(slices.Clone(words), "--exclude-newer", cutoff.Format(time.RFC3339))...)
 	if code != 0 {
 		b.committed = false
-		said, _, code = c.rt.start(dir, nil, words...)
+		said, _, code = c.rt.plan(dir, words...)
 	}
 	if code != 0 {
 		say(r, said)

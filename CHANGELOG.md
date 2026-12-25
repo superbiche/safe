@@ -4,6 +4,7 @@
 
 ## 2.0.2 - 2026-12-25
 
+- Security: no build runs before the uv project lane has judged the plan, whatever the version of uv. Since 0.12.20 uv builds the packages of the project itself in spite of `--no-build` when it needs their metadata. For a project with a `dynamic` version or `dynamic` dependencies, `uv add`, `uv lock`, `uv sync` and `uv run` could then download its build requirements and run them before safe looked at them, a known malware included. uv now plans with an interpreter that runs nothing. A command whose plan needs such a build goes to the ordinary gate or is refused, as with an older uv.
 - The uv project lane works with uv 0.13. That version adds an activation script for one more shell (`bin/activate.xsh`) to each environment, and the lane took the file for one that no package of the plan has: every command that made an environment was refused.
 - The installer takes the write permission of group and others off the directories of safe. On a machine whose umask is 002, an earlier release made them writable by the group, and each command of a project lane then ended with "the report could not be written in safe's data directory".
 

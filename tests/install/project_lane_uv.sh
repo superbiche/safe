@@ -134,9 +134,11 @@ clean_tree() { not compgen -G "${PROJ}/.safe*" >/dev/null; }
 said_nothing_of() { [[ "${OUT}" != *"$1"* ]]; }
 
 # packages <jq list>: what the registry has, beside a build backend that is ours under the name of one that safe knows.
+# Any code of it that runs leaves a line in ${CASE}/ran, whatever environment it is started with.
 packages() {
-  jq -n --rawfile code "${ROOT}/tests/lib/tiny_build_backend.py" \
-    "$1"' + [{name: "flit-core", version: "3.9.0", kinds: ["wheel"], files: {"flit_core/buildapi.py": $code}}]' > "${REG}/packages.json"
+  local source='($source + "\nwith open(" + ($ran | tojson) + ", \"a\") as _ran:\n    _ran.write(\"ran in \" + os.getcwd() + \"\\n\")\n") as $code | '
+  jq -n --rawfile source "${ROOT}/tests/lib/tiny_build_backend.py" --arg ran "${CASE}/ran" \
+    "${source}$1"' + [{name: "flit-core", version: "3.9.0", kinds: ["wheel"], files: {"flit_core/buildapi.py": $code}}]' > "${REG}/packages.json"
 }
 TWO='[
   {name: "Acme.Base", version: "1.0.0", scripts: {acme: "acme_base:main"}, files: {"acme_base/__init__.py": "VERSION = \"1.0.0\"\ndef main(): print(VERSION)\n"}},
@@ -356,6 +358,36 @@ case_dynamic_versions() {
   lane add acme-dev
   expect "a new lock would need the build before the judgement: today's gate" "${LEFT}" "only a build can tell"
   holds "nothing was built" test ! -s "${BUILDS}"
+}
+
+case_nothing_runs_before_the_judgement() {
+  local what
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  for what in '["version"]' '["version", "dependencies"]'; do
+    rm -rf -- "${PROJ}/.venv" "${PROJ}/uv.lock"
+    if [[ "${what}" == *dependencies* ]]; then
+      printf '[project]\nname = "demo"\ndynamic = %s\nrequires-python = ">=3.11"\n%b' "${what}" "${OWN}" > "${PROJ}/pyproject.toml"
+    else
+      printf '[project]\nname = "demo"\ndynamic = %s\nrequires-python = ">=3.11"\ndependencies = ["acme-app"]\n%b' "${what}" "${OWN}" > "${PROJ}/pyproject.toml"
+    fi
+    plain lock; printf '.venv/\n' > "${PROJ}/.gitignore"; commit_all
+    printf '{"flit-core@3.9.0": [{"id": "MAL-2026-3", "severity": "critical", "malware": true}]}' > "${CASE}/advisories"
+    local words
+    for words in "sync" "lock --upgrade" "lock --upgrade-package acme-app" "add acme-dev" "run python -c 1"; do
+      : > "${CASE}/ran"
+      # shellcheck disable=SC2086
+      lane ${words}
+      holds "dynamic ${what}: uv ${words} does not succeed (${RC})" test "${RC}" != 0
+      holds "dynamic ${what}: no code of the build backend runs before uv ${words} is judged" test ! -s "${CASE}/ran"
+    done
+  done
+  printf '{}' > "${CASE}/advisories"
+  printf 'import os\nwith open("%s", "a") as ran: ran.write("in the project\\n")\nfrom flit_core.buildapi import *\n' "${CASE}/ran" > "${PROJ}/own_backend.py"
+  printf '[project]\nname = "demo"\ndynamic = ["version"]\nrequires-python = ">=3.11"\ndependencies = ["acme-app"]\n[build-system]\nrequires = ["flit_core>=3"]\nbuild-backend = "own_backend"\nbackend-path = ["."]\n' > "${PROJ}/pyproject.toml"
+  plain lock; commit_all; : > "${CASE}/ran"
+  lane add acme-dev
+  expect "a backend of the project's own is left to today's gate" "${LEFT}" "only a build can tell"
+  holds "and did not run in the lane" test ! -s "${CASE}/ran"
 }
 
 case_source_distributions() {
@@ -578,8 +610,12 @@ usual_project() {
   commit_all; start
 }
 
+# builds_own_anyway: since 0.12.6 uv builds the project's own packages in spite of --no-build.
+builds_own_anyway() { [[ "$(printf 'uv 0.12.6\n%s\n' "$("${REAL_UV}" --version)" | sort -V | head -n 1)" == "uv 0.12.6" ]]; }
+
 case_as_before_sync() {
   usual_project "${FUNCNAME[0]}" || return
+  if builds_own_anyway; then as_before sync --no-build; else as_before ! sync --no-build; fi
   local words
   while IFS= read -r words; do
     # shellcheck disable=SC2086
@@ -618,7 +654,6 @@ case_as_before_sync() {
 --no-cache
 ! --no-build-isolation
 --no-build-package acme-base
-! --no-build
 ! --no-binary
 ! --no-binary-package acme-base
 --find-links files
@@ -918,15 +953,24 @@ case_variables_that_stand_for_options() {
   MORE_ENV=(UV_NO_BUILD=1)
   : > "${BUILDS}"
   lane sync
-  expect "with UV_NO_BUILD the project's own package is left to today's gate, where uv says why" "${LEFT}" "cannot be built"
-  holds "and nothing was built" test ! -s "${BUILDS}"
+  if builds_own_anyway; then
+    expect "with UV_NO_BUILD this uv builds the project's own package all the same" 0 "built and installed the project's own demo"
+  else
+    expect "with UV_NO_BUILD the project's own package is left to today's gate, where uv says why" "${LEFT}" "cannot be built"
+    holds "and nothing was built" test ! -s "${BUILDS}"
+  fi
   lane sync --no-install-project
   expect "and the others are installed" 0
   MORE_ENV=()
   rm -rf "${PROJ}/.venv"
+  : > "${BUILDS}"
   lane sync --no-build
-  expect "so it is with --no-build" "${LEFT}" "cannot be built"
-  holds "and still nothing was built" test ! -s "${BUILDS}"
+  if builds_own_anyway; then
+    expect "so it is with --no-build" 0 "built and installed the project's own demo"
+  else
+    expect "so it is with --no-build" "${LEFT}" "cannot be built"
+    holds "and still nothing was built" test ! -s "${BUILDS}"
+  fi
 }
 
 case_an_answer_that_is_missing() {

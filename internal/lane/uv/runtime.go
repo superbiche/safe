@@ -32,6 +32,8 @@ type runtime struct {
 	// python is the interpreter the environment is made with, and version its
 	// major and minor number.
 	python, version string
+	// still is the interpreter a uv gets that works before the judgement.
+	still string
 	// env is the whole environment of uv: nothing is inherited that
 	// environment does not name.
 	env []string
@@ -225,6 +227,38 @@ func (rt *runtime) start(dir string, more []string, args ...string) (said, out [
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(&all, &result), &all
 	code = rt.run.Child(cmd, uvLimit)
 	return all.Bytes(), result.Bytes(), code
+}
+
+// plan runs a uv that works before the judgement: nothing it starts may run
+// code of a package or of the project. --no-build alone does not hold that.
+// Since 0.12.20 uv builds the project's own packages in spite of it when it
+// needs their metadata, with build requirements that nobody judged.
+func (rt *runtime) plan(dir string, args ...string) (said, out []byte, code int) {
+	return rt.start(dir, []string{"UV_NO_BUILD_ISOLATION=1", "UV_PYTHON=" + rt.still}, args...)
+}
+
+// stillSaid is what a build ends with that plan stopped.
+const stillSaid = "safe: nothing is built before the plan is judged"
+
+// stopBuilds makes the interpreter for plan: an environment without a package,
+// so without a build backend, that ends as it starts. uv asks an interpreter
+// what it is in Python's isolated mode, which is the one thing it answers. A
+// uv that asks in another way gets no answer, and no plan is made.
+func (c *command) stopBuilds(r *lane.Run) *lane.Stop {
+	if c.rt.still != "" {
+		return nil
+	}
+	tree := r.Scratch + "/still"
+	said, _, code := c.rt.start("/", nil, "venv", "--quiet", "--no-project", "--python", c.rt.python, "--", tree)
+	if code != 0 {
+		return failed(r, "uv cannot make an environment with "+c.rt.python, said, code, "fix the cause uv printed and retry")
+	}
+	sites, _ := filepath.Glob(tree + "/lib/*/site-packages")
+	if len(sites) != 1 || lane.WriteFile(sites[0]+"/safe.pth", []byte("import sys; sys.flags.isolated or sys.exit("+strconv.Quote(stillSaid)+")\n")) != nil {
+		return lane.Broken("cannot prepare lane storage", "fix temporary storage and retry")
+	}
+	c.rt.still = tree + "/bin/python"
+	return nil
 }
 
 // sharedBuffer takes both streams of a child, which arrive in parallel.

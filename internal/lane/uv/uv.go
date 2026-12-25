@@ -5,8 +5,9 @@
 // do the two things only uv can do: write a uv.lock, and install one.
 //
 // No uv of the lane runs code of a package or of the project before the plan is
-// judged: a resolution that needs a build stops, and the judged installation
-// takes wheels only (resolve.go). Each uv runs in an environment built from
+// judged: a resolution that needs a build stops, because the interpreter it is
+// given runs nothing (plan, in runtime.go), and the judged installation takes
+// wheels only (resolve.go). Each uv runs in an environment built from
 // nothing, with a cache of safe's own and the interpreter the lane found
 // (runtime.go). The project's files are copied once and every check reads the
 // copy (project.go). A setting, an index or a source with which something else
@@ -185,8 +186,10 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	if stop := r.Prepare(); stop != nil { // the root can be above the first guess
 		return stop
 	}
-	if stop := r.OpenScratch(); stop != nil {
-		return stop
+	if r.Scratch == "" {
+		if stop := r.OpenScratch(); stop != nil {
+			return stop
+		}
 	}
 	c.projectDir, c.snapshot, c.projection = r.Project, r.Scratch+"/snapshot", r.Scratch+"/projection"
 	for _, dir := range []string{r.Scratch + "/neutral", r.Scratch + "/cache", c.snapshot, c.work(), c.at(r.Project)} {
@@ -261,15 +264,20 @@ func (c *command) fresh(r *lane.Run) bool {
 			return false
 		}
 	}
+	if r.OpenScratch() != nil || c.stopBuilds(r) != nil {
+		return false
+	}
 	more := []string{"--offline"}
 	if !c.line.frozen {
-		if _, _, code := c.rt.start(c.start, nil, slices.Concat([]string{"lock", "--check", "--no-build"}, c.line.resolution, more)...); code != 0 {
+		if _, _, code := c.rt.plan(c.start, slices.Concat([]string{"lock", "--check", "--no-build"}, c.line.resolution, more)...); code != 0 {
 			return false
 		}
 	}
 	if !c.line.exact {
 		more = append(more, "--inexact")
 	}
+	// This one neither resolves nor builds, and it holds the environment to the
+	// interpreter it is given.
 	_, _, code := c.rt.start(c.start, nil, syncWords(c.line.selection, append(more, "--check")...)...)
 	return code == 0
 }
@@ -396,7 +404,10 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 	}
 	c.rt.environment(cache, c.keyring(r, c.args[:c.line.rest]), credentials)
 	c.compiled = c.settings["compile-bytecode"] == true || slices.Contains(c.line.selection, "--compile-bytecode") || r.Gate.Host.Caller.Get("UV_COMPILE_BYTECODE") != ""
-	return c.choosePython(r, requires, c.snapshot)
+	if stop := c.choosePython(r, requires, c.snapshot); stop != nil {
+		return stop
+	}
+	return c.stopBuilds(r)
 }
 
 // Graph reads a uv.lock. The project's own packages are not in it: they are no

@@ -71,7 +71,7 @@ func (c *command) keep(r *lane.Run) *lane.Stop {
 		return nil
 	}
 	if c.hasLock && len(c.line.upgrades) == 0 {
-		said, _, code := c.rt.start(c.work(), nil, slices.Concat([]string{"lock", "--check", "--no-build"}, c.line.resolution)...)
+		said, _, code := c.rt.plan(c.work(), slices.Concat([]string{"lock", "--check", "--no-build"}, c.line.resolution)...)
 		if code == 0 {
 			r.Plan.Frozen = true
 			return nil
@@ -103,7 +103,7 @@ func (c *command) project(r *lane.Run) *lane.Stop {
 		operands = append([]string{"--"}, c.line.operands...)
 	}
 	filter := c.filter(r)
-	said, _, code := c.rt.start(c.work(), nil, slices.Concat(words, filter, operands)...)
+	said, _, code := c.rt.plan(c.work(), slices.Concat(words, filter, operands)...)
 	if code != 0 && filter != nil {
 		// The young versions may be the very ones that are asked for, or the only
 		// ones that fit. The lane then judges what uv takes without the filter.
@@ -111,7 +111,7 @@ func (c *command) project(r *lane.Run) *lane.Stop {
 		if stop := c.restore(); stop != nil {
 			return stop
 		}
-		if said, _, code = c.rt.start(c.work(), nil, slices.Concat(words, operands)...); code == 0 {
+		if said, _, code = c.rt.plan(c.work(), slices.Concat(words, operands)...); code == 0 {
 			r.Say("uv makes no plan with versions older than the cooldown alone; it was made without that filter, and is judged below")
 		}
 	}
@@ -122,7 +122,7 @@ func (c *command) project(r *lane.Run) *lane.Stop {
 	if filter != nil {
 		// uv writes the filter in uv.lock, where it would hold for everybody.
 		// Without it, uv takes it out again and keeps the versions it chose.
-		if said, _, code = c.rt.start(c.work(), nil, slices.Concat([]string{"lock", "--no-build"}, c.line.resolution)...); code != 0 {
+		if said, _, code = c.rt.plan(c.work(), slices.Concat([]string{"lock", "--no-build"}, c.line.resolution)...); code != 0 {
 			return c.unresolved(r, said, code)
 		}
 	}
@@ -173,6 +173,7 @@ func (c *command) restore() *lane.Stop {
 var (
 	spaces      = regexp.MustCompile(`\s+`)
 	needsBuild  = regexp.MustCompile("(?:Wheels are required for|Building source distributions for) `([^`]+)`")
+	stoppedIt   = regexp.MustCompile("`([A-Za-z0-9._-]+)(?: @ [^`]*|==[^`]*)?`.*" + regexp.QuoteMeta(stillSaid))
 	hasNoWheel  = regexp.MustCompile("Distribution `([A-Za-z0-9._-]+)[^`]*` can't be installed because it is marked as `--no-build`")
 	installLine = regexp.MustCompile(`(?m)^ \+ ([A-Za-z0-9][A-Za-z0-9._-]*)(?:==(\S+))?(?: \(from (.+)\)| @ (.+))?$`)
 )
@@ -185,6 +186,9 @@ func (c *command) unresolved(r *lane.Run, said []byte, code int) *lane.Stop {
 	m := needsBuild.FindSubmatch(text)
 	if m == nil {
 		m = hasNoWheel.FindSubmatch(text)
+	}
+	if m == nil {
+		m = stoppedIt.FindSubmatch(text)
 	}
 	if m == nil {
 		if c.unregistered(r) {
@@ -279,7 +283,7 @@ func (c *command) choose(r *lane.Run) *lane.Stop {
 		}
 	}
 	// Only a wheel is installed before the build of anything.
-	said, _, code := c.rt.start(c.at(r.Project), nil, c.sync("--dry-run", "--no-build", "--no-install-local")...)
+	said, _, code := c.rt.plan(c.at(r.Project), c.sync("--dry-run", "--no-build", "--no-install-local")...)
 	if m := hasNoWheel.FindSubmatch(said); code != 0 && m != nil {
 		name := normal(string(m[1]))
 		c.collect(r, "a package without a wheel for this machine, which only a build can install ("+name+")", c.hadLocked(r, pkg{name: name}), "pyproject.toml", "uv.lock")
@@ -314,7 +318,7 @@ func syncWords(selection []string, more ...string) []string {
 var wouldInstall = regexp.MustCompile(`(?m)^Would install ([0-9]+) package`)
 
 func (c *command) wouldInstall(r *lane.Run, selection []string) (found []installed, stop *lane.Stop) {
-	said, _, code := c.rt.start(c.at(r.Project), nil, c.projectSync(selection, "--dry-run")...)
+	said, _, code := c.rt.plan(c.at(r.Project), c.projectSync(selection, "--dry-run")...)
 	if code != 0 {
 		return nil, failed(r, "uv cannot install the plan", said, code, "fix the cause uv printed and retry")
 	}
