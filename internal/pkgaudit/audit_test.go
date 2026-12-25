@@ -37,6 +37,7 @@ var noon = time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 func newDesk(t *testing.T, environ ...string) *desk {
 	t.Helper()
 	dir := t.TempDir()
+	t.Chdir(dir)
 	h := &host.Host{
 		Name: "safe-audit", Version: "9.9.9", Dir: dir, Caller: callerenv.Capture(append([]string{"HOME=" + dir + "/home"}, environ...)),
 		Roots: roots.Roots{Home: dir + "/home", Config: dir + "/config", Data: dir + "/data", Cache: dir + "/cache"},
