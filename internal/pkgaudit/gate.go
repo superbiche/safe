@@ -229,19 +229,21 @@ func (g *gateRun) warned() (int, error) {
 		}
 	}
 	warned := g.warnedVersions()
-	if pin, ok := g.hostGrant(g.q.ecosystem, g.q.name, warned...); ok && g.resolved.ok {
-		g.say("host-allow entry %s@%s matches every warned resolved version; allowing", g.q.name, pin.version)
-		if s, ok := g.followedGrant(g.artifact(pin.version), pin); ok {
-			return g.followed(exitFollowedGrant, s, pin.version, "warn", g.Causes)
+	if g.blocklistPasses() {
+		if pin, ok := g.hostGrant(g.q.ecosystem, g.q.name, warned...); ok && g.resolved.ok {
+			g.say("host-allow entry %s@%s matches every warned resolved version; allowing", g.q.name, pin.version)
+			if s, ok := g.followedGrant(g.artifact(pin.version), pin); ok {
+				return g.followed(exitFollowedGrant, s, pin.version, "warn", g.Causes)
+			}
+			if g.approved || pin.followed == "" && g.id.source == implicitDefault {
+				return g.accepted()
+			}
+			return exitTolerated, nil
 		}
-		if g.approved || pin.followed == "" && g.id.source == implicitDefault {
-			return g.accepted()
-		}
-		return exitTolerated, nil
-	}
-	if g.resolved.ok && len(warned) == 1 {
-		if s, ok := g.elsewhere(warned[0]); ok {
-			return g.followed(exitFollowed, s, warned[0], "warn", g.Causes)
+		if g.resolved.ok && len(warned) == 1 {
+			if s, ok := g.elsewhere(warned[0]); ok {
+				return g.followed(exitFollowed, s, warned[0], "warn", g.Causes)
+			}
 		}
 	}
 	if g.tolerated() {
@@ -265,7 +267,7 @@ func (g *gateRun) warned() (int, error) {
 		// Said even when an earlier answer covers it: somebody has to repair it.
 		g.hints(pin, g.fixes)
 	}
-	if g.approved || g.pinned {
+	if g.blocklistPasses() && (g.approved || g.pinned) {
 		return g.accepted()
 	}
 	if !outage {
@@ -288,7 +290,7 @@ func (g *gateRun) blocked() (int, error) {
 	}
 	ids := g.Block.Advisories
 	pin, covered := grant{}, false
-	if g.single && g.Block.Class == "advisory" {
+	if g.single && g.Block.Class == "advisory" && g.blocklistPasses() {
 		causes := slices.Clone(g.Causes)
 		for _, id := range ids {
 			causes = append(causes, "block_advisory:"+id)

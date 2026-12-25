@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Security: when the local blocklist cannot be read, prior approvals, host-allow pins and followed or peer decisions no longer let an install pass unattended; the operator terminal keeps its confirmation.
 - Security: followed host-allow grants and install allowances from signed statements apply only to the ecosystem's public default registry; install peers keep their source binding.
 - `safe install --reuse` checks where each package of an npm tree lies, not only which versions it holds. A stale tree with the right versions in each other's folders passed for the locked one; it is now an evidence gap that names the folders.
 - Security: a package named by an address that holds a password or a token (`uv tool install https://user:password@host/tool.whl`) no longer shows it in a refusal, a question, a report or the logs of `safe`.

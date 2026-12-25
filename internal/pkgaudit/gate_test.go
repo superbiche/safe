@@ -200,3 +200,58 @@ func TestSignedStatementAppliesOnlyToPublicDefaultSource(t *testing.T) {
 		t.Errorf("peer decision for matching custom source: exit %d, want %d\n%s", code, exitFollowed, errOut)
 	}
 }
+
+func TestUnreadableBlocklistStopsEveryUnattendedPass(t *testing.T) {
+	const granted = `"applied":["left@1.0.0"],"granted":["npm:left@1.0.0"],"installed":["npm:left@1.0.0"],"block_overrides":{"npm:left@1.0.0":["GHSA-crit"]}`
+	pin := `{"packages":{"left":{"version":"1.0.0","ecosystem":"npm","followed_from":"rainbow"}}}`
+	localPin := `{"packages":{"left":{"version":"1.0.0","ecosystem":"npm","block_override":{"advisories":["GHSA-crit"]}}}}`
+	for _, one := range []struct {
+		name  string
+		setup func(*desk)
+		osv   string
+		want  int
+	}{
+		{"local approval", func(d *desk) {
+			if err := d.approve(npm("left", "1.0.0"), answer{decision: "WARN_TTY_OVERRIDE"}); err != nil {
+				t.Fatal(err)
+			}
+		}, `{}`, exitWarn},
+		{"local host-allow pin", func(d *desk) {
+			d.write("config/run/host-allow.json", localPin)
+		}, `{}`, exitWarn},
+		{"followed grant", func(d *desk) {
+			d.follow(granted)
+			d.write("config/run/host-allow.json", pin)
+		}, `{}`, exitWarn},
+		{"followed install", func(d *desk) {
+			d.follow(`"installed":["npm:left@1.0.0"]`)
+		}, `{}`, exitWarn},
+		{"peer install", func(d *desk) {
+			d.peers.Decisions = func() []PeerDecision {
+				return []PeerDecision{{Ecosystem: "npm", Name: "left", Version: "1.0.0", Origin: "tuxedo", Generation: "3", Signer: "k"}}
+			}
+		}, `{}`, exitWarn},
+		{"advisory block with local approval", func(d *desk) {
+			if err := d.approve(npm("left", "1.0.0"), answer{decision: "BLOCK_TTY_OVERRIDE", advisories: []string{"GHSA-crit"}}); err != nil {
+				t.Fatal(err)
+			}
+		}, critical, exitBlock},
+		{"advisory block with followed override", func(d *desk) {
+			d.follow(granted)
+			d.write("config/run/host-allow.json", pin)
+		}, critical, exitBlock},
+		{"advisory block with peer override", func(d *desk) {
+			d.peers.Decisions = func() []PeerDecision {
+				return []PeerDecision{{Ecosystem: "npm", Name: "left", Version: "1.0.0", Advisories: []string{"GHSA-crit"}, Origin: "tuxedo", Generation: "3", Signer: "k"}}
+			}
+		}, critical, exitBlock},
+	} {
+		d := newDesk(t)
+		one.setup(d)
+		d.write("config/run/blocked.json", `{ broken`)
+		d.answers["left@1.0.0"] = one.osv
+		if code, errOut := d.gateNpm("left@1.0.0"); code != one.want {
+			t.Errorf("%s: exit %d, want %d\n%s", one.name, code, one.want, errOut)
+		}
+	}
+}
