@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/yamlsubset"
 )
 
@@ -193,25 +194,6 @@ func literal(text string, lookup func(string) (string, bool)) (value, why string
 	return value, ""
 }
 
-// steering are the names of variables that change what a program does. The
-// operator's file cannot have their values carried.
-var (
-	steeringName = words(`PWD OLDPWD PATH HOME USER LOGNAME TMPDIR TMP TEMP SHELL IFS ENV SHELLOPTS CDPATH GLOBIGNORE FUNCNEST EXECIGNORE
-		POSIXLY_CORRECT SHLVL _ ZDOTDIR FPATH GLIBC_TUNABLES GCONV_PATH LIBPATH SHLIB_PATH NODE NODEBUG INIT_CWD PROJECT_CWD PREFIX DESTDIR
-		PROXY LANG LANGUAGE TZ TZDIR COMSPEC SYSTEMROOT EDITOR VISUAL TERM NO_COLOR FORCE_COLOR GODEBUG GOROOT CI CONTINUOUS_INTEGRATION
-		BUILD_NUMBER RUN_ID CLAUDECODE OPENCODE`)
-	steeringForm = regexp.MustCompile(`\A(?:(?:BASH|ZSH_|KSH_|LD_|DYLD_|MALLOC_|NODE_|UV_|V8_|OPENSSL_|SSL_|CURL_|GIT_|SSH_|NPM_|YARN_|BERRY_|SAFE_|MISE_|ASDF_|COREPACK_|NVM_|VOLTA_|FNM_|NODENV_|LC_|CI_|CODEX_|GITHUB_).*|.*_(?:PROXY|CI))\z`)
-)
-
-func steers(name string) bool {
-	switch name {
-	case "NPM_TOKEN", "NODE_AUTH_TOKEN", "YARN_AUTH_TOKEN", "GITHUB_TOKEN":
-		return false
-	}
-	upper := strings.ToUpper(name)
-	return slices.Contains(steeringName, upper) || steeringForm.MatchString(upper)
-}
-
 // secret are the settings whose value may come from the environment: a
 // credential, or how Yarn reaches a registry. The value of any other one can
 // end up in a lockfile.
@@ -273,7 +255,7 @@ func (s *settings) own(key string, value *yamlsubset.Node, home string, lookup f
 	}
 	text := value.String()
 	for _, found := range reference.FindAllStringSubmatch(text, -1) {
-		if steers(found[1]) {
+		if lane.Steers(found[1]) {
 			s.outside = append(s.outside, file+key+" takes its value from the variable "+found[1]+" (use another variable name)")
 		} else {
 			s.carries = append(s.carries, found[1])
