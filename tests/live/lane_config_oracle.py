@@ -280,12 +280,15 @@ def run_cases(node, npm_dir, original, root, never):
         ("package-lock", "false", "get('package-lock') !== true"),
         ("save", "false", "get('save') === false"),
         ("dry-run", "true", "get('dry-run') !== (phase === 'frozen-check')"),
-        ("legacy-peer-deps", "true", "get(key) === true"),
-        ("strict-peer-deps", "true", "get(key) === true"),
-        ("force", "true", "get(key) === true"),
         ("before", "2030-01-01", "get('before') != null"),
     ]:
         checks.append((key, disable(condition), audit("setting", key, f"{key}={value}\n")))
+
+    # The settings the lane hands to both npm runs: the audit takes them.
+    for key in ("legacy-peer-deps", "strict-peer-deps", "force"):
+        status, reply = run("config-audit", doc, f"{key}=true\n")
+        if status != 0 or "files" not in reply or reply.get("legacyPeers") != (key == "legacy-peer-deps"):
+            sys.exit(f"{key}: a setting the lane carries was not accepted")
 
     for key, good, bad in [
         ("ignore-scripts", "true", "false"), ("audit", "false", "true"), ("fund", "false", "true"),
