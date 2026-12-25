@@ -20,7 +20,7 @@ else fail "the tree: $out"; fi
 
 # a mutant of the tree: one file changed, the lint run over the copy
 T="$SAFE_TEST_ROOT/mutant"; mkdir -p "$T/bin" "$T/share" "$T/cmd/x"
-cp "$ROOT/bin/safe-run" "$ROOT/bin/safe-audit" "$T/bin/"; cp "$ROOT/share/env.list" "$T/share/"; mkdir -p "$T/tests/contract"; cp "$ROOT/tests/contract/env_lint.allow" "$T/tests/contract/"
+cp "$ROOT/bin/safe-audit" "$T/bin/"; cp "$ROOT/share/env.list" "$T/share/"; mkdir -p "$T/tests/contract"; cp "$ROOT/tests/contract/env_lint.allow" "$T/tests/contract/"
 mutant() { # <rule> <file> <sed script or python edit as sed -E> : the lint must name <rule> for the changed copy
   local rule="$1" file="$2"; shift 2
   cp "$ROOT/$file" "$T/$file"
@@ -32,7 +32,7 @@ mutant() { # <rule> <file> <sed script or python edit as sed -E> : the lint must
 mutant "assigned" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT="${SAFE_AUDIT_FORGOTTEN_READ:-0}"/'
 mutant "channel" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nexport SAFE_UNLISTED_CHANNEL=1/'
 mutant "start" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\n"${RUN_EXE}" status/'
-mutant "entry" bin/safe-run '0,/^# --- The environment entry/s//readlink -f "$0"\n&/'
+mutant "entry" bin/safe-audit '0,/^# --- The environment entry/s//readlink -f "$0"\n&/'
 cp "$ROOT/share/env.list" "$T/share/env.list"; printf 'SAFE_NEW_UNLISTED_KEEP\tsafe\ta name added to the list and not to the entry\n' >> "$T/share/env.list"
 res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
 [[ "$res" == *"entry"* ]] && pass "mutation (entry): a name added to share/env.list and not to the entry is caught" || fail "mutation list: $(printf '%s' "$res" | head -c 200)"
@@ -57,7 +57,7 @@ rm -f "$T/cmd/x/main.go"
 # the computed name (the reviewer's mutation): a read of the caller's environment under a name nobody can list
 mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="$(safe_caller_val "$unlisted_n")"/'
 mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="${!unlisted_n-}"/'
-mutant "computed" bin/safe-run '0,/^# --- end of the environment entry ---$/s//&\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="$(safe_caller_val "${unlisted_n}x")"/'
+mutant "computed" bin/safe-audit '0,/^# --- end of the environment entry ---$/s//&\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="$(safe_caller_val "${unlisted_n}x")"/'
 # the literal-loop exception ends with the loop (review round 2): a name given another value after the `done`, or inside the loop, is a computed name again
 mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nfor lit_n in FIRST_NAME SECOND_NAME; do :; done\nlit_n="$(printf "%s" SOME_NAME)"; unlisted_v="$(safe_caller_val "$lit_n")"/'
 mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nfor lit_n in FIRST_NAME SECOND_NAME; do\n  :\ndone\nunlisted_v="$(safe_caller_val "$lit_n")"/'

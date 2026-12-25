@@ -35,13 +35,13 @@ OLD=(SAFE_CONFIG_DIR="$OTHER" SAFE_DATA_DIR="$OTHER/data" SAFE_RUN_CONFIG_DIR="$
      SAFE_AUDIT_AUDIT_LOG="$OTHER/log.jsonl" SAFE_AUDIT_HOST_ALLOW_LOG="$OTHER/ha.jsonl" SAFE_AUDIT_BIN_DIR="$OTHER/abin")
 
 # --- 1. the programs read the record, and nothing a variable names ----------------------------------------------------------------------------------
-probe_run() { env "${OLD[@]}" SAFE_TEST_RUN="$L/safe-run" bash -c "$1" safe-run 2>"$W/probe.err"; }
-out="$(probe_run 'set -- --no-init version; source "$SAFE_TEST_RUN" >/dev/null; PKG_VERSION_USER_SPECIFIED=1; if in_host_allow elsewhere-pkg 1.0.0; then echo GRANTED; else echo DECLINED; fi')"
-[[ "$out" == DECLINED ]] && pass "a grant in the store a variable names is not honoured (safe-run), with every old selector and the trust token set" || fail "grant elsewhere: $out"
-out="$(probe_run 'set -- --no-init version; source "$SAFE_TEST_RUN" >/dev/null; for p in malice-pkg fine-pkg; do if in_blocked "$p"; then echo "$p BLOCKED"; else echo "$p CLEAR"; fi; done' | tr '\n' ';')"
-[[ "$out" == "malice-pkg BLOCKED;fine-pkg CLEAR;" ]] && pass "a block in the record's store is consulted whatever store a variable names empty" || fail "block: $out"
-out="$(probe_run 'set -- --no-init version; source "$SAFE_TEST_RUN" >/dev/null; printf "%s\n%s\n" "$CONFIG_DIR" "$DATA_DIR"')"
-[[ "$out" == "$CFG/run"$'\n'"$DATA/run" ]] && pass "safe-run keeps its stores at <config>/run and <data>/run of the record" || fail "safe-run roots: $out"
+grants() { env "${OLD[@]}" "$L/safe-run" --no-init host-allow list 2>"$W/probe.err"; }
+out="$(grants)" || fail "host-allow list: $(cat "$W/probe.err")"
+[[ "$out" != *elsewhere-pkg* ]] && pass "a grant in the store a variable names is not honoured (safe-run), with every old selector and the trust token set" || fail "grant elsewhere: $out"
+RC=0; env "${OLD[@]}" "$L/safe-run" --no-init malice-pkg@1.0.0 >"$W/o" 2>"$W/e" </dev/null || RC=$?
+[[ "$RC" != 0 ]] && grep -q 'blocklist' "$W/e" && pass "a block in the record's store is consulted whatever store a variable names empty" || fail "block: rc=$RC $(tail -n 2 "$W/e")"
+out="$(env "${OLD[@]}" "$L/safe-run" --no-init status 2>/dev/null)"
+[[ "$out" == *"$CFG/run"* && "$out" == *"$DATA/run"* && "$out" != *"$OTHER"* ]] && pass "safe-run keeps its stores at <config>/run and <data>/run of the record" || fail "safe-run roots: $out"
 out="$(env "${OLD[@]}" SAFE_TEST_AUDIT="$L/safe-audit" bash -c 'set -- --no-init --version; source "$SAFE_TEST_AUDIT" >/dev/null; printf "%s\n%s\n%s\n%s\n" "$CONFIG_DIR" "$DATA_DIR" "$RUN_STORE_DIR" "$(socket_cache_dir)"' 2>/dev/null)"
 [[ "$out" == "$CFG/audit"$'\n'"$DATA/audit"$'\n'"$CFG/run"$'\n'"$(safe_test_root "$L" cache)/socket" ]] && pass "safe-audit keeps its state at <config>/audit, <data>/audit, <config>/run and <cache>/socket of the record" || fail "safe-audit roots: $out"
 out="$(env "${OLD[@]}" bash -c "SAFE_ROOT_RUN_CONFIG='$CFG/run'; source '$L/safe-gate-lib.sh'; if safe_gate_host_allow_matches elsewhere-pkg@1.0.0 npm; then echo MATCH; else echo NOMATCH; fi" 2>/dev/null)"
@@ -49,8 +49,8 @@ out="$(env "${OLD[@]}" bash -c "SAFE_ROOT_RUN_CONFIG='$CFG/run'; source '$L/safe
 
 # the record's store decides for the dispatcher too: a grant in the record's store is honoured with the old variables pointing elsewhere
 printf '{"packages":{"home-pkg":{"version":"1.0.0","sha":"a","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$CFG/run/host-allow.json"
-out="$(probe_run 'set -- --no-init version; source "$SAFE_TEST_RUN" >/dev/null; PKG_VERSION_USER_SPECIFIED=1; if in_host_allow home-pkg 1.0.0; then echo GRANTED; else echo DECLINED; fi')"
-[[ "$out" == GRANTED ]] && pass "a grant in the record's store is honoured while every old selector names another directory" || fail "grant in the record's store: $out"
+out="$(grants)" || fail "host-allow list: $(cat "$W/probe.err")"
+[[ "$out" == *home-pkg* ]] && pass "a grant in the record's store is honoured while every old selector names another directory" || fail "grant in the record's store: $out"
 printf '{"packages":{}}\n' > "$CFG/run/host-allow.json"
 
 # --- 2. the ignored-variable line --------------------------------------------------------------------------------------------------------------------

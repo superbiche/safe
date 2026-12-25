@@ -55,7 +55,7 @@ func TestNativeFollow(t *testing.T) {
 		t.Helper()
 		var out, diag bytes.Buffer
 		in := strings.NewReader("caller")
-		rc := run(append([]string{"run", family, "follow"}, flags...), in, &out, &diag)
+		rc := startRunner("safe-run", nil, append([]string{"--no-init", family, "follow"}, flags...), in, &out, &diag)
 		if rc != want || out.Len() != 0 || in.Len() != 6 || !strings.Contains(diag.String(), expect) {
 			t.Fatalf("rc=%d out=%q diag=%q", rc, out.String(), diag.String())
 		}

@@ -23,5 +23,5 @@ declare -p SAFE_CALLER_ENV >/dev/null 2>&1 || declare -A SAFE_CALLER_ENV=()
 declare -p SAFE_DELEGATE_OVERRIDES >/dev/null 2>&1 || SAFE_DELEGATE_OVERRIDES=()
 : "${SAFE_SYSTEM_PATH:=/usr/bin:/bin}"
 __lib_roots_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-eval "$(sed -n '/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p' "$__lib_roots_dir/bin/safe-run")"
+eval "$(sed -n '/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p' "$__lib_roots_dir/bin/safe-audit")"
 unset __lib_roots_dir

@@ -56,10 +56,10 @@ source "${ROOT_DIR}/tests/lib/lane-calls.sh"
 # shellcheck source=tests/lib/hex.sh
 source "${ROOT_DIR}/tests/lib/hex.sh"
 if GO_BIN="$(real_tool go)"; then
-  # With SAFE_TEST_PORT the build is the one that reads test parameters from the file safe-test-seams beside it (internal/seam): see harness_port_seams.
-  if ( cd "${ROOT_DIR}" && GOCACHE="${INSTALL_GO_CACHE}" "${GO_BIN}" build -trimpath ${SAFE_TEST_PORT:+-tags safetest} -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
+  # The runner of a case is this binary: the build that reads test parameters from the file safe-test-seams beside it (internal/seam).
+  if ( cd "${ROOT_DIR}" && GOCACHE="${INSTALL_GO_CACHE}" "${GO_BIN}" build -trimpath -tags safetest -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" -o "${SAFE_CORE_TEST_BIN}" ./cmd/safe-core ); then
     SAFE_CORE_TEST_AVAILABLE=1
-    SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}"
+    export SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}"
   else
     printf 'not ok - safe-core test binary build failed\n' >&2
     exit 1
@@ -1299,7 +1299,7 @@ prepare_case() {
   # the stub auditor below and the core. The copy of the real auditor the stub forwards some plumbing to has the core beside it too.
   harness_program safe "${BIN_DIR}"
   ln -s "${ROOT_DIR}/lib/gate-lib.sh" "${BIN_DIR}/safe-gate-lib.sh"
-  harness_program safe-run "${BIN_DIR}"
+  put_runner "${BIN_DIR}"
   mkdir -p "${CASE_DIR}/real"
   install -m 0755 "${ROOT_DIR}/bin/safe-audit" "${CASE_DIR}/real/safe-audit"
   ln -s "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/real/safe-gate-lib.sh"   # beside the program: an installed layout, whose record names this directory
@@ -1360,6 +1360,10 @@ harness_tools_dir() {
     sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${dir}:/usr/bin:/bin#" "$f"
   done
   return 0
+}
+# The runner is the built core under its own name.
+put_runner() {
+  [[ "${SAFE_CORE_TEST_AVAILABLE}" != 1 ]] || install -m 0755 "${SAFE_CORE_TEST_BIN}" "$1/safe-run"
 }
 harness_lower_floor() {
   local f
@@ -6505,10 +6509,9 @@ STUB
     [[ "${out}" == "SAFERUN argv0=${runner} args=pkg@1.0.0 --flag" ]] \
       || { fail "$FUNCNAME: ${runner} -> ${out}"; return; }
   done
-  # The real safe-run must take the runner path from that out-of-band name
-  # (exec -a cannot rename a script): `status` is a package here, not the
+  # The real safe-run must take the runner path from that name: `status` is a package here, not the
   # subcommand.
-  out="$(HOME="${dir}/runhome" bash "${BIN_DIR}/safe-run" --runner-name bunx status </dev/null 2>&1)" || true
+  out="$(HOME="${dir}/runhome" "${BIN_DIR}/safe-run" --runner-name bunx status </dev/null 2>&1)" || true
   [[ "${out}" == *'BLOCKED: status@latest'* ]] || { fail "$FUNCNAME: real safe-run ignored the runner name: ${out}"; return; }
   # Fail closed: no safe-run reachable -> refusal 100, never the raw binary.
   unlink "${bin}/safe-run"
@@ -6901,21 +6904,14 @@ EOF
   [[ ! -e "${CASE_DIR}/delegate.log" ]] || { fail "$FUNCNAME"; return; }
 
   # F3 (PR#72 review): a trailing empty PATH component means the current
-  # directory in shell lookup. Probe the SHIPPED walker under a fully
-  # synthetic PATH (set inside the child, after sourcing, so the fixture
-  # never depends on host /usr/bin contents).
-  local cwd_gate="${CASE_DIR}/cwd-gate" cwd_candidate
+  # directory in shell lookup.
+  local cwd_gate="${CASE_DIR}/cwd-gate" cwd_candidate runner_layout
+  runner_layout="$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")"
   mkdir -p "${cwd_gate}"
-  cp "${delegate_target}" "${cwd_gate}/npm"
+  printf '#!/usr/bin/bash\n# safe-gate-wrapper v1 tool=npm\nprintf "CWD %%s\\n" "$*"\n' > "${cwd_gate}/npm"
   chmod +x "${cwd_gate}/npm"
-  cwd_candidate=$(SAFE_TEST_RUN="$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" CWD_GATE="${cwd_gate}" bash -c '
-    set -- --no-init version
-    source "$SAFE_TEST_RUN" >/dev/null
-    cd "$CWD_GATE" || exit 1
-    SAFE_CALLER_PATH="/nonexistent-first:"
-    safe_run_first_path_candidate npm
-  ' safe-run)
-  [[ "$cwd_candidate" == "./npm" ]] || { fail "$FUNCNAME"; return; }
+  cwd_candidate="$(cd "${cwd_gate}" && PATH=/nonexistent-first: "${runner_layout}/safe-run" npm update tar 2>/dev/null)"
+  [[ "$cwd_candidate" == "CWD update tar" ]] || { fail "$FUNCNAME: ${cwd_candidate}"; return; }
 
   # A linked npx/bunx/uvx target must fail before it can recurse into safe-run.
   rm -f "${gate_bin}/npm"
@@ -7707,18 +7703,6 @@ lane_core_wrapper() {
 #!/usr/bin/env bash
 real="${SAFE_CORE_REAL:?}"
 sub="${1:-}"
-# The native writer resolves the auditor beside the real core and uses
-# absolute curl. Neither path may reach a live service in these tests.
-if [[ $sub == run-change && ${2:-} == host-allow && ${3:-} == add ]]; then
-  exec /usr/bin/unshare -r -m /usr/bin/bash -ec '
-    real=$1 uid=$2 gid=$3
-    shift 3
-    dir=${real%/*}/../providers
-    /usr/bin/mount --bind "$dir/curl" /usr/bin/curl
-    /usr/bin/mount --bind "$dir/safe-audit" "${real%/*}/safe-audit"
-    exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$real" "$@"
-  ' _ "$real" "$(id -u)" "$(id -g)" "$@"
-fi
 tamper="${SAFE_CORE_TAMPER:-}"
 [[ -z "${SAFE_CORE_FAKE_VERSION:-}" || "${sub}" != "--version" ]] || { printf '%s\n' "${SAFE_CORE_FAKE_VERSION}"; exit 0; }
 [[ -z "${SAFE_CORE_SLEEP_SUB:-}" || "${sub}" != "${SAFE_CORE_SLEEP_SUB}" ]] || sleep "${SAFE_CORE_SLEEP:-0}"
@@ -12150,7 +12134,7 @@ case_project_lane_no_plain_tool_shim_on_the_callers_path_runs() {
   mkdir -p "${shims}"
   : > "${CASE_DIR}/shim-ran"
   while IFS=$'\t' read -r name _; do
-    printf '#!/usr/bin/bash\nprintf "%%s\\n" %q >> %q\nexec /usr/bin/%s "$@"\n' "${name}" "${CASE_DIR}/shim-ran" "${name}" > "${shims}/${name}"
+    printf '#!/usr/bin/bash\nprintf "%%s (%%s; started by: %%s)\\n" %q "$*" "$(/usr/bin/tr "\\0" " " </proc/$PPID/cmdline)" >> %q\nexec /usr/bin/%s "$@"\n' "${name}" "${CASE_DIR}/shim-ran" "${name}" > "${shims}/${name}"
     chmod +x "${shims}/${name}"
   done < <(awk -F'\t' '$1 !~ /^#/ && $2 == "plain" {print $1}' "${ROOT_DIR}/share/tools.list")
   lane_real_gate
@@ -17987,7 +17971,7 @@ case_project_lane_the_report_says_what_the_audit_did_and_a_block_after_publicati
 
 # the operator's export of the case's stores, by a real safe-run laid out with the case's record (BIN_DIR holds a recording stand-in in these cases)
 lane_host_allow_export() {
-  mkdir -p "${CASE_DIR}/exporter" && install -m 0755 "${ROOT_DIR}/bin/safe-run" "${CASE_DIR}/exporter/safe-run" && ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/exporter/safe-gate-lib.sh" \
+  mkdir -p "${CASE_DIR}/exporter" && put_runner "${CASE_DIR}/exporter" && ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/exporter/safe-gate-lib.sh" \
     && layout_roots "${CASE_DIR}/exporter" && "${CASE_DIR}/exporter/safe-run" host-allow export --json 2>/dev/null
 }
 
@@ -19098,6 +19082,15 @@ printf '%s\n' '{"verdict":"GO","warn_causes":[]}'
 AUDIT
   chmod +x "$dir/curl" "$dir/safe-audit"
   if [[ ${1:-} == warn ]]; then printf '%s\n' "$LANE_PREFLIGHT_WARN" >"$dir/warn"; fi
+  # The runner asks the auditor beside itself: it runs from a directory of its
+  # own, with these providers and not the evidence stub of the gate.
+  mkdir -p "$CASE_DIR/runner"
+  put_runner "$CASE_DIR/runner"
+  safe_test_set_system_path "$dir:/usr/bin:/bin" "$CASE_DIR/runner/safe-run"
+  cp "$dir/safe-audit" "$CASE_DIR/runner/safe-audit"
+  ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "$CASE_DIR/runner/safe-gate-lib.sh"
+  layout_roots "$CASE_DIR/runner"
+  ln -sfT "$CASE_DIR/runner/safe-run" "$BIN_DIR/safe-run"
 }
 
 # The host-grant path (`[a]`): the REAL runner's initialisation and preflight run with the lane's verified core and no seed directory.
@@ -19703,12 +19696,12 @@ standing_run() {
   printf '%s' "${answers}" > "${file}"
   : > "${OUT_FILE}"
   mkdir -p "${CASE_DIR}/pinbin"
-  install -m 0755 "${ROOT_DIR}/bin/safe-run" "${CASE_DIR}/pinbin/safe-run"; layout_roots "${CASE_DIR}/pinbin"; ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/pinbin/safe-gate-lib.sh"
+  put_runner "${CASE_DIR}/pinbin"; layout_roots "${CASE_DIR}/pinbin"; ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/pinbin/safe-gate-lib.sh"
   cp -f "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/pinbin/safe-core"
   (
     cd "${PIN_CWD:-${WORK_DIR}}" || exit 99
     env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE ${LANE_AGENT_MARKER:+CLAUDECODE=1} HOME="${HOME_DIR}" PATH="/usr/bin:/bin" \
-      bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${file}"'"' bash "${CASE_DIR}/pinbin/safe-run" one-shot-project "$@"
+      bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${file}"'"' _ "${CASE_DIR}/pinbin/safe-run" one-shot-project "$@"
   ) > "${OUT_FILE}" 2>&1
   STATUS=$?
 }
@@ -19716,9 +19709,9 @@ standing_run() {
 # The same with NO terminal at all (stdin /dev/null), or with stdin a pipe.
 standing_run_plain() {
   mkdir -p "${CASE_DIR}/pinbin"
-  install -m 0755 "${ROOT_DIR}/bin/safe-run" "${CASE_DIR}/pinbin/safe-run"; layout_roots "${CASE_DIR}/pinbin"; ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/pinbin/safe-gate-lib.sh"
+  put_runner "${CASE_DIR}/pinbin"; layout_roots "${CASE_DIR}/pinbin"; ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/pinbin/safe-gate-lib.sh"
   cp -f "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/pinbin/safe-core"
-  ( cd "${PIN_CWD:-${WORK_DIR}}" && HOME="${HOME_DIR}" PATH=/usr/bin:/bin bash "${CASE_DIR}/pinbin/safe-run" one-shot-project "$@" </dev/null ) > "${OUT_FILE}" 2>&1
+  ( cd "${PIN_CWD:-${WORK_DIR}}" && HOME="${HOME_DIR}" PATH=/usr/bin:/bin "${CASE_DIR}/pinbin/safe-run" one-shot-project "$@" </dev/null ) > "${OUT_FILE}" 2>&1
   STATUS=$?
 }
 
@@ -19929,21 +19922,21 @@ case_project_lane_standing_list_creates_nothing_and_cannot_tell_has_its_own_stat
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-standing-cold" kept@1.0.0
   local cold="${CASE_DIR}/cold-home" before after
-  mkdir -p "${cold}" "${CASE_DIR}/pinbin"; install -m 0755 "${ROOT_DIR}/bin/safe-run" "${CASE_DIR}/pinbin/safe-run"; ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/pinbin/safe-gate-lib.sh"; cp -f "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/pinbin/safe-core"
+  mkdir -p "${cold}" "${CASE_DIR}/pinbin"; put_runner "${CASE_DIR}/pinbin"; ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/pinbin/safe-gate-lib.sh"; cp -f "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/pinbin/safe-core"
   local saved_home_dir="${HOME_DIR}"; HOME_DIR="${cold}"; layout_roots "${CASE_DIR}/pinbin"; HOME_DIR="${saved_home_dir}"   # the cold home is the record's home
   before="$(find "${cold}" -printf '%p %T@\n' | sort)"
-  ( cd "${WORK_DIR}" && HOME="${cold}" PATH=/usr/bin:/bin bash "${CASE_DIR}/pinbin/safe-run" one-shot-project list </dev/null >"${OUT_FILE}" 2>&1 ); STATUS=$?
+  ( cd "${WORK_DIR}" && HOME="${cold}" PATH=/usr/bin:/bin "${CASE_DIR}/pinbin/safe-run" one-shot-project list </dev/null >"${OUT_FILE}" 2>&1 ); STATUS=$?
   [[ "${STATUS}" == 0 ]] || { fail "$FUNCNAME: list on a cold home: ${STATUS}"; return; }
-  ( cd "${WORK_DIR}" && HOME="${cold}" PATH=/usr/bin:/bin bash "${CASE_DIR}/pinbin/safe-run" one-shot-project add </dev/null >/dev/null 2>&1 )
+  ( cd "${WORK_DIR}" && HOME="${cold}" PATH=/usr/bin:/bin "${CASE_DIR}/pinbin/safe-run" one-shot-project add </dev/null >/dev/null 2>&1 )
   after="$(find "${cold}" -printf '%p %T@\n' | sort)"
   [[ "${before}" == "${after}" ]] || { fail "$FUNCNAME: a cold home changed"; return; }
   # a store that cannot be trusted: its own status, told apart from an empty list
   mkdir -p "${cold}/.config/safe/run"; printf '{"projects":{}}\n' > "${cold}/.config/safe/run/one-shot-projects.json"; chmod 600 "${cold}/.config/safe/run/one-shot-projects.json"
-  ( cd "${WORK_DIR}" && HOME="${cold}" PATH=/usr/bin:/bin bash "${CASE_DIR}/pinbin/safe-run" one-shot-project list </dev/null >"${OUT_FILE}" 2>&1 ); STATUS=$?
+  ( cd "${WORK_DIR}" && HOME="${cold}" PATH=/usr/bin:/bin "${CASE_DIR}/pinbin/safe-run" one-shot-project list </dev/null >"${OUT_FILE}" 2>&1 ); STATUS=$?
   [[ "${STATUS}" == 3 ]] && grep -q 'cannot be trusted' "${OUT_FILE}" || { fail "$FUNCNAME: an untrusted store: ${STATUS} $(cat "${OUT_FILE}")"; return; }
   # a trusted empty store: 0
   rm -f "${cold}/.config/safe/run/one-shot-projects.json"
-  ( cd "${WORK_DIR}" && HOME="${cold}" PATH=/usr/bin:/bin bash "${CASE_DIR}/pinbin/safe-run" one-shot-project list </dev/null >"${OUT_FILE}" 2>&1 ); STATUS=$?
+  ( cd "${WORK_DIR}" && HOME="${cold}" PATH=/usr/bin:/bin "${CASE_DIR}/pinbin/safe-run" one-shot-project list </dev/null >"${OUT_FILE}" 2>&1 ); STATUS=$?
   [[ "${STATUS}" == 0 ]] || { fail "$FUNCNAME: an empty store: ${STATUS}"; return; }
   # the question reaches the terminal even when stderr is captured; end of input is 102 and records nothing
   standing_run $'\004' add

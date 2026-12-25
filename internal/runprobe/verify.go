@@ -29,7 +29,7 @@ func (k *Keyring) gpg(input []byte, local bool, args ...string) ([]byte, error) 
 	if !local {
 		flags = append(flags, "--homedir", k.dir)
 	}
-	cmd := Command(ctx, k.root, "/usr/bin/gpg", append(flags, args...)...)
+	cmd := Command(ctx, k.root, tool("gpg"), append(flags, args...)...)
 	cmd.Stdin = bytes.NewReader(input)
 	return cmd.Output()
 }

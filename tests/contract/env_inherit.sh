@@ -265,7 +265,7 @@ entry_ok() { # a compiled program (SAFE_TEST_PORT) has no interpreter that could
   local program="$L/$1"; [[ ! -f "$program.bash" ]] || program="$program.bash"
   [[ "$(head -c 2 "$program")" != '#!' || "$(LC_ALL=C head -n 1 "$program" | tr -d '\0')" == "$want" ]]
 }
-if entry_ok safe && entry_ok safe-run && entry_ok safe-audit; then
+if entry_ok safe && entry_ok safe-audit; then
   pass "strict layout: a program that is still Bash starts with $want"
 else fail "strict layout interpreter line: $(head -c 60 "$L/safe" | tr -cd '[:print:]')"; fi
 printf 'printf "BASH_ENV-RAN\\n" > %q\nexit 0\n' "$W/bashenv-ran" > "$W/bashenv"

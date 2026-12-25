@@ -1054,7 +1054,8 @@ derive_check 'pure per-version osv_affecting keeps its exact-version precision' 
 # ---------------------------------------------------------------------------
 if ! safe_test_ported safe-audit; then   # the engine is another program only for the Bash
 prepare_case engine-missing
-CHECK_AUDIT="$(SAFE_TEST_CORE= safe_test_layout "$ROOT" "$CASE/nocore")/safe-audit" run_check clean
+NOCORE="$(safe_test_layout "$ROOT" "$CASE/nocore")"; rm -f "$NOCORE/safe-core"
+CHECK_AUDIT="$NOCORE/safe-audit" run_check clean
 expect_rc 30 'a missing verdict engine is infrastructure breakage, not a BLOCK'
 if grep -q 'audit-infrastructure breakage, not a package finding' "$CASE_ERR"; then
   pass 'the missing-engine refusal names itself as breakage'

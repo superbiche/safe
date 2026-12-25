@@ -99,7 +99,7 @@ func (p Plan) route(name string, args []string) Plan {
 	return p
 }
 
-// GateTools is kept in sync with the installer and both shells by drift.sh.
+// TestTheContractNamesWhatIsGated (cmd/safe-core) holds it to the wrappers and to the contract.
 const GateTools = "npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise"
 
 func GatedTool(name string) bool {

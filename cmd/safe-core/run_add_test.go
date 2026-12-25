@@ -154,21 +154,3 @@ func TestHostAddFlow(t *testing.T) {
 		})
 	}
 }
-
-func TestRetiredHostIntegrity(t *testing.T) {
-	previous := loadRoots
-	loadRoots = func() (roots.Roots, error) {
-		t.Fatal("looked up roots for a retired integrity request")
-		return roots.Roots{}, os.ErrInvalid
-	}
-	t.Cleanup(func() { loadRoots = previous })
-	const body = `{"name":"private-marker","version":"1.0.0","dist":{"integrity":"sha512-fixture"}}`
-	for _, op := range []string{"public", "verify"} {
-		in := strings.NewReader(body)
-		var out, diag bytes.Buffer
-		rc := run([]string{"run-host-integrity", op, "npm", "private-marker", "1.0.0"}, in, &out, &diag)
-		if rc != 2 || in.Len() != len(body) || out.Len() != 0 || strings.Contains(diag.String(), "private-marker") {
-			t.Fatalf("%s: rc=%d, remaining=%d, stdout=%q, stderr=%q", op, rc, in.Len(), out.String(), diag.String())
-		}
-	}
-}

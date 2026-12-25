@@ -31,11 +31,7 @@ Runner flags apply in order until the package or the first `--`. For example,
 `safe run -w --strict cowsay@1.6.0 -- --help` restores the strict sandbox
 and sends `--help` to cowsay. The runner consumes only the first `--`, even
 when it comes after other package arguments. Further separators reach the
-package unchanged. Before initializing any stores, the installed runner
-checks Go's choice of command path, gate tool or package, along with the
-options and separator position, against the original arguments.
-If the two components disagree, it exits 100. Rerun `install.sh`
-to update both components together.
+package unchanged.
 
 A bare tool name such as `npm` or `mise` selects the gate wrapper. With
 `--no-install` the runner looks for a local project binary instead.
@@ -43,15 +39,13 @@ A versioned spec such as `npm@11.6.2` stays on the package path.
 The runner refuses command paths such as `./npm` and `tools/npm` with
 exit 100. Scoped names such as `@org/npm` go to the package parser.
 
-The installed runner and sandbox installer share a Go parser. For a scoped
+Package runs and sandbox installs read a package the same way. For a scoped
 name such as `@org/tool@1.2.3`, the first `@` belongs to the scope. The
 separator after the name must have a nonempty version after it. The runner
 keeps that suffix byte for byte, including any further `@` characters.
-An inconsistent parser reply stops execution with exit 100 before routing.
 
-For delegation the installed runner passes the caller's environment to
-Go over the same private pipe used for local execution. Go checks the
-first executable on the caller's PATH, following symlinks. Its second
+For delegation the runner checks the first executable on the caller's
+PATH, following symlinks. Its second
 line must carry the exact v1 marker for the requested tool. The marker
 must fit in the first 4096 bytes without a truncated line. A mise shim
 named `npm`, an unmarked executable or a link back to `safe-run` stops
@@ -60,57 +54,23 @@ and check their PATH order. The runner records the decision, then checks
 the path and marker again before exec. A failed audit append stops the
 launch. Sandbox options produce one notice and do not reach the wrapper.
 
-An executable `safe-core` beside `safe-run` supplies the dispatch plan.
-If it fails or its reply disagrees with the invocation, the runner exits
-100 before initializing stores or starting a command. Rerun `install.sh`
-to restore matching components. A checkout without a compiled sibling
-retains standalone argument handling and the same help text.
+`safe-run` is the static binary of the release under its own name: `install.sh`
+links it to the `safe-core` beside it, and links the runner names to `safe-run`.
+It needs no shell. Run from anywhere but an installation it finds no roots
+record beside itself and uses the checkout's development roots.
 
 `safe run version`, `-v` and `--version` print the runner version used in
-`safe run status`. The native command `safe-core run [--no-init] --version`
-prints the same line without opening stores. Use `safe-core --version` for
-the release version. With a compiled sibling, Go writes the runner version
-and help directly to stdout. Requesting help succeeds. Omitting a package
-after runner flags prints help and exits 1. A write failure exits 1 and
-an unconfirmed response exits 100 without repeating the output.
+`safe run status`. Use `safe-core --version` for the release version.
+Requesting help succeeds. Omitting a package after runner flags prints
+help and exits 1. A write failure exits 1.
 
-For edits to `host-allow`, `scripts-allow`, `one-shot-project`,
-`private-registry` and `block`, a second Go process checks the writer's
-reply and exit status. Only the writer receives caller input. A missing
-or inconsistent confirmation stops the command with exit 100, without
-repeating the edit or refreshing a signed export. The change may already
-be on disk. Inspect the affected store before retrying and run
-`install.sh` to update both components together. An older core rejects
-the new request before editing.
+A failed digest can still leave a complete review on stdout. A registry
+conflict still lists the affected registries.
 
-Runner reports require the sibling `safe-core`. This covers `safe run status`,
-`safe run audit`, lists for `host-allow`, `scripts-allow`, `block`,
-`one-shot-project` and `private-registry`, and `host-allow review` with or without a digest.
-If the core is missing, these commands exit 100 before startup writes or
-probes. In a source checkout,
-run `go build -o bin/safe-core ./cmd/safe-core` from the repository root.
-For an installed copy, rerun `install.sh`.
-
-For status, lists and host reviews, Go checks the complete report and the
-producer's exit status before displaying any output. A failed digest can
-still leave a complete review on stdout. A registry conflict still lists
-the affected registries. If the runner cannot confirm delivery, it exits
-100 without running the report again, even if output has already appeared.
-Update `safe-run` and `safe-core` together with `install.sh`.
-
-`safe run audit` streams log bytes directly from Go. Unfiltered reads
-use fixed-size chunks. `--blocked` and `--since` select whole records.
-A final record without a newline still gets one. A reader that closes
-the pipe early (for example `head`) can cause exit 1. If the shell cannot
-confirm completion it exits 100, even when some output has reached the
-reader. It never repeats a stream. Update `safe-run` and `safe-core`
-together with `install.sh`.
-
-Changes to `block`, `scripts-allow` and `one-shot-project`, as well as
-`host-allow add` and `host-allow update`, also require a matching sibling. The same operations are available through `safe-core run`. Both
-entries check for an operator terminal in the writer itself when a decision
-requires one. If the shell reports an unconfirmed change (exit 100), inspect
-the corresponding list before retrying. Publication may have completed.
+`safe run audit` streams the log. Unfiltered reads use fixed-size chunks.
+`--blocked` and `--since` select whole records. A final record without a
+newline still gets one. A reader that closes the pipe early (for example
+`head`) can cause exit 1.
 
 ### Runner configuration and first use
 
@@ -121,54 +81,34 @@ files use 0600. A symlink to a regular file is preserved. A dangling
 symlink, directory or FIFO at a file location stops initialization.
 Fix the affected path and retry. Existing contents and modes stay intact.
 
-The installed runner checks the configuration and data directories against
-`safe-roots` before writing. After the writer exits, a separate Go process
-checks those directories again and verifies all seven files without opening
-or recreating them. A changed path, missing file or unconfirmed step stops
-the command with exit 1. Check the recorded directories and update both
-`safe-run` and `safe-core` with `install.sh` if their versions differ.
+The runner then verifies all seven files without opening them. A missing
+file or a changed directory stops the command with exit 1. Check the
+directories `safe-roots` records.
 
-The installed runner reads a single UTF-8 JSON object with unique keys
+The runner reads a single UTF-8 JSON object with unique keys
 from the run configuration. A missing file on a read-only path uses
 defaults. An unreadable or malformed file stops a dependent operation
 with exit 100. An automatic export that cannot read its setting warns
-and leaves the completed grant intact. The standalone checkout uses
-jq's JSON parsing conventions. Both paths preserve the existing warning
-for secret-like files even with a boolean `warn_env_files: false`.
+and leaves the completed grant intact. The warning for secret-like files
+stays on even with a boolean `warn_env_files: false`.
 
-For sandbox installs and package runs, the Go launcher reads all five
+For sandbox installs and package runs, the runner reads all five
 resource limits from one configuration snapshot. It validates the values
-and warns about fallbacks before looking up the image. Standalone
-checkouts validate the limits in Bash.
+and warns about fallbacks before looking up the image.
 
-Installed commands read runner paths, signing and automatic export
-settings, and the warning setting directly in Go. Before a host launch,
-Go rechecks the configured npx path and the package decision after
-runner lookup. If either changed, the command stops before execution.
-Standalone checkouts read these settings with jq. Update development
-copies of the shell and core together with `install.sh`.
+Before a host launch, the runner rechecks the configured npx path and the
+package decision after runner lookup. If either changed, the command stops
+before execution.
 
-The installed `safe run` reports syntax errors for `block`, `audit`, `link`,
-`host-allow`, `scripts-allow` and `private-registry` through Go. This also
-covers unknown `one-shot-project` subcommands. The runner keeps each
-command’s startup order and `--no-init` still skips initialization. For
-`host-allow add` and `update`, `scripts-allow add` and `private-registry add`,
-a missing required leading operand gives usage and exit 1. Once that
-operand is present, the operator check comes before the remaining options.
-An unattended invocation then exits 102 even if a later option is invalid.
+Syntax errors keep each command's startup order, and `--no-init` still skips
+initialization. For `host-allow add` and `update`, `scripts-allow add` and
+`private-registry add`, a missing required leading operand gives usage and
+exit 1. Once that operand is present, the operator check comes before the
+remaining options. An unattended invocation then exits 102 even if a later
+option is invalid. Syntax errors exit 1 without an audit entry.
 
-Syntax errors exit 1 without an audit entry. If the Go helper cannot
-confirm a diagnostic, the runner exits 100 without repeating it. Run
-`install.sh` to update the shell and core together.
-
-When the installed shell refuses a trust edit or signed export because
-there is no operator terminal, Go prints the operator command and confirms
-exit 102. The shell sends only the leading package, registry id, origin or
-signer fingerprint over a private pipe. Signing sends no destination.
-The reporter never opens a store or prompts. If confirmation is missing
-or inconsistent, the shell stops with exit 100 without retrying. Update
-both components with `install.sh`. The standalone shell keeps its own
-messages. The writers still check the operator terminal independently.
+A trust edit or a signed export refused because there is no operator terminal
+prints the operator command and exits 102. No store is opened.
 
 ### Log and configuration writes
 
@@ -176,18 +116,12 @@ The runner appends decisions to `run/audit.log` and host executions to
 `audit/host-allow-log.jsonl` under the data root. A decision stays on one
 physical line. An execution retains its timestamp, package, version and
 runner as JSON strings. New logs use mode 0600. A symlink must point to a
-regular file. If the installed writer fails to confirm an append, the
-runner reports the failure without retrying a possibly completed write.
+regular file. The runner reports a failed append.
 
-The installed runner uses Go to report flag, path and package refusals and
-write their existing audit entries. If the log is unwritable, the runner
-reports the write failure and keeps the original refusal code. If the
-helper does not confirm the refusal, the runner exits 100 without retrying.
-Check the log before rerunning the command and use `install.sh` to update
-the shell and core together.
+A refused flag, path or package is recorded too. If the log is unwritable, the
+runner reports the write failure and keeps the original refusal code.
 
-`safe run` and `safe-core run` share the Go implementation of `link [--force]`
-and `unlink` for writable runner directories. The writer takes the same
+`safe run link [--force]` and `unlink` edit the runner directories. The writer takes the same
 ten-second configuration lock as `follow-signer`. It checks the original
 configuration bytes again before publishing by rename with mode 0600.
 Publication replaces a configuration symlink at its own path and leaves
@@ -197,7 +131,7 @@ its target unchanged. JSON key order and whitespace may change.
 `npx`, `bunx` and `uvx`. It saves absolute paths even for relative PATH
 entries. It reserves each `.original` backup with a hard link on the same
 filesystem. An existing backup requires `--force` and must resolve to an
-executable file, unless the runner already points to Safe. Go keeps the
+executable file, unless the runner already points to Safe. The writer keeps the
 displaced executable and convenience aliases until all links are ready
 and the configuration commits. On failure it restores the prior entries.
 If rollback encounters a concurrent replacement, inspect the reported
@@ -210,67 +144,35 @@ still ignore saved paths under `/.volta/`. Remove a stale setting from
 `run/config.json` if you see the warning. A link or restore that changes
 no runner settings leaves the configuration file in place.
 
-If a runner directory needs elevated privileges, Go stops before moving
-anything. Use `safe run` for these operations. After the writer exits, a
-second Go process checks its exit status and the receipt for the exact
-operation (`link`, `link --force` or `unlink`). Before handing control to
-Bash, it checks again that a selected directory requires privileges, using
-the caller's PATH for linking and the configured backups for unlinking.
-An unconfirmed result stops with exit 100 without repeating the operation.
-Inspect the links and `.original` backups before retrying.
-
-Bash takes the configuration lock and keeps it through the system-directory
-operation. Under that lock, Go selects the executables or prepares the
-restores. Relative PATH entries yield absolute backup paths so you can
-unlink from a different working directory. A second Go process checks the
-entire list, including which backups to preserve, before any move. An
-unconfirmed plan stops with exit 100. Inspect the runner paths and backups
-and update both components with `install.sh` before retrying.
-
-Bash handles sudo and the narrower rollback of newly created backups
-and configuration. Before each move a separate Go process checks that
-the proposed configuration changes only the requested runner setting.
-Bash checks both files against the digests returned by that process.
-A failed check stops the operation with exit 1. Check the configuration
-and update both components with `install.sh` before retrying. Standalone
-Bash retains its jq implementation.
-
-After the system runner moves, Go updates `safe-npx`, `safe-bunx`,
-`safe-uvx` and `safe-pipx-run` in the recorded bin directory without sudo.
-If one alias fails, Go rolls back the earlier aliases and Bash rolls back
-the runner changes. If confirmation is lost after the alias transaction
-commits, the aliases may remain. Exit 100 means you should inspect the
-links before retrying. Update the shell and core together. A mismatched
-system plan stops before any move.
+If a runner directory needs elevated privileges, `link` and `unlink` move its
+entries through `sudo`. The selection, the configuration lock and the checks
+are the same. All runners and backups are checked before the first move. A
+failed link puts back every entry it moved, the executable displaced by
+`--force` included. A failed restore leaves earlier restores in place. The
+convenience aliases `safe-npx`, `safe-bunx`, `safe-uvx` and `safe-pipx-run`
+in the recorded bin directory are written without sudo.
 
 ### Management arguments
 
-`safe-core run [--no-init] audit [--blocked] [--since <duration>]` reads
-the same audit log without Bash or jq. It needs the installed `safe-roots`
-record. Go handles ordinary durations, with days and weeks based on
-`/etc/localtime`. Free-form expressions, unusually large amounts and
-ambiguous or skipped local times use the system GNU `date`. An unavailable
-parser for such a request fails the filter instead of showing the entire log.
+`safe run audit [--blocked] [--since <duration>]` handles ordinary durations
+itself, with days and weeks based on `/etc/localtime`. Free-form expressions,
+unusually large amounts and ambiguous or skipped local times use the system
+GNU `date`. An unavailable parser for such a request fails the filter instead
+of showing the entire log.
 
-`safe-core run [--no-init] status` uses the same record, counters and digest
-as `safe run status`. It checks the runner settings before starting probes.
+`safe run status` checks the runner settings before starting probes.
 It asks system Podman for its version and local images, then checks linked
 runners and asks mise for missing paths. It never starts a runner or image.
 
-Both status commands use the recorded home and the system PATH. The caller's
+Status uses the recorded home and the system PATH. The caller's
 PATH locates mise only. A relative candidate stops the lookup. Status omits custom
 `MISE_*` settings, so a host run can resolve a different tool. Each probe
 has a ten-second timeout. Failed, multiline or oversized answers (over 64 KiB) cannot establish a runner path.
 This report does not select the executable for a host run.
 
-The static binary supports `safe-core run [--no-init] <store> [list|ls]`
-for `host-allow`, `scripts-allow`, `block` and `one-shot-project`. These
-commands need only the binary and the `safe-roots` record beside it in
-an installed layout. They use the same tables and exit codes as `safe run`.
-The first three initialize missing runner stores unless given `--no-init`.
-The project list never initializes anything and returns 3 for an untrusted
-store. For blocklist edits, see [Blocklist](#blocklist). Unsupported commands and extra
-list operands exit 2 before the native entry loads the record.
+The lists need only the `safe-roots` record. They initialize missing runner
+stores unless given `--no-init`. The project list never initializes anything
+and returns 3 for an untrusted store. For blocklist edits, see [Blocklist](#blocklist).
 
 - `host-allow list`, `scripts-allow list` and `block list` print entries in
   store order. The scripts column sorts script names and never prints their
@@ -360,12 +262,12 @@ On a package request, `--proxy` with network access disabled produces one warnin
 4. `sandbox-known`: run in Podman without another prompt.
 5. `unknown`: require an operator terminal for sandbox approval.
 
-When Bun, uv or pipx reaches the sandbox tiers with a matching host pin, the runner logs `HOST_ALLOW_SKIPPED_NO_IGNORE_SCRIPTS` and explains why it ignored the pin. A failed log write stops the request with exit 1. The installed shell requires Go to confirm each notice. If confirmation is lost, it exits 100 without retrying. Check the audit log and run `install.sh` to update both components.
+When Bun, uv or pipx reaches the sandbox tiers with a matching host pin, the runner logs `HOST_ALLOW_SKIPPED_NO_IGNORE_SCRIPTS` and explains why it ignored the pin. A failed log write stops the request with exit 1.
 
-The installed runner asks Go for this decision. An unreadable or malformed
+An unreadable or malformed
 blocklist stops every route. An invalid host store stops npm only when the
 request reaches that tier. Both failures return 100. Before launching a
-local or host command Go checks that the same route and local binary
+local or host command the runner checks that the same route and local binary
 path or pinned version still apply. The shell passes the restored delegate
 environment through a private pipe. Go checks the completion marker and
 closes the pipe before starting mise or the package. A local command replaces the runner process.
@@ -391,7 +293,7 @@ replays the command.
 
 Unknown packages require terminal input and output and no agent marker.
 Otherwise the runner exits 102 before the audit, even with `--yes` or
-`--force`. The installed runner calls the sibling `safe-audit` with the
+`--force`. The runner calls the sibling `safe-audit` with the
 requested installer. `SAFE_RUN_PREFLIGHT_TIMEOUT` defaults to 90 seconds
 and can extend the deadline. A WARN or missing signal is reported and
 the sandbox decision continues. A failure to log the preflight stops
@@ -417,9 +319,9 @@ replaced at the link path. A refresh cannot recreate a removed entry.
 An invalid store or failed edit stops the run with exit 100. Check the
 file and retry. The store must contain a `packages` object with object
 entries. Missing, null and false entries count as absent. Use nonnegative
-integer counters below 9007199254740991 for exact increments in both
-layouts. The Go reader rejects duplicate keys, invalid UTF-8 and counters
-written in fractional or exponent notation. Standalone checkouts use jq.
+integer counters below 9007199254740991 for exact increments.
+The reader rejects duplicate keys, invalid UTF-8 and counters
+written in fractional or exponent notation.
 
 ### Running a package in Podman
 
@@ -439,11 +341,6 @@ with no critical matches, `N:critical` for N critical matches and
 do not change the exit status. A failed audit append turns a successful
 run into exit 1. The launcher removes its temporary SBOM and requests
 removal of the container by its full ID, including on interruption.
-
-The installed runner checks completion on a separate pipe. If it cannot
-confirm the reply, it returns 100 without rerunning the package. Check
-the audit log and any writable project files before retrying. Standalone
-copies without a sibling core retain the Bash launcher.
 
 ## Runner-Native Flags
 
@@ -478,13 +375,12 @@ safe run host-allow remove pnpm
 
 `host-allow add` and `host-allow update` are operator-only trust escalations: they require an interactive terminal and refuse in non-TTY shells with exit 102, so a cooperative agent can suggest the command verbatim but not execute it. (The TTY check is a cooperative-agent boundary, not proof of operator presence — a process that allocates a pseudo-terminal can satisfy it; see the residual-risk note in `install-wrappers.md`.) Grants carry no reason field (removed 2026-10-13: the operator owes no justification to themselves; attribution is the append-only audit log). Each exact version is verified against its public registry before the trust-store writer runs; unknown or unreachable versions fail closed.
 
-`safe-core run [--no-init] host-allow add <pkg>@<version>` and `update`
-use the same Go writer as `safe run`. The writer shows findings on the
-operator terminal even when a parent captures stderr. An adverse or
-ambiguous WARN or a BLOCK requires confirmation. An infrastructure-only
-WARN is reported as a missing signal. With `add --accept-block` the operator
-must type the exact target. The writer accepts only the advisory IDs from
-one advisory-only BLOCK for that package, ecosystem and exact version.
+The writer shows findings on the operator terminal even when a parent
+captures stderr. An adverse or ambiguous WARN or a BLOCK requires
+confirmation. An infrastructure-only WARN is reported as a missing signal.
+With `add --accept-block` the operator must type the exact target. The writer
+accepts only the advisory IDs from one advisory-only BLOCK for that package,
+ecosystem and exact version.
 
 The writer checks private registry policy before the audit, before the
 registry lookup and again under the lock. If the name is private or the
@@ -502,21 +398,14 @@ Check the current pin and retry. A change to another entry is preserved.
 The writer checks the complete proposed store and package order before a
 single rename with mode 0600. A symlink to a regular store is replaced at
 the link path. Invalid store structure or a failed edit stops publication
-and automatic export. The installed reader also rejects duplicate keys
+and automatic export. The reader also rejects duplicate keys
 and invalid UTF-8. Removal tries the exact key first, then its normalized
 spelling. Removing from an absent store does nothing. A dangling symlink
 counts as a broken store and stops the edit.
 
-`safe-core run [--no-init] host-allow remove <pkg>` (alias `rm`) and
-`safe run host-allow remove <pkg>` share a Go writer. Revocation needs
-no terminal. It changes only the local store and leaves the signed follow
+`safe run host-allow remove <pkg>` (alias `rm`) needs no terminal. It changes only the local store and leaves the signed follow
 ledger intact. Replaying a statement at the recorded generation cannot
 restore the pin. A newer signed statement can grant it again.
-
-A checkout without a built core can still revoke through Bash. If the
-core runs but its reply is missing or inconsistent, the shell exits 100
-without retrying or signing. Inspect `host-allow list` before retrying and
-refresh the signed export manually on an origin.
 
 The audit log is appended after publication. If the append cannot be
 confirmed, the local edit remains in place. An add or update returns 1
@@ -526,14 +415,13 @@ the revocation can propagate.
 
 ### Staleness review
 
-`safe-core run host-allow review [--json] [--no-audit] [--digest]`
-works from the recorded roots without initializing stores or changing pins.
-With `--no-audit` it runs without Bash or jq. Otherwise it calls the sibling
-`safe-audit` with the recorded home and system PATH. Both commands allow
-90 seconds per pin by default. A missing auditor, duplicate JSON key or disagreement between verdict and exit
-status gives `unknown`. For age, Go reads calendar dates and RFC 3339
-timestamps. Both front ends keep the foreground report available if
-digest publication fails and return 1 in that case.
+`safe run host-allow review [--json] [--no-audit] [--digest]`
+works from the recorded roots without changing pins. It calls the sibling
+`safe-audit` with the recorded home and system PATH, and allows 90 seconds
+per pin by default. A missing auditor, duplicate JSON key or disagreement
+between verdict and exit status gives `unknown`. For age, it reads calendar
+dates and RFC 3339 timestamps. The foreground report stays available if
+digest publication fails, and the command then returns 1.
 
 Entries outlive their occasion: a pin added to override a WARN keeps granting host
 execution long after the pinned version audits clean on its own.
@@ -626,33 +514,11 @@ confirmations, below). There are no secrets in it. Unsigned `import` applies the
 and ignores the allowances; they gain authority only through a verified
 signed statement.
 
-The installed runner delegates host exports, manual imports and signed
-follow to `safe-core`. It checks the operation, status and response checksum.
-For unsigned host and private registry exports, a second Go process waits
-for the producer to finish and checks the JSON envelope before writing the
-original bytes to stdout. Duplicate keys at any depth, invalid UTF-8, extra
-top-level fields and invalid export dates stop publication. This check
-reads the reply alone, so it cannot mix in a newer store snapshot.
-For signing, signer changes, imports and follow, the command keeps the
-caller's stdin for operator checks. A separate Go process checks the
-completed reply without reading the terminal or opening the stores.
-Import and follow each have separate receipts for preview and apply.
-Update `safe-run` and `safe-core` together with `install.sh`. An older core
-refuses the new request before running the operation.
-
-A missing or inconsistent receipt stops the command with exit 100, even
-if the output already reached the caller. Discard unconfirmed output and
-inspect any affected files before retrying. The runner never repeats a
-transfer automatically. A checkout without a built core retains its Bash
-implementation.
-
-For an unsigned export with only the binary and its `safe-roots` record,
-run `safe-core run host-allow export [--json]`. It writes the same v1 fields
+`safe run host-allow export [--json]` prints the v1 fields
 without creating stores or reading stdin. At an operator terminal,
-`safe-core run host-allow export --sign [--out <dir>]` signs the v2
+`safe run host-allow export --sign [--out <dir>]` signs the v2
 statement using `/usr/bin/gpg` and the keyring in the recorded home.
-The caller cannot supply the origin or document. The public command checks the operator terminal
-before starting the core, which checks it again before signing.
+The caller cannot supply the origin or document.
 
 Export reads each store once. Both allowance lists use the same
 `install-known.json` snapshot, even if another writer replaces the file
@@ -661,10 +527,8 @@ order. Allowances are sorted by ecosystem, name and version.
 
 An absent store contributes no entries. A broken link, a non-regular
 file, a failed read or a malformed store stops export before publication.
-The installed Go reader also rejects duplicate JSON keys and invalid UTF-8.
-Check the stores and retry. The runner checks the entire document before
-printing or signing it. Large exports no longer have to fit in a command-line
-argument.
+The reader also rejects duplicate JSON keys and invalid UTF-8.
+Check the stores and retry.
 
 `export --sign [--out <dir>]` requires an operator TTY and GPG. It writes
 `host-allow.<hostname -s>.json` and its detached armored `.json.asc` signature
@@ -673,10 +537,10 @@ under `~/Sync/state/safe/` by default. Signed documents use schema
 exports stay at `/1`. Import accepts both schemas. `follow.signing_key` in
 the run config selects the GPG signing key. Otherwise GPG selects its
 default key. Signing uses the one run store of the roots record, like a
-grant. Go signs the complete v2 document built from those snapshots.
+grant. It signs the complete v2 document built from those snapshots.
 
 For [private registry statements](private-registries.md#fleet-propagation),
-`safe-core run private-registry export [--sign [--out <dir>]]` uses the same
+`safe run private-registry export [--sign [--out <dir>]]` uses the same
 signing key and publication code. Plain and signed exports both use the v2
 schema. Only local registry policy goes into the statement.
 
@@ -688,10 +552,9 @@ is atomic separately, with the signature first. Readers must reject mixed
 generations. If the second rename fails, check both paths and rerun the
 signed export to repair the pair.
 
-The installed runner compares both files with the signed bytes before
+The runner compares both files with the signed bytes before
 reporting success. A concurrent export can supersede them after the lock
-is released. An inconsistent core reply exits 100 without retrying.
-Inspect both files before retrying because publication may have succeeded.
+is released.
 
 On an origin — a host whose own signed export already exists in
 `~/Sync/state/safe/` — `host-allow add`, `update` and `remove` (including the
@@ -704,15 +567,10 @@ runs. Set `follow.auto_export` to `false` to keep the export manual. A host
 without its own export never starts publishing one.
 
 After an add, update or revocation, the writer releases the local lock
-before signing. Both installed entry points use Go to check the origin,
-setting and operator terminal. An operator can capture stdout. Agent
-sessions cannot sign. The installed shell requests this check only after
-confirming the edit. If the refresh reply is missing, the local edit
-still succeeds. Check the statement, signature and audit log before
-retrying `safe run host-allow export --sign` at an operator terminal.
+before signing, then checks the origin, the setting and the operator
+terminal. An operator can capture stdout. Agent sessions cannot sign.
 
-Run `safe-core run host-allow import <file> [--dry-run]` for the same manual
-import with the static binary, its `safe-roots` record and `/usr/bin/curl`.
+`safe run host-allow import <file> [--dry-run]` needs only `/usr/bin/curl`.
 Both v1 and v2 exports supply package pins only. Import does not verify a
 signature, advance the follow ledger or sign a new export. With `--no-init`
 before `host-allow`, applying pins requires an existing host store.
@@ -725,8 +583,8 @@ Each manual import applies these checks.
   registry checks and proposed changes without initializing or writing stores.
 - Both modes read one regular file once and prepare all rows in package-key
   order before contacting the registry. A broken link, a malformed envelope
-  or a second JSON document stops the import. The installed Go reader also
-  rejects duplicate keys and invalid UTF-8. Standalone checkouts use jq.
+  or a second JSON document stops the import. The reader also
+  rejects duplicate keys and invalid UTF-8.
 - The runner checks each entry as it would for `add`. It skips malformed
   entries, including names, versions, ecosystems and hashes containing NUL,
   CR or LF. A recorded override requires a real acceptance date. An invalid
@@ -792,12 +650,11 @@ Revoked or expired primary keys cannot be pinned. The two signer-management
 operations and signed export refuse non-TTY callers
 with exit 102. There is no `--yes` or `-y` override.
 
-The installed runner and `safe-core run host-allow follow-signer` use the same
-Go writer. Removal works even if the public key has left the local keyring.
+Removal works even if the public key has left the local keyring.
 Both signer commands uppercase fingerprints. Adding sorts and deduplicates
 the list. Removing deletes every match and keeps the order and repetitions
 of other fingerprints. A missing list or a null list starts empty. Repair a
-malformed list at an operator terminal before editing it. The installed
+malformed list at an operator terminal before editing it. The
 reader also rejects duplicate JSON keys and invalid UTF-8.
 
 After the local GPG check on add, both commands take `config.json.lock`
@@ -807,24 +664,21 @@ as `link` and `unlink` do. The runner checks the snapshot again before
 replacing the file atomically with mode `0600`. A symlink to a regular file
 is replaced at the link path. Its target stays untouched. First publication
 refuses to overwrite a file created in the meantime. A malformed configuration
-or a conflicting change exits 1. If the installed runner cannot confirm
-the reply it exits 100 without retrying. The write may have completed.
-Inspect `follow.signers` before repeating the command.
+or a conflicting change exits 1.
 
-Run `safe-core run host-allow follow [--dry-run] [--from <dir>]` to verify and
-apply both host and private-registry statements without Bash or jq. It uses
+`safe run host-allow follow [--dry-run] [--from <dir>]` verifies and
+applies both host and private-registry statements. It uses
 `/usr/bin/gpg`, the public keys in the recorded home and a temporary verification
 keyring. It reads each document into memory and verifies those same bytes.
-The initial signer list bounds the entire run. The native reader checks that
+The initial signer list bounds the entire run. It checks that
 the signer is still pinned after verification and again under the relevant ledger or host lock.
 It fetches registry documents before locking, then checks the observed pin and
 private-registry policy before writing. A concurrent change can leave a pin
 unapplied. Run the same command again to retry missing entries. Replaying a
 generation never restores a pin already applied and then removed locally.
-The installed `safe run host-allow follow` uses this same engine. One call
-handles both families, including when a host statement fails verification.
-Use `safe run private-registry follow` or `safe-core run private-registry follow`
-with the same options to process only private statements. Both skip host pins,
+One call handles both families, including when a host statement fails
+verification. Use `safe run private-registry follow` with the same options to
+process only private statements. It skips host pins,
 host ledgers and public registry lookups. A preview takes no ledger lock.
 
 `follow` reads `host-allow.*.json` in `~/Sync/state/safe/` (or `--from`),
@@ -839,17 +693,14 @@ bookkeeping: they may concern unrelated subkeys and do not invalidate a good
 signature. A healthy primary can therefore sign while an unrelated subkey has
 expired; an expired signing subkey still cannot authorize a grant.
 
-Both follow commands and signer management read GPG records in Go.
 Release follow checks `safe-core gpg-status` against awk on the same bytes.
-A standalone checkout without a core uses awk directly.
 Each exported key must
 have one primary with its own full fingerprint before any subkey. A subkey
 lookup in `follow-signer add` only supplies a hint. Verification requires
 exactly one `VALIDSIG`, even if a second record is truncated. The verifier
 uses its primary fingerprint or, on older records without that field, the
-signing fingerprint. A missing or inconsistent parser reply stops the
-runner operation with exit 100. Release follow refuses with exit 1 and
-prints the manual update command.
+signing fingerprint. On a missing or inconsistent parser reply, release
+follow refuses with exit 1 and prints the manual update command.
 
 Import revocation certificates and updated public keys into each follower's
 local GPG keyring; there is no automatic keyserver refresh.
@@ -953,10 +804,10 @@ restarts/removal. Malformed records, including earlier experimental string-only
 generation records, fail closed: an operator must review/migrate the applied
 identities, including previously applied grants now removed, or use manual import.
 
-The installed runner validates all origins before registry checks
+The runner validates all origins before registry checks
 and repeats selection under the writer lock before publication.
-A missing ledger starts empty. Both layouts reject dangling links, non-regular
-files, raw NUL bytes and non-string digests other than null. The Go reader
+A missing ledger starts empty. It rejects dangling links, non-regular
+files, raw NUL bytes and non-string digests other than null. It
 also rejects duplicate JSON members and invalid UTF-8. Repair malformed
 state before retrying. The core keeps the collections in memory,
 so ledger size is independent of the command-line argument limit.
@@ -973,12 +824,9 @@ after confirming the final snapshot. A report failure stops that snapshot
 without undoing earlier successful entries.
 
 The runner publishes each ledger change atomically under the shared lock.
-Both layouts stage a private file (0600), check the exact ledger bytes before
-replacement and refuse to overwrite a file that appeared during first use.
-A symlink to a regular ledger is replaced at the link path. The installed
-runner checks the receipt after processing both families. An unconfirmed transfer
-stops host follow with exit 100. The rename may have succeeded. Inspect
-`follow-state.json` and the host store before retrying.
+It stages a private file (0600), checks the exact ledger bytes before
+replacement and refuses to overwrite a file that appeared during first use.
+A symlink to a regular ledger is replaced at the link path.
 
 Each mark is written immediately before its local grant. Before renaming
 the staged grant, follow checks the host store against the bytes it read.
@@ -1246,8 +1094,7 @@ recorded, so they never reach an export.
 
 ## Private registries
 
-`safe run private-registry` and `safe-core run private-registry` share the
-Go implementation. `list [--json]` reads effective trust without creating
+`safe run private-registry list [--json]` reads effective trust without creating
 stores. `add` and `remove` edit local policy. `forget-origin` removes one
 followed statement from the ledger. All three edits require an operator
 terminal even when called directly, and allow captured output.
@@ -1393,7 +1240,7 @@ safe run one-shot-project list                    # read-only; exit 3: the store
 
 `add` and `remove` are operator-only: the program that writes the store checks the terminal itself (stdin a terminal, none of the four
 agent markers; 102 otherwise, before the store is touched, even if `safe-core` is called directly), shows the identity it will commit,
-asks, and commits under a lock. A failed terminal read is 102, never a cancellation. Both `safe run` and `safe-core run` record each
+asks, and commits under a lock. A failed terminal read is 102, never a cancellation. `safe run` records each
 committed path in the audit log. A log failure produces a warning and leaves the decision in force. Exit 4
 means the decision is visible but the directory sync failed. The entry is the physical path of the directory with
 its device and inode, in `one-shot-projects.json` under the run store of the roots record (`~/.config/safe/run` by default), with no reason: the audit log
@@ -1478,13 +1325,12 @@ safe run block list
 safe run block import ./blocked-packages.txt
 ```
 
-`safe-core run block` supports `add <pkg>`, `remove <pkg>` (or `rm`) and
-`import <url-or-file>`. Each takes exactly one operand. Both entry points
-use the same Go writer. With `--no-init` the store must already exist.
+`rm` is an alias of `remove`. `add`, `remove` and `import <url-or-file>` each
+take one operand. With `--no-init` the store must already exist.
 
 For remote lists, give an explicit URL such as `https://example.org/blocked.txt`.
 A local file takes precedence, and a dangling symlink or a missing path without
-a URL scheme fails locally. Only URL imports require `/usr/bin/curl`. Go uses
+a URL scheme fails locally. Only URL imports require `/usr/bin/curl`. The import uses
 the proxy and CA settings from `install.network`, disables curl configuration
 files and URL globbing, and waits for a successful transfer before locking
 the blocklist. A failed transfer discards even a valid-looking partial list.
@@ -1559,8 +1405,7 @@ network access is still off after the last switch. Other words, including
 
 The runner trims surrounding ASCII whitespace from names and lowercases
 npm and Bun names. Python names retain their case. Explicit versions stay
-attached to the original operand. For sandbox installs the installed
-runner and `safe-core run install` use the same Go launcher. It checks
+attached to the original operand. A sandbox install checks
 secret-like files before mounting the project and rejects paths containing
 a colon because Podman uses it as a volume separator. A confirmation
 requires an operator terminal on stdin, even when output is captured.
@@ -1570,11 +1415,8 @@ setting can produce a warning even when the image is missing.
 The launcher requires the selected Node image locally (`--pull=never`).
 It records the install in the runner audit log before starting the
 container and passes each package directly to npm as one argument.
-Container output streams to the caller. A separate pipe carries the
-completion status, including a nonzero Podman exit. If the installed
-runner cannot verify that reply it exits 100 without retrying. Inspect
-the project before retrying a writable install. The standalone script
-without a sibling core retains its Bash launcher.
+Container output streams to the caller, and a nonzero Podman exit is the
+exit of the command.
 
 ## Arguments of the gate
 

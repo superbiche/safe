@@ -327,10 +327,10 @@ exit 10
 AUDIT
 chmod +x "$tmp/cap-fix/ha-audit"
 mkdir -p "$tmp/cap-fix/ha-layout"
-install -m 0755 "$ROOT/bin/safe-run" "$tmp/cap-fix/ha-layout/safe-run"
 . "$ROOT/tests/lib/safe-core.sh"
 safe_test_write_roots "$tmp/cap-fix/ha-layout" "$tmp/cap-fix/ha-roots" || exit 1   # a layout of its own has its record
 install -m 0755 "$SAFE_TEST_CORE" "$tmp/cap-fix/ha-layout/safe-core"
+install -m 0755 "$SAFE_TEST_CORE" "$tmp/cap-fix/ha-layout/safe-run"
 install -m 0755 "$tmp/cap-fix/ha-audit" "$tmp/cap-fix/ha-layout/safe-audit"
 python3 <<'PY' || exit 1
 import os, pathlib, pty, select, signal, time
@@ -535,7 +535,7 @@ mirror_dir="$tmp/mirror"; mkdir -p "$mirror_dir"
 cat > "$mirror_dir/body.sh" <<'BODY'
 . "$ROOT/tests/lib/gate-lib-under-test.sh"
 BODY
-for prog in notsafe safe safe-run; do
+for prog in notsafe safe safe-audit; do
   cat > "$mirror_dir/$prog" <<'PROG'
 #!/usr/bin/env bash
 ROOT="$MIRROR_ROOT"; . "$MIRROR_DIR/body.sh"
@@ -588,13 +588,13 @@ out="$(mirror_run notsafe "" 1)"
 [[ "$(grep -c 'notsafe-MARK' <<<"$out")" == 1 && "$(grep -c 'notsafe-MARK' "$mirror_dir/err.notsafe")" == 1 ]] \
   || { printf 'forged: terminal=[%s] captured=[%s]\n' "$out" "$(cat "$mirror_dir/err.notsafe" 2>/dev/null)" >&2; fail 'a forged SAFE_GATE_TTY_MIRROR under a parent that is not a program of safe does not suppress the mirror'; }
 pass 'mirror: a forged SAFE_GATE_TTY_MIRROR (the value of its own stderr) under a parent that is not a program of safe still mirrors: the mark reaches the terminal and the captured stream'
-out="$(mirror_run safe safe-run 0)"
-[[ "$(grep -c 'safe-run-MARK' <<<"$out")" == 1 && "$(grep -c '^safe-MARK' <<<"$out")" == 1 ]] \
-  || { printf 'nested: terminal=[%s]\n' "$out" >&2; fail 'a dispatcher then a runner mirrors once'; }
-pass 'mirror: a dispatcher then a runner of the same directory mirrors once (the child reads that its parent is a program of safe whose stderr is its own)'
+out="$(mirror_run safe safe-audit 0)"
+[[ "$(grep -c 'safe-audit-MARK' <<<"$out")" == 1 && "$(grep -c '^safe-MARK' <<<"$out")" == 1 ]] \
+  || { printf 'nested: terminal=[%s]\n' "$out" >&2; fail 'a dispatcher then an auditor mirrors once'; }
+pass 'mirror: a dispatcher then an auditor of the same directory mirrors once (the child reads that its parent is a program of safe whose stderr is its own)'
 rm -f "$mirror_dir"/err.*
-out="$(mirror_run safe safe-run 0 '')"
-[[ "$(grep -c 'safe-run-MARK' <<<"$out")" == 2 ]] \
+out="$(mirror_run safe safe-audit 0 '')"
+[[ "$(grep -c 'safe-audit-MARK' <<<"$out")" == 2 ]] \
   || { printf 'no -p: terminal=[%s]\n' "$out" >&2; fail 'a parent started without -p as its first argument still mirrors'; }
 pass 'mirror: a parent that is not started as `<interpreter> -p <program>` (no -p) is not read as a program of safe: the child mirrors again (any doubt mirrors)'
 # A name the gate reads and nobody set ends the subshell it is read in, and a case that expects a refusal still passes.

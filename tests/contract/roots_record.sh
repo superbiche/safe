@@ -64,7 +64,7 @@ zshrc=/h/.zshrc'
 agree() { # $1 directory: every program and the core answer the same; prints the answer
   local d="$1" a b p
   a="$(core_answer "$d")"
-  for p in safe-run safe-audit; do
+  for p in safe-audit; do
     b="$(bash_answer "$p" "$d")"
     # the Go refusal line starts with safe-core:, the bash one with safe:; the rest of the sentence is the same
     [[ "${a//safe-core: BLOCKED/safe: BLOCKED}" == "$b" ]] || { printf 'DIFF %s:\n--core--\n%s\n--%s--\n%s\n' "$p" "$a" "$p" "$b" >&2; return 1; }

@@ -131,30 +131,3 @@ grep -q 'eligibility changed' err
 rm blocked-during-probe
 echo '{"packages":{}}' >"$cfg/blocked.json"
 echo 'ok - invalid scan is skipped, malformed ID, unknown and blocked names never start'
-mv "$layout/safe-core" "$layout/real"
-cat >"$layout/safe-core" <<'STUB'
-#!/usr/bin/bash
-[[ $1 == run-package ]] || exec "${0%/*}/real" "$@"
-echo call >>writer
-case $(<fault) in
-  silent) exit 0 ;;
-  short) printf 'run-package/1\0' >&3 ;;
-  wrong) printf 'run-install/1\0%s\0end\0' 0 >&3 ;;
-  bad) printf 'run-package/1\0%s\0end\0' 256 >&3 ;;
-  extra) printf 'run-package/1\0%s\0end\0extra\0' 0 >&3 ;;
-  late) "${0%/*}/real" "$@";exit 3 ;;
-esac
-STUB
-chmod +x "$layout/safe-core"
-for f in silent short wrong bad extra late;do
-  before=$(jq '.packages.fixture.times_used' "$cfg/sandbox-known.json")
-  : >writer;echo "$f" >fault
-  invoke 100 pipx --py312 fixture@1.2.3
-  [[ $(<writer) == call ]] && grep -q 'sandbox execution unconfirmed' err || fail "$f receipt"
-  if [[ $f == late ]];then
-    [[ $(<calls) == $'image\ncreate\nstart\nsyft\ngrype\nrm' ]]
-    before=$((before+1))
-  else [[ ! -s calls ]];fi
-  [[ $(jq '.packages.fixture.times_used' "$cfg/sandbox-known.json") == "$before" ]] || fail 'usage replay'
-done
-echo 'ok - no replay after receipt failure'

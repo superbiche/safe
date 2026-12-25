@@ -19,7 +19,7 @@ func TestLocalLaunch(t *testing.T) {
 			t.Fatal(err)
 		}
 		useRoots(t, cwd)
-		os.Exit(runLaunch([]string{"local", cwd + "/node_modules/.bin/fixture", "bun", "fixture", "latest", "0", "1", "", "two words"}, os.Stdin, os.Stdout, os.Stderr))
+		os.Exit(startRunner("bunx", []string{"PATH=/missing"}, []string{"--no-install", "fixture", "", "two words"}, os.Stdin, os.Stdout, os.Stderr))
 	}
 	d := t.TempDir()
 	path := d + "/node_modules/.bin/fixture"
@@ -32,16 +32,6 @@ exit 19
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLocalLaunch$")
 	cmd.Dir = d
 	cmd.Env = append(os.Environ(), "SAFE_TEST_LOCAL_EXEC=1", "PATH=/gate")
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	if _, err := writer.WriteString("PATH=/missing\x00run-launch/1\x00"); err != nil {
-		t.Fatal(err)
-	}
-	writer.Close()
-	cmd.ExtraFiles = []*os.File{reader}
 	cmd.Stdin = strings.NewReader("caller\n")
 	out, err := cmd.CombinedOutput()
 	if err == nil || cmd.ProcessState.ExitCode() != 19 || string(out) != strconv.Itoa(cmd.Process.Pid)+" caller" {
@@ -70,7 +60,7 @@ func TestGateLaunch(t *testing.T) {
 			t.Fatal(err)
 		}
 		useRoots(t, cwd)
-		os.Exit(runLaunch([]string{"gate", "npm", "uv", "1", "--", "", "a\nb"}, os.Stdin, os.Stdout, os.Stderr))
+		os.Exit(startRunner("uvx", []string{"PATH=/missing:", "VALUE=a\nb"}, []string{"--write", "npm", "--", "--", "", "a\nb"}, os.Stdin, os.Stdout, os.Stderr))
 	}
 	d := t.TempDir()
 	putLaunchFile(t, d+"/target", `#!/usr/bin/bash
@@ -87,16 +77,6 @@ exit 37
 	cmd.Dir = d
 	cmd.Env = append(os.Environ(), "SAFE_TEST_GATE_EXEC=1", "PATH=/gate")
 	cmd.Stdin = strings.NewReader("caller\n")
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	if _, err := writer.WriteString("PATH=/missing:\x00VALUE=a\nb\x00run-launch/1\x00"); err != nil {
-		t.Fatal(err)
-	}
-	writer.Close()
-	cmd.ExtraFiles = []*os.File{reader}
 	var diag bytes.Buffer
 	cmd.Stderr = &diag
 	out, err := cmd.Output()
@@ -120,20 +100,10 @@ func (notice gateNotice) Write(p []byte) (int, error) {
 func TestGateRefusal(t *testing.T) {
 	d := t.TempDir()
 	useRoots(t, d)
-	for _, args := range [][]string{{"gate"}, {"gate", "npm@1.2.3", "npm", "0"}, {"gate", "./npm", "npm", "0"}, {"gate", "npm", "other", "0"}, {"gate", "npm", "npm", "2"}} {
-		if rc := launchWithEnvironment(args, nil, nil, nil, func() ([]string, error) {
-			t.Fatal("read environment on invalid request")
-			return nil, nil
-		}); rc != 2 {
-			t.Fatal(args, rc)
-		}
-	}
 	run := func(want int, message string) {
 		t.Helper()
 		var diag bytes.Buffer
-		rc := launchWithEnvironment([]string{"gate", "npm", "bun", "0"}, nil, nil, &diag, func() ([]string, error) {
-			return []string{"PATH=" + d}, nil
-		})
+		rc := startRunner("safe-run", []string{"PATH=" + d}, []string{"--no-init", "--runner-name", "bunx", "npm"}, nil, nil, &diag)
 		if rc != want || !strings.Contains(diag.String(), message) {
 			t.Fatal(rc, diag.String())
 		}
@@ -150,7 +120,7 @@ func TestGateRefusal(t *testing.T) {
 	// The sandbox notice comes between audit and exec. Change the
 	// wrapper there to test the final recheck without a timing race.
 	notice := gateNotice(func() { putLaunchFile(t, d+"/npm", "#!/missing/interpreter\n") })
-	if rc := launchGate(r, "npm", "npx", "non-tty", true, d, nil, nil, notice); rc != 100 {
+	if rc := startRunner("npx", []string{"PATH=" + d}, []string{"--write", "npm"}, nil, nil, notice); rc != 100 {
 		t.Fatal(rc)
 	}
 	putLaunchFile(t, d+"/npm", "#!/missing/interpreter\n# safe-gate-wrapper v1 tool=npm\n")
@@ -168,7 +138,7 @@ func TestHostLaunch(t *testing.T) {
 		name string
 		rc   int
 	}{
-		{"linked", 17}, {"mise", 17}, {"signal", 143}, {"new runner", 100}, {"revoked", 100}, {"blocked", 100}, {"failed lookup", 1}, {"wrong pin", 100}, {"forged local", 100}, {"relative", 100}, {"bad config", 100}, {"audit failure", 1}, {"execution log failure", 17},
+		{"linked", 17}, {"mise", 17}, {"signal", 143}, {"new runner", 100}, {"revoked", 100}, {"blocked", 100}, {"failed lookup", 1}, {"relative", 100}, {"bad config", 100}, {"audit failure", 1}, {"execution log failure", 17},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := t.TempDir()
@@ -191,7 +161,6 @@ exit 17
 `)
 			t.Setenv("PATH", "/missing")
 			t.Setenv("LAUNCH_INPUT", "gate")
-			args := []string{"host", "1.0.0", "npm", "@org/fixture", "latest", "0", "0", "--flag", "", "a\nb"}
 			var action string
 			switch tc.name {
 			case "linked":
@@ -207,10 +176,6 @@ exit 17
 				action = `echo '{"packages":{"@org/*":{}}}' >"$CFG/blocked.json"`
 			case "failed lookup":
 				action = "exit 1"
-			case "wrong pin":
-				args[1] = "2.0.0"
-			case "forged local":
-				args[0], args[1] = "local", bin
 			case "relative":
 				putLaunchFile(t, settings, `{"runners":{"npx_real":"./installs/node/24/bin/npx"}}`)
 			case "bad config":
@@ -227,9 +192,7 @@ echo "$PWD/installs/node/24/bin/npx"
 `+action+"\n")
 			in := strings.NewReader("caller\n")
 			var out, diag bytes.Buffer
-			rc := launchWithEnvironment(args, in, &out, &diag, func() ([]string, error) {
-				return []string{"PATH=" + d, "LAUNCH_INPUT=one\ntwo\n", "CFG=" + cfg}, nil
-			})
+			rc := startRunner("npx", []string{"PATH=" + d, "LAUNCH_INPUT=one\ntwo\n", "CFG=" + cfg}, []string{"@org/fixture", "--flag", "", "a\nb"}, in, &out, &diag)
 			if rc != tc.rc {
 				t.Fatal(rc, diag.String())
 			}

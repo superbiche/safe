@@ -20,7 +20,7 @@ import os
 import re
 import sys
 
-BASH_PROGRAMS = ["bin/safe-run", "bin/safe-audit"]
+BASH_PROGRAMS = ["bin/safe-audit"]
 LIST = "share/env.list"
 ALLOW = "tests/contract/env_lint.allow"
 GO_ENTRY = "internal/host/host.go"
@@ -167,7 +167,7 @@ def check(root, files, findings):
     for f in files:
         with open(os.path.join(root, f)) as fh:
             texts[f] = fh.read()
-    groups = {"bin/safe-run": ["bin/safe-run"], "bin/safe-audit": ["bin/safe-audit"]}
+    groups = {"bin/safe-audit": ["bin/safe-audit"]}
     for f in files:
         if f not in groups and not f.endswith(".go"):
             groups[f] = [f]

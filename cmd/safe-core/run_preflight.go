@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/superbiche/safe/internal/jsonfile"
@@ -20,27 +19,9 @@ type sandboxEntry struct {
 	timeout           time.Duration
 }
 
-func parseSandboxEntry(args []string) (sandboxEntry, bool) {
-	var e sandboxEntry
-	if len(args) < 4 || (args[0] != "known" && args[0] != "unknown") ||
-		(args[1] != "0" && args[1] != "1") || (args[2] != "0" && args[2] != "1") {
-		return e, false
-	}
-	seconds, err := strconv.ParseUint(args[3], 10, 32)
-	if err != nil || seconds < 90 || seconds > 99999 {
-		return e, false
-	}
-	p, ok := sandboxRequest(args[4:])
-	return sandboxEntry{p, args[0] == "known", args[1] == "1", args[2] == "1", time.Duration(seconds) * time.Second}, ok
-}
-
-// The decision frame is not authority to remember a name. Only a fresh
-// operator decision can add one. A known request can only refresh a row.
-func runPackage(r roots.Roots, args []string, stdin io.Reader, out, stderr io.Writer) int {
-	e, ok := parseSandboxEntry(args)
-	if !ok {
-		return 2
-	}
+// Only a fresh operator decision remembers a name. A known request only
+// refreshes its row.
+func (e sandboxEntry) run(r roots.Roots, stdin io.Reader, out, stderr io.Writer) int {
 	once := false
 	if e.known {
 		if rc := e.recordUse(r, false, stderr); rc != 0 {

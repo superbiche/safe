@@ -220,7 +220,7 @@ func writeScripts(file, name string, grant *runstore.ScriptGrant, stderr io.Writ
 		fmt.Fprintln(stderr, runError+"REJECTED: invalid package name: "+name)
 		return 1
 	case err != nil:
-		fmt.Fprintf(stderr, runError+"cannot update scripts-allow; check %s and retry with matching safe-run and safe-core\n", file)
+		fmt.Fprintf(stderr, runError+"cannot update scripts-allow; check %s and retry\n", file)
 		return 1
 	case grant == nil:
 		fmt.Fprintln(stderr, runInfo+"removed scripts grant for "+edit.Key)

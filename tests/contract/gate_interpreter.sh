@@ -29,7 +29,7 @@ TEST_ROOT="$(mktemp -d)"
 # the library is sourced by itself in a few white-box cases below: it takes the entry's accessors from the text of a program that has them (ticket 1682, B3)
 { printf 'SAFE_ENTRY=0; SAFE_GATE_START_ERRFD=; declare -A SAFE_CALLER_ENV=(); SAFE_DELEGATE_OVERRIDES=(); SAFE_SYSTEM_PATH=/usr/bin:/bin\n'; sed -n '/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p' "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/bin/safe-run"; } > "$TEST_ROOT/accessors.sh"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
-PROGRAMS=(lib/gate-lib.sh bin/safe-audit bin/safe-run)
+PROGRAMS=(lib/gate-lib.sh bin/safe-audit)
 
 # ---- 1. the lint: every place a program starts a shell starts "$BASH" -p ----------------------------------------------------------------------
 # lint_shell_starts <file>: prints each command line that starts a shell by name (bash, sh, zsh, env bash) or by "${BASH}" without -p. Text sent to a
@@ -216,7 +216,7 @@ wrap_run "$WSHIMS:$TEST_ROOT/mshims:$BIN:$TEST_ROOT/realmise:/usr/bin:/bin" "$TE
 
 # ---- 4. every shell a program starts, every route in -----------------------------------------------------------------------------------------
 # The shells: the library's scrub hop (`env -u NAME "$BASH" --norc --noprofile -p -c 'exec -a ...'`), its pin hop (the lane's question to a pinned npm), the auditor's local
-# runner (detection and the scans), and the release updater's installer call (`"$BASH" -p install.sh`: a script, which reads neither BASH_ENV nor an rc file). The two `sh -c` of
+# runner (detection and the scans), and the release updater's installer call (`"$BASH" -p install.sh`: a script, which reads neither BASH_ENV nor an rc file). The `sh -c` of
 # safe-run run INSIDE the container, not here.
 # The vectors, each planted in a HOME the caller can name (a repository's environment file can set it): (a) BASH_ENV; (b) the remote-shell path of `bash -c`, which sources
 # $HOME/.bashrc and is not stopped by `-p`: SSH_CLIENT set, or a socket for stdin (the stdin an agent harness gives its commands), at a shell level the hop sees as 1 (SHLVL=-1
@@ -337,21 +337,21 @@ for i in 0 1 2 3 4 5; do
   if [[ ! -e "$STRMARK" && -s "$TEST_ROOT/str-grype-ran" ]]; then pass "grype db status, scanner directory = hostile directory #$i: the scanner ran by its path and nothing of the name ran"
   else fail "grype db status, hostile directory #$i: marker $([[ -e "$STRMARK" ]] && echo CREATED || echo absent); scanner ran: $([[ -s "$TEST_ROOT/str-grype-ran" ]] && echo yes || echo no)"; fi
 done
-# safe-run's command for the container's shell: the package, the version and every argument are quoted words
+# what a sandboxed run passes to the container: the package, the version and every argument are words of their own
 SPOD="$TEST_ROOT/str-podman"; mkdir -p "$SPOD"
-printf '#!/usr/bin/bash -p\ncase "$1" in image|rm|start) exit 0 ;; create) printf "%%s\\0" "$@" > %q; printf "container1234567890\\n" ;; esac\n' "$TEST_ROOT/str-podman-args" > "$SPOD/podman"; chmod +x "$SPOD/podman"
+printf '#!/usr/bin/bash -p\ncase "$1" in image|rm|start) exit 0 ;; create) printf "%%s\\0" "$@" > %q; printf "%%064x\\n" 1 ;; esac\n' "$TEST_ROOT/str-podman-args" > "$SPOD/podman"; chmod +x "$SPOD/podman"
+# the installed core reads no test parameter: the stub podman needs the test build
+safe_core_test_prepare "$ROOT" "$TEST_ROOT/str-core" || exit 1
 SRSL="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-str-run" --tools-dir "$SPOD" --operator-home "$SOP")"
+SRCFG="$(safe_test_root "$SRSL" config)/run"; mkdir -p "$SRCFG"; printf '{"packages":{"podpkg":{}}}\n' > "$SRCFG/sandbox-known.json"
 for i in 0 1 2 3 4 5; do
   rm -f "$STRMARK" "$TEST_ROOT/str-podman-args"; h="$(hostile $i)"
-  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH=/usr/bin:/bin SAFE_RUN_CONFIG_DIR="$TEST_ROOT/str-cfg/run" SAFE_RUN_DATA_DIR="$TEST_ROOT/str-data/run" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_TEST_RUN="$SRSL.front/safe-run" SAFE_TEST_ARG="$h" /usr/bin/bash --norc --noprofile -p -c '
-    set -- version; source "$SAFE_TEST_RUN" >/dev/null; ensure_dirs; RUNNER_KIND=npm; PKG_NAME=podpkg; PKG_VERSION=1.0.0; run_sandbox podpkg 1.0.0 "$SAFE_TEST_ARG" "second arg"' safe-run </dev/null >/dev/null 2>&1 ) || true
+  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH=/usr/bin:/bin "$SRSL/safe-run" podpkg@1.0.0 "$h" "second arg" </dev/null >/dev/null 2>&1 ) || true
   mapfile -d '' -t pargs < "$TEST_ROOT/str-podman-args" 2>/dev/null || pargs=()
-  in_cmd="${pargs[${#pargs[@]}-1]:-}"
-  mapfile -d '' -t words < <(env -i PATH=/usr/bin:/bin /usr/bin/bash --norc --noprofile -p -c 'eval "arr=($1)"; printf "%s\0" "${arr[@]}"' _ "$in_cmd" 2>/dev/null)
-  got="${words[${#words[@]}-2]:-}"
-  # the marker was not created by evaluating the quoted string, and the words come back as they went in
-  if [[ ! -e "$STRMARK" && -n "$in_cmd" && "$got" == "$h" ]]; then pass "safe-run's in-container command, argument = hostile text #$i: the word comes back as it went in, and nothing ran"
-  else fail "safe-run's in-container command, hostile argument #$i: marker $([[ -e "$STRMARK" ]] && echo CREATED || echo absent); command '${in_cmd:0:120}'"; fi
+  (( ${#pargs[@]} > 1 )) && got="${pargs[${#pargs[@]}-2]}" || got=""
+  # every word reaches the container's program as it was given
+  if [[ ! -e "$STRMARK" && "$got" == "$h" ]]; then pass "a sandboxed run, argument = hostile text #$i: the word comes back as it went in, and nothing ran"
+  else fail "a sandboxed run, hostile argument #$i: marker $([[ -e "$STRMARK" ]] && echo CREATED || echo absent); got '${got:0:120}'"; fi
 done
 
 # the lane's pin hop, white box (the route in needs the project lane with its switch on and a version manager's shim): the library's own function, started under each vector

@@ -3,7 +3,7 @@
 
 set -euo pipefail
 
-# --- The environment entry (ticket 1682, B3). The same text in safe, safe-run and safe-audit (tests/contract/drift.sh holds the copies identical). ---
+# --- The environment entry (ticket 1682, B3). The same text in safe and safe-audit (tests/contract/drift.sh holds the copies identical). ---
 # The gate's own PATH (ticket 1682, B1) first: the system directories and nothing the caller holds; the caller's PATH is kept aside and read only by safe_caller_path and the delegate lookups.
 SAFE_CALLER_PATH="${PATH-}"
 SAFE_SYSTEM_PATH=/usr/bin:/bin
@@ -331,7 +331,7 @@ case "$(safe_command_word "$@")" in
 esac
 
 # The roots record (ticket 1682, B2): where safe reads and writes its configuration, stores, receipts, logs, caches and state is named by ONE file beside the dispatcher, `safe-roots`,
-# written by install.sh: `key=value` lines read by this loop and never sourced. No environment variable, no HOME and no XDG variable names a root. The reader is the same text in safe, safe-run
+# written by install.sh: `key=value` lines read by this loop and never sourced. No environment variable, no HOME and no XDG variable names a root. The reader is the same text in safe
 # and safe-audit (tests/contract/drift.sh holds the copies byte-identical); each reads the record beside ITS OWN resolved directory ($1). An unreadable, malformed, linked or relative record is a
 # refusal (exit 100, one line), never a fallback. An installed layout (the library beside the dispatcher) with no record is breakage. A development checkout (the library in ../lib) with no record
 # uses the git-ignored directory .safe-dev-roots inside the checkout, unless a git-ignored bin/safe-roots says otherwise: never the passwd home.
@@ -569,7 +569,7 @@ now_iso() { date -Iseconds; }
 today_date() { date +%F; }
 
 # closure-record-jq begin: the ONE definition of what `record-installed` writes into .closure_confirmed (ticket 1711).
-# Held byte-identical in bin/safe-audit and bin/safe-run by tests/contract/drift.sh; change both or neither.
+# The runner reads the same record (internal/runstore).
 # It accepts what the writer can produce and nothing near it: the advisories as `unique` leaves them (sorted, none repeated), the two
 # dates as `date -Iseconds` and `date +%F` print them AND naming a day and a time that exist (a month of 1 to 12, a day the month has,
 # an hour up to 23, an offset up to 24:59, the widest a TZ value can state).
@@ -8161,7 +8161,7 @@ effective_sources_command() {
 # non-empty and drawn ENTIRELY from this set is operator-overridable at the TTY
 # (gate exit 11) — a deliberate, per-instance decision, never --yes, never a
 # host-allow package-vouch, never a standing tolerate. MUST stay byte-identical
-# to safe-run's HOST_ALLOW_REVIEW_INFRA_CAUSES; tests/contract/drift.sh asserts
+# to the runner's set (internal/runprobe/review.go); tests/contract/drift.sh asserts
 # the parity so the two gates can never disagree on what counts as infra.
 GATE_INFRA_WARN_CAUSES='["socket_unavailable","socket_auth_failed","socket_rate_limited","socket_error","osv_unavailable"]'
 

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"strings"
 	"testing"
@@ -18,17 +17,6 @@ func TestPrivateOperatorBoundary(t *testing.T) {
 		_, diag := nativeList(t, 102, append([]string{"private-registry"}, args...)...)
 		if !strings.Contains(diag, "interactive operator terminal") {
 			t.Fatal(diag)
-		}
-		if args[0] == "rm" {
-			continue
-		}
-		for _, startup := range []string{"init", "skip"} {
-			in := strings.NewReader("caller")
-			var buf bytes.Buffer
-			cmd := append([]string{"run-change", "private-registry", args[0], "checked-interactive", "90", startup}, args[1:]...)
-			if rc := run(cmd, in, &buf, io.Discard); rc != 0 || buf.String() != strings.Join([]string{"run-change/2", "private-registry", args[0], "102", "end", ""}, "\x00") || in.Len() != 6 {
-				t.Fatalf("%v: %d %q", cmd, rc, buf.String())
-			}
 		}
 	}
 	body, _ := nativeList(t, 0, "private-registry", "ls", "--json")
@@ -112,6 +100,20 @@ func TestPrivateEdits(t *testing.T) {
 	if read(s.Policy) != policy || read(s.FollowState) != ledger {
 		t.Fatal("list or overlap changed stores")
 	}
+	// A signer list that cannot be read must not pass for an empty one: the peer's
+	// namespaces would stop being private.
+	valid := read(s.Config)
+	for _, bad := range []string{`{"follow":{"signers":"` + fp + `"}}`, `{"follow":{"signers":["typo"]}}`, "{"} {
+		write(s.Config, bad)
+		edit(1, "add", "blind", "--ecosystem", "npm", "--origin", "https://reg.test", "--namespace", "@b/two")
+		if _, msg := nativeList(t, 1, "--no-init", "private-registry", "list"); !strings.Contains(msg, "follow.signers") {
+			t.Fatal(msg)
+		}
+		if read(s.Policy) != policy {
+			t.Fatal("added a registry without the followed ones")
+		}
+	}
+	write(s.Config, valid)
 	edit(0, "forget-origin", "peer")
 	edit(1, "forget-origin", "peer")
 	if read(s.Policy) != policy || strings.Contains(read(s.FollowState), "peer") {

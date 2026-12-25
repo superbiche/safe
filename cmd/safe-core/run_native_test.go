@@ -13,49 +13,6 @@ import (
 	"github.com/superbiche/safe/internal/runprobe"
 )
 
-func nativeRun(args []string, out, stderr io.Writer) int {
-	return run(append([]string{"run"}, args...), nil, out, stderr)
-}
-
-func nativeList(t *testing.T, want int, args ...string) (string, string) {
-	t.Helper()
-	var out, diag bytes.Buffer
-	in := strings.NewReader("caller")
-	rc := run(append([]string{"run"}, args...), in, &out, &diag)
-	if rc != want || in.Len() != 6 || (rc == 0) != (out.Len() > 0) || (rc == 0) != (diag.Len() == 0) {
-		t.Fatalf("%q: rc=%d stdout=%q stderr=%q stdin left=%d", args, rc, out.String(), diag.String(), in.Len())
-	}
-	return out.String(), diag.String()
-}
-
-func TestNativeListUsage(t *testing.T) {
-	old := loadRoots
-	t.Cleanup(func() { loadRoots = old })
-	loadRoots = func() (roots.Roots, error) {
-		t.Fatal("looked up roots for an unsupported operation")
-		return roots.Roots{}, nil
-	}
-	nativeList(t, 0, "--help")
-	for _, a := range [][]string{
-		{"host-allow", "follow", "--from"}, {"host-allow", "follow", "--from", ""}, {"host-allow", "follow", "--sign"}, {"host-allow", "follow", "extra"},
-		{"host-allow", "import"}, {"host-allow", "import", ""}, {"host-allow", "import", "--dry-run"}, {"host-allow", "import", "file", "file"}, {"host-allow", "import", "file", "--yes"},
-		{"host-allow", "export", "--sign", "--out"}, {"host-allow", "export", "--out", "dir"}, {"host-allow", "export", "extra"},
-		{}, {"--no-init"}, {"host-allow", "add"}, {"host-allow", "rm"}, {"host-allow", "remove", "a", "b"}, {"host-allow", "list", "extra"},
-		{"--runner-name", "bogus", "block"}, {"--runner-name", "npx", "block"},
-		{"private-registry", "export", "--out", "dir"}, {"private-registry", "export", "--sign", "--out", ""},
-		{"private-registry", "export", "--json"}, {"private-registry", "export", "--sign", "other"},
-		{"private-registry", "follow", "--from"}, {"private-registry", "follow", "--sign"}, {"private-registry", "follow", "other"},
-		{"host-allow", "follow-signer", "add"}, {"host-allow", "follow-signer", "rm", "key"}, {"host-allow", "follow-signer", "remove", "key", "extra"},
-		{"private-registry", "list", "extra"}, {"private-registry", "list", "--json", "extra"},
-		{"private-registry", "add"}, {"private-registry", "add", "--bad"}, {"private-registry", "rm"}, {"private-registry", "remove", "id", "x"}, {"private-registry", "forget-origin", "peer", "x"}, {"scripts-allow", "rm", "one", "two"}, {"block", "import"},
-		{"--", "block"}, {"foo@1"},
-	} {
-		nativeList(t, 2, a...)
-	}
-	loadRoots = func() (roots.Roots, error) { return roots.Roots{}, errors.New("bad record") }
-	nativeList(t, 100, "block")
-}
-
 func TestNativeLists(t *testing.T) {
 	home := t.TempDir()
 	useRoots(t, home)
@@ -131,7 +88,7 @@ func TestNativeStatus(t *testing.T) {
 	}
 	var out, diag bytes.Buffer
 	in := strings.NewReader("caller")
-	rc := run([]string{"run", "--no-init", "status", "ignored"}, in, &out, &diag)
+	rc := startRunner("safe-run", os.Environ(), []string{"--no-init", "status", "ignored"}, in, &out, &diag)
 	if rc != 0 || in.Len() != 6 || !strings.Contains(diag.String(), "podman not available") ||
 		!strings.HasPrefix(out.String(), "safe run "+runprobe.Version+"\n") || !strings.Contains(out.String(), "no review has run yet") {
 		t.Fatal(rc, out.String(), diag.String())

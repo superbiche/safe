@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/superbiche/safe/internal/auditremote"
 	"github.com/superbiche/safe/internal/host"
@@ -44,41 +43,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, version)
 		return 0
 	}
-	if len(args) > 0 && (args[0] == "run-install" || args[0] == "run-package") {
-		return runContainer(args[0], args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-notice" {
-		return runNotice(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-refuse" {
-		return runRefuse(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-launch" {
-		return runLaunch(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-link" {
-		return runLink(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-present" {
-		return runPresent(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-report" {
-		return runReport(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run" {
-		return nativeRunWithTimeout(args[1:], stdin, stdout, stderr, 90*time.Second)
-	}
-	if len(args) > 0 && args[0] == "run-transfer" {
-		return runTransfer(args[1:], stdin, stdout, stderr)
-	}
 	if len(args) > 0 && args[0] == "install-sync" {
 		return installSync(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-refresh" {
-		return runRefresh(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "run-change" {
-		return runChange(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "self-install" {
 		return setup.Install(release(), args[1:])
@@ -174,24 +140,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		switch args[0] {
 		case "gpg-status":
 			return gpgStatus(args[1:], stdin, stdout)
-		case "run-history":
-			return runHistory(args[1:], stdin, stdout)
-		case "run-config-check":
-			return 2 // Retired settings and limits. Leave the input and both outputs untouched.
-		case "run-link-check":
-			return checkRunLink(args[1:], stdin, stdout)
-		case "run-link-aliases":
-			return runLinkAliases(args[1:], stdout, stderr)
-		case "run-link-plan":
-			return runLinkPlan(args[1:], stdin, stdout, stderr)
-		case "run-change-check":
-			return checkRunChange(args[1:], stdin, stdout)
-		case "run-transfer-check":
-			return checkRunTransfer(args[1:], stdin, stdout)
 		case "run-config":
 			return runConfig(args[1:], stdin, stdout)
-		case "run-dispatch":
-			return runDispatch(args[1:], stdin, stdout)
 		case "audit-dispatch":
 			return auditDispatch(args[1:], stdin, stdout)
 		case "audit-stores":

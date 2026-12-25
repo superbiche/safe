@@ -21,8 +21,6 @@ source "$ROOT/tests/lib/real-tool.sh"
 # The programs carry their own copies of the reader (they share no library). The fixtures and the failed read below are put
 # to each copy, taken from the program's own text.
 eval "$(
-  sed -n '/^safe_run_read_wrapper_header() {$/,/^}$/p; /^safe_run_is_wrapper() {$/,/^}$/p; /^safe_run_target_is_gate_bound() {$/,/^}$/p' "$ROOT/bin/safe-run"
-  sed -n '/^safe_run_real_manager() {$/,/^}$/p; /^host_runner_unavailable() {$/,/^}$/p; /^safe_run_find_gate_bound_target() {$/,/^}$/p' "$ROOT/bin/safe-run"
   sed -n '/^private_classify_wrapper() {$/,/^}$/p' "$ROOT/bin/safe-audit"
 )"
 
@@ -31,22 +29,21 @@ FAIL_COUNT=0
 pass() { PASS_COUNT=$((PASS_COUNT + 1)); printf 'ok - %s\n' "$1"; }
 fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); printf 'not ok - %s\n' "$1" >&2; }
 
-for fn in safe_run_read_wrapper_header safe_run_is_wrapper safe_run_target_is_gate_bound safe_run_real_manager host_runner_unavailable safe_run_find_gate_bound_target private_classify_wrapper; do
+for fn in private_classify_wrapper; do
   if declare -F "$fn" >/dev/null; then pass "the copy $fn was found in its program's text"; else fail "the copy $fn was not found in its program's text"; fi
 done
 
-# The four checks that answer "is this one of safe's wrappers" (the gate's, the tests' own, safe-run's, safe-audit's) must return the
+# The three checks that answer "is this one of safe's wrappers" (the gate's, the tests' own, safe-audit's) must return the
 # SAME verdict (0=wrapper, 1=not a wrapper, 2=could not classify) and print nothing on stderr on every fixture.
 check_parity() {
-  local name="$1" file="$2" expect="${3:-}" g=0 b=0 r=0 a=0 g_err="" b_err="" r_err="" a_err="" _m=""
+  local name="$1" file="$2" expect="${3:-}" g=0 b=0 a=0 g_err="" b_err="" a_err="" _m=""
   g_err="$(safe_gate_is_wrapper "$file" 2>&1 >/dev/null)" || g=$?
   b_err="$(real_tool_is_wrapper "$file" 2>&1 >/dev/null)" || b=$?
-  r_err="$(safe_run_is_wrapper "$file" 2>&1 >/dev/null)" || r=$?
   a_err="$(private_classify_wrapper "$file" _m 2>&1 >/dev/null)" || a=$?
-  if [[ "$g" == "$b" && "$g" == "$r" && "$g" == "$a" && -z "$g_err$b_err$r_err$a_err" ]] && [[ -z "$expect" || "$g" == "$expect" ]]; then
-    pass "$name (gate, belt, safe-run, safe-audit: rc=$g, stderr empty)"
+  if [[ "$g" == "$b" && "$g" == "$a" && -z "$g_err$b_err$a_err" ]] && [[ -z "$expect" || "$g" == "$expect" ]]; then
+    pass "$name (gate, belt, safe-audit: rc=$g, stderr empty)"
   else
-    fail "$name (gate rc=$g err=[$g_err], belt rc=$b err=[$b_err], safe-run rc=$r err=[$r_err], safe-audit rc=$a err=[$a_err], expect=${expect:-any})"
+    fail "$name (gate rc=$g err=[$g_err], belt rc=$b err=[$b_err], safe-audit rc=$a err=[$a_err], expect=${expect:-any})"
   fi
 }
 
@@ -201,8 +198,6 @@ check_failed_read() {
 check_failed_read "safe_gate_is_wrapper (lib/gate-lib.sh), a wrapper" safe_gate_is_wrapper "$tmp/l2"
 check_failed_read "safe_gate_is_wrapper (lib/gate-lib.sh), a file with no marker" safe_gate_is_wrapper "$tmp/none"
 check_failed_read "real_tool_is_wrapper (tests/lib/real-tool.sh)" real_tool_is_wrapper "$tmp/l2"
-check_failed_read "safe_run_is_wrapper (bin/safe-run)" safe_run_is_wrapper "$tmp/l2"
-check_failed_read "safe_run_target_is_gate_bound (bin/safe-run)" safe_run_target_is_gate_bound "$tmp/l2" go
 check_failed_read "private_classify_wrapper (bin/safe-audit)" private_classify_wrapper "$tmp/l2" _m
 check_failed_read "safe_gate_wrapper_marker_tool (lib/gate-lib.sh): no marker is never said of a file that was not read" safe_gate_wrapper_marker_tool "$tmp/l2"
 
@@ -292,16 +287,14 @@ else
   fail "a candidate whose read failed: got [$lookup_failed] ran=[$(cat "$tmp/cand/ran.log" 2>/dev/null)]"
 fi
 
-# An entry of the caller's PATH that ends in a slash names the same file as one that does not, and is spelled the same way in every
-# line that shows it (ticket 2950): the gate and safe-run agree.
+# An entry of the caller's PATH that ends in a slash names the same file as one that does not, and is spelled the same way (ticket 2950).
 slash_out="$( (
   unset SAFE_CALLER_PATH
   PATH="$tmp/cand/"
   safe_gate_resolve_real mise
-  safe_run_real_manager
 ) 2>&1 )"
-if [[ "$slash_out" == "$tmp/cand/mise"$'\n'"$tmp/cand/mise" ]]; then
-  pass "a PATH entry that ends in a slash: the gate and safe-run name the manager without a double slash"
+if [[ "$slash_out" == "$tmp/cand/mise" ]]; then
+  pass "a PATH entry that ends in a slash: the gate names the manager without a double slash"
 else
   fail "a PATH entry that ends in a slash: got [$slash_out]"
 fi
@@ -427,28 +420,6 @@ if [[ "$disp_unread" == "$want_unread" && ! -e "$tmp/disp/ran.log" ]]; then
   pass "a displaced copy whose read failed is neither returned nor started, the refusal names it and does not say to take safe's own directory out of PATH, and a tool further along PATH is still the answer"
 else
   fail "a displaced copy whose read failed: got [$disp_unread] ran=[$(cat "$tmp/disp/ran.log" 2>/dev/null)]"
-fi
-
-# safe-run's own lookup of the manager, and what it says (review round 1, F3 and N2).
-run_failed="$( (
-  eval "$failing_read"
-  err() { printf '%s\n' "$*" >&2; }
-  unset SAFE_CALLER_PATH
-  PATH="$tmp/cand"
-  rc=0; out="$(safe_run_real_manager)" || rc=$?
-  printf 'manager:%s:[%s] ' "$rc" "$out"
-  rc=0; msg="$( (host_runner_unavailable npx 4 "$out") 2>&1 )" || rc=$?
-  printf 'refusal:%s:[%s] ' "$rc" "$msg"
-  safe_run_first_path_candidate() { printf '%s\n' "$tmp/l2"; }
-  safe_run_target_is_self() { return 1; }
-  rc=0; out="$(safe_run_find_gate_bound_target go)" || rc=$?
-  printf 'gate-target:%s:[%s]' "$rc" "$out"
-) 2>&1 )"
-want_run="manager:3:[$tmp/cand/mise] refusal:100:[BLOCKED: npx — $tmp/cand/mise could not be read, so safe cannot tell its own wrapper from the real mise: the real npx is not linked, so the manager would be asked for it; nothing was started; run the command again, and if that file still cannot be read, make it readable, take its directory out of PATH, or run: safe run link; details: safe explain] gate-target:3:[]"
-if [[ "$run_failed" == "$want_run" && ! -e "$tmp/cand/ran.log" ]]; then
-  pass "safe-run: a mise whose read failed is not the manager, the refusal names it and the way out, and a gate target that could not be read is not called unbound"
-else
-  fail "safe-run with a failed read: got [$run_failed]"
 fi
 
 # A live npm probe needs the Node shipped beside that npm, without

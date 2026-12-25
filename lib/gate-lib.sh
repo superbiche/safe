@@ -5442,8 +5442,7 @@ safe_gate_npm_lock_only_route_in() {
 
 # One configuration key under install: the switch of the lane (ticket 1641). THE RULE, stated once: the lane is ON unless the
 # operator's run configuration is exactly one JSON document, an object, whose `install.project_lane` is the boolean `false`. No file,
-# no key, a file that does not parse, several documents, "false", 0 or null leave it on. `bin/safe-run` reads the same rule
-# (host_export_closure_keys); tests/contract/drift.sh holds the two programs to one text and one behaviour.
+# no key, a file that does not parse, several documents, "false", 0 or null leave it on. The runner reads the same rule for its export.
 # The operator's configuration only: the run directory under the record's configuration root. No variable names another and
 # the caller's home is not read, so neither a directory a project names nor a changed home can turn the lane off.
 safe_gate_project_lane_switched_off() {
@@ -12467,7 +12466,7 @@ safe_gate_mirror_stderr() {
       own="$(readlink -f -- "$0" 2>/dev/null)" || own=""
       parent_script="$(readlink -f -- "${parent_script}" 2>/dev/null)" || parent_script=""
       if [[ -n "${own}" && -n "${parent_script}" && "${parent_script%/*}" == "${own%/*}" ]]; then
-        case "${parent_script##*/}" in safe|safe-run|safe-audit) return 0 ;; esac
+        case "${parent_script##*/}" in safe|safe-audit) return 0 ;; esac
       fi
     fi
   fi
@@ -12543,7 +12542,7 @@ safe_gate_install_is_interactive() {
   safe_gate_operator_terminal
 }
 
-# host-allow records standing grants ONLY for npm and python (bin/safe-run).
+# host-allow records standing grants ONLY for npm and python (safe run host-allow).
 # For any other gated source ecosystem (cargo, go, composer) a grant is
 # impossible: safe-run would default the missing ecosystem to npm and mint a
 # phantom npm entry the operator never authorized (review F1). So [a] is offered
@@ -14481,7 +14480,7 @@ safe_gate_is_bare_name() {
 # node_modules/.bin from the PHYSICAL cwd upward, nearest first — npm's own
 # bin resolution, so hoisted monorepo workspaces resolve their tools.
 # Builtins and parameter expansion only: exported functions or PATH shadowing
-# must never steer the walk (mirrors find_local_project_bin in bin/safe-run;
+# must never steer the walk (the runner walks the same way;
 # see PR #19 review rounds 1-3 for the symlinked-cwd and shadowing attacks).
 safe_gate_local_bin_exists() {
   local name="$1" dir

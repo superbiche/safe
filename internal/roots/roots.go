@@ -1,7 +1,7 @@
 // Package roots reads the roots record (ticket 1682, B2): the one file `safe-roots` beside safe's programs
 // that names where safe reads and writes its configuration, stores, receipts, logs, caches and state. No
 // environment variable, no HOME and no XDG variable names a root. This is the Go twin of safe_roots_load in
-// bin/safe-run and bin/safe-audit (tests/contract/roots_record.sh holds the two to the same answers).
+// bin/safe-audit (tests/contract/roots_record.sh holds the two to the same answers).
 package roots
 
 import (

@@ -7,15 +7,9 @@ bin/safe-audit	ioc_machine_scan	a remote host's own $HOME, expanded by the ssh s
 bin/safe-audit	run_machine_capture	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
 bin/safe-audit	run_machine_stream	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
 bin/safe-audit	verify_installed_scanners_remote	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
-bin/safe-run	shell_install	Podman sets the container home to the literal /root for sandbox installs without reading the caller environment
-bin/safe-run	run_sandbox	the sandbox container's own HOME (/root), a constant handed to podman, not a variable read
 lib/gate-lib.sh	safe_gate_mise_env_overlay	names XDG_CONFIG_HOME among the variables of the delegate's own environment that the overlay carries or drops
 bin/safe-audit	<top>	the environment entry SETS HOME to /dev/null for the tools of the gate; the caller's HOME is kept aside and read only through safe_caller_home
-bin/safe-run	<top>	the environment entry SETS HOME to /dev/null for the tools of the gate; the caller's HOME is kept aside and read only through safe_caller_home
 bin/safe-audit	socket_score_json	SETS the Socket tool's HOME to the record's home (its own configuration and credential helper keep their state there), never read from the caller
-bin/safe-run	safe_gpg	SETS the operator's keyring home for gpg to the record's home, never read from the caller
-bin/safe-run	safe_podman	SETS podman's HOME to the record's home and its runtime directory from the user id, never read from the caller
 bin/safe-audit	safe_probed_run	a scanner (the probed class) runs under the record's home: HOME is SET, never read from the caller
-bin/safe-run	safe_run_probed	a scanner of the post-sandbox scan runs under the record's home and the runtime directory built from the user id: both are SET, never read from the caller
 lib/gate-lib.sh	safe_gate_npm_operator_ignore_scripts	SETS HOME to the record's home for npm's own operator-level ignore-scripts query, never read from the caller
 install.sh	<top>	SETS HOME and XDG_CONFIG_HOME of the Go build: the home the installation is for, and the scratch of the build; the HOME of the caller is never read

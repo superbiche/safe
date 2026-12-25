@@ -113,21 +113,6 @@ func (tx *linkTransaction) finish(stderr io.Writer) {
 	}
 }
 
-// LinkAliases runs as the last step under the shell's configuration lock.
-// All four alias names are fixed and belong to the recorded bin directory.
-func LinkAliases(ctx context.Context, bin string, stderr io.Writer) error {
-	if !filepath.IsAbs(bin) || !executable(bin+"/safe-run") {
-		return os.ErrInvalid
-	}
-	var tx linkTransaction
-	defer tx.finish(stderr)
-	if err := tx.aliases(ctx, bin); err != nil {
-		return err
-	}
-	tx.committed = true
-	return nil
-}
-
 func (tx *linkTransaction) aliases(ctx context.Context, bin string) error {
 	target := bin + "/safe-run"
 	for _, name := range []string{"safe-npx", "safe-bunx", "safe-uvx", "safe-pipx-run"} {
@@ -186,7 +171,7 @@ func (cfg Config) prepareRestores(target string, stderr io.Writer, directory fun
 func restoreRunners(ctx context.Context, file string, raw []byte, cfg Config, target string, stderr io.Writer) error {
 	var notes strings.Builder
 	changes, err := cfg.prepareRestores(target, &notes, checkDir)
-	// On handoff the locked system plan reports its own skipped runners.
+	// SystemLinks reports the skipped runners of its own plan.
 	if !errors.Is(err, ErrSystemDir) {
 		io.WriteString(stderr, notes.String())
 	}
