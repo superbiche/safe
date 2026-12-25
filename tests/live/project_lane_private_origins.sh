@@ -268,6 +268,12 @@ run_live_gate() {
       ${LIVE_GATE_AGENT:+CLAUDECODE=1} "${LAYOUT}/safe" gate npm -- "$@"
   ) >"${CASE}/stdout" 2>"${CASE}/stderr" </dev/null || rc=$?
   LAST_RC="${rc}"
+  safe_test_scans_done "${ROOTS}/data"
+}
+
+# scan_omitted <count>: the scan that the last command left behind kept that many private entries from npm's scanners.
+scan_omitted() {
+  jq -e --argjson omitted "$1" '(.last // .failed).summary.private_npm_omitted == $omitted' "${ROOTS}"/data/project-lane/scans/*.json >/dev/null
 }
 
 # Inspect the running gate's descendants and transient files before cleanup.
@@ -465,7 +471,7 @@ for ver in 11.20.0 12.2.1; do
     && grep -q '^SYFT_FILE' "${LOG}" && ! grep -E '^SYFT_FILE' "${LOG}" | grep -q '\.npmrc' \
     && grep -q '"server": "primary"' "${REQ_LOG}" \
     && ! grep '"server": "second"' "${REQ_LOG}" | grep -qE '@corp/lib|@corp/fresh' \
-    && grep -q '2 private-registry lockfile entry(ies) omitted from npm scanners' "${CASE}/stderr"; then
+    && scan_omitted 2; then
     pass "${ver}: L1 trusted private install + fresh cooldown exclusion + zero scripts + audit log + filtered scan"
   else
     fail "${ver}: L1 rc=${LAST_RC} marks=$(cat "${MARKS}") stderr=$(cat "${CASE}/stderr") reqs=$(cat "${REQ_LOG}")"
@@ -933,7 +939,7 @@ CONFIG
     && assert_no_public_name '@corp/lib' && assert_no_public_name '@corp/ui' \
     && grep -q '^OSV_LOCK' "${LOG}" && ! grep -E '^OSV_LOCK' "${LOG}" | grep -q '@corp/' \
     && ! grep '"server": "second"' "${REQ_LOG}" | grep -q '@corp' \
-    && grep -q '3 private-registry lockfile entry(ies) omitted from npm scanners' "${CASE}/stderr"; then
+    && scan_omitted 3; then
     pass "${ver}: L7 a private package added to a member of a workspace that has a member in the registered namespace: served, the member is no private artifact, neither name reaches public evidence or osv-scanner"
   else
     fail "${ver}: L7 rc=${LAST_RC} marks=$(cat "${MARKS}") stderr=$(cat "${CASE}/stderr") log=$(cat "${LOG}") reqs=$(cat "${REQ_LOG}") audit=$(cat "${RUN_DATA}/audit.log" 2>/dev/null)"

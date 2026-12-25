@@ -498,7 +498,8 @@ if aggregate:
     end = runner.index('\n)', start)
     (tests / 'run-all.sh').write_text(runner[:start] + 'SUITES=(tests/install/run.sh' + runner[end:])
     (tests / 'install' / 'run.sh').write_text('set -- "$SAFE_TEST_PROBE_LIB" "$SAFE_TEST_PROBE_READY"\n' + script)
-    env.update(SAFE_TEST_PROBE_LIB=iso_path, SAFE_TEST_PROBE_READY=ready_file, SAFE_TEST_JOBS='1')
+    env.update(SAFE_TEST_PROBE_LIB=iso_path, SAFE_TEST_PROBE_READY=ready_file, SAFE_TEST_JOBS='1',
+               SAFE_TEST_AGGREGATE_LOCK=str(tests / 'lock'))
     command = ['/usr/bin/bash', str(tests / 'run-all.sh')]
 proc = subprocess.Popen(
     command,
@@ -560,10 +561,10 @@ fail() { exit 1; }
 SH
     sed -n '/^main() {$/,$p' "$ROOT/tests/install/run.sh"
   } > "$probe/install/run.sh"
-  env -u SAFE_TEST_INSTALL_SHARDS SAFE_TEST_JOBS=4 bash "$probe/run-all.sh" > "$probe/default" ||
+  env -u SAFE_TEST_INSTALL_SHARDS SAFE_TEST_AGGREGATE_LOCK="$probe/lock" SAFE_TEST_JOBS=4 bash "$probe/run-all.sh" > "$probe/default" ||
     fail 'default install partitions rejected'
   grep -Fq 'all 2 suites passed' "$probe/default" || fail 'four slots should split install into two jobs'
-  local -a runner=(env SAFE_TEST_JOBS=2 SAFE_TEST_INSTALL_SHARDS=3 bash "$probe/run-all.sh")
+  local -a runner=(env SAFE_TEST_AGGREGATE_LOCK="$probe/lock" SAFE_TEST_JOBS=2 SAFE_TEST_INSTALL_SHARDS=3 bash "$probe/run-all.sh")
   "${runner[@]}" > "$probe/good" || fail 'valid install partitions rejected'
   grep -Fq 'all 3 suites passed' "$probe/good" || fail 'aggregate did not schedule three partitions'
   # Duplicate a partition without changing the count of result files.

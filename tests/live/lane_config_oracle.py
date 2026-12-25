@@ -54,7 +54,12 @@ def run_cases(node, npm_dir, original, root, never):
         result = subprocess.run([node, str(probe), str(npm_path), mode], input=json.dumps(config),
                                 text=True, capture_output=True, timeout=15, cwd=snap,
                                 env={"HOME": str(home), "PATH": "/usr/bin:/bin", **(env or {})})
-        return result.returncode, json.loads(result.stdout) if result.stdout else {}
+        reply = json.loads(result.stdout) if result.stdout else {}
+        if mode == "config-discover":
+            # The ages npm would apply on its own are no part of the policy.
+            for key in ("age", "ageExcludes"):
+                reply.pop(key, None)
+        return result.returncode, reply
 
     def matches(result, cause, key):
         status, reply = result

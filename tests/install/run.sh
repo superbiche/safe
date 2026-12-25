@@ -3784,7 +3784,7 @@ case_scan_coverage_line_is_the_same_on_both_gates() {
   local gaps lane today
   gaps="$(jq -nc '[range(26) | {key: "scanner-\(100 + .)", value: {status: "error", note: "a note"}}] + [{key: "Not a name", value: {status: "error"}}] | from_entries')" || return 1
   scan_prepare "scan-coverage-lane"
-  SAFE_AUDIT_SCAN_TOOL_STATUS="${gaps}" scan_run
+  SAFE_AUDIT_SCAN_TOOL_STATUS="${gaps}" scan_told
   assert_status 0 "$FUNCNAME: lane" || return
   lane="$(sed -n "s/^${SCAN_LINE} \(scanner coverage: .*\)$/\1/p" "${ERR_FILE}")"
   prepare_case "scan-coverage-today"
@@ -10779,10 +10779,10 @@ case_project_lane_unsupported_commands_refuse_without_a_fallback() {
   lane_prepare "lane-unsupported-commands" kept@1.0.0
   local before pair script verb
   before="$(lane_digests)"
-  for pair in 'ci|npm ci --package-lock-only' 'ci|npm ci clean' 'dedupe|npm dedupe clean' 'prune|npm prune clean' 'prune|npm prune --package-lock-only=false' \
+  for pair in 'ci|npm ci --package-lock-only' 'ci|npm ci clean' 'dedupe|npm dedupe clean' 'prune|npm prune clean' \
       'install|npm install clean' 'install|npm install clean@^2.0.0' 'install|npm install clean@latest' \
       'install|npm install fixture.tgz' 'install|npm install ./fixture.tgz' 'install|npm install file:../x' \
-      'install|npm install github:user/repo' 'install|npm install clean@2.0.0 --package-lock-only=false' \
+      'install|npm install github:user/repo' \
       'install|npm install clean@2.0.0 -w pkg' 'install|npm install clean@2.0.0 --workspaces' \
       'install|npm install clean@2.0.0 --no-save' 'install|npm install clean@2.0.0 --install-strategy=nested' \
       'install|npm install clean@2.0.0 --registry=https://user@r.example/' 'install|npm install clean@2.0.0 --omit=weird' \
@@ -10795,7 +10795,7 @@ case_project_lane_unsupported_commands_refuse_without_a_fallback() {
     lane_unsupported_case "$FUNCNAME" "${verb}" "${script}" || return
     assert_lane_untouched "${before}" "$FUNCNAME: ${script}" || return
   done
-  for script in 'npm install clean@2.0.0 --' 'npm install -- clean@2.0.0' 'npm --prefer-offline install clean@2.0.0' 'npm install clean@2.0.0 --registry=https://registry.npmjs.org/ --tag=latest'; do
+  for script in 'npm install clean@2.0.0 --' 'npm install clean@2.0.0 --package-lock-only=false' 'npm install -- clean@2.0.0' 'npm --prefer-offline install clean@2.0.0' 'npm install clean@2.0.0 --registry=https://registry.npmjs.org/ --tag=latest'; do
     lane_reset_project
     : > "${LOG_FILE}"
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run "${script}"
@@ -13182,7 +13182,7 @@ case_project_lane_routing_a_flag_an_environment_setting_a_config_audit_refusal_a
 
 case_project_lane_routing_no_refusal_tells_the_caller_to_turn_the_lane_off() {
   local script
-  for script in 'npm ci --package-lock-only' 'npm dedupe clean' 'npm prune clean' 'npm install clean' 'npm install clean@2.0.0 --workspaces' 'npm install clean@2.0.0 --' \
+  for script in 'npm ci --package-lock-only' 'npm dedupe clean' 'npm prune clean' 'npm install clean' 'npm install clean@2.0.0 --workspaces' \
       'npm install clean@2.0.0 --no-save' 'npm update clean@2.0.0'; do
     lane_prepare "lane-no-switch-hint-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     lane_run "${script}"
@@ -15604,9 +15604,9 @@ case_npm_global_install_judges_what_the_package_brings() {
   NODE_CAPABILITY_JSON='{"version":"10.9.2","atFloor":false,"missing":["allow-git"]}' global "${command}"
   assert_status 0 "$FUNCNAME: an old npm" || return
   assert_err_contains_fragment "${said}what it brings with it is not judged: an npm (10.9.2) that is older than 11.12.1" "$FUNCNAME" || return
-  global "${command} --tag=x"
+  global "${command} --install-strategy=nested"
   assert_status 0 "$FUNCNAME: an option the plan cannot have" || return
-  assert_err_contains_fragment "${said}what it brings with it is not judged: the option --tag" "$FUNCNAME" || return
+  assert_err_contains_fragment "${said}what it brings with it is not judged: the option --install-strategy" "$FUNCNAME" || return
   # with the lane off there is no plan
   printf '{"install":{"project_lane":false}}\n' > "${HOME_DIR}/.config/safe/run/config.json"
   global "${command}"

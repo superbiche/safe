@@ -33,8 +33,6 @@ type project struct {
 	toolchain string
 }
 
-const manifestName = "Cargo.toml"
-
 // errNone says that cargo has no project here, and says so better itself.
 var errNone = errors.New("no Cargo.toml")
 

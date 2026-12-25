@@ -6,6 +6,8 @@ import (
 	"strings"
 )
 
+const manifestName = "Cargo.toml"
+
 func words(list string) []string { return strings.Fields(list) }
 
 // valueOptions are the options of cargo's commands that take the next word.
