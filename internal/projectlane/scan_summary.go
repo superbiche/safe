@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/superbiche/safe/internal/strictjson"
 )
@@ -71,6 +70,7 @@ var ScanReasonMessages = map[string]string{
 	"failed":      "it failed",
 	"no_result":   "it left no readable result",
 	"interrupted": "it was interrupted",
+	"started":     "it runs on its own",
 }
 
 const scanLinePrefix = "safe: project lane: project scan: "
@@ -335,33 +335,15 @@ func RenderReportScan(doc ReportScan) ([]string, error) {
 		return nil, err
 	}
 	s := doc.Summary
-	detail := "safe audit repo-audit ."
-	if s != nil && s.PrivateNpmFiltered {
-		detail += " --filter-private-npm"
-	}
-	if doc.Earlier {
-		read, _ := time.Parse(time.RFC3339, doc.ReadAt)
-		said := []string{"the one of " + read.UTC().Format("2006-01-02 15:04") + " UTC stands for a day", "no critical finding"}
-		if s.CriticalTotal > 0 {
-			said[1] = "critical findings: " + s.criticals()
-		}
-		if warning := s.coverageWarning(); warning != "" {
-			said = append(said, warning)
-		}
-		if !doc.LockfilePublished {
-			said = append(said, "the lockfile changed since")
-		}
-		return []string{scanLinePrefix + strings.Join(append(said, "a new one: "+detail), "; ")}, nil
-	}
 	var lines []string
 	if doc.Status == "not_completed" {
 		lines = append(lines, fmt.Sprintf("%sdid not complete (%s); the project's other ecosystems were not reported", scanLinePrefix, ScanReasonMessages[doc.Reason]))
 	} else {
 		if s.PrivateNpmFiltered {
-			lines = append(lines, fmt.Sprintf("%s%d private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners", scanLinePrefix, s.PrivateNpmOmitted))
+			lines = append(lines, scanLinePrefix+fmt.Sprintf(privateOmitted, s.PrivateNpmOmitted))
 		}
 		if s.CriticalTotal > 0 {
-			lines = append(lines, fmt.Sprintf("%scritical findings: %s; detail: %s", scanLinePrefix, s.criticals(), detail))
+			lines = append(lines, fmt.Sprintf("%scritical findings: %s; %s", scanLinePrefix, s.criticals(), s.detail()))
 		}
 		if warning := s.coverageWarning(); warning != "" {
 			lines = append(lines, scanLinePrefix+warning)
@@ -371,6 +353,17 @@ func RenderReportScan(doc ReportScan) ([]string, error) {
 		lines = append(lines, scanLinePrefix+"the lockfile it read is not the one this command published")
 	}
 	return lines, nil
+}
+
+const privateOmitted = "%d private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners"
+
+// detail is the command that shows the findings, and sends no more names than
+// the scan did.
+func (s ScanSummary) detail() string {
+	if s.PrivateNpmFiltered {
+		return "detail: safe audit repo-audit . --filter-private-npm"
+	}
+	return "detail: safe audit repo-audit ."
 }
 
 func (s ScanSummary) criticals() string {

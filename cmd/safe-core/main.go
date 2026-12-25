@@ -13,6 +13,7 @@ import (
 
 	"github.com/superbiche/safe/internal/auditremote"
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/setup"
 	"github.com/superbiche/safe/internal/treescan"
 )
@@ -22,6 +23,9 @@ var version = "dev"
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == host.MirrorCommand {
 		os.Exit(host.Mirror())
+	}
+	if len(os.Args) > 1 && os.Args[1] == lane.ScanCommand {
+		os.Exit(runProgram("safe", func(h *host.Host, _ string, args []string) int { return lane.ScanProject(h, args[1:]) }, os.Args))
 	}
 	if name, start := programFor(os.Args); start != nil {
 		os.Exit(runProgram(name, start, os.Args))

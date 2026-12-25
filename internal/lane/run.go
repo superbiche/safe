@@ -173,8 +173,7 @@ type Run struct {
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
 	signals  chan os.Signal
-	deferred bool // a signal waits until what runs has ended
-	scanning chan scanned
+	deferred bool      // a signal waits until what runs has ended
 	until    time.Time // when what still runs is ended, if ever
 
 	concealed []string
@@ -183,6 +182,7 @@ type Run struct {
 // facts are what the report document says about the end of the command.
 type facts struct {
 	decided   bool
+	settled   bool   // the project is what the command makes of it
 	published string // "", tree or lockfile
 	bind      []byte
 	prompts   strings.Builder

@@ -67,7 +67,7 @@ func (f *filteredTool) ForScan(_ *Run, name string, raw []byte) ([]byte, int) {
 	return raw, 0
 }
 
-func TestScannedFiltersManifestsAndLockfiles(t *testing.T) {
+func TestTheScanReadsManifestsWithoutPrivateNames(t *testing.T) {
 	m := &filteredTool{}
 	r, _ := newRun(t, m)
 	if err := os.WriteFile(filepath.Join(r.Project, "go.mod"), []byte("module own.test/m\nrequire secret.test/x v1.0.0\n"), 0o600); err != nil {
@@ -76,9 +76,9 @@ func TestScannedFiltersManifestsAndLockfiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(r.Project, "go.sum"), []byte("secret.test/x v1.0.0 h1:abc=\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dir, reason := r.scanned()
-	if reason != "" || dir == r.Project {
-		t.Fatalf("scanned: dir=%q reason=%q", dir, reason)
+	dir := filepath.Join(t.TempDir(), "copy")
+	if !r.readable(dir) {
+		t.Fatal("the scan has nothing to read")
 	}
 	for _, name := range []string{"go.mod", "go.sum"} {
 		raw, err := os.ReadFile(filepath.Join(dir, name))

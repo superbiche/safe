@@ -65,6 +65,9 @@ Under `features`, `safe doctor --json` reports `npm_project_lane` (`"on"` or `"o
 `safe status` includes one release-follow line: `release follow: <verdict>
 <age>`, or `release follow: never run` when no non-dry pass has recorded state.
 
+It ends with one line for each project whose last scan did not complete:
+`project scan of <directory>: the one of <time> did not complete (<reason>)`.
+
 ### Policy exit codes
 
 The exit-code table is **generated** into [Agent Contract](agents.md) from

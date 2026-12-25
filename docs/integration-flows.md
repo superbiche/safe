@@ -113,10 +113,10 @@ project are judged on what they introduce over an established baseline (the comm
 lockfile, or the one safe stored after its own last command) and installed
 exactly as judged (a staged, verified tree published by `safe-core project-bind`).
 `npm ci` introduces nothing: its lockfile is read whole for malice and installed the
-same way; see [configuration](configuration.md). The lane asks nothing of the project scan at install time: after a
-verified publication it runs the scan with `--filter-private-npm` (which records how many private npm
-entries were kept from the scanners that ask a public service) and prints its findings as a report that never
-changes the command's status.
+same way; see [configuration](configuration.md). The lane asks nothing of the project scan and does not wait for it:
+after a verified publication, at most once a day for a project, it leaves a process behind that runs the scan with
+`--filter-private-npm` (which records how many private npm entries were kept from the scanners that ask a public
+service), and the next command prints what it found, as a report that never changes a status.
 Each lane command that reaches its decision also leaves one report document in safe's data directory, written once at
 the end by `safe-core project-report` and never read by the gate (see [configuration](configuration.md)).
 

@@ -416,6 +416,9 @@ set_knobs() {
   } > "${STUB_HOME}/.stub-knobs"
 }
 
+# scan_found: what the scan that the last command left behind found.
+scan_found() { jq -c '.last // .failed' "${ROOTS}"/data/project-lane/scans/*.json; }
+
 run_gate() {
   local rc=0
   (
@@ -425,6 +428,7 @@ run_gate() {
       "${LAYOUT}/safe" gate npm -- "$@"
   ) >"${CASE}/stdout" 2>"${CASE}/stderr" </dev/null || rc=$?
   LAST_RC="${rc}"
+  safe_test_scans_done "${ROOTS}/data"
 }
 
 run_gate_with_marker() {
@@ -437,6 +441,7 @@ run_gate_with_marker() {
       "${LAYOUT}/safe" gate npm -- "$@"
   ) >"${CASE}/stdout" 2>"${CASE}/stderr" </dev/null || rc=$?
   LAST_RC="${rc}"
+  safe_test_scans_done "${ROOTS}/data"
 }
 
 # Assert that no public evidence (OSV packages or Socket roots/cached) carries a given package name.
@@ -579,9 +584,7 @@ if (( LAST_RC == 0 )) \
   && ! grep -E '^NPM_AUDIT_FILE' "${LOG}" | grep -qE '@corp/lib|@corp/app|bundled-priv-helper|\.npmrc' \
   && grep -E '^SYFT_FILE' "${LOG}" | grep -q 'composer\.lock' \
   && ! grep -E '^SYFT_FILE' "${LOG}" | grep -qE "${names_for_syft}" \
-  && grep -q "^COMPOSER_AUDIT	${PROJ}	" "${LOG}" \
-  && grep -q '2 private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners' "${CASE}/stderr" \
-  && grep -q 'critical findings: composer 1; detail: safe audit repo-audit . --filter-private-npm' "${CASE}/stderr"; then
+  && grep -q "^COMPOSER_AUDIT	${PROJ}	" "${LOG}"; then
   pass "c1_trusted: install binds trusted private artifact, logs ALLOWED_VIA_PRIVATE_REGISTRY + JSONL, filters npm scanners while reporting composer critical"
 else
   fail "c1_trusted: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr") log=$(cat "${LOG}")"
@@ -591,7 +594,7 @@ fi
 rep_file="$(find "${ROOTS}/data" -name '*.json' -path '*/reports/*' 2>/dev/null | head -n 1)"
 if [[ -n "${rep_file}" ]] \
   && jq -e '.decision.private_artifacts | length == 1 and .[0].name == "@corp/lib" and .[0].host == "npm.corp.example"' "${rep_file}" >/dev/null 2>&1 \
-  && jq -e '.scan.status == "completed" and .scan.summary.private_npm_filtered == true and .scan.summary.private_npm_omitted == 2 and .scan.summary.critical.composer == 1' "${rep_file}" >/dev/null 2>&1 \
+  && jq -e '.status == "completed" and .summary.private_npm_filtered == true and .summary.private_npm_omitted == 2 and .summary.critical.composer == 1' <(scan_found) >/dev/null 2>&1 \
   && ! grep -q '/api/npm' "${rep_file}"; then
   pass "c1_trusted: report document carries host only for private_artifacts and filtered scan summary with composer critical"
 else
@@ -962,7 +965,7 @@ rep_q1="$(find "${ROOTS}/data" -name '*.json' -path '*/reports/*' 2>/dev/null | 
 if (( LAST_RC == 0 )) \
   && ! grep -E '^OSV_LOCK' "${LOG}" | grep -q '@corp/lib' \
   && [[ -n "${rep_q1}" ]] \
-  && jq -e --argjson omitted "${q1_omitted}" '.scan.summary.private_npm_filtered == true and .scan.summary.private_npm_omitted == $omitted' "${rep_q1}" >/dev/null 2>&1; then
+  && jq -e --argjson omitted "${q1_omitted}" '.summary.private_npm_filtered == true and .summary.private_npm_omitted == $omitted' <(scan_found) >/dev/null 2>&1; then
   pass "c10_q1_iii: the lane's scan document says how many were left out"
 else
   fail "c10_q1_iii: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr") rep=$( [[ -n "${rep_q1}" ]] && cat "${rep_q1}" )"

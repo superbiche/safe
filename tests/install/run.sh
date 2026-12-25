@@ -859,19 +859,13 @@ fi
 if [[ "${1:-}" == "repo-audit" ]]; then
   # is the project's lock held while the scan runs? (the lane releases it before the scan: ticket 1639)
   if flock -n "${PWD}" true 2>/dev/null; then printf 'SCANLOCK\tfree\n' >> "${SAFE_INSTALL_COMMAND_LOG}"; else printf 'SCANLOCK\theld\n' >> "${SAFE_INSTALL_COMMAND_LOG}"; fi
-  # a signal to the lane while the scan runs, at its start (the lane's pid is noted by lane_instrument; a name of a signal, or 1 for TERM), and the
-  # scan's own processes, noted so that a case can see that none is left
+  # the scan's own processes, noted so that a case can see that none is left
   [[ -z "${SAFE_AUDIT_SCAN_PIDFILE:-}" ]] || printf '%s\n' "$$" >> "${SAFE_AUDIT_SCAN_PIDFILE}"
-  [[ -z "${SAFE_AUDIT_SCAN_SIGNAL_LANE:-}" ]] || kill -"${SAFE_AUDIT_SCAN_SIGNAL_LANE/#1/TERM}" "$(cat "${HOME}/lane.pid")"
   # a scan that outlives its bound, with a child that would write after it
   [[ -z "${SAFE_AUDIT_SCAN_GRANDCHILD:-}" ]] || ( sleep "${SAFE_AUDIT_SCAN_SLEEP:-6}"; : > "${SAFE_AUDIT_SCAN_GRANDCHILD}" ) >/dev/null 2>&1 &
   [[ -z "${SAFE_AUDIT_SCAN_GRANDCHILD:-}" || -z "${SAFE_AUDIT_SCAN_PIDFILE:-}" ]] || printf '%s\n' "$!" >> "${SAFE_AUDIT_SCAN_PIDFILE}"
   [[ -z "${SAFE_AUDIT_SCAN_SLEEP:-}" ]] || { sleep "${SAFE_AUDIT_SCAN_SLEEP}" & [[ -z "${SAFE_AUDIT_SCAN_PIDFILE:-}" ]] || printf '%s\n' "$!" >> "${SAFE_AUDIT_SCAN_PIDFILE}"; wait; }
   [[ -n "${SAFE_AUDIT_SCAN_OUTPUT:-}" ]] && printf '%s\n' "${SAFE_AUDIT_SCAN_OUTPUT}"
-  # a scan that finds the lockfile changed under it (an edit by someone else while it ran)
-  [[ -z "${SAFE_AUDIT_SCAN_TOUCH_LOCKFILE:-}" ]] || printf ' ' >> "${PWD}/package-lock.json"
-  # an edit that is gone again when the scan ends (what the scan read at its start is not what was published)
-  [[ -z "${SAFE_AUDIT_SCAN_UNDO_EDIT:-}" ]] || truncate -s -1 "${PWD}/package-lock.json"
   # The gate decides from the result document, not from this exit code: a scan
   # that finds a critical advisory still exits 0.
   result_out=""
@@ -1305,7 +1299,6 @@ harness_command_seams() {
     if [[ -n "${LANE_RELEASES_BASE:-}" ]]; then printf 'releases_base=%s\n' "${LANE_RELEASES_BASE}"
     else printf 'releases_old=1\n'; fi
     [[ "${LANE_SIGNAL_AT_BIND:-0}" != 1 ]] || printf 'lane_at.bind=signal\n'
-    [[ -z "${LANE_EDIT_LOCK_AT_SCAN:-}" ]] || printf 'lane_at.scan=edit-lock\n'
     [[ -z "${LANE_SLEEP_AT:-}" ]] || printf 'lane_at.%s=sleep:%s\n' "${LANE_SLEEP_AT}" "${LANE_SLEEP_SECONDS}"
   } >> "${seams}"
 }
@@ -1511,9 +1504,6 @@ run_zsh() {
     SAFE_AUDIT_SCAN_CRITICAL="${SAFE_AUDIT_SCAN_CRITICAL:-}" \
     SAFE_AUDIT_SCAN_BY_ECOSYSTEM="${SAFE_AUDIT_SCAN_BY_ECOSYSTEM:-}" \
     SAFE_AUDIT_SCAN_SLEEP="${SAFE_AUDIT_SCAN_SLEEP:-}" \
-    SAFE_AUDIT_SCAN_TOUCH_LOCKFILE="${SAFE_AUDIT_SCAN_TOUCH_LOCKFILE:-}" \
-    SAFE_AUDIT_SCAN_UNDO_EDIT="${SAFE_AUDIT_SCAN_UNDO_EDIT:-}" \
-    SAFE_AUDIT_SCAN_SIGNAL_LANE="${SAFE_AUDIT_SCAN_SIGNAL_LANE:-}" \
     SAFE_AUDIT_SCAN_PIDFILE="${SAFE_AUDIT_SCAN_PIDFILE:-}" \
     SAFE_AUDIT_SCAN_NO_COVERAGE="${SAFE_AUDIT_SCAN_NO_COVERAGE:-}" \
     SAFE_AUDIT_SCAN_GRANDCHILD="${SAFE_AUDIT_SCAN_GRANDCHILD:-}" \
@@ -7311,8 +7301,10 @@ lane_commit() {
   ) >/dev/null 2>&1
 }
 
+# The scan of the project goes on after a command of the lane: a case looks at what is there once it has ended.
 lane_run() {
   SAFE_INSTALL_TEST_SCRIPT="$1" NPM_CI_MATERIALISE=1 run_zsh
+  safe_test_scans_done "${HOME_DIR}/.local/share/safe"
 }
 
 lane_digests() {
@@ -8267,91 +8259,141 @@ scan_prepare() { # <name>
   SCAN_LOCK="$(lane_lock kept@1.0.0 clean@2.0.0)"
 }
 # The next command scans: no scan of the day is left.
-scan_forget() { rm -rf "${HOME_DIR}/.local/share/safe/project-lane/reports"; }
+scan_forget() { rm -rf "${HOME_DIR}/.local/share/safe/project-lane/scans"; }
 scan_run() { # runs the named install with the lane; the environment decides what the scan does
   NPM_LOCK_MUTATION_JSON="${SCAN_LOCK}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
 }
+# scan_told: scan_run, and the command after it, which says what that scan found.
+scan_told() {
+  scan_run
+  [[ "${STATUS}" == 0 ]] || return 0
+  lane_reset_project
+  scan_run
+}
+scan_says() { grep -qF -- "$1" <(grep "^${SCAN_LINE}" "${ERR_FILE}") || { grep "^${SCAN_LINE}" "${ERR_FILE}" >&2; fail "$2: the scan's line does not say: $1"; return 1; }; }
 scan_lines() { grep -c "^${SCAN_LINE}" "${ERR_FILE}" || true; }
 
 case_project_lane_scan_report_prints_critical_findings_by_ecosystem_and_coverage_failures_and_keeps_the_status() {
   scan_prepare "lane-scan-findings"
-  # the control: a clean scan prints nothing and the status is the command's
+  # the control: a clean scan has nothing to report and the status is the command's
   : > "${LOG_FILE}"
-  scan_run
+  scan_told
   assert_status 0 "$FUNCNAME: clean" || return
-  [[ "$(scan_lines)" == 0 ]] || { grep "^${SCAN_LINE}" "${ERR_FILE}" >&2; fail "$FUNCNAME: a clean scan printed a line"; return; }
+  [[ "$(scan_lines)" == 1 ]] && scan_says 'has no critical finding' "$FUNCNAME" || { fail "$FUNCNAME: a clean scan: $(scan_lines) line(s)"; return; }
   [[ "$(grep -c $'^AUDIT\trepo-audit\t' "${LOG_FILE}")" == 1 ]] || { fail "$FUNCNAME: the scan did not run exactly once: $(grep -c repo-audit "${LOG_FILE}")"; return; }
   grep -q $'^AUDIT\trepo-audit\t.*\t--grype-local-db\t' "$LOG_FILE" || { fail "$FUNCNAME: bounded scan may start a database download"; return; }
   # critical findings: npm included, the others named, what the scan could not attribute counted
   lane_reset_project; scan_forget; : > "${LOG_FILE}"
-  SAFE_AUDIT_SCAN_CRITICAL=4 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":2},"python":{"critical":1},"mystery":{"critical":1}}' scan_run
+  SAFE_AUDIT_SCAN_CRITICAL=4 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":2},"python":{"critical":1},"mystery":{"critical":1}}' scan_told
   assert_status 0 "$FUNCNAME: critical" || return
-  assert_err_contains_fragment "${SCAN_LINE} critical findings: npm 2, python 1, 1 not attributed to an ecosystem; detail: safe audit repo-audit ." "$FUNCNAME" || return
+  scan_says "critical findings: npm 2, python 1, 1 not attributed to an ecosystem; detail: safe audit repo-audit ." "$FUNCNAME" || return
   # a breakdown that does not add up: the whole total is not attributed
   lane_reset_project; scan_forget
-  SAFE_AUDIT_SCAN_CRITICAL=3 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":1}}' scan_run
-  assert_err_contains_fragment "${SCAN_LINE} critical findings: 3 not attributed to an ecosystem; detail" "$FUNCNAME: no sum" || return
+  SAFE_AUDIT_SCAN_CRITICAL=3 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":1}}' scan_told
+  scan_says "critical findings: 3 not attributed to an ecosystem; detail" "$FUNCNAME: no sum" || return
   # coverage is the producer's own rule: a scanner whose status is not ok is a gap, whatever its note says; the status word is kept from a closed
   # list (anything else is counted), the names that read as names are printed, no note is read
   lane_reset_project; scan_forget
   SAFE_AUDIT_SCAN_TOOL_STATUS='{"syft":{"status":"skipped","note":"a note with a token ghp_secret"},"osv-scanner":{"status":"partial","note":"one lockfile unreadable"},"bad name\u001b[31m":{"status":"skipped"},"grype":{"status":"ok","note":"it failed with an error"}}' \
-    SAFE_AUDIT_SCAN_ECOSYSTEM_AUDITS='[{"scanner":"pip-audit","status":"error"},{"scanner":"npm-audit","status":"ok"}]' scan_run
+    SAFE_AUDIT_SCAN_ECOSYSTEM_AUDITS='[{"scanner":"pip-audit","status":"error"},{"scanner":"npm-audit","status":"ok"}]' scan_told
   assert_status 0 "$FUNCNAME: coverage" || return
-  assert_err_contains_fragment "${SCAN_LINE} scanner coverage: osv-scanner partial, pip-audit error, syft skipped, 1 other; that coverage is missing" "$FUNCNAME" || return
+  scan_says "scanner coverage: osv-scanner partial, pip-audit error, syft skipped, 1 other; that coverage is missing" "$FUNCNAME" || return
   assert_err_not_contains_fragment 'ghp_secret' "$FUNCNAME: a note of the scan reached the terminal" || return
   # a coverage section that cannot be read is said as unreadable, never as zero failures
   lane_reset_project; scan_forget
-  SAFE_AUDIT_SCAN_TOOL_STATUS='[1]' scan_run
+  SAFE_AUDIT_SCAN_TOOL_STATUS='[1]' scan_told
   assert_status 0 "$FUNCNAME: unreadable coverage" || return
-  assert_err_contains_fragment "${SCAN_LINE} scanner coverage could not be read; that coverage is unknown" "$FUNCNAME: unreadable" || return
+  scan_says "scanner coverage could not be read; that coverage is unknown" "$FUNCNAME: unreadable" || return
   # a note that says "failed" under a status that is ok is not a gap
   lane_reset_project; scan_forget
-  SAFE_AUDIT_SCAN_TOOL_STATUS='{"syft":{"status":"ok","note":"it failed with an error"}}' scan_run
-  [[ "$(scan_lines)" == 0 ]] || { fail "$FUNCNAME: a note was read as a coverage failure"; return; }
+  SAFE_AUDIT_SCAN_TOOL_STATUS='{"syft":{"status":"ok","note":"it failed with an error"}}' scan_told
+  assert_err_not_contains_fragment 'scanner coverage' "$FUNCNAME: a note was read as a coverage failure" || return
   [[ "$(scan_lines)" -le 3 ]] || { fail "$FUNCNAME: more than three lines"; return; }
+  pass "$FUNCNAME"
+}
+
+# No command waits for the scan. One that is due starts and goes on by itself; the next command says what it found, once in full.
+case_project_lane_scan_goes_on_after_the_command_and_the_next_one_says_what_it_found() {
+  local scans pid status
+  scan_prepare "lane-scan-own"
+  scans="${HOME_DIR}/.local/share/safe/project-lane/scans"
+  again() { lane_reset_project; : > "${LOG_FILE}"; scan_run; }
+  # the scan asks for ten seconds, and the command is over before it
+  SAFE_AUDIT_SCAN_SLEEP=10 SAFE_AUDIT_SCAN_PIDFILE="${CASE_DIR}/scan-pids" SAFE_AUDIT_SCAN_CRITICAL=1 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":1}}' \
+    SAFE_AUDIT_SCAN_TOOL_STATUS='{"syft":{"status":"skipped"}}' NPM_LOCK_MUTATION_JSON="${SCAN_LOCK}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install clean@2.0.0' NPM_CI_MATERIALISE=1 run_zsh
+  assert_status 0 "$FUNCNAME" || return
+  ! flock -n "$(ls "${scans}"/*.lock)" true || { fail "$FUNCNAME: the command waited for the scan"; return; }
+  scan_says 'none of this project yet; a new one runs on its own, and the next command says what it found' "$FUNCNAME" || return
+  [[ "$(report_jq '[.end, .passed, .scan.status, .scan.reason] | join(" ")')" == "published true not_completed started" ]] || { fail "$FUNCNAME: $(report_jq .scan)"; return; }
+  # a command beside it starts no second one
+  lane_reset_project; : > "${LOG_FILE}"
+  NPM_LOCK_MUTATION_JSON="${SCAN_LOCK}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" SAFE_INSTALL_TEST_SCRIPT='npm install clean@2.0.0' NPM_CI_MATERIALISE=1 run_zsh
+  scan_says 'one runs now, and the next command says what it found' "$FUNCNAME: beside it" || return
+  assert_log_not_contains_fragment $'AUDIT\trepo-audit\t' "$FUNCNAME: beside it" || return
+  safe_test_scans_done "${HOME_DIR}/.local/share/safe" || { fail "$FUNCNAME: it did not end"; return; }
+  again
+  # (the case put another lockfile in the project while the scan ran, so the line says that it changed)
+  scan_says 'has critical findings: npm 1; the lockfile changed since; scanner coverage: syft skipped; that coverage is missing; detail: safe audit repo-audit .' "$FUNCNAME: the next command" || return
+  assert_log_not_contains_fragment $'AUDIT\trepo-audit\t' "$FUNCNAME: the next command" || return
+  again
+  scan_says 'has critical findings: npm 1; the lockfile changed since; detail: safe audit repo-audit .' "$FUNCNAME: the one after it" || return
+  # one that is killed is said, by safe status too, and by a command only an hour later tried again
+  scan_forget; rm -f "${CASE_DIR}/scan-pids"
+  lane_reset_project
+  SAFE_AUDIT_SCAN_SLEEP=30 SAFE_AUDIT_SCAN_PIDFILE="${CASE_DIR}/scan-pids" NPM_LOCK_MUTATION_JSON="${SCAN_LOCK}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install clean@2.0.0' NPM_CI_MATERIALISE=1 run_zsh
+  for _ in $(seq 200); do [[ ! -s "${CASE_DIR}/scan-pids" ]] || break; sleep 0.05; done
+  pid="$(ps -o ppid= -p "$(head -n 1 "${CASE_DIR}/scan-pids")" | tr -d ' ')"
+  [[ "$(tr '\0' ' ' < "/proc/${pid}/cmdline")" == *scan-after-command*"${WORK_DIR}"* ]] || { fail "$FUNCNAME: the process that scans is not the scanner's parent"; return; }
+  [[ "$(ps -o tty=,ni=,sid= -p "${pid}" | tr -s ' ')" == *"? 19 ${pid}" ]] || { fail "$FUNCNAME: terminal, priority, session: $(ps -o tty=,ni=,sid= -p "${pid}")"; return; }
+  kill -KILL "${pid}"; while read -r pid; do kill -KILL "${pid}" 2>/dev/null; done < "${CASE_DIR}/scan-pids"
+  again
+  assert_status 0 "$FUNCNAME: killed" || return
+  scan_says 'did not complete (it was interrupted)' "$FUNCNAME: killed" || return
+  assert_log_not_contains_fragment $'AUDIT\trepo-audit\t' "$FUNCNAME: at once again" || return
+  status="$(SAFE_INSTALL_TEST_SCRIPT='safe status' run_zsh; cat "${OUT_FILE}")"
+  [[ "${status}" == *"project scan of $(cd "${WORK_DIR}" && pwd -P): the one of "*"did not complete (it was interrupted)"* ]] || { fail "$FUNCNAME: safe status: ${status}"; return; }
+  jq -c --arg at "$(date -u -d '61 minutes ago' +%Y-%m-%dT%H:%M:%SZ)" '.failed.read_at = $at' "${scans}"/*.json > "${CASE_DIR}/old" && cat "${CASE_DIR}/old" > "$(ls "${scans}"/*.json)"
+  again
+  [[ "$(grep -c $'^AUDIT\trepo-audit\t' "${LOG_FILE}")" == 1 ]] || { fail "$FUNCNAME: an hour later"; return; }
   pass "$FUNCNAME"
 }
 
 # A complete scan stands for a day: the next command gives its date and its counts in one line and starts none.
 case_project_lane_scan_the_last_complete_one_stands_for_a_day() {
-  skip_lockdiff_case "$FUNCNAME" || return
-  local reports kept stands day
-  stands="${SCAN_LINE} the one of [-0-9]{10} [0-9]{2}:[0-9]{2} UTC stands for a day; critical findings: npm 1;"
+  local record kept stands day
+  stands="${SCAN_LINE} the last one, of [-0-9]{10} [0-9]{2}:[0-9]{2} UTC, has critical findings: npm 1;"
   scan_prepare "lane-scan-day"
-  reports="${HOME_DIR}/.local/share/safe/project-lane/reports"
   scans() { grep -c $'^AUDIT\trepo-audit\t' "${LOG_FILE}" || true; }
   again() { # the same command from the same start; its scan would find another count
-    : > "${LOG_FILE}"
+    lane_reset_project; : > "${LOG_FILE}"
     NPM_LOCK_MUTATION_JSON="${1:-${SCAN_LOCK}}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" SAFE_AUDIT_SCAN_CRITICAL=7 lane_run 'npm install clean@2.0.0'
   }
-  # a scan with a scanner that failed is no complete one: the next command scans
-  SAFE_AUDIT_SCAN_TOOL_STATUS='{"osv-scanner":{"status":"error"}}' scan_run
-  lane_reset_project; : > "${LOG_FILE}"
-  SAFE_AUDIT_SCAN_CRITICAL=1 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":1}}' NPM_LOCK_MUTATION_JSON="${SCAN_LOCK}" \
-    NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
-  assert_status 0 "$FUNCNAME: the scan of the day" || return
-  [[ "$(scans)" == 1 ]] || { fail "$FUNCNAME: a scan that was not complete stood"; return; }
-  lane_reset_project; again
+  SAFE_AUDIT_SCAN_CRITICAL=1 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":1}}' scan_run
+  record="$(ls "${HOME_DIR}/.local/share/safe/project-lane/scans/"*.json)"
+  again
   assert_status 0 "$FUNCNAME: the next command" || return
   [[ "$(scans)" == 0 && "$(scan_lines)" == 1 ]] || { fail "$FUNCNAME: $(scans) scan(s), $(scan_lines) line(s)"; cat "${ERR_FILE}"; return; }
-  grep -qE "^${stands} a new one: safe audit repo-audit \.\$" "${ERR_FILE}" || { fail "$FUNCNAME: the line"; grep "^${SCAN_LINE}" "${ERR_FILE}"; return; }
-  jq -e '.scan | .earlier and .lockfile_published and .summary.critical.npm == 1' "$(ls -d "${reports}"/*/*.json | tail -n 1)" >/dev/null || { fail "$FUNCNAME: the document"; return; }
+  grep -qE "^${stands} detail: safe audit repo-audit \.\$" "${ERR_FILE}" || { fail "$FUNCNAME: the line"; grep "^${SCAN_LINE}" "${ERR_FILE}"; return; }
+  jq -e '.scan | .earlier and .lockfile_published and .summary.critical.npm == 1' "$(report_files | xargs ls -t | head -n 1)" >/dev/null || { fail "$FUNCNAME: the document"; return; }
   # another lockfile: the line says so, and still no scan
-  lane_reset_project; again "$(lane_lock kept@1.0.0 clean@2.0.0 more@1.0.0)"
+  again "$(lane_lock kept@1.0.0 clean@2.0.0 more@1.0.0)"
   assert_status 0 "$FUNCNAME: another lockfile" || return
-  [[ "$(scans)" == 0 ]] && grep -qE "^${stands} the lockfile changed since; " "${ERR_FILE}" || { fail "$FUNCNAME: another lockfile"; grep "^${SCAN_LINE}" "${ERR_FILE}"; return; }
-  # a day later the command scans
-  day="$(date -u -d '25 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
-  for kept in "${reports}"/*/*.json; do jq -c --arg at "${day}" '.scan.read_at = $at' "${kept}" > "${CASE_DIR}/old" && cat "${CASE_DIR}/old" > "${kept}"; done
-  lane_reset_project; again
-  [[ "$(scans)" == 1 ]] || { fail "$FUNCNAME: a scan of 25 hours ago stood"; return; }
+  [[ "$(scans)" == 0 ]] && scan_says 'the lockfile changed since' "$FUNCNAME: another lockfile" || { fail "$FUNCNAME: another lockfile: $(scans) scan(s)"; return; }
+  # an hour after a scan with a scanner that failed, and a day after a complete one, the command scans, and says what is known meanwhile
+  for day in '61 minutes ago|.last.summary.coverage_gaps = [{"scanner":"osv-scanner","status":"error"}]' '25 hours ago|.'; do
+    jq -c --arg at "$(date -u -d "${day%%|*}" +%Y-%m-%dT%H:%M:%SZ)" ".last.read_at = \$at | .last.summary.critical = {npm: 1} | .last.summary.critical_total = 1 | .last.summary.unattributed = 0 | ${day#*|}" "${record}" > "${CASE_DIR}/old" && cat "${CASE_DIR}/old" > "${record}"
+    again
+    [[ "$(scans)" == 1 ]] && grep -qE "^${stands}.*; a new one runs on its own" "${ERR_FILE}" || { fail "$FUNCNAME: ${day}: $(scans) scan(s)"; grep "^${SCAN_LINE}" "${ERR_FILE}"; return; }
+  done
   # the operator's own scan of this directory stands too, one of another directory does not
   kept="${HOME_DIR}/.local/share/safe/audit/results/local"; mkdir -p "${kept}"
   for day in "${WORK_DIR}/elsewhere" "$(cd "${WORK_DIR}" && pwd -P)"; do
-    rm -rf "${reports}"
+    scan_forget
     jq -n --arg at "$(date -Is -d '1 hour ago')" --arg project "${day}" '{timestamp: $at, target: ".", project: $project,
       audit_totals: {critical: 1, by_ecosystem: {npm: {critical: 1}}}, tool_status: {}, ecosystem_audits: []}' > "${kept}/$(date +%F)-scan.json"
-    lane_reset_project; again
+    again
     case "${day}" in */elsewhere) [[ "$(scans)" == 1 ]] ;; *) [[ "$(scans)" == 0 ]] && grep -qE "^${stands}" "${ERR_FILE}" ;; esac ||
       { fail "$FUNCNAME: the operator's scan of ${day}: $(scans) scan(s)"; grep "^${SCAN_LINE}" "${ERR_FILE}"; return; }
   done
@@ -8382,7 +8424,7 @@ case_project_lane_scan_faults_leave_the_exit_status_exactly_as_it_is() {
       'past its bound') export SAFE_INSTALL_TIMEOUT_SECONDS=2 ;;
       'a critical finding and an exit 0') export SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":1}}' ;;
     esac
-    scan_run
+    scan_told
     got="${STATUS}"
     unset "${name}" SAFE_AUDIT_SCAN_OUTPUT SAFE_INSTALL_TIMEOUT_SECONDS SAFE_AUDIT_SCAN_BY_ECOSYSTEM
     (( got == 0 )) || { fail "$FUNCNAME: ${label}: the status is ${got}, not the command's own 0"; return; }
@@ -8391,7 +8433,7 @@ case_project_lane_scan_faults_leave_the_exit_status_exactly_as_it_is() {
     if [[ "${want}" == NOLINE ]]; then
       [[ "$(scan_lines)" -le 1 ]] || { fail "$FUNCNAME: ${label}: lines"; return; }
     else
-      assert_err_contains_fragment "${SCAN_LINE} did not complete (${want}); the project's other ecosystems were not reported" "$FUNCNAME: ${label}" || return
+      scan_says "did not complete (${want})" "$FUNCNAME: ${label}" || return
     fi
   done
   pass "$FUNCNAME"
@@ -8420,7 +8462,7 @@ case_project_lane_report_a_pass_writes_one_private_document_that_checks() {
   assert_status 0 "$FUNCNAME" || return
   local file
   file="$(report_one)" || { fail "$FUNCNAME: the document"; return; }
-  [[ "$(jq -r '[.end, .passed, .status, .command.verb, .binder.outcome, (.prompts | length), .scan.status, .scan.lockfile_published] | join(" ")' "${file}")" == "published true 0 install published 0 completed true" ]] \
+  [[ "$(jq -r '[.end, .passed, .status, .command.verb, .binder.outcome, (.prompts | length), .scan.status, .scan.lockfile_published] | join(" ")' "${file}")" == "published true 0 install published 0 not_completed false" ]] \
     || { fail "$FUNCNAME: members: $(jq -c . "${file}" | cut -c1-300)"; return; }
   # the digests are those of the judged target and of the baseline, taken while the lane held them
   [[ "$(jq -r .lockfiles.target_sha256 "${file}")" == "$(lane_sha "${WORK_DIR}/package-lock.json")" && "$(jq -r .lockfiles.baseline_sha256 "${file}")" == "${baseline}" \
@@ -8529,7 +8571,7 @@ case_project_lane_report_a_declined_prompt_and_a_failed_installation_do_not_read
   scan_prepare "lane-report-lockonly"
   NPM_LOCK_MUTATION_JSON="${SCAN_LOCK}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0 --package-lock-only'
   assert_status 0 "$FUNCNAME: lock only" || return
-  [[ "$(report_jq '[.end, .passed, .command.package_lock_only, .scan.status] | join(" ")')" == "published_lockfile true true completed" ]] || { fail "$FUNCNAME: lock only"; return; }
+  [[ "$(report_jq '[.end, .passed, .command.package_lock_only, .scan.status] | join(" ")')" == "published_lockfile true true not_completed" ]] || { fail "$FUNCNAME: lock only"; return; }
   pass "$FUNCNAME"
 }
 
@@ -8580,13 +8622,6 @@ case_project_lane_report_an_interruption_is_its_own_end_and_a_command_before_the
   assert_status 143 "$FUNCNAME: a slow writer in a signal" || return
   (( SECONDS - began < 20 )) || { fail "$FUNCNAME: a signal waited $(( SECONDS - began )) s for the writer"; return; }
   [[ "$(report_count)" == 0 ]] || { fail "$FUNCNAME: a document came out of a writer that was cut"; return; }
-  # a TERM while the scan runs: the command ends with the signal, after the document is written
-  scan_prepare "lane-report-signal-in-scan"
-  lane_instrument || return
-  SAFE_AUDIT_SCAN_SIGNAL_LANE=TERM scan_run
-  assert_status 143 "$FUNCNAME: a signal in the scan" || return
-  [[ "$(report_count)" == 1 && "$(report_jq '[.end, .status, .binder.outcome, .passed, .scan.status, .scan.reason] | join(" ")')" == "interrupted 143 published false not_completed interrupted" ]] || { fail "$FUNCNAME: a signal in the scan: $(jq -c '[.end,.status]' "$(report_files | head -1)" 2>/dev/null)"; return; }
-  assert_lane_no_leftover "$FUNCNAME: a signal in the scan" || return
   # a TERM before any decision exists: no document
   scan_prepare "lane-report-signal-early"
   lane_signal_at compare || return
@@ -8745,7 +8780,7 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
   local phase sig code want_end doc_status docs said
   local -A codes=([INT]=130 [TERM]=143 [HUP]=129)
   local -a sigs=(INT TERM HUP)
-  for phase in decision revoke baseline dry scripts deferred scan writer; do
+  for phase in decision revoke baseline dry scripts deferred writer; do
     for sig in "${sigs[@]}"; do
       code="${codes[${sig}]}"
       scan_prepare "lane-sig-${phase}-${sig}"
@@ -8759,10 +8794,7 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
       esac
       case "${phase}" in
         dry) SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_CRITICAL}}" NPM_LOCK_MUTATION_JSON="${SCAN_LOCK}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0 --dry-run' ;;
-        scan) SAFE_AUDIT_SCAN_SIGNAL_LANE="${sig}" SAFE_AUDIT_SCAN_SLEEP=3 scan_run ;;
         revoke) SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_CRITICAL}}" scan_run ;;
-        # the lane scans beside its last records: that scan is still running when the signal comes
-        scripts|deferred) SAFE_AUDIT_SCAN_SLEEP=3 scan_run ;;
         *) scan_run ;;
       esac
       docs="$(report_count)"
@@ -8779,7 +8811,7 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
       [[ "$(report_jq '[.end, .status] | join(" ")')" == "${want_end} ${doc_status}" ]] || { fail "$FUNCNAME: ${phase}/${sig}: $(jq -c '[.end,.status,.passed]' "$(report_one)")"; return; }
       case "${phase}" in
         revoke|baseline|dry) [[ "$(report_jq '[.binder, .scan, .passed] | join(" ")')" == "  false" ]] || { fail "$FUNCNAME: ${phase}/${sig}: a binder or a scan in the document"; return; } ;;
-        scripts|deferred|scan) [[ "$(report_jq '[.scan.status, .scan.reason, .binder.outcome] | join(" ")')" == "not_completed interrupted published" ]] || { fail "$FUNCNAME: ${phase}/${sig}: $(jq -c '[.binder,.scan]' "$(report_one)")"; return; } ;;
+        scripts|deferred) [[ "$(report_jq '[.scan.status, .scan.reason, .binder.outcome] | join(" ")')" == "not_completed started published" ]] || { fail "$FUNCNAME: ${phase}/${sig}: $(jq -c '[.binder,.scan]' "$(report_one)")"; return; } ;;
         writer) [[ "$(report_jq '.passed')" == true ]] || { fail "$FUNCNAME: writer/${sig}: not a pass"; return; } ;;
       esac
       # a signal that ends the command after the publication says, once, what the project holds; before a publication, and once the
@@ -8794,29 +8826,6 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
       [[ ! "$(find "$(report_dir)" -name '.staged-*' | head -1)" ]] || { fail "$FUNCNAME: ${phase}/${sig}: a staged file is left"; return; }
     done
   done
-  pass "$FUNCNAME"
-}
-
-# C. a signal during the scan stops it: the command is over at once, nothing of the scan is left running, the document says why
-case_project_lane_scan_a_signal_stops_the_scan_and_ends_the_command_at_once() {
-  scan_prepare "lane-scan-signalled"
-  lane_instrument || return
-  local pids="${CASE_DIR}/scan-pids" began=${SECONDS} pid live=0
-  SAFE_AUDIT_SCAN_SIGNAL_LANE=TERM SAFE_AUDIT_SCAN_SLEEP=180 SAFE_AUDIT_SCAN_GRANDCHILD="${CASE_DIR}/grandchild-ran" SAFE_AUDIT_SCAN_PIDFILE="${pids}" scan_run
-  assert_status 143 "$FUNCNAME" || return
-  (( SECONDS - began < 90 )) || { fail "$FUNCNAME: the command waited $(( SECONDS - began )) s for a scan it was told to stop"; return; }
-  [[ -s "${pids}" ]] || { fail "$FUNCNAME: the scan never started"; return; }
-  # a process that was killed is still there until its new parent has read its end
-  for _ in $(seq 100); do
-    live=0
-    while read -r pid; do kill -0 "${pid}" 2>/dev/null && live=$((live + 1)); done < "${pids}"
-    (( live )) || break
-    sleep 0.1
-  done
-  (( live == 0 )) || { fail "$FUNCNAME: ${live} process(es) of the scan are still running"; return; }
-  [[ "$(report_jq '[.end, .status, .scan.status, .scan.reason, .passed] | join(" ")')" == "interrupted 143 not_completed interrupted false" ]] || { fail "$FUNCNAME: $(jq -c '[.end,.status,.scan]' "$(report_one)")"; return; }
-  assert_err_contains_fragment "${SCAN_LINE} did not complete (it was interrupted); the project's other ecosystems were not reported" "$FUNCNAME" || return
-  assert_lane_no_leftover "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
@@ -8867,10 +8876,10 @@ case_project_lane_report_a_refusal_names_no_unread_piece() {
 # H. a scan result with no coverage section is unreadable coverage
 case_project_lane_scan_a_result_without_coverage_is_unreadable_coverage() {
   scan_prepare "lane-scan-no-coverage"
-  SAFE_AUDIT_SCAN_NO_COVERAGE=1 scan_run
+  SAFE_AUDIT_SCAN_NO_COVERAGE=1 scan_told
   assert_status 0 "$FUNCNAME" || return
-  assert_err_contains_fragment "${SCAN_LINE} scanner coverage could not be read; that coverage is unknown" "$FUNCNAME" || return
-  [[ "$(report_jq '[.scan.status, .scan.summary.coverage_unreadable] | join(" ")')" == "completed true" ]] || { fail "$FUNCNAME: $(report_jq .scan)"; return; }
+  scan_says "scanner coverage could not be read; that coverage is unknown" "$FUNCNAME" || return
+  [[ "$(jq -r '[.scan.status, .scan.summary.coverage_unreadable] | join(" ")' "$(report_files | xargs ls -t | head -n 1)")" == "completed true" ]] || { fail "$FUNCNAME: the document"; return; }
   pass "$FUNCNAME"
 }
 
@@ -8917,43 +8926,15 @@ case_project_lane_the_ci_line_says_what_it_counts_and_a_skipped_reading_is_not_a
   pass "$FUNCNAME"
 }
 
-case_project_lane_scan_says_when_the_lockfile_it_read_is_not_the_one_this_command_published() {
-  local other="${SCAN_LINE} the lockfile it read is not the one this command published"
-  # the control: the one published, read before and after the scan
-  scan_prepare "lane-scan-published"
-  SAFE_AUDIT_SCAN_CRITICAL=1 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":1}}' scan_run
-  assert_err_not_contains_fragment "the lockfile it read is not" "$FUNCNAME: control" || return
-  # edited while the scan ran, and the scan found nothing: the line is there all the same
-  scan_prepare "lane-scan-during"
-  SAFE_AUDIT_SCAN_TOUCH_LOCKFILE=1 scan_run
-  assert_status 0 "$FUNCNAME: during" || return
-  assert_err_contains_fragment "${other}" "$FUNCNAME: during" || return
-  # edited after the publication and BEFORE the scan began (the scan's own first sample would have taken it for the published one)
-  scan_prepare "lane-scan-before"
-  LANE_EDIT_LOCK_AT_SCAN=1 scan_run
-  assert_status 0 "$FUNCNAME: before" || return
-  assert_err_contains_fragment "${other}" "$FUNCNAME: before" || return
-  # edited before the scan began and put back by the end of it: the scan read the other one at its start
-  scan_prepare "lane-scan-start"
-  LANE_EDIT_LOCK_AT_SCAN=1 SAFE_AUDIT_SCAN_UNDO_EDIT=1 scan_run
-  assert_status 0 "$FUNCNAME: start" || return
-  assert_err_contains_fragment "${other}" "$FUNCNAME: start" || return
-  # a scan that did not complete says it too
-  scan_prepare "lane-scan-failed"
-  SAFE_AUDIT_SCAN_TOUCH_LOCKFILE=1 SAFE_AUDIT_SCAN_STATUS=1 scan_run
-  assert_err_contains_fragment "${other}" "$FUNCNAME: failed" || return
-  pass "$FUNCNAME"
-}
-
 # A scan that outlives its bound leaves nothing running: the bound reaches the scanner's children.
 case_project_lane_scan_bound_reaches_the_scanners_children() {
   scan_prepare "lane-scan-children"
   local marker="${CASE_DIR}/grandchild-ran"
-  SAFE_INSTALL_TIMEOUT_SECONDS=2 SAFE_AUDIT_SCAN_SLEEP=5 SAFE_AUDIT_SCAN_GRANDCHILD="${marker}" scan_run
+  SAFE_INSTALL_TIMEOUT_SECONDS=2 SAFE_AUDIT_SCAN_SLEEP=5 SAFE_AUDIT_SCAN_GRANDCHILD="${marker}" scan_told
   assert_status 0 "$FUNCNAME" || return
   # the scan did start and was stopped at its bound (a case where no scan ran would find no child either)
   [[ "$(grep -c $'^AUDIT\trepo-audit\t' "${LOG_FILE}")" == 1 ]] || { fail "$FUNCNAME: the scan did not run"; return; }
-  assert_err_contains_fragment "${SCAN_LINE} did not complete (it ran past its bound)" "$FUNCNAME" || return
+  scan_says "did not complete (it ran past its bound)" "$FUNCNAME" || return
   sleep 8
   [[ ! -e "${marker}" ]] || { fail "$FUNCNAME: a child of the scan outlived its bound"; return; }
   pass "$FUNCNAME"
@@ -9621,7 +9602,7 @@ case_project_lane_competing_lockfile_appearing_meanwhile_refuses() {
   printf '{}\n' > "${WORK_DIR}/npm-shrinkwrap.json"
   lane_commit
   lane_run 'npm install clean@2.0.0'
-  assert_status 100 "$FUNCNAME" || return
+  lane_stands_case "$FUNCNAME" install 'npm install clean@2.0.0' || return
   assert_err_contains_fragment 'npm-shrinkwrap.json' "$FUNCNAME" || return
   assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
   pass "$FUNCNAME"
@@ -11000,8 +10981,8 @@ case_project_lane_frozen_invocation_is_probed_apart() {
     else
       value=true
     fi
-    # an npm configuration the lane cannot carry: refused, naming it
-    lane_refusal_case "$FUNCNAME: ${key}" install '' 'npm install clean@2.0.0' \
+    # an npm configuration the lane cannot carry, from the environment: refused, naming it
+    lane_refusal_case "$FUNCNAME: ${key}" install '' 'npm install clean@2.0.0' "npm_config_${key//-/_}=${value//\"/}" \
       "NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON={\"package-lock\":true,\"ignore-scripts\":true,\"${key}\":${value}}" "NPM_LOCK_MUTATION_JSON=$(lane_lock kept@1.0.0 clean@2.0.0)" || return
   done
   pass "$FUNCNAME"
@@ -11540,7 +11521,7 @@ case_project_lane_frozen_diagnostics_are_cleaned_and_npms_status_kept() {
   ! grep -qP '[\x00-\x08\x0b-\x1f\x7f]' "${ERR_FILE}" || { fail "$FUNCNAME: a control character reached stderr"; return; }
   # Diagnostic metadata from the configuration probe is cleaned too.
   lane_prepare "lane-config-clean" kept@1.0.0
-  printf '%s\n' '{"cause":"setting_expansion","layer":"user","key":"\u001b[31mevil","variable":"FOO"}' \
+  printf '%s\n' '{"cause":"setting_expansion","layer":"env","key":"\u001b[31mevil","variable":"FOO"}' \
     > "${HOME_DIR}/.stub-discovery.json"
   lane_run 'npm install clean@2.0.0'
   assert_status 100 "$FUNCNAME" || return
@@ -13490,7 +13471,7 @@ case_project_lane_routing_capability_metadata_that_is_malformed_is_a_failed_prob
 # A host or caller npm configuration the lane cannot carry refuses, naming the setting; it is never routed.
 case_project_lane_routing_an_npm_configuration_the_lane_cannot_carry_refuses_naming_it() {
   lane_prepare "lane-config-refuses" kept@1.0.0
-  lane_refusal_case "$FUNCNAME: an install strategy" install 'the npm setting (install-strategy)' 'npm install clean@2.0.0' \
+  lane_refusal_case "$FUNCNAME: an install strategy" install 'the npm setting (install-strategy)' 'npm install clean@2.0.0' npm_config_install_strategy=nested \
     'NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON={"package-lock":true,"ignore-scripts":true,"install-strategy":"nested"}' || return
   lane_prepare "lane-config-refuses-env" kept@1.0.0
   lane_refusal_case "$FUNCNAME: a registry" install 'a registry other than the canonical public one' 'npm install clean@2.0.0' \
@@ -15601,7 +15582,6 @@ lane_named_lock() { lane_lock "$@" | jq -c '.packages[""].dependencies = (.packa
 # A global install keeps no lockfile: npm resolves what the package needs once more, on its own. The gate has npm resolve it
 # before, in scratch, and malice in the result stops the command; an advisory there is said and stops nothing (ticket 752).
 case_npm_global_install_judges_what_the_package_brings() {
-  skip_lockdiff_case "$FUNCNAME" || return
   local lock command='npm install -g clean@2.0.0' said='safe: npm install -g clean@2.0.0: '
   lock="$(lane_named_lock clean@2.0.0 below@1.0.0)"
   lane_prepare "global-closure" kept@1.0.0
@@ -15637,7 +15617,6 @@ case_npm_global_install_judges_what_the_package_brings() {
 # A refusal about a version names the versions that pass and the command for each (ticket 1502). An agent that runs the
 # command of the last line passes, with nobody asked.
 case_project_lane_candidates_the_command_of_the_refusal_passes() {
-  skip_lockdiff_case "$FUNCNAME" || return
   local hits run
   hits="{\"fresh@1.0.0\":${LANE_HIT_MEDIUM},\"fresh@2.1.0\":${LANE_HIT_MEDIUM},\"fresh@1.6.0\":${LANE_HIT_CRITICAL},\"fresh@3.0.0\":[{\"id\":\"MAL-2026-1\",\"severity\":\"critical\",\"malware\":true}]}"
   lane_prepare "lane-candidates" kept@1.0.0 fresh@1.0.0
@@ -15664,7 +15643,6 @@ case_project_lane_candidates_the_command_of_the_refusal_passes() {
 }
 
 case_project_lane_candidates_without_one_that_passes_the_date_is_named() {
-  skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-candidates-wait" kept@1.0.0
   cooldown_registry_start "${CASE_DIR}" fresh@1.0.0=2400 fresh@1.1.0=30 fresh@1.2.0=20
   SAFE_AUDIT_EVIDENCE_HITS="{\"fresh@1.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="$(lane_named_lock kept@1.0.0 fresh@1.2.0)" lane_run 'npm install fresh@1.2.0'
@@ -15684,7 +15662,6 @@ case_project_lane_candidates_without_one_that_passes_the_date_is_named() {
 }
 
 case_project_lane_candidates_a_transitive_package_names_what_brings_it() {
-  skip_lockdiff_case "$FUNCNAME" || return
   local lock
   lane_prepare "lane-candidates-transitive" kept@1.0.0
   cooldown_registry_start "${CASE_DIR}" kept@1.1.0=2400 deep@1.0.0=2400 deep@1.0.1=2400
@@ -15699,7 +15676,6 @@ case_project_lane_candidates_a_transitive_package_names_what_brings_it() {
 }
 
 case_project_lane_candidates_malice_on_one_version_names_the_others_and_a_blocklisted_name_none() {
-  skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-candidates-malice" kept@1.0.0
   cooldown_registry_start "${CASE_DIR}" fresh@1.0.0=2400 fresh@1.0.1=2300
   SAFE_AUDIT_EVIDENCE_HITS='{"fresh@1.0.1":[{"id":"MAL-2026-1","severity":"critical","malware":true}]}' NPM_LOCK_MUTATION_JSON="$(lane_named_lock kept@1.0.0 fresh@1.0.1)" lane_run 'npm install fresh@1.0.1'
@@ -17794,11 +17770,11 @@ case_project_lane_tty3_an_unreadable_reader_result_is_missing_evidence_and_a_con
   lane_prepare "lane-tty3-raw-block" kept@1.0.0
   LANE_PTY=1 LANE_PTY_ANSWERS=$'\n' SAFE_AUDIT_EVIDENCE_RAW='not json' SAFE_AUDIT_SOCKET_CACHED_BLOCKS='["clean@2.0.0"]' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   assert_status 104 "$FUNCNAME: a known block first" || return
-  # a dry run set by npm's effective configuration, once the probe has read it, is never prompted
+  # a dry run set by npm's effective configuration is asked nothing about the finding, as nothing would be installed: at most which route it takes
   lane_prepare "lane-tty3-dry-config" kept@1.0.0
-  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON='{"package-lock":true,"ignore-scripts":true,"dry-run":true}' SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'n\n' npm_config_dry_run=true NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON='{"package-lock":true,"ignore-scripts":true,"dry-run":true}' SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   assert_status 100 "$FUNCNAME: a dry run set by configuration, known to the probe, refuses" || return
-  assert_no_prompt "$FUNCNAME: dry run by configuration" || return
+  ! lane_tty_out | grep -qE 'CVE|override deliberately|anything else cancels' || { fail "$FUNCNAME: dry run by configuration: asked about the finding"; return; }
   pass "$FUNCNAME"
 }
 
@@ -18174,7 +18150,7 @@ case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over() {
   oneshot_confirmable_case "$FUNCNAME: baseline history" 'committed lockfile cannot be parsed' 'npm install clean@2.0.0' || return
   # an ordinary npm setting
   lane_prepare "lane-kind-setting" kept@1.0.0; lane_safe_run_stub
-  NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON='{"package-lock":true,"ignore-scripts":true,"force":true}' oneshot_confirmable_case "$FUNCNAME: ordinary setting" 'force' 'npm install clean@2.0.0' || return
+  npm_config_force=true NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON='{"package-lock":true,"ignore-scripts":true,"force":true}' oneshot_confirmable_case "$FUNCNAME: ordinary setting" 'force' 'npm install clean@2.0.0' || return
   pass "$FUNCNAME"
 }
 
@@ -19952,10 +19928,10 @@ main() {
     case_stand_in_auditor_answers_the_contract \
     case_project_lane_sends_the_socket_reader_only_what_it_asks \
     case_project_lane_scan_report_prints_critical_findings_by_ecosystem_and_coverage_failures_and_keeps_the_status \
+    case_project_lane_scan_goes_on_after_the_command_and_the_next_one_says_what_it_found \
     case_project_lane_scan_faults_leave_the_exit_status_exactly_as_it_is \
     case_project_lane_scan_the_last_complete_one_stands_for_a_day \
     case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_document_holds \
-    case_project_lane_scan_a_signal_stops_the_scan_and_ends_the_command_at_once \
     case_project_lane_a_signal_after_a_publication_says_so \
     case_project_lane_report_two_bundled_members_of_two_hosts_are_two_rows \
     case_project_lane_report_a_refusal_names_no_unread_piece \
@@ -19976,7 +19952,6 @@ main() {
     case_project_lane_report_a_document_that_cannot_be_written_is_one_line_and_changes_no_status \
     case_project_lane_report_with_the_switch_off_nothing_is_written \
     case_project_lane_the_ci_line_says_what_it_counts_and_a_skipped_reading_is_not_a_failed_one \
-    case_project_lane_scan_says_when_the_lockfile_it_read_is_not_the_one_this_command_published \
     case_project_lane_scan_bound_reaches_the_scanners_children \
     case_project_lane_scan_ignores_a_scanner_the_environment_names \
     case_project_lane_scan_runs_after_a_publication_only_and_after_the_lock_is_released \

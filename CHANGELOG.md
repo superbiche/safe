@@ -56,7 +56,7 @@
 
 - Project lanes: a refusal about a version (inside the cooldown, a critical or high advisory it introduces, malice on that version) comes with the versions that pass, each with its date, why it passes, whether it crosses a major version, and the exact command. The last line names the command to run, and an agent runs it without the operator. When no version passes, the first that will is named with its date.
 
-- Project lanes: a project is scanned at most once a day. A command that finds a complete scan less than 24 hours old gives its date and its counts in one line, and says when the lockfile changed since. A scan kept by `safe audit repo-audit` now names the directory it read (`project`).
+- Project lanes: no command waits for the project scan. At most once a day for a project, a command starts it on its own, with the lowest priority, and ends; the next command says in one line what it found and whether the lockfile changed since. `safe status` lists the projects whose last scan did not complete. A scan kept by `safe audit repo-audit` now names the directory it read (`project`).
 
 - Security: `npm install -g`, `npm update -g <package>` and the `npm:` tools of mise are judged with what they bring. npm resolves the dependencies once before, in scratch; a blocklist entry, a malware record or a cached Socket block among them stops the command, and their advisories are said on one line. When npm cannot make that plan, one line says so and the command goes on as before.
 

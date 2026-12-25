@@ -414,6 +414,7 @@ run_gate() {
       "${LAYOUT}/safe" gate npm -- "$@"
   ) >"${CASE}/stdout" 2>"${CASE}/stderr" </dev/null || rc=$?
   LAST_RC="${rc}"
+  safe_test_scans_done "${ROOTS}/data"
 }
 
 run_gate_with_marker() {
@@ -426,6 +427,7 @@ run_gate_with_marker() {
       "${LAYOUT}/safe" gate npm -- "$@"
   ) >"${CASE}/stdout" 2>"${CASE}/stderr" </dev/null || rc=$?
   LAST_RC="${rc}"
+  safe_test_scans_done "${ROOTS}/data"
 }
 
 # Assert that no public evidence (OSV packages or Socket roots/cached) carries a given package name.

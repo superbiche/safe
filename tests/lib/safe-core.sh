@@ -259,6 +259,14 @@ safe_test_write_roots() {
 # safe_test_root <layout-dir> <key> : the root a layout's record names (a suite reads its paths from here, never from a variable)
 safe_test_root() { sed -n "s/^$2=//p" "$1/safe-roots"; }
 
+# safe_test_scans_done <data root>: waits for the project scans that commands of the lanes left behind. Each holds its project's lock until it ends.
+safe_test_scans_done() {
+  local lock
+  for lock in "$1"/project-lane/scans/*.lock; do
+    [[ ! -e "$lock" ]] || flock -w 60 "$lock" true || { printf 'a project scan still runs after 60 s: %s\n' "$lock" >&2; return 1; }
+  done
+}
+
 # safe_test_set_aside <layout-dir> <program>: moves a program of a layout to <program>.real, for a suite that puts a stand-in in its place and still wants the real one for some commands.
 # A program is chosen by the name it is started under, so its .real starts it under its own.
 safe_test_set_aside() {

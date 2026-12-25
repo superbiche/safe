@@ -37,7 +37,7 @@ func (r *Run) publish() *Stop {
 		if stop := r.recordPlan(); stop != nil {
 			return stop
 		}
-		r.facts.published = "unchanged"
+		r.facts.published, r.facts.settled = "unchanged", true
 		r.Say("the installed tree is already the one of the judged %s: nothing was installed", r.Manager.Lockfile())
 		return nil
 	}
@@ -59,12 +59,7 @@ func (r *Run) publish() *Stop {
 	if r.Plan.LockOnly {
 		r.facts.published = "lockfile"
 	}
-	r.step("scan")
-	if kept {
-		r.startScan(keptLimit)
-	} else {
-		r.startScan(scanLimit)
-	}
+	r.facts.settled = true
 	r.logPrivate()
 	if !r.Plan.LockOnly {
 		// The tree is in place: only now is anything recorded about it.

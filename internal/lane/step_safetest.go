@@ -19,8 +19,7 @@ var kinds = map[string]string{"bind": "CORE_BIND_ARGS", "baseline": "CORE_BASELI
 
 // step writes what a step was given to the file lane_log, and the lane's
 // process to lane_pid, then does what lane_at.<step> says: sleep:<seconds>,
-// signal, edit-lock, or run:<program> for a change somebody else makes at that
-// moment.
+// signal, or run:<program> for a change somebody else makes at that moment.
 func (r *Run) step(name string, given ...string) {
 	if path, ok := seam.Value("lane_log"); ok && kinds[name] != "" {
 		for i, value := range given {
@@ -46,8 +45,6 @@ func (r *Run) step(name string, given ...string) {
 		if err := exec.Command(with).Run(); err != nil {
 			panic(err)
 		}
-	case "edit-lock":
-		appendTo(r.Project+"/"+r.Manager.Lockfile(), " ")
 	}
 }
 

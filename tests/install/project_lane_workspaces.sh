@@ -401,6 +401,7 @@ run_gate_npm() {
   : > "${WORK}/err"
   GATE_RC=0
   ( cd "${cwd}" && PATH="${FAKEBIN}:/usr/bin:/bin" "${LAYOUT}/safe" gate npm -- "$@" ) >"${WORK}/out" 2>"${WORK}/err" </dev/null || GATE_RC=$?
+  safe_test_scans_done "${ROOTS_DIR}/data"
 }
 
 # Helper to build a 2-member workspace project on disk and commit it in git.

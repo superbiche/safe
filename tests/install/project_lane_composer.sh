@@ -97,7 +97,7 @@ caller() {
     HTTPS_PROXY="http://127.0.0.1:${PORT}" HTTP_PROXY="http://127.0.0.1:${PORT}" COMPOSER_CAFILE="${WORK}/cert.pem" "$@"
 }
 # lane <composer words>: through the lane, in the project. Sets RC and OUT.
-lane() { OUT="$(cd "${PROJ}" && caller ${MORE_ENV[@]+"${MORE_ENV[@]}"} "${LAYOUT}/${LANE[0]}" "${LANE[@]:1}" "$@" 2>&1 </dev/null)"; RC=$?; }
+lane() { OUT="$(cd "${PROJ}" && caller ${MORE_ENV[@]+"${MORE_ENV[@]}"} "${LAYOUT}/${LANE[0]}" "${LANE[@]:1}" "$@" 2>&1 </dev/null)"; RC=$?; safe_test_scans_done "${CASE}/roots/data"; }
 LANE=(safe-composer-lane)
 # plain <composer words>: Composer itself, to make a state a case starts from.
 plain() { (cd "${PROJ}" && caller COMPOSER_HOME="${CASE}/plain-home" COMPOSER_CACHE_DIR="${CASE}/plain-cache" COMPOSER_POLICY_ADVISORIES_BLOCK=0 "${REAL_COMPOSER}" --no-interaction --quiet "$@" 2>&1 </dev/null); }
