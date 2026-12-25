@@ -156,3 +156,15 @@ func TestLongLinesDoNotHideConfiguredRegistries(t *testing.T) {
 		t.Errorf("locked npmrc after long line: err=%v public=%v", err, s.public("left"))
 	}
 }
+
+func TestCustomGoProxyDoesNotAskPublicProxy(t *testing.T) {
+	d := newDesk(t, "GOPROXY=https://goproxy.corp.example")
+	d.answers["https://proxy.golang.org/corp.example/secret-mod/@latest"] = `{"Version":"v1.0.0"}`
+	r := d.resolve(d.question(t, auditcli.PackageArgs{Spec: "corp.example/secret-mod", Ecosystem: "go"}))
+	if r.ok || len(d.asked) != 0 {
+		t.Errorf("custom GOPROXY resolved %+v, asked %q", r, d.asked)
+	}
+	if code, _, errOut := d.run(d.Package, "corp.example/secret-mod", "--ecosystem", "go", "--gate", "install"); code != exitWarn {
+		t.Errorf("gate with custom GOPROXY: exit %d, want %d\n%s", code, exitWarn, errOut)
+	}
+}
