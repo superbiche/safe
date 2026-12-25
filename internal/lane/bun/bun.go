@@ -222,6 +222,10 @@ func (c *command) start(r *lane.Run) *lane.Stop {
 			return lane.Broken("cannot prepare lane storage", "fix temporary storage and retry")
 		}
 	}
+	// Bun answers some questions in a project only.
+	if lane.WriteFile(r.Scratch+"/neutral/package.json", []byte("{}\n")) != nil {
+		return lane.Broken("cannot prepare the settings of Bun", "fix temporary storage and retry")
+	}
 	c.rt.environment(r.Gate.Host.Caller, nil)
 	version, code := c.rt.ask("--version")
 	if code != 0 || !release.MatchString(version) {

@@ -21,7 +21,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PASS=0
 FAIL=0
 LEFT=253 # laneHandOver of cmd/safe-core
-SHORT=" frozen repair workspaces age store "
+SHORT=" frozen repair workspaces age store trusted "
 pass() { printf 'ok - %s\n' "${LABEL:-}$1"; PASS=$((PASS + 1)); }
 fail() { printf 'FAIL - %s\n' "${LABEL:-}$1" >&2; FAIL=$((FAIL + 1)); }
 
@@ -360,6 +360,21 @@ case_packages() {
   audit '.advisories["patched@1.0.0"] = '"${MALWARE}"
   lane install
   expect "a patched package is judged as the registry's" 104 "patched"
+}
+
+# Bun has a list of packages it trusts in a project that names none, and bun pm trust refuses those.
+case_trusted() {
+  setup trusted
+  packages '{"esbuild":{"1.0.0":{"manifest":{"scripts":{"postinstall":"echo ran > ran.txt"}}}},"other":{"1.0.0":{"manifest":{"scripts":{"postinstall":"echo ran > ran.txt"}}}}}'
+  manifest '{"name":"app","dependencies":{"esbuild":"1.0.0","other":"1.0.0"}}'
+  lockfile
+  lane install
+  expect "the scripts of both are named" 0 "to run them: bun pm trust other; bun run --cwd node_modules/esbuild postinstall;"
+  fails "and none ran" test -e "${PROJ}/node_modules/esbuild/ran.txt" -o -e "${PROJ}/node_modules/other/ran.txt"
+  plain run --cwd node_modules/esbuild postinstall >/dev/null
+  holds "the command for the one Bun trusts runs it" test -e "${PROJ}/node_modules/esbuild/ran.txt"
+  plain pm trust other >/dev/null
+  holds "and so does the other" test -e "${PROJ}/node_modules/other/ran.txt"
 }
 
 case_age() {
