@@ -638,7 +638,7 @@ JSON
   run_live_pty "${l_bin}" $'y\n' ci
   if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@conf/lib/package.json" ]] \
     && grep -q 'PRIVATE_TTY_OVERRIDE.*cause=conflict' "${RUN_DATA}/audit.log" \
-    && [[ ! -e "${RUN_CFG}/install-known.json" ]] && assert_no_public_name '@conf/lib'; then
+    && jq -e '.packages == {}' "${RUN_CFG}/install-known.json" >/dev/null && assert_no_public_name '@conf/lib'; then
     pass "${ver}: L4 conflict confirmed at operator terminal ends in verified publication"
   else
     fail "${ver}: L4 PTY confirm rc=${LAST_RC} out=$(cat "${CASE}/pty.out")"

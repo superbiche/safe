@@ -439,6 +439,9 @@ run_gate_with_marker() {
   LAST_RC="${rc}"
 }
 
+# No install is remembered and no package is pinned. Registering the private registry created both stores, empty.
+nothing_is_recorded() { jq -es 'map(.packages) == [{}, {}]' "${RUN_CFG}/install-known.json" "${RUN_CFG}/host-allow.json" >/dev/null; }
+
 # Assert that no public evidence (OSV packages or Socket roots/cached) carries a given package name.
 assert_not_in_public_requests() {
   local needle="$1"
@@ -663,7 +666,7 @@ fi
 run_gate_pty $'@corp/lib@1.0.0\n' ci
 if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" ]] \
   && grep -q 'BLOCK_TTY_OVERRIDE.*signal=private_origin' "${RUN_DATA}/audit.log" \
-  && [[ ! -e "${RUN_CFG}/install-known.json" && ! -e "${RUN_CFG}/host-allow.json" ]] \
+  && nothing_is_recorded \
   && assert_not_in_public_requests '@corp/lib'; then
   pass "c3_namesake: PTY typed override installs once, logs BLOCK_TTY_OVERRIDE, records nothing, zero public requests"
 else
@@ -731,7 +734,7 @@ run_gate_pty $'y\n' ci
 if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@conf/lib/package.json" && -f "${PROJ}/node_modules/pub/package.json" ]] \
   && grep -q 'PRIVATE_TTY_OVERRIDE.*cause=conflict' "${RUN_DATA}/audit.log" \
   && grep -q 'not recorded as judged: a private-origin review was confirmed' "${CASE}/pty.out" \
-  && [[ ! -e "${RUN_CFG}/install-known.json" && ! -e "${RUN_CFG}/host-allow.json" ]] \
+  && nothing_is_recorded \
   && assert_not_in_public_requests '@conf/lib'; then
   pass "c4_conflict: PTY [y] confirmation ends in verified publication, logs PRIVATE_TTY_OVERRIDE, records nothing"
 else
