@@ -18,14 +18,14 @@
 # by the home's tool configuration; no PATH holds another.
 #
 # Entries (the gate's call, the consumer):
-#   scanner-batch --evidence                          safe-core project-decide --evidence
+#   scanner-batch --evidence                          the lane's `decide`
 #   package-audit --evidence-only (cache, no roots)   the lane's `socket_cache_doc`
 #   package-audit --evidence-only (named roots)       the lane's `socket_roots_doc`
-#   lane-acceptances                                  the lane's `judge` (and safe-core project-decide --acceptances)
+#   lane-acceptances                                  the lane's `judge` (and its `decide`, with the acceptances in a file)
 #   lane-revoke                                       the lane's `revoke`
 #   package-audit <spec> --gate install --op install  the lane's `audit_roots` (the receipt it leaves: the lane's `receipt`)
 #   package-audit <spec> --ecosystem npm --json       safe-run host-allow review and the Go reader for add --accept-block
-#   repo-audit . --deps-only --result-out             the lane's `scan_report` (safe-core project-scan-summary)
+#   repo-audit . --deps-only --result-out             the lane's `scan_report` (and its `scan_summary`)
 #   record-installed, safe-run host-allow add         operator terminal only: refuse in an agent session, called as the gate calls them
 
 set -euo pipefail
@@ -177,14 +177,14 @@ lockfile_of() { # <file> <name@version>...
     done
     printf '}}\n'; } > "$file"
 }
-# the decision of the core for an evidence document (and optional Socket and acceptances documents): prints its exit
+# the lane's decision for an evidence document (and optional Socket and acceptances documents): prints its exit
 decide() { # <lockfile> <evidence> [<socket>] [<acceptances>]
   local lock="$1" ev="$2" rc=0
   local -a args=()
   args=(--no-baseline --evidence "$ev")
   [[ -z "${3:-}" ]] || args+=(--socket "$3")
   [[ -z "${4:-}" ]] || args+=(--acceptances "$4")
-  "$SAFE_TEST_CORE" project-decide "${args[@]}" "$lock" >"$CASE/decision.json" 2>"$CASE/decision.err" || rc=$?
+  lane_call decide "${args[@]}" "$lock" >"$CASE/decision.json" 2>"$CASE/decision.err" || rc=$?
   printf '%s' "$rc"
 }
 
@@ -328,7 +328,7 @@ case_acceptances() {
   printf '{}' > "$CASE/graph.json"
   lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-none.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || true
   local rc_none=0
-  "$SAFE_TEST_CORE" project-decide --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" >/dev/null 2>&1 || rc_none=$?
+  lane_call decide --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" >/dev/null 2>&1 || rc_none=$?
   # with the operator's standing tolerance of the cause, the real door answers an acceptance and the gate's judging clears the finding
   write_config '{"install":{"cooldown_days":0,"auto_allow":true,"auto_allow_tolerate":["socket_low_score"],"socket":{"mode":"always","cache_ttl_days":7}}}'
   local rc_with=0
@@ -543,13 +543,13 @@ case_scan() {
   scan_variant partial project_partial || return
   scan_variant syft_skipped project_syft_skipped || return
   unset STUB_SYFT_NOTE
-  # the statuses of the scan's own results, taken from the fixtures (no second list), against the summary the core makes of them and the
+  # the statuses of the scan's own results, taken from the fixtures (no second list), against the summary the lane makes of them and the
   # lines the gate prints from the summary: every scanner that is not ok is named, with its status, and none is "other"
   local variant ok=1 gaps summary lines
   for variant in ok unsupported workspace_covered workspace_ahead error skipped partial syft_skipped; do
     gaps="$(jq -c '[((.tool_status // {}) | to_entries[] | select(.value.status != "ok") | {scanner: .key, status: .value.status}),
                     (.ecosystem_audits[]? | select(.status != "ok" and .status != "covered") | {scanner, status})] | unique' "$REAL_DIR/scan_result/$variant.json")"
-    summary="$("$SAFE_TEST_CORE" project-scan-summary --result "$REAL_DIR/scan_result/$variant.json" 2>/dev/null)" || { printf 'scan %s: the summary failed\n' "$variant" >&2; ok=0; continue; }
+    summary="$(lane_call scan_summary "$REAL_DIR/scan_result/$variant.json" 2>/dev/null)" || { printf 'scan %s: the summary failed\n' "$variant" >&2; ok=0; continue; }
     [[ "$(jq -c '.coverage_gaps | sort_by(.scanner, .status)' <<<"$summary")" == "$(jq -c 'sort_by(.scanner, .status)' <<<"$gaps")" && "$(jq '.coverage_other' <<<"$summary")" == 0 ]] \
       || { printf 'scan %s: the scan says %s, the summary names %s (other: %s)\n' "$variant" "$gaps" "$(jq -c .coverage_gaps <<<"$summary")" "$(jq .coverage_other <<<"$summary")" >&2; ok=0; }
     lines="$(jq -c '{status: "completed", reason: "", summary: ., lockfile_published: true}' <<<"$summary" | scan_lines 2>&1)" || { printf 'scan %s: the gate cannot read the summary\n' "$variant" >&2; ok=0; continue; }
@@ -753,7 +753,7 @@ requests_project() { # <label> <name@version>...: a project of public identities
   mkdir -p "$CASE/project"
   printf '{"name":"demo","version":"1.0.0"}\n' > "$CASE/project/package.json"
   lockfile_of "$CASE/project/package-lock.json" "$@"
-  "$SAFE_TEST_CORE" project-graph --project-root "$CASE/project" "$CASE/project/package-lock.json" > "$CASE_SCRATCH/target-graph.json" 2>"$CASE/graph.err" \
+  lane_call graph "$CASE/project/package-lock.json" > "$CASE_SCRATCH/target-graph.json" 2>"$CASE/graph.err" \
     || { cat "$CASE/graph.err" >&2; fail "requests ($label): the target graph cannot be built"; return 1; }
   { printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":['
     local first=1
@@ -937,10 +937,10 @@ case_stand_in_socket() {
 }
 
 
-# the consumer of a scan's result: the core's summary of it and the lines the gate prints from the summary
+# the consumer of a scan's result: the lane's summary of it and the lines the gate prints from the summary
 consume_scan() { # <result file> <out>
   local summary lines
-  summary="$("$SAFE_TEST_CORE" project-scan-summary --result "$1" 2>/dev/null)" || summary=null
+  summary="$(lane_call scan_summary "$1" 2>/dev/null)" || summary=null
   lines="$(jq -c '{status: "completed", reason: "", summary: ., lockfile_published: true}' <<<"$summary" | scan_lines 2>&1)" || lines="the gate cannot read the summary"
   jq -S -n --argjson s "$summary" --arg l "$lines" '{summary: $s, lines: $l}' > "$2"
 }

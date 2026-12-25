@@ -60,12 +60,15 @@ trail for intentional updates that bypass package-manager safeguards.
 
 ## Direction: Go
 
-`safe-core` (`cmd/safe-core`) hosts the logic migrating from Bash to Go.
-For example, `internal/scanreport` builds and renders audit reports from
-finished artifacts. `internal/projectlane` reads those reports for the install
-paths and judges npm project changes. Other Go packages handle lockfile
-diffs, package verdicts, tool discovery, tree checks and strict JSON parsing.
-See the [migration map](maps/safe-go-migration.md) for the current split.
+Every program is `safe-core` (`cmd/safe-core`) under another name, one package
+per concern below `internal/`: `projectlane` judges what a command introduces and
+binds it, `lane` runs a command through that, `gate` holds the wrappers,
+`pkgaudit` and `treescan` audit, `scanreport` renders the reports, `lockdiff`
+reads lockfiles. No program starts a command of `safe-core`: the few it answers
+under its own name are the installer's, the operator's (`ci-delta`,
+`install-sync`, `one-shot-store`, `repeated-members`) and the ones the suites put
+beside the real npm (`safe-core` alone prints the list).
+See the [migration map](maps/safe-go-migration.md) for how it came here.
 
 The first Go lane, `binary-audit` (the `release-review` composite, 1.34.0 to
 1.66.1), was removed after 1.66.1 with its only consumer: release binaries are
@@ -76,12 +79,14 @@ as not advisory-audited.
 ### Project lane: the binding transaction
 
 Unless the operator switched it off (`install.project_lane` is `false`, see
-[configuration](configuration.md)) the gate calls these commands for npm project commands (`install`, `update`, `ci`, `dedupe`, `prune`); with the switch off nothing calls them. Where each refusal of the lane leaves the operator is the table in [configuration](configuration.md#the-npm-project-lane-where-each-refusal-leaves-the-operator). The lane's own order of
+[configuration](configuration.md)) every npm project command (`install`, `update`, `ci`, `dedupe`, `prune`) goes through this transaction. Where each refusal of the lane leaves the operator is the table in [configuration](configuration.md#the-npm-project-lane-where-each-refusal-leaves-the-operator). The lane's own order of
 steps is `internal/lane/run.go`, and what a manager brings to it is in `internal/lane/doc.go`. The
 project lane judges an npm command on what it introduces and must then
-install exactly what was judged. That last step is `safe-core project-bind`
+install exactly what was judged. That last step is `projectlane.Bind`
 (`internal/projectlane/transaction.go`), and the tree check it relies on is
-`safe-core project-tree` (`internal/projectlane/tree.go`), usable on its own.
+`VerifyTree` (`internal/projectlane/tree.go`). The lane calls both in its own
+process; `safe-core project-bind` and `safe-core project-tree` run each by itself,
+for the live suites.
 Linux only (it is built on descriptor-relative operations, `renameat2` and
 `/proc`); elsewhere `project-bind` refuses.
 
@@ -97,14 +102,13 @@ and that it is left either as it was or as judged.
 
 `project-bind --project <dir> (--lock-fd <n> | --take-lock) --state-dir <dir>
 --publish <rel>=<file>... --copy <rel>=<file>... --live <rel>=(sha256:<hex>|absent)...
-(--env-fd <n> | --env-file <file>) --os <os> --cpu <cpu> [--libc <libc>] [--omit dev|optional|peer]...
+--env-file <file> --os <os> --cpu <cpu> [--libc <libc>] [--omit dev|optional|peer]...
 -- <absolute command> [<arg>...]` takes the judged manifests and lockfile
 (`--publish`), the judged configuration (`--copy`), the digest of every project
 input as it was judged (`--live`, which must include `npm-shrinkwrap.json=absent`:
 the competing lockfile name), the whole environment of the install command
-(NUL-separated `KEY=VALUE`, with no inherited entries). The lane supplies an
-anonymous pipe with `--env-fd`. The binder consumes and closes the descriptor
-before it starts the transaction. Standalone callers can supply `--env-file`.
+(`--env-file`: NUL-separated `KEY=VALUE`, with no inherited entries; the lane
+hands over its own and writes no file).
 It also takes safe's own state directory (`--state-dir`, outside the project: where the record of each
 staging directory it creates is kept) and the selection the install was probed
 with. It prints one versioned document (`schema_version` 1, the same members
@@ -212,8 +216,8 @@ and 12.2.3, `npm install` on such a copy keeps the changed file, `npm ci` restor
 and `project-tree` accepts both trees, since it compares identities and not content.
 
 **Files-only publication** (`project-bind --files-only --project <dir> (--lock-fd <n> |
---take-lock) --state-dir <dir> --publish ... [--copy ...] --live ...`, with neither
-environment option, selection nor command: usage error otherwise) is the gate's `npm install
+--take-lock) --state-dir <dir> --publish ... [--copy ...] --live ...`, with no
+environment, selection or command: usage error otherwise) is the gate's `npm install
 --package-lock-only`. It runs the same transaction without its install and tree
 steps: the lock, the sweep of recorded leftovers, the live inputs against their
 judged digests, the staging directory and its atomic-exchange probe, then publication
@@ -222,17 +226,13 @@ everything and the undo, all unchanged. The tree root is neither read nor touche
 (`publication.tree` is `old`, `install.ran` false, `verification` null). It exists so
 that a lockfile-only command is bound by exactly the checks a full one is.
 
-**The recorded baselines** are kept by `safe-core project-baseline record --state-dir <dir>
---project <canonical dir> --name <lockfile> --file <file>` and `... read (--digest <sha256> [--out <file>]`, see [configuration](configuration.md) for the layout, what makes a
-record trusted and the rule of choice. `record` exits 0 or 3 (it cannot be stored); `read` exits
-0 (a trusted record is stored under that digest; with `--out` its bytes are written, without it only
-the match is asked) or 4 (none: nothing recorded, or what is there is not
-trusted: an untrusted record is named on stderr as ignored and is never an error). Two small
-helpers serve the gate: `project-lockfile-admit <lockfile>` (the binder's own lockfile admission
-on a lockfile that has not been judged: exit 0, or 30 with the reason) and `git-tree-entry
---hash-bytes <20|32> --name <name>` (reads a raw git tree on stdin, validates every entry, refuses a
-tree too large to read whole, and prints the entry's RAW mode and id) and `exact-versions` (every
-version of an evidence request checked as a whole string).
+**The recorded baselines** are kept by `RecordBaseline` and `ReadRecorded`
+(`internal/projectlane/baseline.go`); see [configuration](configuration.md) for the layout, what makes a
+record trusted and the rule of choice. A record that is not trusted is named on stderr as ignored and
+is never an error. The lockfile committed at the head is read from git's raw tree objects
+(`internal/lane/git.go`): every entry of a tree is validated, and one too large to read whole is refused,
+never read in part. `safe-core project-lockfile-admit <lockfile>` runs the binder's own lockfile admission
+on a lockfile that has not been judged (exit 0, or 30 with the reason).
 
 **The lock** is the caller's: the gate takes `flock(LOCK_EX)` on the project
 directory before it reads anything and keeps it until it exits, so `project-bind`
@@ -247,12 +247,9 @@ working locks is not mistaken for a busy project. Give the lock's open file
 description to exactly one binder at a time: two binders inheriting the same
 description both pass the proof.
 
-During projection and the frozen check, `safe-core env-exec --env-fd <n>`
-reads and closes an anonymous pipe, checks the supplied entry count,
-enters the selected working directory and replaces itself with the Node
-process using the supplied environment. The binder seals inherited descriptors
-for its child. `env-exec` closes the environment pipe and preserves the other
-inherited descriptors. The Node runner starts the selected
+During projection and the frozen check the lane starts Node by itself, in the
+selected directory and with the environment it built from nothing
+(`internal/lane/npm/runtime.go`). The Node runner starts the selected
 npm with that same environment. In staging the Node runner rechecks the
 complete configuration against the frozen check and the operator config
 files against the identities recorded at the audit. The runner holds staging
@@ -403,17 +400,16 @@ run from the workspace root.
 ### Project lane: the tarballs of the packages that bundle others
 
 Ticket 2601; what it refuses is in [configuration](configuration.md). npm fetches and Go reads, so no HTTP client, credential or
-registry rule is duplicated. `safe-core project-bundles --list <lockfile>` prints the registry artifacts that cover a bundled
+registry rule is duplicated. `ListBundleCovers` (`internal/projectlane/bundles.go`) names the registry artifacts that cover a bundled
 entry, each with an `id` made of its name, version, location and integrity. `Run.readBundles` (`internal/lane/judge.go`)
 runs `npm pack` once per artifact into `<dir>/<id>/` with the npm and the configuration of
-its caller. `safe-core project-bundles --tarballs <dir> <lockfile>` (`internal/projectlane/bundles.go`) prints one reading per
+its caller. `ReadBundles` gives one reading per
 bundled entry: a `reason` when the tarball does not hold it as stated, a `gap` when that could not be established, neither when it
 does. It opens each tarball without following a link, compares its bytes with the integrity first (the strongest algorithm it names,
 as npm does), and reads the archive as npm unpacks it: the first path component is dropped, a link is no
-`package.json`, and a path written twice must agree each time. `project-decide --bundles <file>` turns the readings into
-unbound entries and `bundle` gaps; which entries need one comes from the judged graph, so an entry the document leaves out counts as not read. The
-covering artifact of an entry is found by one function, `lockdiff.CoveringPath`, for the comparison of two lockfiles, the binding and
-this reading.
+`package.json`, and a path written twice must agree each time. The decision (`Decide`) turns the readings into
+unbound entries and `bundle` gaps; which entries need one comes from the judged graph, so an entry with no reading counts as not read. The
+covering artifact of an entry is found by one function, `lockdiff.CoveringPath`, for the binding and for this reading.
 
 ### Project lane: the entries of the auditor it calls
 
@@ -424,10 +420,10 @@ defined once in `tests/lib/lane_auditor_shapes.json`, and every stand-in a suite
 
 | entry | the gate hands it | the consumer |
 |---|---|---|
-| `scanner-batch --evidence` | the identities of the plan and the names to check against the blocklist | `safe-core project-decide --evidence` |
+| `scanner-batch --evidence` | the identities of the plan and the names to check against the blocklist | `ReadEvidence`, then `Decide` (`internal/projectlane`) |
 | `package-audit --ecosystem npm --evidence-only` (no roots) | the identities whose cached Socket result may block | `cachedBlocks` (`internal/lane/socket.go`) |
 | `package-audit --ecosystem npm --evidence-only` (named roots) | the named roots | `socketResults` (`internal/lane/socket.go`) |
-| `lane-acceptances` | the artifacts the decision left outstanding | `safe-core project-decide --acceptances` |
+| `lane-acceptances` | the artifacts the decision left outstanding | `ReadAcceptances`, then `Decide` again (`internal/projectlane`) |
 | `lane-revoke` | the identities adverse evidence touches, with whether the operator's own authority cleared every adverse signal (`own_cleared`) | `Run.revoke` (its reading of `.revoked`) |
 | `package-audit <spec> --gate install --op install` | a named root, after a verified publication | its exit, and the receipt it leaves (`Run.receipt`) |
 | `package-audit <spec> --ecosystem npm --json` | the audit `safe-run host-allow add` runs before it writes (closed stdin, no initialisation) | `safe-run host-allow review` and the grant's preflight (`.verdict`, `.warn_causes`, `.block`, `.resolved_versions`) |

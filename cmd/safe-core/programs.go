@@ -9,7 +9,7 @@ import (
 
 // One binary carries every program of safe. The name it was started under
 // selects the program, as the installed links do. Any other name is
-// safe-core, whose commands the programs and the suites call.
+// safe-core and its own commands (main.go).
 //
 // argv0 is the caller's to choose, so the choice grants nothing: every
 // program applies its own checks.

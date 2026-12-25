@@ -32,6 +32,8 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 # cases are skipped, as the contract case below always was.
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
+# shellcheck source=tests/lib/lane-calls.sh
+. "$ROOT/tests/lib/lane-calls.sh"
 SC_OK=0
 if safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core-ev" 2>/dev/null; then SC_OK=1; fi
 # the reader finds its core beside itself and nowhere else (ticket 1682): a copy of the components is laid out with the built core beside them;
@@ -1309,7 +1311,7 @@ case_evidence_unreadable_blocklist_fails_closed() {
 case_evidence_document_is_read_by_the_decision() {
   # The two sides of the contract in one run: the evidence this mode writes,
   # untouched (the standing acceptances are a separate input of the decision),
-  # is a document safe-core's decision reads; its exit status is the
+  # is a document the lane's decision reads; its exit status is the
   # outcome's; a malformed answer on the target side is Missing evidence there.
   setup_case ev-contract
   MOCK_BATCH_FIXTURE="$FIXDIR/batch-ev-contract.json"
@@ -1322,15 +1324,15 @@ case_evidence_document_is_read_by_the_decision() {
   jq -n --arg sri "$sri" '{lockfileVersion: 3, packages: ({"": {name: "root"}} + ([["crit","1.0.0"],["mal","1.0.0"],["fine","1.0.0"]] | map({key: ("node_modules/" + .[0]),
     value: {version: .[1], resolved: ("https://registry.npmjs.org/" + .[0] + "/-/" + .[0] + "-" + .[1] + ".tgz"),
             integrity: $sri}}) | from_entries))}' > "$lock"
-  out=$("$SAFE_TEST_CORE" project-decide --no-baseline --evidence "$evidence" "$lock") || rc=$?
+  out=$(lane_step decide --no-baseline --evidence "$evidence" "$lock") || rc=$?
   if [[ "$rc" == "104" ]] \
     && jq -e '.outcome == {status:"stopped",class:"malice",exit:104}
         and (.malice | length == 1 and .[0].name == "mal" and .[0].versions == ["1.0.0"] and .[0].id == "MAL-2026-1")
         and (.advisories.introduced | length == 1 and .[0].name == "crit" and .[0].class == "blocking")' <<<"$out" >/dev/null; then
-    pass "evidence: the document the mode writes is the one safe-core project-decide reads, unmodified, and the exit is the outcome's"
+    pass "evidence: the document the mode writes is the one the lane's decision reads, unmodified, and the exit is the outcome's"
   else
     printf 'rc=%s out=%s\n' "$rc" "$out" >&2
-    fail "evidence: the document the mode writes is the one safe-core project-decide reads, unmodified, and the exit is the outcome's"
+    fail "evidence: the document the mode writes is the one the lane's decision reads, unmodified, and the exit is the outcome's"
   fi
 }
 

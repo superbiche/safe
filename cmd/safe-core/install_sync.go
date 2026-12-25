@@ -7,12 +7,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
 	"reflect"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/superbiche/safe/internal/jsonfile"
@@ -261,7 +263,10 @@ func installSync(args []string, out, stderr io.Writer) int {
 	if !refreshInstalls(r, stderr) {
 		return 1
 	}
-	return writeToolFields(out, []string{installSchema, "publish"})
+	if _, err := io.WriteString(out, installSchema+"\x00publish\x00end\x00"); err != nil {
+		return 3
+	}
+	return 0
 }
 
 // A peerInstall is one decision from the current statement of a peer.
@@ -301,4 +306,19 @@ func peerInstalls(r roots.Roots, self string, stderr io.Writer) ([]peerInstall, 
 		}
 	}
 	return all, nil
+}
+
+// readReportFile reads one finished regular file, never through a link and
+// never waiting on a pipe.
+func readReportFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("expected a regular file")
+	}
+	return io.ReadAll(f)
 }

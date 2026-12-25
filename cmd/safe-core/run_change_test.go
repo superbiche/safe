@@ -115,7 +115,7 @@ func TestScriptReview(t *testing.T) {
 			var buf bytes.Buffer
 			var display io.Writer = &buf
 			if tc.label == "broken terminal" {
-				display = brokenGateOutput{}
+				display = failedDiscoveryWriter{}
 			}
 			rc := reviewScripts(r, []string{"@P/PKG@1.0.0", "--ecosystem=go", "--ecosystem", "npm"}, strings.NewReader(tc.answers), display, 123*time.Second, audit, fetch)
 			if rc != tc.want || calls != tc.fetches {

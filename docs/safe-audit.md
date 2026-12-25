@@ -1358,27 +1358,21 @@ own; the hits of an identity whose pages are re-queried are the union of the
 batch answer's and of every page read, so a failure on page two keeps what page
 one carried. A malformed answer (`NaN` is not JSON), or one that repeats a member, is a gap,
 never an empty reading; a repeated member inside one result costs that result
-only, one in the envelope costs the whole chunk. The mode asks `safe-core` (at
-safe's own version) for the paths of repeated members, so it needs it
-installed: a checker that is missing, of another version, or that answers
-anything but "none" or "these paths" is breakage and the exit is 4, never a
-clean answer. A `MAL-` record keeps the
+only, one in the envelope costs the whole chunk. A `MAL-` record keeps the
 name and version it affects (`malware: true`). The blocklist is reported by
 name, independently of every OSV outcome. The input may also carry `"blocklist_names": [...]`: names checked against the
 blocklist and reported in `blocklist` exactly like the packages' names, but never
 sent to OSV (the project lane gives it every name of the target graph, whatever
 the advisory request holds). In this mode `packages` may be empty; the blocklist
 is still read, and an unreadable one is still exit 4. The document carries no verdict:
-`safe-core project-decide` reads it as written and decides what a command
-introduces. The standing acceptances are a second, separate input
-(`--acceptances <file>`: a strict document `{"schema_version": 1, "acceptances": [...]}`), so
+the project lane reads it as written and decides what a command
+introduces. The standing acceptances are a second, separate answer of the auditor
+(`lane-acceptances`: a strict document `{"schema_version": 1, "acceptances": [...]}`), so
 nobody merges or re-encodes the evidence to add them; an evidence document that
 carries an `acceptances` member, a repeated member or any other foreign member
-is refused. `project-decide` prints its report and exits with the outcome's
-status (0 clear, otherwise the exit of the first class left: 100, 102 or 104);
-2 is usage and 3 an input that cannot be read, never a report. The mode itself
+is refused. The mode itself
 exits 0 with a document, 2 for malformed input and 4 when no document can be
-trusted (an unreadable blocklist, or no `safe-core`).
+trusted (an unreadable blocklist).
 
 ## IOC Workflows
 

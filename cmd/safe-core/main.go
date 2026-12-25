@@ -1,17 +1,18 @@
-// safe-core contains small, stdlib-only pieces of safe's strangler migration.
+// safe-core is every program of safe in one static binary, and the few
+// commands an operator, the installer or a live suite starts by themselves.
 package main
 
 import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/superbiche/safe/internal/auditremote"
 	"github.com/superbiche/safe/internal/host"
-	"github.com/superbiche/safe/internal/lockdiff"
-	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/setup"
 	"github.com/superbiche/safe/internal/treescan"
 )
@@ -28,299 +29,57 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) == 1 && args[0] == "--version" {
+type coreCommand func(args []string, stdin io.Reader, stdout, stderr io.Writer) int
+
+// commands are the commands of safe-core. No program of safe starts one: the
+// project-* and npm-reading commands put the lane's own reading beside the real
+// npm in the live suites, the others are the operator's and the installer's.
+var commands = map[string]coreCommand{
+	"--version": func(_ []string, _ io.Reader, stdout, _ io.Writer) int {
 		fmt.Fprintln(stdout, version)
 		return 0
-	}
-	if len(args) > 0 && args[0] == "install-sync" {
-		return installSync(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "self-install" {
-		return setup.Install(release(), args[1:])
-	}
-	if len(args) > 0 && args[0] == "self-uninstall" {
-		return setup.Uninstall(release(), args[1:])
-	}
-	if len(args) > 0 && args[0] == "gate-confirm" {
-		return gateConfirm(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "gate-targets" {
-		return gateTargets(args[1:], stdin, stdout)
-	}
-	if len(args) > 0 && args[0] == "npm-reading" {
-		return npmReading(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "roots" {
-		return rootsCommand(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "reify-candidates" {
-		return reifyCandidates(args[1:], stdout, stderr)
-	}
-	if len(args) == 1 && args[0] == auditremote.AgentCommand {
-		return treescan.Agent(version)
-	}
-	if len(args) > 0 && args[0] == "repeated-members" {
-		return repeatedMembers(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "one-shot-store" {
-		return oneShotStore(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-graph" {
-		return projectGraph(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-diff" {
-		return projectDiff(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-decide" {
-		return projectDecide(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-bundles" {
-		return projectBundles(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-releases" {
-		return projectReleases(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-roots" {
-		return projectRoots(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "env-exec" {
-		return envExec(args[1:], stderr)
-	}
-	if len(args) > 0 && args[0] == "project-bind" {
-		return projectBind(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-lockfile-admit" {
-		return projectLockfileAdmit(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "exact-versions" {
-		return exactVersions(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "git-tree-entry" {
-		return gitTreeEntry(args[1:], stdin, stdout, stderr)
-	}
+	},
+	auditremote.AgentCommand: func([]string, io.Reader, io.Writer, io.Writer) int { return treescan.Agent(version) },
+	"self-install":           func(args []string, _ io.Reader, _, _ io.Writer) int { return setup.Install(release(), args) },
+	"self-uninstall":         func(args []string, _ io.Reader, _, _ io.Writer) int { return setup.Uninstall(release(), args) },
+	"ci-delta":               reads(ciDelta),
+	"install-sync":           reads(installSync),
+	"lane-redact":            laneRedact,
+	"npm-reading":            npmReading,
+	"one-shot-store":         oneShotStore,
+	"private-trust":          privateTrust,
+	"project-admit":          projectAdmit,
+	"project-bind":           reads(projectBind),
+	"project-lockfile-admit": reads(projectLockfileAdmit),
+	"project-report":         reads(projectReport),
+	"project-scripts":        reads(projectScripts),
+	"project-tree":           reads(projectTree),
+	"project-workspaces":     reads(projectWorkspaces),
+	"repeated-members":       repeatedMembers,
+	"roots":                  reads(rootsCommand),
+}
+
+// reads is a command that asks nothing of stdin.
+func reads(run func(args []string, stdout, stderr io.Writer) int) coreCommand {
+	return func(args []string, _ io.Reader, stdout, stderr io.Writer) int { return run(args, stdout, stderr) }
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
-		switch args[0] {
-		case "gpg-status":
-			return gpgStatus(args[1:], stdin, stdout)
+		if start := commands[args[0]]; start != nil {
+			return start(args[1:], stdin, stdout, stderr)
 		}
 	}
-	if len(args) > 0 && args[0] == "scan-report" {
-		return scanReport(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-scan-verdict" {
-		return projectScanVerdict(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-scan-scope" {
-		return projectScanScope(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-scan-coverage" {
-		return projectScanCoverage(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && (args[0] == "project-scan-summary" || args[0] == "project-scan-incomplete") {
-		return projectScanSummary(args, stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-report" {
-		return projectReport(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "lane-redact" {
-		return laneRedact(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-scripts" {
-		return projectScripts(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-baseline" {
-		return projectBaseline(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-admit" {
-		return projectAdmit(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-workspaces" {
-		return projectWorkspaces(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "project-tree" {
-		return projectTree(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "private-trust" {
-		return privateTrust(args[1:], stdin, stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "ci-delta" {
-		return ciDelta(args[1:], stdout, stderr)
-	}
+	fmt.Fprintln(stderr, "safe-core: usage: safe-core <command> [<arg>...]; the commands are "+strings.Join(slices.Sorted(maps.Keys(commands)), ", "))
+	return 2
+}
 
-	registryHosts, oldLockfile, newLockfile, ok := lockdiffArgs(args)
-	if !ok {
-		fmt.Fprintln(stderr, "safe-core: usage: safe-core lockdiff [--registry-host <host>]... <old-lockfile> <new-lockfile>")
-		fmt.Fprintln(stderr, reifyCandidatesUsage)
-		fmt.Fprintln(stderr, privateTrustUsage)
-		fmt.Fprintln(stderr, projectGraphUsage)
-		fmt.Fprintln(stderr, projectDiffUsage)
-		fmt.Fprintln(stderr, projectDecideUsage)
-		fmt.Fprintln(stderr, projectReleasesUsage)
-		fmt.Fprintln(stderr, projectRootsUsage)
-		fmt.Fprintln(stderr, projectBindUsage)
-		fmt.Fprintln(stderr, projectBaselineUsage)
-		fmt.Fprintln(stderr, projectLockfileAdmitUsage)
-		fmt.Fprintln(stderr, gitTreeEntryUsage)
-		fmt.Fprintln(stderr, exactVersionsUsage)
-		fmt.Fprintln(stderr, projectTreeUsage)
-		fmt.Fprintln(stderr, projectScriptsUsage)
-		fmt.Fprintln(stderr, projectScanSummaryUsage)
-		fmt.Fprintln(stderr, projectReportUsage)
-		fmt.Fprintln(stderr, ciDeltaUsage)
-		return 2
-	}
-
-	oldPackages, err := lockdiff.LoadWithRegistryHosts(oldLockfile, registryHosts)
-	if err != nil {
-		fmt.Fprintf(stderr, "safe-core: lockdiff: %v\n", err)
-		return 3
-	}
-	newPackages, err := lockdiff.LoadWithRegistryHosts(newLockfile, registryHosts)
-	if err != nil {
-		fmt.Fprintf(stderr, "safe-core: lockdiff: %v\n", err)
-		return 3
-	}
-
+func printJSON(stdout io.Writer, name string, stderr io.Writer, document any) int {
 	encoder := json.NewEncoder(stdout)
 	encoder.SetEscapeHTML(false)
-	diff := lockdiff.Compare(oldPackages, newPackages)
-	projectlane.MarkUnaudited(&diff, oldPackages)
-	if err := encoder.Encode(diff); err != nil {
-		fmt.Fprintf(stderr, "safe-core: lockdiff: write JSON: %v\n", err)
+	if err := encoder.Encode(document); err != nil {
+		fmt.Fprintf(stderr, "safe-core: %s: write JSON: %v\n", name, err)
 		return 3
 	}
 	return 0
-}
-
-// reifyCandidates prints the lockfile artifacts a real install would still
-// materialize into a project tree.
-//
-// A project directory that cannot be read is exit 3, never an empty candidate
-// set: an unreadable tree is evidence about the tooling, not about the tree,
-// and reporting "nothing to fetch" there would vouch for a projection nobody
-// checked. An unreadable single entry inside a readable tree is different —
-// that is a candidate, decided in ReifyCandidates.
-func reifyCandidates(args []string, stdout, stderr io.Writer) int {
-	registryHosts, platform, lockfile, projectDir, ok := reifyCandidatesArgs(args)
-	if !ok {
-		fmt.Fprintln(stderr, reifyCandidatesUsage)
-		return 2
-	}
-
-	info, err := os.Stat(projectDir)
-	if err != nil {
-		fmt.Fprintf(stderr, "safe-core: reify-candidates: read project directory: %v\n", err)
-		return 3
-	}
-	if !info.IsDir() {
-		fmt.Fprintf(stderr, "safe-core: reify-candidates: %q is not a directory\n", projectDir)
-		return 3
-	}
-
-	entries, err := lockdiff.LoadEntries(lockfile, registryHosts)
-	if err != nil {
-		fmt.Fprintf(stderr, "safe-core: reify-candidates: %v\n", err)
-		return 3
-	}
-
-	encoder := json.NewEncoder(stdout)
-	encoder.SetEscapeHTML(false)
-	candidates := lockdiff.ReifyCandidates(entries, projectDir, platform)
-	projectlane.MarkUnauditedCandidates(&candidates)
-	if err := encoder.Encode(candidates); err != nil {
-		fmt.Fprintf(stderr, "safe-core: reify-candidates: write JSON: %v\n", err)
-		return 3
-	}
-	return 0
-}
-
-func lockdiffArgs(args []string) (registryHosts []string, oldLockfile, newLockfile string, ok bool) {
-	if len(args) == 0 || args[0] != "lockdiff" {
-		return nil, "", "", false
-	}
-
-	lockfiles := make([]string, 0, 2)
-	for i := 1; i < len(args); i++ {
-		switch args[i] {
-		case "--registry-host":
-			if i+1 >= len(args) || args[i+1] == "" {
-				return nil, "", "", false
-			}
-			registryHosts = append(registryHosts, args[i+1])
-			i++
-		default:
-			if len(lockfiles) == 2 || len(args[i]) > 1 && args[i][0] == '-' {
-				return nil, "", "", false
-			}
-			lockfiles = append(lockfiles, args[i])
-		}
-	}
-	if len(lockfiles) != 2 {
-		return nil, "", "", false
-	}
-	return registryHosts, lockfiles[0], lockfiles[1], true
-}
-
-const reifyCandidatesUsage = "safe-core: usage: safe-core reify-candidates [--registry-host <host>]... [--os <platform>] [--cpu <arch>] <lockfile> <project-dir>"
-
-// reifyCandidatesArgs parses the subcommand's argv exactly as lockdiffArgs
-// parses its own: the same registry-host flag, the same refusal of an unknown
-// option, and the same two-positional shape.
-//
-// --os/--cpu name the platform npm was told to resolve optional os/cpu
-// constraints against, in npm's own spelling. Both accept npm's two argv
-// forms and are last-wins, as npm's own config parsing is; an empty value is
-// a usage error rather than a silent fall back to this machine, because a
-// caller that means "this machine" passes no flag at all.
-func reifyCandidatesArgs(args []string) (registryHosts []string, platform lockdiff.Platform, lockfile, projectDir string, ok bool) {
-	fail := func() ([]string, lockdiff.Platform, string, string, bool) {
-		return nil, lockdiff.Platform{}, "", "", false
-	}
-
-	positionals := make([]string, 0, 2)
-	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == "--registry-host":
-			if i+1 >= len(args) || args[i+1] == "" {
-				return fail()
-			}
-			registryHosts = append(registryHosts, args[i+1])
-			i++
-		case args[i] == "--os", strings.HasPrefix(args[i], "--os="):
-			value, valued := flagValue(args, &i, "--os=")
-			if !valued {
-				return fail()
-			}
-			platform.OS = value
-		case args[i] == "--cpu", strings.HasPrefix(args[i], "--cpu="):
-			value, valued := flagValue(args, &i, "--cpu=")
-			if !valued {
-				return fail()
-			}
-			platform.CPU = value
-		default:
-			if len(positionals) == 2 || len(args[i]) > 1 && args[i][0] == '-' {
-				return fail()
-			}
-			positionals = append(positionals, args[i])
-		}
-	}
-	if len(positionals) != 2 || positionals[0] == "" || positionals[1] == "" {
-		return fail()
-	}
-	return registryHosts, platform, positionals[0], positionals[1], true
-}
-
-// flagValue reads either argv form of a value-taking option — `--flag value`
-// or `--flag=value` — advancing the cursor past a separate value.
-func flagValue(args []string, i *int, prefix string) (string, bool) {
-	if value, valued := strings.CutPrefix(args[*i], prefix); valued {
-		return value, value != ""
-	}
-	if *i+1 >= len(args) || args[*i+1] == "" {
-		return "", false
-	}
-	*i++
-	return args[*i], true
 }

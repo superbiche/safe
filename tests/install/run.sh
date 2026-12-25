@@ -11195,8 +11195,7 @@ case_project_lane_no_plain_tool_shim_on_the_callers_path_runs() {
   pass "$FUNCNAME"
 }
 
-# Graph and difference documents travel in files: a supported graph larger than
-# one argument may be reaches its verdict.
+# A lockfile larger than one argument of a program may be (128 KiB) reaches its verdict.
 case_project_lane_large_graph_reaches_a_verdict() {
   lane_prepare "lane-large-graph" kept@1.0.0
   local file="${CASE_DIR}/big-lock.json" integrity
@@ -11206,8 +11205,8 @@ case_project_lane_large_graph_reaches_a_verdict() {
       + ([range(0; 1500) | {key: "node_modules/bulk-package-\(.)", value: {version: "1.0.0",
           resolved: "https://registry.npmjs.org/bulk-package-\(.)/-/bulk-package-\(.)-1.0.0.tgz", integrity: $i}}] | from_entries))}' > "${file}"
   local size
-  size="$("${SAFE_CORE_TEST_BIN}" project-graph "${file}" | wc -c)"
-  (( size > 131072 )) || { fail "$FUNCNAME: the fixture's graph is only ${size} bytes"; return; }
+  size="$(wc -c < "${file}")"
+  (( size > 131072 )) || { fail "$FUNCNAME: the fixture is only ${size} bytes"; return; }
   NPM_LOCK_MUTATION_FILE="${file}" NPM_PROJECTION_MANIFEST_JSON="${LANE_MANIFEST}" lane_run 'npm install'
   assert_status 0 "$FUNCNAME" || return
   assert_err_contains_fragment '1500 packages added' "$FUNCNAME" || return
@@ -13006,17 +13005,14 @@ case_project_lane_baseline_a_directory_named_like_pathspec_syntax_is_read_litera
 # 4. A committed lockfile that is present is decoded before any record is considered.
 case_project_lane_baseline_a_malformed_committed_lockfile_is_not_hidden_by_a_recorded_match() {
   lane_prepare "lane-malformed-committed-record" kept@1.0.0
-  lane_lock kept@1.0.0 | head -c 60 > "${WORK_DIR}/package-lock.json"
+  # the lockfile on disk is a valid one, which the lane judged clear and recorded
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
+  assert_status 0 "$FUNCNAME (the command that is recorded)" || return
+  cp "${WORK_DIR}/package-lock.json" "${CASE_DIR}/judged-lock.json"
+  # the one that is committed is cut short
+  head -c 60 "${CASE_DIR}/judged-lock.json" > "${WORK_DIR}/package-lock.json"
   lane_commit
-  # the lockfile on disk is a valid one, recorded as judged clear
-  lane_lock kept@1.0.0 clean@2.0.0 > "${WORK_DIR}/package-lock.json"
-  local state="${HOME_DIR}/.local/share/safe/project-lane/state" d project
-  for d in "${HOME_DIR}/.local" "${HOME_DIR}/.local/share" "${HOME_DIR}/.local/share/safe" "${HOME_DIR}/.local/share/safe/project-lane" "${state}"; do
-    mkdir -p "${d}" && chmod 700 "${d}"
-  done
-  project="$(cd "${WORK_DIR}" && pwd -P)"
-  "${SAFE_CORE_TEST_BIN}" project-baseline record --state-dir "${state}" --project "${project}" --name package-lock.json --file "${WORK_DIR}/package-lock.json" \
-    || { fail "$FUNCNAME: cannot record"; return; }
+  cp "${CASE_DIR}/judged-lock.json" "${WORK_DIR}/package-lock.json"
   [[ "$(lane_record_count)" == 1 ]] || { fail "$FUNCNAME: record"; return; }
   local before
   before="$(lane_digests)"

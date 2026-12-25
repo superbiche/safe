@@ -172,3 +172,16 @@ func writeRedactedErr(w io.Writer, format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	fmt.Fprintln(w, string(laneredact.Redact([]byte(msg))))
 }
+
+// flagValue reads either form of an option with a value (`--flag value` or
+// `--flag=value`) and moves the cursor past a value of its own.
+func flagValue(args []string, i *int, prefix string) (string, bool) {
+	if value, valued := strings.CutPrefix(args[*i], prefix); valued {
+		return value, value != ""
+	}
+	if *i+1 >= len(args) || args[*i+1] == "" {
+		return "", false
+	}
+	*i++
+	return args[*i], true
+}

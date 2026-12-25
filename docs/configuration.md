@@ -682,7 +682,7 @@ pass and warnings under `environment.release_follow`.
   hide what is installed. (The binder's check of the installed tree refuses such a tree too, once npm has unpacked it in staging and
   with no word of the tarball; a `--package-lock-only` command installs no tree to check.) For every package of the judged lockfile that covers such an entry, introduced or already there, the
   lane has its npm fetch the tarball (`npm pack name@version`, scripts off, one at a time, into its scratch directory), and
-  `safe-core project-bundles` compares the tarball's bytes with the lockfile's integrity, then the `name` and `version` of the
+  safe compares the tarball's bytes with the lockfile's integrity, then the `name` and `version` of the
   `package.json` at each entry's place, nested ones included, with the entry. An entry the tarball does not hold as stated
   (`bundled_identity_mismatch`), one with no `package.json` there (`bundled_manifest_missing`) or one that cannot be read
   (`bundled_manifest_unusable`), and a package whose registry serves other bytes than the lockfile's integrity
@@ -818,8 +818,8 @@ pass and warnings under `environment.release_follow`.
   process. The process always ends with the status the document holds. A signal that ends the command AFTER a verified publication says
   so in one line (`safe: project lane: interrupted after publication: the judged tree, package.json and package-lock.json are in the
   project`, or its lockfile-only wording): the status is the signal's, and the project holds what was judged. The gate never creates, names, reads, lists or removes the reports directory (a lane lint rule): an unusable one
-  gates nothing, a clean install still exits 0 with one line and a refusal keeps its status and its last line. `safe-core project-report
-  write` is the one writer: it builds the document from the pieces the run left (the decision report, the binder's result, the prompts, the
+  gates nothing, a clean install still exits 0 with one line and a refusal keeps its status and its last line. The
+  writer (`BuildReportDocument`, `internal/projectlane`) builds the document from the pieces the run left (the decision report, the binder's result, the prompts, the
   scripts, the scan's summary, the digests of the judged lockfiles) and from nothing else, establishes its directories itself and writes
   `<data>/project-lane/reports/<key>/<UTC time to the microsecond>-<pid>-<random>.json`, where `<key>` is the digest of the project's
   physical path (the key is the directory's name and is no member of any document). The data directory is opened by the path it is given,
@@ -1288,7 +1288,7 @@ pass and warnings under `environment.release_follow`.
   once, by the selected Node with npm's own modules over npm's effective settings
   (libc judged against the effective os), and passed as one checked document. A
   platform value carrying a NUL refuses. The lane runs no auditor of its own for the
-  private-registry store: `safe-core` reads the store, the followed statements and
+  private-registry store: it reads the store, the followed statements and
   `follow.signers` itself, the strict way (one that cannot be read ends 100 before npm
   runs, never as an empty store), and one matcher (the store's namespace rules) is
   applied to every name the lane knows (manifest names and ranges, the paths and legacy
@@ -1296,18 +1296,15 @@ pass and warnings under `environment.release_follow`.
   registered namespace is decided on its origin (**Private origins**, above). Before any
   public evidence is requested the same matcher runs over the request: a private name
   found there is a defect of the lane and refuses (100), with nothing asked. Everything npm, the
-  binder, the caller's arguments or the project prints is cleaned (control characters
-  and Unicode format characters removed in bash, then credentials redacted by
-  `safe-core lane-redact` (`internal/laneredact`): headers ending in `authorization`
+  binder, the caller's arguments or the project prints is cleaned by
+  `internal/laneredact` (control characters and Unicode format characters removed, then
+  credentials redacted: headers ending in `authorization`
   with any prefix in any case with no exception, space-separated scheme words
   `bearer`/`basic`/`token`, credentials in URL userinfo/query/fragment, `key=value`
   and `key: value` settings, quoted JSON/object credential keys, and
   credential-carrying CLI options including separate-word values and `--otp`) at the
   lane's boundary without redacting ordinary package names, the last partial line
-  included; if `safe-core` cannot run, exits non-zero, or does not write exactly one
-  non-empty record terminated by a single newline for non-empty input, the cleaner
-  fails closed with a fixed breakage notice pointing to `rerun install.sh` and never
-  prints the input. After a package-shaped name (an all-lower-case keyword preceded
+  included. After a package-shaped name (an all-lower-case keyword preceded
   by a lower-case letter or digit, or `-`, `.`, `/` preceded by a lower-case letter
   or digit) or a bare lower-case scheme word (`bearer`, `basic`, `token`), only
   values containing a credential-shaped run (at least 6 characters of

@@ -804,25 +804,6 @@ func TestFilterForScan(t *testing.T) {
 	}
 }
 
-func TestReadConfirmationsPrivateReview(t *testing.T) {
-	withPR := `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"private_review":[{"name":"@corp/lib","version":"1.0.0"}],"answered":[]}`
-	c, err := ReadConfirmations([]byte(withPR))
-	if err != nil || len(c.PrivateReview) != 1 || c.PrivateReview[0].Name != "@corp/lib" {
-		t.Fatalf("got %+v err=%v", c, err)
-	}
-	for name, raw := range map[string]string{
-		"not list":        `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"private_review":{},"answered":[]}`,
-		"missing version": `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"private_review":[{"name":"@corp/lib"}],"answered":[]}`,
-		"empty name":      `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"private_review":[{"name":"","version":"1.0.0"}],"answered":[]}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := ReadConfirmations([]byte(raw)); err == nil {
-				t.Fatalf("expected error for %s", name)
-			}
-		})
-	}
-}
-
 func TestReportDocumentPrivateOrigins(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	judged := []byte(`{"target":"sha256:` + strings.Repeat("a", 64) + `","baseline":"none"}`)

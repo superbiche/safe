@@ -9,7 +9,6 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -371,43 +370,6 @@ func matchesIntegrity(source io.Reader, integrity string) (bool, error) {
 		return false, nil
 	}
 	return false, nil
-}
-
-// ReadBundlesDocument reads the document ReadBundles was printed to: one JSON object, every member present, nothing else.
-func ReadBundlesDocument(raw []byte) (Bundles, error) {
-	var bundles Bundles
-	if err := strictObject(raw, &bundles, "schema_version", "skipped", "members"); err != nil {
-		return Bundles{}, fmt.Errorf("bundles: %w", err)
-	}
-	if bundles.SchemaVersion != BundlesSchema {
-		return Bundles{}, fmt.Errorf("bundles: schema_version %d is not %d", bundles.SchemaVersion, BundlesSchema)
-	}
-	var shape struct {
-		Members []json.RawMessage `json:"members"`
-	}
-	if err := json.Unmarshal(raw, &shape); err != nil {
-		return Bundles{}, fmt.Errorf("bundles: %w", err)
-	}
-	seen := map[string]bool{}
-	for i, item := range shape.Members {
-		var member BundledMember
-		if err := strictObject(item, &member, "path", "name", "version", "cover", "covered_by", "reason", "detail", "gap"); err != nil {
-			return Bundles{}, fmt.Errorf("bundles: members[%d]: %w", i, err)
-		}
-		switch member.Reason {
-		case "", ReasonParentUnbound, ReasonBundledIdentityMismatch, ReasonBundledManifestMissing, ReasonBundledManifestUnusable, ReasonBundledParentMismatch:
-		default:
-			return Bundles{}, fmt.Errorf("bundles: members[%d]: unknown reason", i)
-		}
-		if member.Path == "" || seen[member.Path] || (member.Reason != "" && member.Gap != "") {
-			return Bundles{}, fmt.Errorf("bundles: members[%d] is not one reading of one entry", i)
-		}
-		seen[member.Path] = true
-	}
-	if bundles.Skipped && len(bundles.Members) > 0 {
-		return Bundles{}, errors.New("bundles: a reading that was skipped has no members")
-	}
-	return bundles, nil
 }
 
 // judgeBundles adds to a decision what the reading establishes: an entry that is not what the tarball holds is not bound, and

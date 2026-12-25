@@ -181,6 +181,35 @@ var calls = map[string]struct {
 		report := r.accepted(in)
 		return report.Outcome.Exit, leave(a[4], report)
 	}},
+	// <evidence options> <lockfile>: prints the decision itself, before the lane asks the auditor for an acceptance
+	"decide": {1, -1, func(r *Run, a []string) (int, error) {
+		in, err := input(r, a)
+		if err != nil {
+			return 3, err
+		}
+		report := projectlane.Decide(in)
+		return report.Outcome.Exit, json.NewEncoder(r.Gate.Host.Stdout).Encode(report)
+	}},
+	// <lockfile>: prints the graph the lane reads in it
+	"graph": {1, -1, func(r *Run, a []string) (int, error) {
+		in, err := input(r, a)
+		if err != nil {
+			return 3, err
+		}
+		return 0, json.NewEncoder(r.Gate.Host.Stdout).Encode(map[string]any{"graph": in.Target})
+	}},
+	// <result of a scan>: prints what the report says of it
+	"scan_summary": {1, -1, func(r *Run, a []string) (int, error) {
+		raw, err := os.ReadFile(a[0])
+		if err != nil {
+			return 3, err
+		}
+		summary, err := projectlane.ReadScanSummary(raw)
+		if err != nil {
+			return 3, err
+		}
+		return 0, json.NewEncoder(r.Gate.Host.Stdout).Encode(summary)
+	}},
 	// <auditor> <entry> <request> <out>
 	"store_call": {4, 0, func(r *Run, a []string) (int, error) {
 		request, err := read[map[string]any](a[2])
@@ -293,8 +322,8 @@ func truth(ok bool) int {
 	return 1
 }
 
-// input reads the options of the core's own decision, as far as the suite
-// gives them.
+// input reads what a decision rests on from the files a suite names. The
+// evidence comes before the acceptances of it.
 func input(r *Run, words []string) (in projectlane.Input, err error) {
 	hosts, stop := r.Hosts()
 	if stop != nil {
@@ -315,6 +344,11 @@ func input(r *Run, words []string) (in projectlane.Input, err error) {
 				var socket projectlane.SocketEvidence
 				socket, err = projectlane.ReadSocket(raw)
 				in.Socket = &socket
+			}
+		case "--acceptances":
+			i++
+			if raw, err = os.ReadFile(words[i]); err == nil {
+				in.Evidence.Acceptances, err = projectlane.ReadAcceptances(raw)
 			}
 		default:
 			in.Target, err = projectlane.LoadGraph(words[i], hosts)

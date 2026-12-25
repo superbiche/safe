@@ -2,7 +2,6 @@ package projectlane
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -14,30 +13,6 @@ func confirmationsOf(malice []Identity, gap bool, socket []Identity) Confirmatio
 		socket = []Identity{}
 	}
 	return Confirmations{SchemaVersion: ConfirmationsSchema, Malice: malice, EvidenceGap: gap, Socket: socket, Answered: []Answered{}}
-}
-
-func TestReadConfirmationsIsStrict(t *testing.T) {
-	good := `{"schema_version":1,"malice":[{"name":"a","version":"1.0.0"}],"evidence_gap":true,"socket":[],"answered":[{"name":"a","version":"1.0.0","class":"wait","token":""}]}`
-	if got, err := ReadConfirmations([]byte(good)); err != nil || !got.EvidenceGap || len(got.Malice) != 1 {
-		t.Fatalf("%+v %v", got, err)
-	}
-	for name, doc := range map[string]string{
-		"not json":        `nope`,
-		"unknown member":  strings.Replace(good, `"socket":[]`, `"socket":[],"extra":1`, 1),
-		"repeated":        strings.Replace(good, `"evidence_gap":true`, `"evidence_gap":true,"evidence_gap":false`, 1),
-		"missing socket":  `{"schema_version":1,"malice":[],"evidence_gap":false}`,
-		"another schema":  strings.Replace(good, `"schema_version":1`, `"schema_version":2`, 1),
-		"item no version": strings.Replace(good, `"version":"1.0.0"`, `"version":""`, 1),
-		"item not object": strings.Replace(good, `[{"name":"a","version":"1.0.0"}]`, `["a@1.0.0"]`, 1),
-		"two documents":   good + good,
-		"no answered":     strings.Replace(good, `,"answered":[{"name":"a","version":"1.0.0","class":"wait","token":""}]`, ``, 1),
-		"unknown class":   strings.Replace(good, `"class":"wait"`, `"class":"malice"`, 1),
-		"unknown token":   strings.Replace(good, `"token":""`, `"token":"GO"`, 1),
-	} {
-		if _, err := ReadConfirmations([]byte(doc)); err == nil {
-			t.Errorf("%s: read", name)
-		}
-	}
 }
 
 // A typed override clears the malice of the exact artifact it names, for this command, and nothing else; a confirmed evidence gap
@@ -337,40 +312,5 @@ func TestConfirmedRecordsExcludeRateLimitedAndUnavailableSocketOverrides(t *test
 	if r := Decide(Input{Target: target, Evidence: unavailEv, Socket: socketOf(unavailRoot),
 		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: unavailEv.Answered}}); r.Outcome.Status != "clear" || len(r.ConfirmedRecords) != 0 {
 		t.Fatalf("unavailable per-root guard: %+v %+v", r.Outcome, r.ConfirmedRecords)
-	}
-}
-
-func TestReadConfirmationsAdvisoriesValidation(t *testing.T) {
-	good := `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"answered":[{"name":"dep","version":"1.0.0","class":"adverse_advisory","token":"WARN_TTY_OVERRIDE","advisories":["GHSA-1","GHSA-2"]}]}`
-	got, err := ReadConfirmations([]byte(good))
-	if err != nil || len(got.Answered) != 1 || !reflect.DeepEqual(got.Answered[0].Advisories, []string{"GHSA-1", "GHSA-2"}) {
-		t.Fatalf("good: %+v err=%v", got, err)
-	}
-	// Change D: an over-limit (>64) or overlong advisory ID must NOT make
-	// confirmations.json unreadable and break the command; records.go skips
-	// recording it instead.
-	var many []string
-	for i := 0; i < 65; i++ {
-		many = append(many, `"GHSA-`+strings.Repeat("a", 4)+`-`+string(rune('A'+i/26))+string(rune('A'+i%26))+`"`)
-	}
-	overLimit := `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"answered":[{"name":"dep","version":"1.0.0","class":"adverse_advisory","token":"WARN_TTY_OVERRIDE","advisories":[` + strings.Join(many, ",") + `]}]}`
-	if got, err := ReadConfirmations([]byte(overLimit)); err != nil || len(got.Answered[0].Advisories) != 65 {
-		t.Fatalf("over-limit must still read cleanly (Change D): len=%d err=%v", len(got.Answered[0].Advisories), err)
-	}
-	overlong := `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"answered":[{"name":"dep","version":"1.0.0","class":"adverse_advisory","token":"WARN_TTY_OVERRIDE","advisories":["` + strings.Repeat("A", 140) + `"]}]}`
-	if _, err := ReadConfirmations([]byte(overlong)); err != nil {
-		t.Fatalf("overlong advisory id must still read cleanly (Change D): %v", err)
-	}
-	for name, doc := range map[string]string{
-		"advisories not a list":  strings.Replace(good, `["GHSA-1","GHSA-2"]`, `"GHSA-1"`, 1),
-		"advisories non-string":  strings.Replace(good, `"GHSA-1"`, `42`, 1),
-		"advisories on wait":     strings.Replace(good, `"adverse_advisory"`, `"wait"`, 1),
-		"advisories on blocking": strings.Replace(good, `"adverse_advisory"`, `"blocking_advisory"`, 1),
-		"advisories on socket":   strings.Replace(good, `"adverse_advisory"`, `"socket_root"`, 1),
-		"unknown field":          strings.Replace(good, `"token":"WARN_TTY_OVERRIDE"`, `"token":"WARN_TTY_OVERRIDE","extra":1`, 1),
-	} {
-		if _, err := ReadConfirmations([]byte(doc)); err == nil {
-			t.Errorf("%s: expected error, got nil", name)
-		}
 	}
 }

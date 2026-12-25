@@ -38,7 +38,7 @@ A program gets a `*host.Host` (`internal/host`). `host.Start` sets the caller's 
 
 ### How a slice is written
 
-1. Read the Bash, its callers and its suites, and look for the Go that exists: most decisions are already in `internal/` or in a `safe-core` command, and the Bash around them only
+1. Read the Bash, its callers and its suites, and look for the Go that exists: most decisions are already in `internal/`, and the Bash around them only
    carried their arguments. Call the package directly; delete the framed exchange and its checks once nothing reads it.
 2. Write the behaviour, not the Bash. The contract is what an operator or an agent sees: exit statuses, the last stderr line, prompts, receipts, stores and their formats, the
    audit log. The structure is free.
@@ -82,7 +82,7 @@ A program gets a `*host.Host` (`internal/host`). `host.Start` sets the caller's 
 
 - Runner linking no longer migrates Volta settings. Saved Volta executables remain excluded. Check actual use before each port and retire confirmed obsolete behavior. Ask Michel before removing anything uncertain.
 
-- `safe-run` is a Go program (`cmd/safe-core/program_run.go`). `bin/safe-run` is deleted, and so are the commands of `safe-core` that only it called: `run`, `run-dispatch`, `run-launch`, `run-package`, `run-install`, `run-refuse`, `run-notice`, `run-report`, `run-present`, `run-history`, `run-change`, `run-change-check`, `run-transfer`, `run-transfer-check`, `run-refresh`, `run-link-check`, `run-link-plan` and `run-link-aliases`. Their frames, receipts and confirmations are gone with them: one process decides and acts. `run-config signers` stays until the release follower is Go.
+- `safe-run` is a Go program (`cmd/safe-core/program_run.go`). `bin/safe-run` is deleted, and so are the commands of `safe-core` that only it called: `run`, `run-dispatch`, `run-launch`, `run-package`, `run-install`, `run-refuse`, `run-notice`, `run-report`, `run-present`, `run-history`, `run-change`, `run-change-check`, `run-transfer`, `run-transfer-check`, `run-refresh`, `run-link-check`, `run-link-plan` and `run-link-aliases`. Their frames, receipts and confirmations are gone with them: one process decides and acts.
 
 - `safe report-fp` is Go. It checks the sibling auditor response, renders a complete note and handles optional tracker submission. Neither the command nor release checkout advancement manages capture notes.
 
@@ -94,56 +94,12 @@ interpreter and dynamic linkage.
 `internal/dispatch` is the dispatcher: the routes and every command that is not
 another program's.
 
-The npm project lane uses `safe-core env-exec` to check the environment
-entry count, enter the probe or staging directory and execute the selected
-runtime. Bash releases the child copy of the project lock before opening
-the environment pipe. The parent keeps its lock.
-
-`safe-core gate-confirm` reads fresh-release, rate-limit, pending and
-tolerated answers from the operator terminal. Bash passes the package on
-descriptor 3, checks the question, package and completion status in the
-reply, and applies the decision. Missing answers stop the install. Direct
-host installs share the fresh-release prompt with the wrappers and mise.
-
-`safe-core gate-targets` reads arguments after `go run`, `go install` and
-`cargo install` over a NUL-delimited pipe. `internal/gate` identifies option
-values, Cargo version selectors, packages, local targets and the tail passed
-to a Go program. The shell checks the reply against the original arguments
-and retains private routing, auditing and delegation. These paths require
-the sibling core. They do not reconstruct an argument vector from output.
-
-`safe-core gpg-status` reads key listings for `export` and `subkey` and
-signature records for `follow` and `release`. The latter also rejects
-key-level expiry and revocation. Release follow compares the result with
-awk. The runner calls the same parsers directly. The subkey lookup is diagnostic only.
-
-`safe-core release-tag select` finds the highest newer stable tag in the
-completed Git listing. `release-tag metadata` binds the annotated tag to
-its ref name and peeled commit and locates the first OpenPGP signature.
-The dispatcher checks both answers with the standalone awk filters. It
-keeps Git access, ancestry checks, the byte split, GPG verification and
-installation of the verified archive.
-
-`safe-core release-state record` projects the selected checkout and the
-ordered installer arguments from one local snapshot. `union` calculates
-the installer component union. `compose` prepares the last-pass JSON and
-`report` calculates the status line and doctor warning at one supplied
-instant. Bash retains the checkout override, independent checks, atomic
-rename and the original status object for doctor. Release signer loading
-uses `run-config signers`.
-
-`release-state fetch` classifies the first rejected ref and renders
-the repair hint or transport diagnostic. Bash runs Git under the existing
-timeout, checks the complete diagnostic against its standalone awk and
-shell calculation, and owns the refusal, audit and operator instructions.
-The fetch transcript travels to the core over stdin.
-
-`release-state archive` checks the extracted `VERSION` against the selected
-tag and looks for `.gitattributes` at any depth in the signed tree. Bash
-checks Git's status and NUL framing, computes its own decision from the
-same bytes and requires the core to agree on the version and decision.
-Standalone checkouts use the Bash result. Extraction, the independent
-tree hash comparison and installer invocation stay in Bash.
+The commands of `safe-core` that only the Bash called are gone with it: the frames of
+the gate (`gate-confirm`, `gate-targets`, `env-exec`), of the lane's decisions
+(`project-graph`, `project-decide`, `project-releases`, `project-bundles`,
+`project-baseline`, `git-tree-entry`, `exact-versions`), of the scans' results and of
+the release follower. Each program calls the package that decides. What
+`safe-core` still answers under its own name is listed in `cmd/safe-core/main.go`.
 
 For `add --accept-block`, Go requires an advisory-only verdict for the
 requested package, registry and exact version from the sibling auditor.
@@ -178,11 +134,9 @@ and publishes the optional digest. The Go writer calls
 `runhistory.Drop` after a successful removal without probing. Both use the same directory
 lock and staged renames in `internal/auditfiles`.
 
-Go now reads the private scan result for all three install paths.
-`safe-core project-scan-verdict` computes the legacy preflight counts,
-checks scanner coverage for projected npm lockfiles and renders the
-audit-only project summary. The npm project lane uses the same count
-and coverage rules for its report.
+One reader (`ReadInstallScan`, `internal/projectlane`) gives the counts and the
+coverage of a scan to the preflight and to `safe install --project`; the report of the
+npm project lane follows the same rules.
 
 `safe-audit` is a program of the core. `internal/auditcli` parses its arguments and holds its help and
 capabilities, and `internal/pkgaudit` holds the package audits, the lane's readers and the install records.

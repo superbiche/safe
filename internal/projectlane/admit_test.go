@@ -59,6 +59,26 @@ func TestExactArg(t *testing.T) {
 	}
 }
 
+// registriesFile writes the registry settings of npm, spelled as npm prints them, as the document the lane hands to the admission.
+func registriesFile(t *testing.T, npmConfig string) string {
+	t.Helper()
+	var settings map[string]string
+	if err := json.Unmarshal([]byte(npmConfig), &settings); err != nil {
+		t.Fatal(err)
+	}
+	doc := RegistriesConfig{SchemaVersion: RegistriesSchema, Registry: settings["registry"], Scope: settings["scope"], Scoped: map[string]string{}}
+	for key, value := range settings {
+		if strings.HasSuffix(key, ":registry") {
+			doc.Scoped[key] = value
+		}
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writeAdmitFile(t, "registries.json", string(raw))
+}
+
 func writeAdmitFile(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -186,15 +206,15 @@ func TestAdmitRegistryAliasesOnlyWhenAllowed(t *testing.T) {
 	}
 	// The registry rules judge the target, a name that appears nowhere but in the alias spec: a scope mapped elsewhere refuses
 	// it, one mapped to the public registry admits it.
-	cfg := func(body string) string { return writeAdmitFile(t, "config.json", body) }
+	cfg := func(body string) string { return registriesFile(t, body) }
 	aliasOnly := writeAdmitFile(t, "package.json", `{"name":"p","version":"1.0.0","dependencies":{"y":"npm:@priv/lib@^1.0.0"}}`)
 	got, err := Admit(AdmitInput{ManifestFile: aliasOnly, AllowRegistryAliases: true,
-		ConfigFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://npm.private.example/"}`)})
+		RegistriesFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://npm.private.example/"}`)})
 	if err != nil || got.Ok {
 		t.Fatalf("an alias to a scope mapped elsewhere was admitted: %+v err=%v", got, err)
 	}
 	got, err = Admit(AdmitInput{ManifestFile: aliasOnly, AllowRegistryAliases: true,
-		ConfigFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://registry.npmjs.org/"}`)})
+		RegistriesFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://registry.npmjs.org/"}`)})
 	if err != nil || !got.Ok || !slices.Contains(got.Names, "@priv/lib") {
 		t.Fatalf("an alias to a scope mapped to the public registry: %+v err=%v", got, err)
 	}
@@ -288,38 +308,38 @@ func TestAdmitOverrideReferenceReadsNpmOrder(t *testing.T) {
 }
 
 func TestAdmitRegistriesOnParsedIdentities(t *testing.T) {
-	cfg := func(body string) string { return writeAdmitFile(t, "config.json", body) }
+	cfg := func(body string) string { return registriesFile(t, body) }
 	manifest := writeAdmitFile(t, "package.json", `{"dependencies":{"@priv/lib":"^1.0.0","plain":"^1.0.0"}}`)
 	// A scope mapped to the canonical public registry is accepted.
-	got, err := Admit(AdmitInput{ManifestFile: manifest, ConfigFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://registry.npmjs.org/"}`)})
+	got, err := Admit(AdmitInput{ManifestFile: manifest, RegistriesFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://registry.npmjs.org/"}`)})
 	if err != nil || !got.Ok {
 		t.Fatalf("scope mapped to the canonical registry: %+v err=%v", got, err)
 	}
 	// A scope mapped elsewhere refuses when a package of it is in the graph...
-	got, _ = Admit(AdmitInput{ManifestFile: manifest, ConfigFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://npm.private.example/"}`)})
+	got, _ = Admit(AdmitInput{ManifestFile: manifest, RegistriesFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://npm.private.example/"}`)})
 	if got.Ok {
 		t.Fatal("a scope mapped elsewhere was admitted")
 	}
 	// ... and not when none is.
 	other := writeAdmitFile(t, "package.json", `{"dependencies":{"plain":"^1.0.0"}}`)
-	got, _ = Admit(AdmitInput{ManifestFile: other, ConfigFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://npm.private.example/"}`)})
+	got, _ = Admit(AdmitInput{ManifestFile: other, RegistriesFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://npm.private.example/"}`)})
 	if !got.Ok {
 		t.Fatalf("an unused scope refused: %+v", got)
 	}
 	// A package first discovered in the projected lockfile counts.
 	lock := writeAdmitFile(t, "package-lock.json", `{"lockfileVersion":3,"packages":{"":{},"node_modules/@priv/lib":{"version":"1.0.0"}}}`)
-	got, _ = Admit(AdmitInput{LockfileFile: lock, ConfigFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://npm.private.example/"}`)})
+	got, _ = Admit(AdmitInput{LockfileFile: lock, RegistriesFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://npm.private.example/"}`)})
 	if got.Ok {
 		t.Fatal("a scope first discovered by the lockfile was admitted")
 	}
 	// The default scope picks the registry of an unscoped name.
-	got, _ = Admit(AdmitInput{ManifestFile: other, ConfigFile: cfg(`{"registry":"https://registry.npmjs.org/","scope":"@priv","@priv:registry":"https://npm.private.example/"}`)})
+	got, _ = Admit(AdmitInput{ManifestFile: other, RegistriesFile: cfg(`{"registry":"https://registry.npmjs.org/","scope":"@priv","@priv:registry":"https://npm.private.example/"}`)})
 	if got.Ok {
 		t.Fatal("the default scope was ignored")
 	}
 	// The default registry must be the canonical one, over https, exactly.
 	for _, registry := range []string{"http://registry.npmjs.org/", "https://registry.npmjs.org:8443/", "https://registry.npmjs.org/prefix/", "https://user:pw@registry.npmjs.org/", "https://registry.npmjs.org/?x=1", ""} {
-		got, _ = Admit(AdmitInput{ManifestFile: other, ConfigFile: cfg(`{"registry":"` + registry + `"}`)})
+		got, _ = Admit(AdmitInput{ManifestFile: other, RegistriesFile: cfg(`{"registry":"` + registry + `"}`)})
 		if got.Ok {
 			t.Errorf("registry %q admitted", registry)
 		}
@@ -447,24 +467,24 @@ func TestCanonicalRegistryWithoutTrailingSlash(t *testing.T) {
 			}
 		}
 	}
-	cfg := func(body string) string { return writeAdmitFile(t, "config.json", body) }
+	cfg := func(body string) string { return registriesFile(t, body) }
 	manifest := writeAdmitFile(t, "package.json", `{"dependencies":{"@scope/lib":"^1.0.0","plain":"^1.0.0"}}`)
 	for _, body := range []string{
 		`{"registry":"https://registry.npmjs.org"}`,
 		`{"registry":"https://registry.npmjs.org","@scope:registry":"https://registry.npmjs.org"}`,
 		`{"registry":"https://registry.npmjs.org/","@scope:registry":"https://registry.npmjs.org"}`,
 	} {
-		got, err := Admit(AdmitInput{ManifestFile: manifest, ConfigFile: cfg(body)})
+		got, err := Admit(AdmitInput{ManifestFile: manifest, RegistriesFile: cfg(body)})
 		if err != nil || !got.Ok {
 			t.Errorf("%s refused: %+v err=%v", body, got, err)
 		}
 	}
 	for _, registry := range lookalikes {
-		got, _ := Admit(AdmitInput{ManifestFile: manifest, ConfigFile: cfg(`{"registry":"` + registry + `"}`)})
+		got, _ := Admit(AdmitInput{ManifestFile: manifest, RegistriesFile: cfg(`{"registry":"` + registry + `"}`)})
 		if got.Ok {
 			t.Errorf("registry %q admitted", registry)
 		}
-		got, _ = Admit(AdmitInput{ManifestFile: manifest, ConfigFile: cfg(`{"registry":"https://registry.npmjs.org","@scope:registry":"` + registry + `"}`)})
+		got, _ = Admit(AdmitInput{ManifestFile: manifest, RegistriesFile: cfg(`{"registry":"https://registry.npmjs.org","@scope:registry":"` + registry + `"}`)})
 		if got.Ok {
 			t.Errorf("@scope:registry %q admitted", registry)
 		}
@@ -597,11 +617,10 @@ func TestAdmitWorkspaceMembers(t *testing.T) {
 	rootFile := filepath.Join(dir, "package.json")
 	alphaFile := filepath.Join(dir, "alpha.json")
 	betaFile := filepath.Join(dir, "beta.json")
-	cfgFile := filepath.Join(dir, "config.json")
+	cfgFile := registriesFile(t, `{"registry":"https://registry.npmjs.org/"}`)
 	os.WriteFile(rootFile, []byte(`{"name":"root","workspaces":["packages/*"],"dependencies":{"dep-plain":"1.0.0"}}`), 0o600)
 	os.WriteFile(alphaFile, []byte(`{"name":"@ws/alpha","version":"1.0.0","dependencies":{"dep-update":"^1.0.0"},"bin":{"a":"cli.js"}}`), 0o600)
 	os.WriteFile(betaFile, []byte(`{"name":"@ws/beta","version":"1.0.0","dependencies":{"@ws/alpha":"1.0.0"}}`), 0o600)
-	os.WriteFile(cfgFile, []byte(`{"registry":"https://registry.npmjs.org/"}`), 0o600)
 
 	// Without AllowWorkspaces, root workspaces still refuses (Part 1 gate compatibility).
 	legacy, err := Admit(AdmitInput{ManifestFile: rootFile})
@@ -613,7 +632,7 @@ func TestAdmitWorkspaceMembers(t *testing.T) {
 	got, err := Admit(AdmitInput{
 		AllowWorkspaces: true,
 		ManifestFile:    rootFile,
-		ConfigFile:      cfgFile,
+		RegistriesFile:  cfgFile,
 		MemberManifests: []MemberManifest{
 			{Rel: "packages/alpha", File: alphaFile},
 			{Rel: "packages/beta", File: betaFile},

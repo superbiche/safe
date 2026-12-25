@@ -20,7 +20,7 @@
 //   - the question goes to the registry the artifact is bound to, over a
 //     transport the caller does not steer: no proxy and no redirect (a redirect
 //     is an error status), and the TLS roots are the system's, never named by the
-//     caller's environment (the command clears SSL_CERT_FILE and SSL_CERT_DIR);
+//     caller's environment (a program of safe starts from an environment of its own);
 //   - the answer is read as a stream and only the fields the reading needs are
 //     kept (the name, the time of each version, the names of the versions), so the
 //     size of an answer does not set the memory it takes;
