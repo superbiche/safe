@@ -21,6 +21,9 @@ type osvAnswer struct {
 	Vulns  []any  `json:"vulns"`
 }
 
+// notAsked is the status of a question that would tell OSV an address.
+const notAsked = "not_asked"
+
 func (o osvAnswer) ok() bool { return o.Status == "ok" }
 
 type osvPackage struct {

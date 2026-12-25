@@ -19,6 +19,10 @@ type question struct {
 	gate      bool // an install gate asks: the answer is its exit status
 	json      bool
 	selection selection
+	// addressed: name holds an address, which no public service is asked
+	// about. called is the package's name beside it, when there is one.
+	addressed bool
+	called    string
 	// sources are the places the package can come from, empty for the public
 	// default of its ecosystem.
 	sources []string
@@ -43,6 +47,9 @@ func (a *Auditor) ask(p auditcli.PackageArgs) (*question, error) {
 		// The way pip writes it. A name read with its version in it would be
 		// neither the private one nor the blocked one.
 		q.name, q.version = name, version
+	}
+	if name, ok := addressed(q.name); ok {
+		q.addressed, q.called = true, name
 	}
 	if p.Installer == "" {
 		p.Installer = defaultInstaller(q.ecosystem)

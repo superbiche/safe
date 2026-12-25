@@ -48,9 +48,6 @@ func localSnapshot(file string) (Policy, []byte, error) {
 	if raw == nil {
 		return Policy{Schema: PolicySchema, Registries: map[string]Registry{}}, nil, nil
 	}
-	if pol.Registries == nil {
-		return pol, nil, ErrMalformed
-	}
 	pol, err = validatePolicy(file, pol)
 	return pol, raw, err
 }
@@ -63,9 +60,6 @@ func originSnapshot(file string) (FollowState, []byte, error) {
 	}
 	if raw == nil {
 		return FollowState{Origins: map[string]FollowedOrigin{}}, nil, nil
-	}
-	if fs.Origins == nil {
-		return fs, nil, ErrMalformed
 	}
 	fs, err = validateOrigins(file, fs)
 	return fs, raw, err

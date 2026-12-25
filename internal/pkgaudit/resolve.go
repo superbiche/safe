@@ -44,6 +44,9 @@ func (r resolution) single() string {
 const maxVersions = 4
 
 func (a *Auditor) resolve(q *question) resolution {
+	if q.addressed {
+		return resolution{}
+	}
 	if q.version != "" && q.version != "latest" && exactVersion(q.ecosystem, q.version) {
 		version := q.version
 		if q.ecosystem == "npm" {
@@ -74,7 +77,7 @@ func (a *Auditor) resolve(q *question) resolution {
 			return strings.TrimPrefix(text(member(releases[0], "version")), "v")
 		})
 	case "go":
-		r = a.resolveLatest(q, len(q.sources) > 0, "proxy.golang.org", "https://proxy.golang.org/"+proxyPath(q.name)+"/@latest", func(d any) string {
+		r = a.resolveLatest(q, len(q.sources) > 0 || !q.selection.publicGoProxy(), "proxy.golang.org", "https://proxy.golang.org/"+proxyPath(q.name)+"/@latest", func(d any) string {
 			return text(member(d, "Version"))
 		})
 	}

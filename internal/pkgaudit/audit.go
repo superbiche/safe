@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -68,7 +69,7 @@ func (a *Auditor) examine(q *question) (*audit, error) {
 	t.readAdvisories()
 	t.custom = slices.ContainsFunc(q.sources, func(source string) bool { return !p.trusts(sourceURL(source), q.ecosystem) })
 	list := a.blocklist()
-	t.listing = verdict.Blocklist{Readable: list.readable, Reason: list.reason(q.ecosystem, q.name), Path: list.path}
+	t.listing = verdict.Blocklist{Readable: list.readable, Reason: list.reason(q.ecosystem, cmp.Or(q.called, q.name)), Path: list.path}
 	if a.ctx.Err() != nil {
 		return nil, errors.New("the audit was interrupted")
 	}
@@ -93,6 +94,10 @@ func (t *audit) readBehaviour(p *policy) {
 	case !t.resolved.ok:
 		t.socket = consent(p.window, unknownAgeNote)
 		if t.lead.SocketConsent || p.socketMode == "always" {
+			if q.addressed {
+				t.socket = socketReading{Status: "error", Note: "not asked: an address is no package that Socket scores"}
+				return
+			}
 			t.socket = t.askSocket(q.ecosystem, q.spec, t.socketBudget())
 		}
 		return
@@ -113,6 +118,10 @@ func (t *audit) readBehaviour(p *policy) {
 
 func (t *audit) readAdvisories() {
 	q := t.q
+	if q.addressed {
+		t.osv = osvAnswer{Status: notAsked, Note: "an address is no package that OSV knows", Vulns: []any{}}
+		return
+	}
 	if !t.resolved.ok {
 		t.osv = t.queryOSV(newQuery(q.ecosystem, q.name, ""))
 		return
@@ -120,7 +129,7 @@ func (t *audit) readAdvisories() {
 	catalog, _ := t.kev()
 	var alias func(map[string]any) string
 	if catalog != nil { // without the catalog nothing may be lowered
-		alias = func(record map[string]any) string { return t.aliasBand(t.host.Stderr, record) }
+		alias = func(record map[string]any) string { return t.aliasBand(t.host.Stderr, record, catalog) }
 	}
 	failed := false
 	for i, version := range t.resolved.versions {
@@ -156,8 +165,8 @@ func (t *audit) readAdvisories() {
 // evidence is what the verdict is made of.
 func (t *audit) evidence() verdict.Evidence {
 	osv := verdict.OSV{Status: "error", RemediatedCount: len(t.advisories.Remediated), TotalCount: len(t.advisories.Affecting)}
-	if t.osv.ok() {
-		osv.Status = "ok"
+	if t.osv.ok() || t.osv.Status == notAsked {
+		osv.Status = t.osv.Status
 	}
 	for _, found := range t.advisories.Affecting {
 		osv.Affecting = append(osv.Affecting, verdict.Advisory{ID: found.ID, Severity: found.Severity, Malware: found.Malware})

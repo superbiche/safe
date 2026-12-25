@@ -459,7 +459,7 @@ func (b *batch) fetchBands(stderr io.Writer, id string, names []string) (bands m
 		}
 		if bands[name] == "unknown" && catalog != nil {
 			if alias == "" {
-				alias = b.aliasBand(stderr, record)
+				alias = b.aliasBand(stderr, record, catalog)
 			}
 			bands[name] = alias
 		}

@@ -33,16 +33,16 @@ const (
 // list of signers that cannot be read is an error: without it every followed
 // namespace would be public again, without a word.
 func (a *Auditor) privateView() (*privtrust.View, error) {
+	view, err := privtrust.Load(privtrust.StoresForConfigRoot(a.host.Roots.Config))
+	if err != nil {
+		return nil, fmt.Errorf("the private-registry trust stores are malformed (%w) — repair them at an operator terminal; nothing was decided", err)
+	}
 	exists := func(name string) bool {
 		_, err := os.Lstat(a.runStore(name))
 		return !errors.Is(err, os.ErrNotExist)
 	}
 	if !exists("private-follow-state.json") && !exists("private-registries.json") {
 		return nil, nil
-	}
-	view, err := privtrust.Load(privtrust.StoresForConfigRoot(a.host.Roots.Config))
-	if err != nil {
-		return nil, fmt.Errorf("the private-registry trust stores are malformed (%w) — repair them at an operator terminal; nothing was decided", err)
 	}
 	return view, nil
 }

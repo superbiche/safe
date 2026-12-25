@@ -470,7 +470,9 @@ func osvStage(ev Evidence, d *decision, res *Result) {
 	label := ev.Resolution.Label
 
 	if !ev.Resolution.OK {
-		if o.Status != "ok" {
+		if o.Status == "not_asked" {
+			res.Lines.OSV = "WARN (the package is named by its address, which no public advisory speaks of)"
+		} else if o.Status != "ok" {
 			res.Lines.OSV = "WARN (version unresolved and OSV query failed)"
 			d.causes = append(d.causes, "osv_unavailable")
 		} else {

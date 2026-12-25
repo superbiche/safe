@@ -659,3 +659,27 @@ func TestRegistryWriters(t *testing.T) {
 		t.Fatal("lost entry on refusal")
 	}
 }
+
+// A store that says nothing of its registries or origins is damaged. Read as
+// an empty one, it would make every private namespace public again.
+func TestAStoreWithoutItsListIsMalformed(t *testing.T) {
+	for name, texts := range map[string][]string{
+		"private-registries.json":   {`{}`, `null`, `{"registries":{}}`, `{"schema":"` + PolicySchema + `"}`, `{"schema":"` + PolicySchema + `","registries":null}`},
+		"private-follow-state.json": {`{}`, `null`, `{"origins":null}`},
+	} {
+		for _, text := range texts {
+			root := t.TempDir()
+			stores := StoresForConfigRoot(root)
+			file := map[string]string{"private-registries.json": stores.Policy, "private-follow-state.json": stores.FollowState}[name]
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(stores); !errors.Is(err, ErrMalformed) {
+				t.Errorf("%s %s: %v", name, text, err)
+			}
+		}
+	}
+}

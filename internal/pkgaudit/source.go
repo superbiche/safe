@@ -325,6 +325,14 @@ func (s selection) goSources() []string {
 	return out
 }
 
+// publicGoProxy reports whether go asks the public proxy first, as it does by
+// default. With "direct" or "off" it never asks it, and no one else should.
+func (s selection) publicGoProxy() bool {
+	first, _, _ := strings.Cut(strings.ReplaceAll(s.caller.Get("GOPROXY"), "|", ","), ",")
+	first = strings.TrimSuffix(strings.TrimSpace(first), "/")
+	return first == "" || first == "https://proxy.golang.org"
+}
+
 // cargoSource is the source of a registry of cargo by its name, empty for the
 // built-in one. A name without an index in the environment can have one in a
 // config.toml, which safe does not read: the name is then the identity.

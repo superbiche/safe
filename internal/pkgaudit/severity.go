@@ -218,8 +218,9 @@ func lowImpact(record map[string]any, catalog *kev.Catalog) bool {
 
 // aliasBand is the severity of a vulnerability whose own database gives none,
 // as Go's and RustSec's: the label in GitHub's record of the same one. A
-// record that cannot be read leaves it unknown.
-func (a *Auditor) aliasBand(stderr io.Writer, record map[string]any) string {
+// record that cannot be read leaves it unknown, and one that the KEV catalog
+// lists, by a name that only GitHub's record gives, is at least high.
+func (a *Auditor) aliasBand(stderr io.Writer, record map[string]any, catalog *kev.Catalog) string {
 	var bands []string
 	for _, id := range knownAs(record) {
 		if !strings.HasPrefix(id, "GHSA-") || id == record["id"] || !advisoryName.MatchString(id) {
@@ -233,8 +234,12 @@ func (a *Auditor) aliasBand(stderr io.Writer, record map[string]any) string {
 		if other == nil {
 			return "unknown"
 		}
-		if text(other["withdrawn"]) == "" {
-			bands = append(bands, label(member(other, "database_specific", "severity"))...)
+		if text(other["withdrawn"]) != "" {
+			continue
+		}
+		bands = append(bands, label(member(other, "database_specific", "severity"))...)
+		if catalog.Lists(knownAs(other)...) {
+			bands = append(bands, "high")
 		}
 	}
 	return worst(bands)

@@ -963,7 +963,13 @@ that exact version's affected ranges.
   project's `package.json` and lockfile ranges (what `npm update` would
   install, not the dist-tag).
 - pip/uv, cargo, composer, and go unpinned specs resolve to the registry's
-  latest release.
+  latest release. A go spec does so only where `GOPROXY` starts with the public
+  proxy, as it does by default: with `direct`, `off` or another proxy first, the
+  public one is not asked and the version stays unresolved.
+- A spec that is an address (`https://host/pkg.tgz`, `git+https://…`,
+  `name @ https://…`) is asked of nobody, neither a registry nor OSV nor Socket:
+  it is no package they know, and it can hold a credential. The name written
+  beside it is held against the blocklist, and the verdict is a WARN.
 - When resolution fails (network, private registry, `||` ranges, git/workspace
   specs), the check degrades to a package-level audit with a WARN floor and
   reason `version_unresolved` — never a silent GO.
@@ -1003,7 +1009,8 @@ high). With none of these, the label of GitHub's record of the same vulnerabilit
 A RustSec record that is no vulnerability (`unmaintained`, `notice`) is low;
 an `unsound` one is not. Otherwise the severity is `unknown`. A CVE (the record's id or
 one of its aliases) listed in CISA's Known Exploited Vulnerabilities catalog
-makes the advisory at least high, whatever its label. The catalog is the one
+makes the advisory at least high, whatever its label; where GitHub's record gives
+the label, the CVE that record names counts too. The catalog is the one
 `safe audit ioc --update` stores under the audit data directory
 (`ioc/catalogs/cisa-kev.json`); the readers fetch it themselves when their last
 successful fetch is a day old (one bounded request, one attempt an hour at

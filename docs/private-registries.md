@@ -374,7 +374,9 @@ the `~/Sync/state/safe/` directory, the same `follow.signing_key`, the same
   An existing file must contain the `safe-private-registries/2` schema and
   a `registries` object. To publish an intentional withdrawal of every registry,
   remove the final entry with `safe run private-registry remove <id>`. An empty
-  file, a broken link or a malformed policy stops export before signing.
+  file, a broken link or a malformed policy stops export before signing, and
+  every audit: a file without its `registries` (in the ledger of the followed
+  statements, its `origins`) is damaged, not empty.
 - **Publishing.** An origin, meaning a host that already publishes a signed
   export, republishes `private-registries.<host>.json` (schema
   `safe-private-registries-export/2`) and its `.asc` signature with every

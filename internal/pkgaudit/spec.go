@@ -25,7 +25,21 @@ func splitSpec(spec string) (name, version string) {
 	if scheme := strings.Index(spec, "://"); scheme >= 0 && at > scheme {
 		return spec, "latest"
 	}
-	return spec[:at], spec[at+1:]
+	return strings.TrimSpace(spec[:at]), strings.TrimSpace(spec[at+1:])
+}
+
+// addressed separates what a spec with an address calls the package ("left @
+// https://...") from the address, which can hold a credential. The name is
+// empty when the address stands alone.
+func addressed(spec string) (name string, ok bool) {
+	scheme := strings.Index(spec, "://")
+	if scheme < 0 {
+		return "", false
+	}
+	if at := strings.IndexByte(spec[1:scheme], '@') + 1; at > 0 {
+		name = strings.TrimSpace(spec[:at])
+	}
+	return name, true
 }
 
 // ecosystemName is the one name of an ecosystem, whatever tool the caller

@@ -374,16 +374,17 @@ func readStrict(file string, v any) (bool, error) {
 
 // LoadPolicy reads the local registry policy. A missing file is empty.
 func LoadPolicy(file string) (Policy, error) {
-	p := Policy{Schema: PolicySchema, Registries: map[string]Registry{}}
+	none := Policy{Schema: PolicySchema, Registries: map[string]Registry{}}
 	if file == "" {
-		return p, nil
+		return none, nil
 	}
+	var p Policy
 	present, err := readStrict(file, &p)
 	if err != nil {
 		return p, err
 	}
 	if !present {
-		return Policy{Schema: PolicySchema, Registries: map[string]Registry{}}, nil
+		return none, nil
 	}
 	return validatePolicy(file, p)
 }
@@ -393,7 +394,7 @@ func validatePolicy(file string, p Policy) (Policy, error) {
 		return p, fmt.Errorf("%w: %s: schema must be %s", ErrMalformed, file, PolicySchema)
 	}
 	if p.Registries == nil {
-		p.Registries = map[string]Registry{}
+		return p, fmt.Errorf("%w: %s: it lists no registries", ErrMalformed, file)
 	}
 	for id, r := range p.Registries {
 		cr, err := ValidateRegistry(id, r)
@@ -432,21 +433,25 @@ func checkPolicyOverlap(regs map[string]Registry) error {
 
 // LoadFollowState reads the follower ledger. A missing file is empty.
 func LoadFollowState(file string) (FollowState, error) {
-	s := FollowState{Origins: map[string]FollowedOrigin{}}
+	none := FollowState{Origins: map[string]FollowedOrigin{}}
 	if file == "" {
-		return s, nil
+		return none, nil
 	}
+	var s FollowState
 	present, err := readStrict(file, &s)
 	if err != nil {
 		return s, err
 	}
-	if !present || s.Origins == nil {
-		return FollowState{Origins: map[string]FollowedOrigin{}}, nil
+	if !present {
+		return none, nil
 	}
 	return validateOrigins(file, s)
 }
 
 func validateOrigins(file string, s FollowState) (FollowState, error) {
+	if s.Origins == nil {
+		return s, fmt.Errorf("%w: %s: it lists no origins", ErrMalformed, file)
+	}
 	for host, o := range s.Origins {
 		if !ValidHost(host) || o.Accepted == "" || o.Signer == "" {
 			return s, fmt.Errorf("%w: %s: origin %q record incomplete", ErrMalformed, file, host)
