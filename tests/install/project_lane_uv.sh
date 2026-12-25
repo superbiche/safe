@@ -1069,6 +1069,45 @@ case_workspace_package_selection() {
   DIR=""
 }
 
+case_run_fast_path_requires_judged_record() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"
+  base_project '"acme-dev"' || return
+  plain sync || { fail "plain sync failed"; return 1; }
+
+  printf '{"acme-dev@3.0.0": [{"id": "MAL-2026-999", "severity": "critical", "malware": true}]}' > "${CASE}/advisories"
+  lane run python -c 'print(1)'
+  expect "uv run on an unjudged .venv blocks malware instead of taking the fast path" 104 "MAL-2026-999"
+
+  printf '{"acme-dev@3.0.0": [{"id": "CVE-2026-0001", "severity": "critical", "malware": false}]}' > "${CASE}/advisories"
+  lane run python -c 'print(1)'
+  expect "uv run on an unjudged .venv judges once and allows baseline advisories" "${LEFT}" "safe: project lane" "CVE-2026-0001"
+
+  : > "${REG}/log"; : > "${CASE}/audit.log"
+  lane run python -c 'print(1)'
+  expect "the next uv run takes the fast path once the lockfile is judged" "${LEFT}"
+  holds "the fast path prints nothing" test -z "${OUT}"
+  holds "the fast path asks no registry and no auditor" test ! -s "${REG}/log" -a ! -s "${CASE}/audit.log"
+
+  printf '{"packages":[{"ecosystem":"python","name":"acme-dev"}]}\n' > "${CASE}/roots/config/run/blocked.json"
+  printf '{"acme-dev@3.0.0": [{"id": "MAL-2026-999", "severity": "critical", "malware": true}]}' > "${CASE}/advisories"
+  lane run python -c 'print(1)'
+  expect "a new blocklist entry voids the judged record and forces re-judgement" 104 "MAL-2026-999"
+
+  rm -f "${CASE}/roots/config/run/blocked.json"
+  printf '{}' > "${CASE}/advisories"
+  lane sync
+  expect "sync records the judged lockfile" 0 || return
+  : > "${CASE}/audit.log"
+  lane run python -c 'print(1)'
+  expect "uv run after sync takes the fast path" "${LEFT}"
+  holds "and prints nothing" test -z "${OUT}"
+
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${CASE}/roots/config/run/private-registries.json" \
+    --id corp --ecosystem python --origin https://packages.example --namespace acme-dev >/dev/null || { fail "registry-add failed"; return; }
+  lane run python -c 'print(1)'
+  expect "a new private registry voids the judged record and forces re-judgement" 104 "acme-dev"
+}
+
 mapfile -t CASES < <(declare -F | sed -n 's/^declare -f \(case_\)/\1/p')
 (( $# == 0 )) || CASES=("$@")
 for name in "${CASES[@]}"; do MORE_ENV=(); DIR=""; "${name}"; done

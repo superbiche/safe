@@ -22,6 +22,7 @@
 package uv
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -236,11 +237,14 @@ func (c *command) standsAlone() bool {
 	})
 }
 
-// fresh reports whether uv run has nothing to install: uv.lock still fits the
-// project and the environment that is there fits uv.lock, by uv's own two
-// checks, which reach no network and build nothing. There is nothing to judge
-// then, and the command goes on at once.
+// fresh reports whether uv run has nothing to install: this uv.lock has a
+// current judged record, still fits the project and the environment that is
+// there fits uv.lock, by uv's own two checks, which reach no network and build
+// nothing. There is nothing to judge then, and the command goes on at once.
 func (c *command) fresh(r *lane.Run) bool {
+	if !c.judged(r) {
+		return false
+	}
 	if request, _ := pinned(c.start, r.Project); request != "" && !pin.MatchString(request) {
 		return false // these uv would start what it names
 	}
@@ -268,6 +272,50 @@ func (c *command) fresh(r *lane.Run) bool {
 	}
 	_, _, code := c.rt.start(c.start, nil, syncWords(c.line.selection, append(more, "--check")...)...)
 	return code == 0
+}
+
+// judged reports whether uv.lock on disk was already judged under the current
+// blocklist and private registries.
+func (c *command) judged(r *lane.Run) bool {
+	store, err := lane.JudgedStore(r.Gate, ecosystem)
+	if err != nil {
+		return false
+	}
+	raw, err := lane.ReadFile(r.Project + "/" + c.Lockfile())
+	if err != nil {
+		return false
+	}
+	if _, found := store.Find(raw, r.Project); found {
+		return true
+	}
+	if _, found := store.Find(raw, ""); !found {
+		return false
+	}
+	committed, err := lane.ReadCommitted(r.Gate.Host, r.Project, c.Lockfile())
+	if err != nil || !committed.Found || !bytes.Equal(committed.Raw, raw) {
+		return false
+	}
+	_ = store.Keep(raw, r.Project, nil)
+	return true
+}
+
+// keepJudged records that the judged uv.lock now in the project was cleared on
+// complete evidence so a later uv run can take the fast path.
+func (c *command) keepJudged(r *lane.Run) {
+	if !r.Recorded() {
+		return
+	}
+	store, err := lane.JudgedStore(r.Gate, ecosystem)
+	if err != nil {
+		return
+	}
+	raw, err := lane.ReadFile(r.Plan.Lockfile)
+	if err != nil {
+		return
+	}
+	if err := store.Keep(raw, r.Project, nil); err != nil {
+		r.Say("the judgement could not be kept (%v): the next uv run judges uv.lock again", err)
+	}
 }
 
 // projectRequires reads requires-python from the project's manifest or lockfile
