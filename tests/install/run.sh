@@ -2386,6 +2386,7 @@ case_pip_use_feature_takes_value() {
 
 case_bun_equals_only_flag_not_space_value() {
   prepare_case "bun-equals-only-flag-not-space-value"
+  lane_off
   # bun --config/--cwd/-c are equals-only; the space form must not be treated
   # as a value flag (it would eat the subcommand). =form still works; bare
   # space form fails closed (review round 2 High).
@@ -6775,6 +6776,7 @@ YAML
   assert_log_has $'AUDIT\tpackage-audit\tmissing@catalog\t' "$FUNCNAME unresolved" || return
 
   prepare_case "catalog-bun-$((++CASE_SEQ))"
+  lane_off
   cat > "${WORK_DIR}/package.json" <<'JSON'
 {"name":"root","workspaces":{"packages":["packages/*"],"catalog":{"okpkg":"^4.0.0"},"catalogs":{"native":{"@opentui/core":"0.1.5"}}}}
 JSON
