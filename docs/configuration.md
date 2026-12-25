@@ -1689,6 +1689,34 @@ of the machine.
 - **The one-shot route.** From a committed shape: `nodeLinker` `pnp` or `pnpm`, `portal:`, `link:`, `file:`, git and
   tarball sources, a lockfile of a newer Yarn than the one that runs, a committed `.yarn/cache` when the plan changes.
 
+### The Bun project lane
+
+`internal/lane/bun` is the project lane for Bun 1.4 and 1.5, on the same engine, rules and exits as npm's. **No installed command reaches it
+yet**: `safe gate bun` keeps today's gate until a release runs the compiled gate, where the lane is on under the same
+`install.project_lane` switch. It covers `install`, `ci`, `add`, `update` and `remove` with a text `bun.lock`: workspaces, catalogs,
+overrides, patches, both linkers. The suite is `tests/install/project_lane_bun.sh`, with the real Bun of the machine.
+
+- **What is judged.** Bun resolves in a private copy of the manifests, lockfile and patches, with `--lockfile-only` and scripts off. The lane
+  judges the difference between the two lockfiles, installs the judged one with `--frozen-lockfile` in a staged tree, and checks that tree
+  package by package before it replaces `node_modules`. A lockfile that fits the manifests keeps its bytes.
+- **What the installed tree is held to.** Bun compares an archive with the hash of the lockfile when it downloads it, and never again: what is in
+  its cache is installed as it is. So the lane never uses the user's cache. It keeps each package it saw Bun download and check, under that hash, and
+  gives every install a cache of its own with the packages the judged lockfile names by theirs. A lockfile entry without a hash is
+  refused. Not proved: the bytes of each file after the copy, and which of two versions a peer dependency gets.
+- **Settings.** Bun gets no settings file of the project or of the home directory. The lane reads `bunfig.toml` and `.npmrc` of both and writes its own
+  from what they say of registries, scopes, linker, hoisting and groups. A security scanner (`install.security.scanner`) is code that Bun loads
+  to resolve: with one, or with a setting the lane does not know, no Bun of the lane runs and the command takes the one-shot route from a committed
+  state. `BUN_OPTIONS`, a registry token in the environment, and settings of Bun in a `.env` file are refused.
+- **Credentials.** A `$NAME` or `${NAME}` reaches Bun when `~/.npmrc` or `~/.bunfig.toml` takes a registry credential from it. A project
+  file never makes a variable carried.
+- **Scripts** never run. The report names the commands for them: `bun pm trust <package>`, which also adds the package to `trustedDependencies`,
+  or `bun run --cwd <folder> <script>` for one that is trusted already.
+- **Cooldown.** The longer of `install.cooldown_days` and the project's `minimumReleaseAge` applies.
+- **A tree that is already there** is kept, or built upon, as with [Yarn](#the-yarn-berry-project-lane). Bun writes no record of its tree, so the lane knows
+  it by the `package.json` of every package in it.
+- **A binary lockfile** (`bun.lockb`) keeps today's gate. To have a text one: `bun install --save-text-lockfile --frozen-lockfile --lockfile-only`,
+  then commit `bun.lock` and remove `bun.lockb`. A project with no `bun.lock` and the lockfile of another manager keeps that gate too.
+
 ### The Go project lane
 
 `internal/lane/golang` is the project lane for Go, on the same engine, rules and exits as npm's. **No installed command reaches it yet**:

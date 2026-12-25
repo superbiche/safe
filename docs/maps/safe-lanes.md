@@ -142,7 +142,9 @@ The Yarn Berry lane (`internal/lane/yarn`) is in front of the compiled gate and
 serves no installed command yet. Its acceptance is
 `tests/install/project_lane_yarn.sh`.
 
-So are the Go and Cargo lanes (`internal/lane/golang`, `internal/lane/cargo`),
+So is the Bun lane (`internal/lane/bun`), for a text `bun.lock`. Its acceptance is `tests/install/project_lane_bun.sh`.
+
+The same goes for the Go and Cargo lanes (`internal/lane/golang`, `internal/lane/cargo`),
 with `tests/install/project_lane_go.sh` and
 `tests/install/project_lane_cargo.sh`.
 
