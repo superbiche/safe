@@ -418,6 +418,16 @@ the tar end marker and the gzip checksum before publishing the directory.
 A failed transfer no longer triggers a retry with just the manifests.
 If staging fails, the command returns an error without a verdict for that tree.
 
+### Network and cloud file systems
+
+A scan does not enter a directory below its target on which a file system of
+another machine is mounted: NFS, SMB, Ceph and the like, and every FUSE file
+system (sshfs, rclone, a desktop's remote folders) but those that keep their
+files on this machine (gocryptfs, mergerfs, ntfs-3g, ...). Reading one costs the
+network and the quota of the drive, and can take hours. The scan names each
+directory it did not enter. A target that is itself on such a file system is
+scanned: `safe audit repo-audit <path>`.
+
 ### Nested repositories
 
 A repository nested inside the target is skipped: linked git worktrees (a `.git`
@@ -1301,7 +1311,8 @@ For predictable repeated use, use a Socket account token. The practical token sc
 
 `safe audit socket-prefetch [<project>...]` asks Socket about packages before a
 command needs them. Without a project it reads the lockfiles under the scan root
-of the local machine in `machines.json`, found as `machine-audit` finds them:
+of the local machine in `machines.json`, found as `machine-audit` finds them
+(not in a [network or cloud file system](#network-and-cloud-file-systems)):
 `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` (Yarn
 Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
 [tools-scan](tools-scan.md) runs it.

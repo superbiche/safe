@@ -19356,14 +19356,15 @@ case_install_sh_project_lane_readiness_warning() {
     'two causes, in one line|{}|PREFIX=/opt/MADEUP_INST_PREFIX_6u7v8w DESTDIR=/opt/MADEUP_INST_DEST_9x0y1z|1|(causes: 2)' \
     'a machine that is ready|{}||0|' \
     'the lane turned off|{"install":{"project_lane":false}}|PREFIX=/opt/MADEUP_INST_PREFIX_6u7v8w|0|' \
-    'no wrappers|{}|PREFIX=/opt/MADEUP_INST_PREFIX_6u7v8w --no-wrappers|0|'; do
+    'no wrappers|{}|PREFIX=/opt/MADEUP_INST_PREFIX_6u7v8w --no-wrappers|0|' \
+    'the PATH of a service, without the wrappers|{}|PREFIX=/opt/MADEUP_INST_PREFIX_6u7v8w PATH=/usr/bin:/bin|0|'; do
     IFS='|' read -r name story extra want lines <<<"${row}"
     mkdir -p "${config%/*}"; printf '%s\n' "${story}" > "${config}"
     read -ra extra <<<"${extra}"
     local -a vars=() options=()
     for story in ${extra[@]+"${extra[@]}"}; do [[ "${story}" == --* ]] && options+=("${story}") || vars+=("${story}"); done
     STATUS=0
-    env -i HOME="${HOME_DIR}" PATH="${fake_npm}/bin:/usr/bin:/bin" ${vars[@]+"${vars[@]}"} "${INSTALLER}/install.sh" --home-dir "${HOME_DIR}" ${options[@]+"${options[@]}"} \
+    env -i HOME="${HOME_DIR}" PATH="${HOME_DIR}/.local/bin:${fake_npm}/bin:/usr/bin:/bin" ${vars[@]+"${vars[@]}"} "${INSTALLER}/install.sh" --home-dir "${HOME_DIR}" ${options[@]+"${options[@]}"} \
       >"${OUT_FILE}" 2>"${ERR_FILE}" || STATUS=$?
     assert_status 0 "$FUNCNAME (${name})" || return
     if [[ "$(grep -c 'npm project lane' "${ERR_FILE}")" != "${want}" ]] || { (( want )) && ! grep -F "${lines}" "${ERR_FILE}" | grep -Fq "run 'safe doctor'"; } || grep -Fq 'MADEUP' "${OUT_FILE}" "${ERR_FILE}"; then

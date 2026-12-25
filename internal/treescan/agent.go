@@ -182,7 +182,8 @@ func stageFiles(base string, inv *discovery.Inventory, mode, own string) ([]stri
 	case "deps":
 		files = slices.Clone(inv.Manifests)
 	case "full":
-		// Everything but the nested repositories, installed trees included.
+		// Everything but the nested repositories and what is on another machine,
+		// installed trees included.
 		files = nil
 		err := filepath.WalkDir(base, func(path string, entry fs.DirEntry, err error) error {
 			switch {
@@ -190,7 +191,7 @@ func stageFiles(base string, inv *discovery.Inventory, mode, own string) ([]stri
 				return err
 			case err != nil:
 				return nil // an unreadable subtree is not in the copy
-			case entry.IsDir() && (path == own || slices.Contains(inv.Nested, path)):
+			case entry.IsDir() && (path == own || slices.Contains(inv.Nested, path) || slices.Contains(inv.Remote, path)):
 				return filepath.SkipDir
 			case entry.Name() == npmrc && !entry.Type().IsRegular():
 				files = append(files, path)

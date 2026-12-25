@@ -5,12 +5,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 )
 
 type Inventory struct {
 	Roots, Manifests, Lockfiles, Sources, Nested, Excludes []string
+	// Remote are the directories below the base that show the files of another
+	// machine. They are not entered.
+	Remote []string
 
 	outside map[string]bool // see OutsideWorkspace
 }
@@ -27,9 +31,10 @@ type Options struct {
 type walk struct {
 	Inventory
 	Options
-	base  string
-	roots map[string]bool
-	top   *config
+	base   string
+	roots  map[string]bool
+	top    *config
+	remote map[string]bool // see remoteMounts
 }
 
 // Discover inventories regular files in filesystem order. At most one read
@@ -40,6 +45,7 @@ func Discover(base string, opts Options) (Inventory, error) {
 	}
 	opts.Home = filepath.Clean(opts.Home)
 	w := walk{base: filepath.Clean(base), Options: opts, roots: map[string]bool{}}
+	w.remote = remoteMounts(w.base)
 	if err := w.visit(w.base, ".", nil, "", false); err != nil {
 		return Inventory{}, err
 	}
@@ -63,7 +69,7 @@ func Discover(base string, opts Options) (Inventory, error) {
 		w.Sources = kept
 	}
 	var nested []string
-	for _, dir := range w.Nested {
+	for _, dir := range slices.Concat(w.Nested, w.Remote) {
 		p := "./" + escape.Replace(w.relative(dir))
 		nested = append(nested, p, p+"/**")
 	}
@@ -165,6 +171,10 @@ func (w *walk) visit(dir, rel string, cfg *config, super string, pruned bool) er
 		relative := w.relative(path)
 		skip := pruned || w.top != nil && (matches(w.top.byName, name) || matches(w.top.prune, relative))
 		if e.IsDir() {
+			if w.remote[path] {
+				w.Remote = append(w.Remote, path)
+				continue
+			}
 			// An authored ignore limits the inventory only. Repository ancestry
 			// remains visible for the full-mode SBOM, even below an ignored path.
 			if err := w.visit(path, relative, cfg, super, skip); err != nil {

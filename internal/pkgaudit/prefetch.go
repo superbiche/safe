@@ -94,7 +94,7 @@ func (a *Auditor) Prefetch(args []string) int {
 		audittool.Infof(a.host, "socket-prefetch: not read: %s", line)
 	}
 	if more := len(unread) - 5; more > 0 {
-		audittool.Infof(a.host, "socket-prefetch: %d more lockfiles were not read", more)
+		audittool.Infof(a.host, "socket-prefetch: %d more were not read", more)
 	}
 
 	state := a.prefetchState()
@@ -196,6 +196,9 @@ func (a *Auditor) lockedUnder(roots []string) (packages []*lockedPackage, lockfi
 		inventory, err := discovery.Discover(root, discovery.Options{Home: a.host.Roots.Home})
 		if err != nil {
 			return nil, 0, nil, fmt.Errorf("%s cannot be read: %w", root, err)
+		}
+		for _, dir := range inventory.Remote {
+			unread = append(unread, dir+" (a network or cloud file system)")
 		}
 		for _, file := range inventory.Lockfiles {
 			if seen[file] {
