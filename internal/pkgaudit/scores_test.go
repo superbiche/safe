@@ -203,7 +203,6 @@ func TestAPrivateComposerNameIsNeverSentToSocketBatch(t *testing.T) {
 	d.private("composer", "acme/*")
 	d.give(`{"roots":[{"name":"acme/secret","version":"1.0.0"}],"cached":[]}`)
 	code, out, errOut := d.run(d.Package, "--ecosystem", "composer", "--evidence-only")
-	d.ownHelper = false
 	var answer struct {
 		Roots []socketFact `json:"roots"`
 	}

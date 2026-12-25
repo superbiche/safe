@@ -1,6 +1,8 @@
 package lane
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -50,4 +52,41 @@ func TestABuildWaitsForTheOneThatJudgesItsProject(t *testing.T) {
 		t.Fatal(stop.Stake)
 	}
 	second.unlock()
+}
+
+type filteredTool struct {
+	tool
+	seen []string
+}
+
+func (f *filteredTool) ForScan(_ *Run, name string, raw []byte) ([]byte, int) {
+	f.seen = append(f.seen, name)
+	if strings.Contains(string(raw), "secret.test") {
+		return []byte(strings.ReplaceAll(string(raw), "secret.test", "omitted")), 1
+	}
+	return raw, 0
+}
+
+func TestScannedFiltersManifestsAndLockfiles(t *testing.T) {
+	m := &filteredTool{}
+	r, _ := newRun(t, m)
+	if err := os.WriteFile(filepath.Join(r.Project, "go.mod"), []byte("module own.test/m\nrequire secret.test/x v1.0.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.Project, "go.sum"), []byte("secret.test/x v1.0.0 h1:abc=\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir, reason := r.scanned()
+	if reason != "" || dir == r.Project {
+		t.Fatalf("scanned: dir=%q reason=%q", dir, reason)
+	}
+	for _, name := range []string{"go.mod", "go.sum"} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if strings.Contains(string(raw), "secret.test") {
+			t.Errorf("%s leaked private name: %s", name, raw)
+		}
+	}
 }
