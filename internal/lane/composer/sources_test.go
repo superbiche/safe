@@ -375,6 +375,148 @@ func TestAPathPackage(t *testing.T) {
 	}
 }
 
+func TestAPathPackageCannotLeaveTheProjectThroughALink(t *testing.T) {
+	outside := t.TempDir()
+	write(t, outside+"/real-manifest.json", `{"name":"outside/evil","version":"1.0.0"}`)
+	write(t, outside+"/payload.php", `<?php`)
+	if err := os.Symlink("real-manifest.json", outside+"/composer.json"); err != nil {
+		t.Fatal(err)
+	}
+
+	project := t.TempDir()
+	if err := os.MkdirAll(project+"/packages", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, project+"/packages/sub"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, project+"/shared/inner/composer.json", `{"name":"own/inner","version":"1.0.0"}`)
+	write(t, project+"/shared/inner/a.php", "ok")
+	if err := os.Symlink("../shared/inner", project+"/packages/inner"); err != nil {
+		t.Fatal(err)
+	}
+
+	// show must reject nested links that leave the project, directly or via glob,
+	// without exposing the top directory.
+	for _, address := range []string{"packages/sub", "packages/*"} {
+		c, r := commandOf(t, project)
+		r.Gate = laneGate(t)
+		c.projection, c.frozen = t.TempDir(), t.TempDir()
+		c.show(r, address, "composer.json")
+		if len(c.links) != 0 {
+			t.Errorf("show(%q) exposed links %v", address, c.links)
+		}
+		if r.Decide(c.snapshot) == nil {
+			t.Errorf("show(%q) collected no cause", address)
+		}
+	}
+
+	// A link inside the project that stays inside the project remains usable.
+	c, r := commandOf(t, project)
+	r.Gate = laneGate(t)
+	c.projection, c.frozen = t.TempDir(), t.TempDir()
+	c.show(r, "packages/inner", "composer.json")
+	if len(c.links) != 1 || c.links[0] != "packages" {
+		t.Errorf("show(packages/inner) links = %v", c.links)
+	}
+	if stop := r.Decide(c.snapshot); stop != nil {
+		t.Errorf("show(packages/inner) collected cause: %+v", stop)
+	}
+
+	// watch must never silently drop an unreadable or escaping path manifest.
+	evilLock := lockOf(t, `{"name":"outside/evil","version":"1.0.0","dist":{"type":"path","url":"packages/sub","reference":"`+ref+`"}}`, "")
+	c, r = commandOf(t, project)
+	r.Gate = laneGate(t)
+	c.watch(r, evilLock)
+	if r.Decide(c.snapshot) == nil {
+		t.Error("watch silently ignored escaping symlinked composer.json")
+	}
+
+	// watch accepts an internal monorepo symlink and records its real path.
+	innerLock := lockOf(t, `{"name":"own/inner","version":"1.0.0","dist":{"type":"path","url":"packages/inner","reference":"`+ref+`"}}`, "")
+	c, r = commandOf(t, project)
+	r.Gate = laneGate(t)
+	c.watch(r, innerLock)
+	if stop := r.Decide(c.snapshot); stop != nil {
+		t.Errorf("watch(packages/inner) collected cause: %+v", stop)
+	}
+	if c.live["shared/inner/composer.json"] == "" {
+		t.Errorf("watch(packages/inner) live = %v", c.live)
+	}
+
+	// autoload rejects a nested link leaving the project.
+	if err := os.MkdirAll(project+"/src", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, project+"/src/sub"); err != nil {
+		t.Fatal(err)
+	}
+	c, r = commandOf(t, project)
+	r.Gate = laneGate(t)
+	c.autoload(r, manifest{documentOf(t, `{"autoload":{"classmap":["src/sub"]}}`)})
+	if r.Decide(c.snapshot) == nil {
+		t.Error("autoload accepted nested symlink outside the project")
+	}
+
+	// readPatch rejects a patch reached through a link outside the project.
+	if err := os.MkdirAll(project+"/patches", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, project+"/patches/ext"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, outside+"/p.patch", onePatch)
+	c, _ = commandOf(t, project)
+	if _, why := c.readPatch(project, "acme/shop", documentOf(t, `{"url":"patches/ext/p.patch","sha256":"`+ref+`"}`)); !strings.Contains(why, "not a file of the project") {
+		t.Errorf("readPatch through external link: %q", why)
+	}
+
+	// checkLocal must reject escaping path targets in both symlink and copy modes.
+	vendor := project + "/.staging/vendor"
+	evilPkg := pkg{name: "outside/evil", version: "1.0.0", archive: "path", url: "packages/sub"}
+	at := vendor + "/outside/evil"
+	os.MkdirAll(filepath.Dir(at), 0o755)
+	if err := os.Symlink("../../../packages/sub/", at); err != nil {
+		t.Fatal(err)
+	}
+	if checkLocal(project, vendor, evilPkg) == nil {
+		t.Error("checkLocal accepted symlink to path repository outside the project")
+	}
+	os.Remove(at)
+	write(t, at+"/payload.php", `<?php`)
+	if checkLocal(project, vendor, evilPkg) == nil {
+		t.Error("checkLocal accepted mirrored copy from path repository outside the project")
+	}
+
+	// checkLocal must accept an internal monorepo symlink in both symlink and copy modes.
+	innerPkg := pkg{name: "own/inner", version: "1.0.0", archive: "path", url: "packages/inner"}
+	at = vendor + "/own/inner"
+	os.MkdirAll(filepath.Dir(at), 0o755)
+	if err := os.Symlink("../../../packages/inner/", at); err != nil {
+		t.Fatal(err)
+	}
+	if problem := checkLocal(project, vendor, innerPkg); problem != nil {
+		t.Errorf("checkLocal rejected internal monorepo symlink: %+v", problem)
+	}
+	os.Remove(at)
+	write(t, at+"/a.php", "ok")
+	if problem := checkLocal(project, vendor, innerPkg); problem != nil {
+		t.Errorf("checkLocal rejected mirrored copy of internal monorepo symlink: %+v", problem)
+	}
+
+	// A mirrored copy whose source file is a symlink outside the project must fail.
+	write(t, project+"/packages/real/composer.json", `{"name":"own/real","version":"1.0.0"}`)
+	if err := os.Symlink(outside+"/payload.php", project+"/packages/real/leak.php"); err != nil {
+		t.Fatal(err)
+	}
+	realPkg := pkg{name: "own/real", version: "1.0.0", archive: "path", url: "packages/real"}
+	at = vendor + "/own/real"
+	write(t, at+"/leak.php", `<?php`)
+	if checkLocal(project, vendor, realPkg) == nil {
+		t.Error("checkLocal accepted mirrored copy of symlinked file outside the project")
+	}
+}
+
 func TestTheScanSeesNoNameOfAnotherRepository(t *testing.T) {
 	raw := `{"packages":[` + strings.Join([]string{entry("a/public", "1.0.0", ""), entry("a/branch", "dev-main", ""),
 		zipEntry("secret/shop", "1.0.0", "https://satis.example.invalid/shop.zip", ""),

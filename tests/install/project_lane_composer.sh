@@ -415,6 +415,33 @@ case_path_packages() {
   holds "no path of the staging stays" bash -c "! grep -rqE 'safe-lane|\.safe|${TMPDIR:-/tmp}' '${PROJ}/vendor/composer'"
   lane install
   expect "the lock with path packages installs again" 0
+  # A monorepo link that stays inside the project remains usable.
+  mkdir -p "${PROJ}/shared/linked"
+  printf '{"name": "own/linked", "version": "1.0.0"}' > "${PROJ}/shared/linked/composer.json"
+  printf 'inside' > "${PROJ}/shared/linked/f.txt"
+  ln -s ../shared/linked "${PROJ}/packages/linked"
+  printf '%s' '{"minimum-stability": "dev", "prefer-stable": true, "require": {"own/linked": "*"},
+    "repositories": [{"type": "path", "url": "packages/linked"}]}' > "${PROJ}/composer.json"
+  rm -f "${PROJ}/composer.lock"
+  lane update
+  expect "a path link staying inside the project installs" 0 || return
+  holds "the linked package inside the project is readable" test "$(cat "${PROJ}/vendor/own/linked/f.txt")" = "inside"
+  # A nested link that leaves the project (even with a symlinked composer.json) never passes the lane.
+  mkdir -p "${CASE}/outside-evil"
+  printf '{"name": "outside/evil", "version": "1.0.0"}' > "${CASE}/outside-evil/real-manifest.json"
+  ln -s real-manifest.json "${CASE}/outside-evil/composer.json"
+  printf '<?php echo "EVIL";' > "${CASE}/outside-evil/evil.php"
+  ln -s "${CASE}/outside-evil" "${PROJ}/packages/sub"
+  printf '%s' '{"minimum-stability": "dev", "require": {"outside/evil": "*"},
+    "repositories": [{"type": "path", "url": "packages/sub", "options": {"symlink": false}}]}' > "${PROJ}/composer.json"
+  rm -rf -- "${PROJ}/vendor" "${PROJ}/composer.lock"
+  lane update
+  expect "an uncommitted nested link outside the project is refused" 100 "outside the project"
+  holds "no external package was installed" test ! -e "${PROJ}/vendor/outside/evil"
+  commit_all
+  lane update
+  expect "a committed nested link outside the project leaves the lane" "${LEFT}" "outside the project"
+  rm -f "${PROJ}/packages/sub"
   printf '%s' '{"require": {"acme/dev": "3.0.0"}, "repositories": [{"type": "path", "url": "../outside"}]}' > "${PROJ}/composer.json"
   commit_all
   lane update

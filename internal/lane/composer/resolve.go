@@ -4,6 +4,7 @@ package composer
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -37,7 +38,6 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 	if stop := c.planShape(r); stop != nil {
 		return stop
 	}
-	c.watch(r, c.plan)
 	c.roots(r)
 	c.after(r)
 	return c.vouch(r)
@@ -139,6 +139,7 @@ func (c *command) restore() *lane.Stop {
 // refusal: a word cannot choose the weaker route.
 func (c *command) planShape(r *lane.Run) *lane.Stop {
 	odd := c.shape(r, c.plan)
+	maps.Copy(odd, c.watch(r, c.plan))
 	for _, root := range c.line.named() {
 		why, ok := odd[root.Name]
 		if c.line.verb != "require" || !ok {

@@ -3,6 +3,8 @@
 package composer
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path"
 	"slices"
@@ -159,7 +161,7 @@ func (c *command) configure(r *lane.Run, own manifest) *lane.Stop {
 		}
 		for _, repository := range followed {
 			if repository.kind == "path" {
-				c.show(r, repository.url, "composer.json")
+				c.show(r, repository.url, from.files...)
 			}
 		}
 		if rules, given := config["allow-plugins"]; given {
@@ -227,8 +229,18 @@ func (c *command) autoload(r *lane.Run, own manifest) {
 			r.Collect("an autoload path that is not a directory of the project's own ("+laneredact.Text(scanned)+")", "composer.json")
 		case err == nil && !info.IsDir() && !info.Mode().IsRegular():
 			r.Collect("an autoload path through a link ("+laneredact.Text(scanned)+")", "composer.json")
-		case !slices.Contains(c.links, first):
-			c.links = append(c.links, first)
+		default:
+			if _, pathErr := projectPath(r.Project, clean); pathErr != nil && !errors.Is(pathErr, fs.ErrNotExist) {
+				if errors.Is(pathErr, errOutsideProject) {
+					r.Collect("an autoload path outside the project ("+laneredact.Text(scanned)+")", "composer.json")
+				} else {
+					r.Collect("an autoload path that cannot be read ("+laneredact.Text(scanned)+")", "composer.json")
+				}
+				continue
+			}
+			if !slices.Contains(c.links, first) {
+				c.links = append(c.links, first)
+			}
 		}
 	}
 }
