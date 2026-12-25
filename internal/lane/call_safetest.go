@@ -280,9 +280,14 @@ var calls = map[string]struct {
 	"scan_report": {2, 0, func(r *Run, a []string) (int, error) {
 		r.Project = a[1]
 		r.Plan.Lockfile = filepath.Join(r.Project, r.Manager.Lockfile())
-		r.startScan(scanLimit)
-		r.scan()
-		return 0, nil
+		before := r.diskLock()
+		doc := scanNow(r.Gate, r.Project, r.ctx.Done())
+		doc.LockfilePublished = projectlane.LockfilePublished(r.judgedDigests(), before, r.diskLock())
+		lines, err := projectlane.RenderReportScan(doc)
+		for _, line := range lines {
+			r.Gate.Host.Errorf("%s", line)
+		}
+		return 0, err
 	}},
 }
 

@@ -109,7 +109,7 @@ caller() {
     CARGO_HTTP_PROXY="http://127.0.0.1:$(cat "${REG}/front.port")" CARGO_HTTP_CAINFO="${TLS}/ca.pem" SCRIPT_RAN="${CASE}/script-ran" ${MORE_ENV[@]+"${MORE_ENV[@]}"} "$@"
 }
 # lane <cargo words>: through the gate, in the project. Sets RC and OUT.
-lane() { OUT="$(cd "${IN:-${PROJ}}" && caller "${LAYOUT}/safe" gate cargo -- "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- cargo $*: ${RC}" "${OUT}"; }
+lane() { OUT="$(cd "${IN:-${PROJ}}" && caller "${LAYOUT}/safe" gate cargo -- "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- cargo $*: ${RC}" "${OUT}"; safe_test_scans_done "${CASE}/roots/data"; }
 # plain <cargo words>: cargo itself, to make a state a case starts from.
 plain() { (cd "${IN:-${PROJ}}" && caller "${REAL_CARGO}" "$@" 2>&1 </dev/null); }
 

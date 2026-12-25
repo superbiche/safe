@@ -404,6 +404,14 @@ safe_test_root() { sed -n "s/^$2=//p" "$1/safe-roots"; }
 # fails, a core that is missing, lies or is of another release) runs only when this is false, and goes with the Bash.
 safe_test_ported() { [[ " ${SAFE_TEST_PORT:-} " == *" $1 "* ]]; }
 
+# safe_test_scans_done <data root>: waits for the project scans that commands of the compiled lanes left behind. Each holds its project's lock until it ends.
+safe_test_scans_done() {
+  local lock
+  for lock in "$1"/project-lane/scans/*.lock; do
+    [[ ! -e "$lock" ]] || flock -w 60 "$lock" true || { printf 'a project scan still runs after 60 s: %s\n' "$lock" >&2; return 1; }
+  done
+}
+
 # safe_test_shell <layout-dir> <program>: the Bash file of a program in a layout, for a suite that sources it. Under SAFE_TEST_PORT the port has the program's name and the layout keeps
 # the Bash beside it.
 safe_test_shell() { if [[ -f "$1/$2.bash" ]]; then printf '%s\n' "$1/$2.bash"; else printf '%s\n' "$1/$2"; fi; }
