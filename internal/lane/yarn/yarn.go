@@ -374,13 +374,13 @@ func (c *command) focusPlugin(r *lane.Run) *lane.Stop {
 	if !projectlane.ValidWorkspaceRel(rel) || !lane.Regular(r.Project+"/"+rel) {
 		return r.Unsupported("a plugin that is no file of the project")
 	}
+	if why := c.committed(r, rel); why != "" {
+		return lane.Refuse(host.Policy, "yarn workspaces focus runs the plugin "+rel+", and "+why, "commit the file once you trust it, then retry").As(lane.ProjectShape)
+	}
 	if head, why := c.committedConfig(r); why != "" {
 		return lane.Refuse(host.Policy, "yarn workspaces focus runs the plugin "+rel+", and "+why, "commit "+configFile+" once you trust it, then retry").As(lane.ProjectShape)
 	} else if !slices.ContainsFunc(head.plugins, func(p plugin) bool { return p.name() == "workspace-tools" && path.Clean(p.path) == rel }) {
-		return lane.Refuse(host.Policy, "yarn workspaces focus runs the plugin "+rel+", and "+configFile+" does not commit that plugin", "commit "+configFile+" once you trust it, then retry").As(lane.ProjectShape)
-	}
-	if why := c.committed(r, rel); why != "" {
-		return lane.Refuse(host.Policy, "yarn workspaces focus runs the plugin "+rel+", and "+why, "commit the file once you trust it, then retry").As(lane.ProjectShape)
+		return lane.Refuse(host.Policy, "yarn workspaces focus runs the plugin "+rel+", and that plugin is not committed in "+configFile, "commit "+configFile+" once you trust it, then retry").As(lane.ProjectShape)
 	}
 	c.focuser = &plugin{path: r.Scratch + "/plugins/" + path.Base(rel), spec: found.spec}
 	if lane.WriteFile(c.focuser.path, c.raw[rel]) != nil {
@@ -419,13 +419,13 @@ func (c *command) chosen(r *lane.Run) (string, *lane.Stop) {
 	if !lane.Regular(file) {
 		return "", lane.Refuse(host.Policy, "the project's yarnPath names "+rel+", which is not there", "restore the file, or remove yarnPath from "+configFile+", then retry")
 	}
+	if why := c.committed(r, rel); why != "" {
+		return "", lane.Refuse(host.Policy, "the project's yarnPath runs "+rel+", and "+why+": it is code that would run before anything is judged", "commit the file once you trust it, then retry").As(lane.ProjectShape)
+	}
 	if head, why := c.committedConfig(r); why != "" {
 		return "", lane.Refuse(host.Policy, "the project's yarnPath runs "+rel+", and "+why+": it is code that would run before anything is judged", "commit "+configFile+" once you trust it, then retry").As(lane.ProjectShape)
 	} else if head.release == "" || path.Clean(strings.TrimPrefix(head.release, r.Project+"/")) != rel {
-		return "", lane.Refuse(host.Policy, "the project's yarnPath runs "+rel+", and "+configFile+" does not commit that yarnPath: it is code that would run before anything is judged", "commit "+configFile+" once you trust it, then retry").As(lane.ProjectShape)
-	}
-	if why := c.committed(r, rel); why != "" {
-		return "", lane.Refuse(host.Policy, "the project's yarnPath runs "+rel+", and "+why+": it is code that would run before anything is judged", "commit the file once you trust it, then retry").As(lane.ProjectShape)
+		return "", lane.Refuse(host.Policy, "the project's yarnPath runs "+rel+", and that yarnPath is not committed in "+configFile+": it is code that would run before anything is judged", "commit "+configFile+" once you trust it, then retry").As(lane.ProjectShape)
 	}
 	return file, nil
 }
