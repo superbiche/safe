@@ -13,9 +13,8 @@ import (
 
 // Socket on a named root (spec 1625, Evidence and Decision).
 //
-// Socket scores the artifacts the caller NAMED on the command line, as today's per-root audit does, and nothing
-// else: its facts arrive in a document the auditor wrote in its evidence-only mode (`package-audit
-// --evidence-only`: it asks nothing, decides nothing and records nothing). Besides the named roots, a blocking
+// Socket scores the artifacts the command names or introduces: its facts arrive in the answer of the auditor's
+// evidence reading (`package-audit --evidence-only`: it asks nothing and decides nothing). Besides them, a blocking
 // Socket result that is ALREADY IN THE CACHE counts for any public artifact of the target graph: no call is made
 // for those.
 //

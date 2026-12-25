@@ -160,7 +160,7 @@ only where missing. Each seed is complete before its name becomes visible.
 Concurrent starts preserve an existing file, including its modification
 time. A symlink to a regular file works for these two files. A dangling
 link or a non-regular file stops initialization. Repair the path and retry.
-Help, capabilities, evidence-only package queries and commands with the
+Help, capabilities, the evidence reading and commands with the
 leading `--no-init` option skip this step.
 
 During initialization, safe recreates a missing, empty or malformed cache
@@ -1008,8 +1008,7 @@ makes the advisory at least high, whatever its label. The catalog is the one
 `safe audit ioc --update` stores under the audit data directory
 (`ioc/catalogs/cisa-kev.json`); the readers fetch it themselves when their last
 successful fetch is a day old (one bounded request, one attempt an hour at
-most, never from the lane's evidence-only package reading, which writes
-nothing, nor from a `--no-init` run), and read it only while that fetch is at
+most, and never from a `--no-init` run), and read it only while that fetch is at
 most seven days old. When the catalog was never fetched, is older than that, or
 cannot be read as CISA's shape (every entry with a CVE id, each CVE once, and a
 `count` equal to the number of entries), nothing is lowered: the advisory keeps the
@@ -1122,36 +1121,39 @@ decided result is also written, with `gate_exit`, to the file named by the
 leading argument `--result-out FILE` when the caller passes it (no variable carries it); the install gates use it to put the BLOCK override
 to the operator without re-running the audit.
 
-### Evidence-only mode
+### Evidence reading
 
 ```bash
-safe audit package-audit <pkg>@<exact version> --ecosystem npm --evidence-only          # one root, one document
-safe audit package-audit --ecosystem npm --evidence-only < {"roots":[…],"cached":[…]}  # the batch (one process)
+safe audit package-audit --ecosystem npm --evidence-only < {"roots":[…],"cached":[…]}
 ```
 
-The project lane's reading of Socket on the packages a command names. It collects what the per-root audit collects,
-with the same verdict engine and the same Socket cache, then reports the Socket facts and stops: it asks nothing (a
-consent ask is reported as `consent_required`; the batch refuses a terminal as its input), decides nothing (no allow
-policy, no `--gate` exit) and writes nothing, from a cold start: it is dispatched before the initialisation that creates
-the registries and the host-allow log, stores no cache entry, and gives a private identity a read-only `unavailable`
-outcome without running the private decision. A root's document carries its `outcome` (`clear`, `adverse`,
-`unavailable`, `rate_limited`, `consent_required`, `pending`, `blocked`), `gate_exit` (the exit the install gate takes
-for that Socket result: 0, 10, 11, 12, 13, 14, 20), the Socket line, the Socket causes and whether the result came from
-the cache. It takes the Socket tool from the operator's tool configuration (`tools.json`, then the standard install
-directories) and never from `PATH`. For `cached`, the batch reads the cache alone, no call, one requested key at a time:
-the blocking results found are reported, an absent entry is nothing, an entry that cannot be read or is dated in the
-future is a `cache_gap`, and the blocks already read are kept. Only a path shown to be absent (ENOENT) is an absent cache directory; a permission or input/output failure is a gap.
-The credential helper (`bw-env-run`) is resolved like the Socket tool, from the operator's locations only; when
-injection is needed and it is not there, the reading is `unavailable`. `--evidence-progress <file>` (with the batch)
-appends each root's document as it completes, so a supervising process keeps what was classified before it stopped the
-batch. The answer of the batch has `schema_version`, `roots`, `cached_blocks` and `cache_gap` and no other member (what the gate could not tie to its plan is the gate's own statement, never asked of this reader). The mode is set by the parsed flag alone: a value of its internal variable in the environment is overwritten at
-start-up and reaches nothing. The normal paths of `package-audit` are unchanged.
+The project lane's reading of Socket, in one process. `roots` are the exact versions the command introduces or names;
+`cached` are the versions of the graph for which only a stored score counts. The request comes on stdin (a terminal is
+refused), and the reading takes no package argument and no `--gate`. It asks nothing, decides nothing, and writes nothing
+but the scores it read: it is dispatched before the initialisation that creates the registries and the host-allow log.
 
-With `--batch`, the reading of the compiled lane, one call of `socket package shallow` scores up to 1,024 `roots` that have no
-score in the cache, and the scores are written to the cache. The answer has the same members and outcomes, except
-`consent_required`: a batch asks for no consent, since it costs what one package costs. Only an alert of type `malware` is
-`blocked`, in `roots` and in `cached_blocks`; every other finding is `adverse`. A package Socket has no reading of, or whose
-files it does not hold, is `pending`. After a call that fails, no other call is made. A private name is never sent.
+One call of `socket package shallow` scores up to 1,024 `roots` that have no score in the cache, and the scores are written
+to the cache the other commands read. After a call that fails, no other call is made. A private name is never sent: it is
+`unavailable`. Each root carries its `outcome`, its `gate_exit` (the exit the install gate takes for that Socket result), the
+Socket line, the causes and whether the result came from the cache:
+
+| `outcome` | `gate_exit` | meaning |
+|---|---|---|
+| `clear` | 0 | a score with nothing to say |
+| `adverse` | 10 | any finding but known malware |
+| `unavailable` | 11 | Socket could not be read, or may not be asked |
+| `rate_limited` | 12 | Socket is rate-limited |
+| `pending` | 14 | Socket has no reading of this version, or does not hold its files |
+| `blocked` | 20 | an alert of type `malware` |
+
+For `cached` no call is made. The versions a stored score knows as malware are the `cached_blocks`. An absent entry says
+nothing; an entry that cannot be read or is dated in the future is a `cache_gap`, and the blocks already read are kept. Only
+a path shown to be absent (ENOENT) is an absent cache directory; a permission or input/output failure is a gap. The answer
+has `schema_version`, `roots`, `cached_blocks` and `cache_gap` and no other member.
+
+The Socket tool comes from the operator's tool configuration (`tools.json`, then the standard install directories) and never
+from `PATH`, and so does the credential helper (`bw-env-run`): when it is needed and is not there, the reading is
+`unavailable`.
 
 ### Project lane doors: `lane-acceptances` and `lane-revoke`
 

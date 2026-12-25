@@ -121,26 +121,15 @@ var calls = map[string]struct {
 		return 0, os.WriteFile(a[3], raw, 0o600)
 	}},
 	// <request> <answer> <out> <why>
-	"socket_cache_doc": {4, -1, func(r *Run, a []string) (int, error) {
+	"socket_doc": {4, -1, func(r *Run, a []string) (int, error) {
 		request, err := read[socketRequest](a[0])
 		if err != nil {
 			return 1, err
 		}
 		raw, _ := os.ReadFile(a[1])
-		return 0, leave(a[2], cachedBlocks(request.Cached, raw, a[3]))
-	}},
-	// <request> <answer> <out> <why> <rows written on the way: none here> <untied>
-	"socket_roots_doc": {6, -1, func(r *Run, a []string) (int, error) {
-		request, err := read[socketRequest](a[0])
-		if err != nil {
-			return 1, err
-		}
-		untied, err := read[[]projectlane.SocketUntied](a[5])
-		if err != nil {
-			return 1, err
-		}
-		raw, _ := os.ReadFile(a[1])
-		return 0, leave(a[2], map[string]any{"roots": socketResults(request.Roots, raw, a[3]), "untied": nonNil(untied)})
+		doc := cachedBlocks(request.Cached, raw, a[3])
+		doc.Roots = socketResults(request.Roots, raw, a[3])
+		return 0, leave(a[2], doc)
 	}},
 	// <graph> <roots> <out> [<targets>]
 	"socket_ties": {3, -1, func(r *Run, a []string) (int, error) {

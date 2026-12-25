@@ -220,7 +220,11 @@ func TestTheGateGetsItsOwnAnswerOrNone(t *testing.T) {
 func TestAnAuditThatReadsNothingWritesNothing(t *testing.T) {
 	d := newDesk(t)
 	before := d.tree()
-	d.run(d.Package, "fine@1.0.0", "--ecosystem", "npm", "--evidence-only")
+	for _, more := range [][]string{{"fine@1.0.0"}, {"--gate", "install"}} {
+		if code, out, _ := d.run(d.Package, append(more, "--evidence-only")...); code == 0 || out != "" {
+			t.Errorf("%q beside --evidence-only: exit %d, %s", more, code, out)
+		}
+	}
 	d.give(`{"roots":[{"name":"fine","version":"1.0.0"}],"cached":[{"name":"x","version":"1.0.0"}]}`)
 	if code, out, _ := d.run(d.Package, "--ecosystem", "npm", "--evidence-only"); code != 0 || !strings.Contains(out, `"cache_gap":""`) {
 		t.Errorf("exit %d, %s", code, out)

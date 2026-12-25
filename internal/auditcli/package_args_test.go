@@ -8,8 +8,8 @@ import (
 
 func TestPackageRoles(t *testing.T) {
 	common := strings.Fields("--ecosystem --installer --npm-userconfig --npm-globalconfig --registry --project-dir")
-	values := strings.Fields("--op --gate --dist-tag --evidence-progress")
-	switches := strings.Fields("--json --evidence-only --batch --find-links-selected --python-isolated --uv-config-file-selected")
+	values := strings.Fields("--op --gate --dist-tag")
+	switches := strings.Fields("--json --evidence-only --find-links-selected --python-isolated --uv-config-file-selected")
 	for _, cmd := range []string{"package-audit", "effective-sources"} {
 		check := func(args, want []string, message string) {
 			t.Helper()
@@ -27,11 +27,7 @@ func TestPackageRoles(t *testing.T) {
 				continue
 			}
 			check([]string{"one", opt, "--evidence-only", opt, "", "two"}, []string{"spec", opt, opt, "spec"}, "")
-			msg := opt + " requires a value"
-			if opt == "--evidence-progress" {
-				msg = opt + " needs a file"
-			}
-			check([]string{"x", opt}, nil, msg)
+			check([]string{"x", opt}, nil, opt+" requires a value")
 		}
 		for _, opt := range switches {
 			if cmd == "effective-sources" {

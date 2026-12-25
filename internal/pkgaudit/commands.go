@@ -15,17 +15,13 @@ func (a *Auditor) Package(args []string) int {
 	switch {
 	case err != nil:
 		return fail("%v", err)
-	case p.Progress != "" && !p.EvidenceOnly:
-		return fail("--evidence-progress needs --evidence-only")
-	case p.EvidenceOnly && p.Gate != "":
-		return fail("--evidence-only takes no --gate")
-	case p.Batch && (!p.EvidenceOnly || p.Spec != "" || p.Progress != ""):
-		return fail("--batch goes with --evidence-only alone, and reads the packages from stdin")
-	case p.EvidenceOnly && p.Spec == "":
-		a.readOnly = true
-		return a.facts(ecosystemName(cmp.Or(p.Ecosystem, "npm")), p.Progress, p.Batch)
+	case p.EvidenceOnly && (p.Spec != "" || p.Gate != ""):
+		return fail("--evidence-only reads the packages on stdin: it takes no package and no --gate")
+	case p.EvidenceOnly:
+		a.ownHelper = true
+		return a.facts(ecosystemName(cmp.Or(p.Ecosystem, "npm")))
 	case p.Spec == "":
-		return fail("usage: safe audit package-audit <pkg>[@<version>] [--ecosystem <name>] [--installer <name>] [--op install|update] [--gate install] [--dist-tag <t>] [--registry <url>] [--project-dir <dir>] [--json] [--evidence-only]")
+		return fail("usage: safe audit package-audit <pkg>[@<version>] [--ecosystem <name>] [--installer <name>] [--op install|update] [--gate install] [--dist-tag <t>] [--registry <url>] [--project-dir <dir>] [--json]")
 	case p.Op != "install" && p.Op != "update":
 		return fail("--op must be install or update")
 	case p.Gate != "" && p.Gate != "install":
@@ -35,15 +31,7 @@ func (a *Auditor) Package(args []string) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	if !p.EvidenceOnly {
-		return a.audit(q)
-	}
-	a.readOnly = true
-	fact, err := a.fact(q)
-	if err != nil {
-		return a.host.Refuse(exitInfrastructure, "safe audit: %v", err)
-	}
-	return a.give(fact)
+	return a.audit(q)
 }
 
 // Sources is the "effective-sources" command. It names where the package

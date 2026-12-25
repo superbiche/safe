@@ -19,8 +19,7 @@
 #
 # Entries (the gate's call, the consumer):
 #   scanner-batch --evidence                          the lane's `decide`
-#   package-audit --evidence-only (cache, no roots)   the lane's `socket_cache_doc`
-#   package-audit --evidence-only (named roots)       the lane's `socket_roots_doc`
+#   package-audit --evidence-only                     the lane's `socket_doc` (the cache alone, or packages to score)
 #   lane-acceptances                                  the lane's `judge` (and its `decide`, with the acceptances in a file)
 #   lane-revoke                                       the lane's `revoke`
 #   package-audit <spec> --gate install --op install  the lane's `audit_roots` (the receipt it leaves: the lane's `receipt`)
@@ -268,24 +267,17 @@ socket_variant() { # <label> <want outcome> <mode> <config json> [VAR=val ...]
   MOCK_SOCKET_MODE=malware lane_env "$SAFE_AUDIT" package-audit fixture@1.0.0 --ecosystem npm --gate install --op install </dev/null >/dev/null 2>&1 || true
   write_config "$config"
   printf '{"roots":[{"name":"other","version":"2.0.0"}],"cached":[{"name":"fixture","version":"1.0.0"},{"name":"other","version":"9.9.9"}]}' > "$CASE/request.json"
-  printf '[]\n' > "$CASE/untied.json"; : > "$CASE/progress"
   ( for kv in "$@"; do export "$kv"; done
-    MOCK_SOCKET_MODE="$mode" lane_call socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/request.json" "$CASE/answer.json" 40 "$CASE_SCRATCH" "$CASE/progress" ) || rc=$?
+    MOCK_SOCKET_MODE="$mode" lane_call socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/request.json" "$CASE/answer.json" 40 "$CASE_SCRATCH" ) || rc=$?
   show "socket $label" "$CASE/answer.json"
   [[ "$rc" == 0 && -s "$CASE/answer.json" ]] || { fail "socket ($label): the real reader exited $rc"; return; }
   collect socket_answer "$label" "$CASE/answer.json"
-  # the gate's own consumers: the cache's document keeps the block the reader found, the roots' document keeps the reader's row
-  lane_call socket_cache_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/cache-doc.json" "" "$SAFE_TEST_CORE" || true
-  jq -e '.cache_gap == "" and (.cached_blocks | length == 1) and .cached_blocks[0].name == "fixture" and .cached_blocks[0].version == "1.0.0"' "$CASE/cache-doc.json" >/dev/null 2>&1 \
-    && pass "socket ($label): the gate's cache document takes the real answer whole and keeps the cached block" \
-    || fail "socket ($label): the gate's cache document: $(cat "$CASE/cache-doc.json" 2>/dev/null)"
-  lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/roots-doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
-  expect "socket ($label): the gate's roots document keeps the real reader's row, outcome $want" "$(jq -r '.roots[0].outcome' "$CASE/roots-doc.json" 2>/dev/null)" "$want"
-  # no help from rows written on the way: with an empty progress file the answer alone is whole
-  : > "$CASE/progress-empty"
-  lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/roots-alone.json" "" "$CASE/progress-empty" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
-  expect "socket ($label): the answer alone is taken as whole, outcome $want" "$(jq -r '.roots[0].outcome' "$CASE/roots-alone.json" 2>/dev/null)" "$want"
-  SOCKET_CASE="$CASE"
+  # the lane's own consumer keeps the block the reader found in the cache, and the reader's row
+  lane_call socket_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/socket.json" "" || true
+  jq -e '.cache_gap == "" and (.cached_blocks | length == 1) and .cached_blocks[0].name == "fixture" and .cached_blocks[0].version == "1.0.0"' "$CASE/socket.json" >/dev/null 2>&1 \
+    && pass "socket ($label): the lane takes the real answer whole and keeps the cached block" \
+    || fail "socket ($label): the lane's document: $(cat "$CASE/socket.json" 2>/dev/null)"
+  expect "socket ($label): the lane keeps the real reader's row, outcome $want" "$(jq -r '.roots[0].outcome' "$CASE/socket.json" 2>/dev/null)" "$want"
 }
 case_socket() {
   socket_variant clear clear clean '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
@@ -293,15 +285,12 @@ case_socket() {
   socket_variant blocked blocked malware '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
   socket_variant rate rate_limited rate '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
   socket_variant unavailable unavailable other '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
-  # the decision reads the Socket document the gate assembles from the real answers: a blocked root stops it, a clear one does not
+  # the decision reads the document the lane makes of the real answers: a blocked root stops it, a clear one does not
   prepare_case socket-decision
   lockfile_of "$CASE/lock.json" other@2.0.0
   printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[]}],"blocklist":[]}\n' > "$CASE/ev.json"
-  local variant doc
-  for variant in clear blocked; do
-    doc="$TEST_ROOT/socket-$variant"
-    jq -c --slurpfile r "$doc/roots-doc.json" '.roots = $r[0].roots | .untied = $r[0].untied' "$doc/cache-doc.json" > "$CASE/socket-$variant.json"
-  done
+  local variant
+  for variant in clear blocked; do cp -- "$TEST_ROOT/socket-$variant/socket.json" "$CASE/socket-$variant.json"; done
   expect "socket: the decision for a root the real reader found clear is clean (0)" "$(decide "$CASE/lock.json" "$CASE/ev.json" "$CASE/socket-clear.json")" 0
   expect "socket: the decision for a root the real reader found blocked is a block (104)" "$(decide "$CASE/lock.json" "$CASE/ev.json" "$CASE/socket-blocked.json")" 104
   # a root the lane named: the decision reads Socket's results for the roots it is told were named; the cached block counts for any artifact of the lockfile
@@ -317,10 +306,8 @@ case_acceptances() {
   printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[]}],"blocklist":[]}\n' > "$CASE/ev.json"
   # a Socket finding that stands: the real reader found a low score on the named root
   printf '{"roots":[{"name":"other","version":"2.0.0"}],"cached":[]}' > "$CASE/request.json"
-  printf '[]\n' > "$CASE/untied.json"; : > "$CASE/progress"
-  MOCK_SOCKET_MODE=low lane_call socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/request.json" "$CASE/answer.json" 40 "$CASE_SCRATCH" "$CASE/progress" || true
-  lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/roots-doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
-  jq -c '{schema_version: 1, roots: .roots, untied: .untied, cached_blocks: [], cache_gap: ""}' "$CASE/roots-doc.json" > "$CASE/socket.json"
+  MOCK_SOCKET_MODE=low lane_call socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/request.json" "$CASE/answer.json" 40 "$CASE_SCRATCH" || true
+  lane_call socket_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/socket.json" "" || true
   local without with
   without="$(decide "$CASE/lock.json" "$CASE/ev.json" "$CASE/socket.json")"
   [[ "$without" != 0 && "$without" != 2 && "$without" != 3 ]] && pass "acceptances: the Socket finding stands with no acceptance (exit $without)" || fail "acceptances: the finding does not stand without an acceptance (exit $without)"
@@ -894,13 +881,10 @@ case_stand_in_evidence() {
 }
 
 
-# the consumer of a Socket answer: the gate's two documents, the Socket document the lane assembles, and the decision for a root and for a cached block
+# the consumer of a Socket answer: the document the lane makes of it, and the decision for a root and for a cached block
 consume_socket() { # <request> <answer> <out>
   local req="$1" ans="$2" out="$3" d_root d_cache
-  : > "$CASE/progress"; printf '[]\n' > "$CASE/untied.json"
-  lane_call socket_cache_doc "$req" "$ans" "$CASE/cdoc.json" "" "$SAFE_TEST_CORE" || true
-  lane_call socket_roots_doc "$req" "$ans" "$CASE/rdoc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
-  jq -c --slurpfile r "$CASE/rdoc.json" '.roots = $r[0].roots | .untied = $r[0].untied' "$CASE/cdoc.json" > "$CASE/sdoc.json" 2>/dev/null || printf 'null\n' > "$CASE/sdoc.json"
+  lane_call socket_doc "$req" "$ans" "$CASE/sdoc.json" "" || printf 'null\n' > "$CASE/sdoc.json"
   lockfile_of "$CASE/lock-root.json" other@2.0.0
   printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[]}],"blocklist":[]}\n' > "$CASE/ev-root.json"
   d_root="$(decide "$CASE/lock-root.json" "$CASE/ev-root.json" "$CASE/sdoc.json")"
@@ -914,7 +898,7 @@ consume_socket() { # <request> <answer> <out>
 }
 case_stand_in_socket() {
   once case_socket
-  local label outcome who real_case ask=(package-audit --ecosystem npm --evidence-only --batch) pairs=("clear clear" "adverse adverse" "blocked blocked" "rate rate_limited" "unavailable unavailable")
+  local label outcome who real_case ask=(package-audit --ecosystem npm --evidence-only) pairs=("clear clear" "adverse adverse" "blocked blocked" "rate rate_limited" "unavailable unavailable")
   prepare_case equiv-socket
   # the real answers' requests are the ones case_socket sent (the same request to every entry)
   for pair in "${pairs[@]}"; do
@@ -1013,7 +997,7 @@ case_acceptance_kinds() {
     prepare_case "acc-$kind"
     lockfile_of "$CASE/lock.json" other@2.0.0
     printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[]}],"blocklist":[]}\n' > "$CASE/ev.json"
-    jq -c --slurpfile r "$TEST_ROOT/socket-adverse/roots-doc.json" '{schema_version: 1, roots: $r[0].roots, untied: $r[0].untied, cached_blocks: [], cache_gap: ""}' "$TEST_ROOT/socket-adverse/cache-doc.json" > "$CASE/socket.json"
+    jq -c '.cached_blocks = []' "$TEST_ROOT/socket-adverse/socket.json" > "$CASE/socket.json"
     printf '{}' > "$CASE/graph.json"
     rc_off=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-off.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_off=$?
     seed_acceptance "$kind" other 2.0.0
@@ -1080,7 +1064,7 @@ case_closure_records() {
   lockfile_of "$CASE/lock.json" high@1.0.0
   printf '{"packages":[{"name":"high","version":"1.0.0"}]}' | lane_env "$SAFE_AUDIT" scanner-batch --evidence > "$CASE/ev.json" 2>/dev/null || true
   printf '{"schema_version":1,"roots":[],"untied":[],"cached_blocks":[],"cache_gap":""}\n' > "$CASE/socket-none.json"
-  jq -c '{schema_version: 1, roots: (.roots | map(.name = "high" | .version = "1.0.0")), untied: .untied, cached_blocks: [], cache_gap: ""}' "$TEST_ROOT/socket-clear/roots-doc.json" > "$CASE/socket-named.json"
+  jq -c '.cached_blocks = [] | .roots |= map(.name = "high" | .version = "1.0.0")' "$TEST_ROOT/socket-clear/socket.json" > "$CASE/socket-named.json"
   rc_off="$(closure_judge "$CASE/lock.json" "$CASE/ev.json")"
   expect "closure door: the introduced high advisory stands with no acceptance (100)" "$rc_off" 100
   seed_closure_ledger origin1 "$ACC_SIGNER" "$gid" '["GHSA-high-0001"]' false
@@ -1326,7 +1310,7 @@ case_stand_in_doors() {
   prepare_case equiv-acceptance
   lockfile_of "$CASE/lock.json" other@2.0.0
   printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[]}],"blocklist":[]}\n' > "$CASE/ev.json"
-  jq -c --slurpfile r "$TEST_ROOT/socket-adverse/roots-doc.json" '{schema_version: 1, roots: $r[0].roots, untied: $r[0].untied, cached_blocks: [], cache_gap: ""}' "$TEST_ROOT/socket-adverse/cache-doc.json" > "$CASE/socket.json"
+  jq -c '.cached_blocks = []' "$TEST_ROOT/socket-adverse/socket.json" > "$CASE/socket.json"
   printf '{}' > "$CASE/graph.json"
   write_config '{"install":{"cooldown_days":0,"auto_allow":true,"auto_allow_tolerate":["socket_low_score"],"socket":{"mode":"always","cache_ttl_days":7}}}'
   rc_real=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-real.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_real=$?
@@ -1442,42 +1426,6 @@ case_accept_block_reads_the_members_it_names() {
 }
 
 
-# ---- the documents the gate assembles are refused when what they rest on is missing, and bounded by what was asked --------------------------------------
-case_roots_document_rests_on_what_it_needs() {
-  once case_socket
-  prepare_case roots-doc
-  local rc calls
-  printf '{"roots":[{"name":"other","version":"2.0.0"}],"cached":[]}' > "$CASE/request.json"
-  printf '{"schema_version":1,"roots":[],"cached_blocks":[],"cache_gap":""}\n' > "$CASE/answer.json"
-  : > "$CASE/progress"
-  # the gate's own statement of what it could not tie: an empty file is not "nothing untied", and a file that is not there is not either
-  : > "$CASE/untied.json"
-  rc=0; lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" >/dev/null 2>&1 || rc=$?
-  [[ "$rc" != 0 ]] && pass "roots document: an empty file for the untied operands is refused (status $rc), never read as none" || fail "roots document: an empty untied file was taken as no untied operand"
-  rc=0; lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/absent.json" "$SAFE_TEST_CORE" >/dev/null 2>&1 || rc=$?
-  [[ "$rc" != 0 ]] && pass "roots document: an absent file for the untied operands is refused (status $rc)" || fail "roots document: an absent untied file was taken as no untied operand"
-  printf '{"x":1}\n' > "$CASE/untied.json"
-  rc=0; lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" >/dev/null 2>&1 || rc=$?
-  [[ "$rc" != 0 ]] && pass "roots document: an untied file that is not an array is refused (status $rc)" || fail "roots document: an untied file that is not an array was accepted"
-  # the ties themselves: a failed write of the gate's own statement is a refusal of the function that makes it
-  rc=0; lane_call socket_ties "$CASE/none.json" '[]' "$CASE/ties.json" >/dev/null 2>&1 || rc=$?
-  [[ "$rc" != 0 ]] && pass "roots document: ties that cannot be read from the graph are refused (status $rc)" || fail "roots document: ties were written from no graph"
-  rc=0; lane_call socket_roots_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" '[{"name":"other","version":"2.0.0"}]' "$CASE/answer.json" "$CASE/out.json" >/dev/null 2>&1 || rc=$?
-  expect "roots document: a reading with no target graph cannot form its request (status 1)" "$rc" 1
-  # the rows written on the way are read up to what was asked and no further: one root asked, a thousand lines written
-  local core="$CASE/counting-core"
-  printf '#!/usr/bin/env bash\necho x >> %q\nexec %q "$@"\n' "$CASE/core-calls" "$SAFE_TEST_CORE" > "$core"; chmod +x "$core"
-  printf '[]\n' > "$CASE/untied.json"
-  : > "$CASE/core-calls"
-  local i row
-  row="$(jq -c '.roots[0]' "$REAL_DIR/socket_answer/clear.json")"
-  for i in $(seq 1 400); do printf '%s\n' "$row"; done > "$CASE/progress"
-  printf '{"schema_version":1,"roots":[%s],"cached_blocks":[],"cache_gap":""}\n' "$row" > "$CASE/answer.json"
-  lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/untied.json" "$core" >/dev/null 2>&1 || true
-  calls="$(wc -l < "$CASE/core-calls")"
-  (( calls <= 12 )) && pass "roots document: one root asked, 400 rows written on the way: the core was called $calls times (bounded by what was asked)" || fail "roots document: the core was called $calls times for 400 rows and one root asked"
-}
-
 # ---- the premise "no Socket program" holds only when everything the reader consults is clear -------------------------------------------------------
 case_no_socket_helper() {
   local dir="$TEST_ROOT/nosocket" ok=1 home bin
@@ -1510,7 +1458,7 @@ case_no_socket_helper() {
 
 # SAFE_TEST_LANE_CASES names the cases to run (a mutation run of one entry does not need the others); the default is all of them, and only then is the
 # generated file compared as a whole (an entry nobody generated is then a failure too)
-ALL_CASES="case_evidence case_socket case_acceptances case_root_audit_and_revoke case_preflight case_scan case_requests_the_lane_sends case_acceptance_kinds case_closure_records case_writers_are_reached case_roots_document_rests_on_what_it_needs case_accept_block_reads_the_members_it_names case_operator_only case_no_socket_helper case_shapes_are_the_real_ones case_live_stand_in case_stand_in_evidence case_stand_in_socket case_stand_in_scan case_stand_in_doors"
+ALL_CASES="case_evidence case_socket case_acceptances case_root_audit_and_revoke case_preflight case_scan case_requests_the_lane_sends case_acceptance_kinds case_closure_records case_writers_are_reached case_accept_block_reads_the_members_it_names case_operator_only case_no_socket_helper case_shapes_are_the_real_ones case_live_stand_in case_stand_in_evidence case_stand_in_socket case_stand_in_scan case_stand_in_doors"
 for case_name in ${SAFE_TEST_LANE_CASES:-$ALL_CASES}; do
   declare -F "$case_name" >/dev/null || { printf 'the suite has no case %s\n' "$case_name" >&2; exit 2; }
   once "$case_name"

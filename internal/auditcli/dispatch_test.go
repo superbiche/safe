@@ -40,7 +40,7 @@ func TestDispatch(t *testing.T) {
 }
 
 func TestOptionValues(t *testing.T) {
-	for _, opt := range strings.Fields("--ecosystem --installer --npm-userconfig --npm-globalconfig --op --gate --dist-tag --registry --project-dir --evidence-progress") {
+	for _, opt := range strings.Fields("--ecosystem --installer --npm-userconfig --npm-globalconfig --op --gate --dist-tag --registry --project-dir") {
 		for _, cmd := range []string{"package-audit", "check"} {
 			args := []string{cmd, opt, "--evidence-only"}
 			for _, want := range []string{"scratch", "evidence"} {

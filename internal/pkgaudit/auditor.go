@@ -58,12 +58,14 @@ type Peers struct {
 
 // Auditor is one run of a package command.
 type Auditor struct {
-	host     *host.Host
-	tools    *audittool.Finder
-	lead     auditcli.Lead
-	peers    Peers
-	noInit   bool // the caller asked that no store is created
-	readOnly bool // the command only reads: it writes no store and no cache
+	host   *host.Host
+	tools  *audittool.Finder
+	lead   auditcli.Lead
+	peers  Peers
+	noInit bool // the caller asked that no store is created
+	// ownHelper: the program that hands over Socket's login is taken from the
+	// operator's locations, never from the caller's PATH.
+	ownHelper bool
 	// bodyInFile keeps what is asked out of the arguments of curl, whatever
 	// its size.
 	bodyInFile bool
@@ -190,7 +192,7 @@ func (a *Auditor) kev() (*kev.Catalog, string) {
 	if !a.kevLoaded {
 		a.kevLoaded = true
 		store := kev.Store{Dir: a.dataDir() + "/ioc/catalogs"}
-		if !a.readOnly && !a.noInit {
+		if !a.noInit {
 			store.Refresh(a.now(), func() ([]byte, error) {
 				return a.download("-fsS", "--connect-timeout", "4", "--max-time", "8", kev.URL())
 			})

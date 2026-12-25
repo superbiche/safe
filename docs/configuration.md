@@ -663,7 +663,7 @@ pass and warnings under `environment.release_follow`.
 
   **Socket.** Socket scores, in one call for up to 1,024 of them, the public artifacts the command introduces or names and that
   have no score in the cache. The call goes through the auditor beside safe's dispatcher
-  (`package-audit --evidence-only --batch`), and each score goes into the cache the other commands read. An artifact of a private
+  (`package-audit --evidence-only`), and each score goes into the cache the other commands read. An artifact of a private
   origin is never asked about. A named operand is tied to its direct occurrence in the projected lockfile (npm resolves
   `pkg@1.0.0+build.1` to `1.0.0`); one that cannot be tied is a coverage gap of the command, not a Socket state (102: nothing is
   published; an established block still decides 104 first).

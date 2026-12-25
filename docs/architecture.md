@@ -421,8 +421,7 @@ defined once in `tests/lib/lane_auditor_shapes.json`, and every stand-in a suite
 | entry | the gate hands it | the consumer |
 |---|---|---|
 | `scanner-batch --evidence` | the identities of the plan and the names to check against the blocklist | `ReadEvidence`, then `Decide` (`internal/projectlane`) |
-| `package-audit --ecosystem npm --evidence-only` (no roots) | the identities whose cached Socket result may block | `cachedBlocks` (`internal/lane/socket.go`) |
-| `package-audit --ecosystem npm --evidence-only` (named roots) | the named roots | `socketResults` (`internal/lane/socket.go`) |
+| `package-audit --ecosystem npm --evidence-only` | the packages to score, or the identities whose cached Socket result may block | `socketResults` and `cachedBlocks` (`internal/lane/socket.go`) |
 | `lane-acceptances` | the artifacts the decision left outstanding | `ReadAcceptances`, then `Decide` again (`internal/projectlane`) |
 | `lane-revoke` | the identities adverse evidence touches, with whether the operator's own authority cleared every adverse signal (`own_cleared`) | `Run.revoke` (its reading of `.revoked`) |
 | `package-audit <spec> --gate install --op install` | a named root, after a verified publication | its exit, and the receipt it leaves (`Run.receipt`) |

@@ -29,6 +29,8 @@
 
 - `safe audit repo-audit --result-out <file>` writes its report to that file only. It also replaced the report and the inventory of the day for the machine. The result now gives, for each lockfile, how many packages `osv-scanner` and `syft` read in it.
 
+- `safe audit package-audit --evidence-only` reads its packages on stdin alone and scores them in one call. The form that took one package, and `--evidence-progress`, are gone: nothing asked for them any more.
+
 - `safe audit socket-prefetch [<project>...]` scores with Socket, up to 1,024 packages in one call, what the lockfiles of this machine hold and the cache does not. The daily tools-scan timer runs it, so an install finds the score of a known version in the cache and has no question to ask about it. It uses at most `install.socket.prefetch_daily_units` of the quota a day (300 by default, 3 calls) and leaves 200 units for the commands of the hour. Private names are never sent. Only a package Socket knows as malware makes it fail (exit 20).
 - On the project lane, Socket informs and no longer stops an install. A low score, a high or critical alert, a missing score, a rate limit or an outage is a line of the report, with the page of the package on socket.dev. The questions about them are gone from the lane, at the terminal too. Only a package Socket knows as malware blocks (104). The lane now scores every public package the command introduces, not only the ones it names, in one call of 100 quota units for up to 1,024 packages; before, each named package cost 100 units. `safe gate` commands outside the lane keep their questions and exits 12, 13 and 14, and find these scores in the cache.
 
