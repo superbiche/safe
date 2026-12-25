@@ -1018,8 +1018,8 @@ if (( LAST_RC == 0 )) \
   && ! grep -E '^OSV_LOCK' "${LOG}" | grep -q '@corp/lib' \
   && [[ -n "${rep_q1}" ]] \
   && jq -e --argjson omitted "${q1_omitted}" '.summary.private_npm_filtered == true and .summary.private_npm_omitted == $omitted' <(scan_found) >/dev/null 2>&1 \
-  && { safe_test_ported safe-audit || { grep -qE 'project scan: scanner coverage:.*osv-scanner partial.*that coverage is missing' "${CASE}/stderr" \
-    && jq -e 'any(.scan.summary.coverage_gaps[]; .scanner == "osv-scanner" and .status == "partial")' "${rep_q1}" >/dev/null 2>&1; }; }; then
+  && { safe_test_ported safe-audit || { bash_says 'project scan: scanner coverage:.*osv-scanner partial.*that coverage is missing' \
+    && jq -e 'any(.summary.coverage_gaps[]; .scanner == "osv-scanner" and .status == "partial")' <(scan_found) >/dev/null 2>&1; }; }; then
   pass "c10_q1_iii: the lane's scan document says how many were left out (Bash: and the lane prints the partial coverage)"
 else
   fail "c10_q1_iii: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr") rep=$( [[ -n "${rep_q1}" ]] && cat "${rep_q1}" )"

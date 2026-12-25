@@ -107,7 +107,7 @@ caller() {
     HTTPS_PROXY="http://127.0.0.1:${PORT}" SSL_CERT_FILE="${WORK}/ca.pem" "$@"
 }
 # lane <uv words>: through the lane, in the project or in DIR. Sets RC and OUT.
-lane() { OUT="$(cd "${DIR:-${PROJ}}" && caller ${MORE_ENV[@]+"${MORE_ENV[@]}"} "${LAYOUT}/safe-uv-lane" "$@" 2>&1 </dev/null)"; RC=$?; }
+lane() { OUT="$(cd "${DIR:-${PROJ}}" && caller ${MORE_ENV[@]+"${MORE_ENV[@]}"} "${LAYOUT}/safe-uv-lane" "$@" 2>&1 </dev/null)"; RC=$?; safe_test_scans_done "${CASE}/roots/data"; }
 # plain <uv words>: uv itself, to make a state a case starts from.
 plain() { (cd "${DIR:-${PROJ}}" && caller UV_CACHE_DIR="${CASE}/plain-cache" TINYBUILD_LOG=/dev/null "${REAL_UV}" --quiet "$@" 2>&1 </dev/null); }
 MORE_ENV=()

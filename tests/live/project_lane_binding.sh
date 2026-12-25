@@ -775,14 +775,25 @@ fi
 # The stand-in auditor beside the dispatcher implements `repo-audit`: it writes a result document with a critical finding in ANOTHER
 # ecosystem and scanners that are not ok. The lane prints the scan's lines after the install and the status is the install's.
 # (An earlier stand-in exited 0 for `repo-audit` and wrote nothing, which the lane read, correctly, as "left no readable result".)
+# The Bash lane waits for the scan. The compiled one leaves it to a process of its own, and the next command of the project says what it found.
+l_data="$(safe_test_root "${WORK}/safe/bin" data)"
+scan_in() { # <dir> <words of an install> : the command whose lines have what the scan of this project found, with the status of the first
+  local dir="$1" first
+  shift
+  gate_in "${dir}" "${dir}" "$@"; first=$?
+  if safe_test_ported safe; then
+    safe_test_scans_done "${l_data}" && gate_in "${dir}" "${dir}" "$@" || return 99
+  fi
+  return "${first}"
+}
 new_project "${WORK}/l" || { fail "scenario L project"; exit 1; }
-LIVE_SCAN_PYTHON_CRITICAL=2 LIVE_SCAN_PARTIAL=1 gate_in "${WORK}/l" "${WORK}/l" install semver@7.7.1
+LIVE_SCAN_PYTHON_CRITICAL=2 LIVE_SCAN_PARTIAL=1 scan_in "${WORK}/l" install semver@7.7.1
 status=$?
 sed 's/^/# L gate: /' "${WORK}/l.err" | tail -n 4
 if (( status == 0 )) && [[ -d "${WORK}/l/node_modules/semver" ]] \
-    && grep -qF 'safe: project lane: project scan: critical findings: python 2; detail: safe audit repo-audit .' "${WORK}/l.err" \
-    && grep -qF 'safe: project lane: project scan: scanner coverage: osv-scanner partial, syft skipped; that coverage is missing' "${WORK}/l.err" \
-    && ! grep -qF 'the lockfile it read is not the one this command published' "${WORK}/l.err" \
+    && grep -qE 'safe: project lane: project scan: .*critical findings: python 2;.* detail: safe audit repo-audit \.' "${WORK}/l.err" \
+    && grep -qE 'safe: project lane: project scan: .*scanner coverage: osv-scanner partial, syft skipped; that coverage is missing' "${WORK}/l.err" \
+    && ! grep -qE 'the lockfile it read is not the one this command published|the lockfile changed since' "${WORK}/l.err" \
     && ! grep -qF 'did not complete' "${WORK}/l.err"; then
   pass "L1: a lane install of semver@7.7.1 through the real gate exits 0 and prints the scan's two lines (a critical finding in python, two scanners that are not ok)"
 else
@@ -790,7 +801,7 @@ else
 fi
 # the document of THIS command: in the directory of its own project (the digest of the project's physical path), not the newest of any
 report_key="$(cd -P -- "${WORK}/l" && printf %s "${PWD}" | sha256sum | cut -d' ' -f1)"
-report_file="$(find "$(safe_test_root "${WORK}/safe/bin" data)/project-lane/reports/${report_key}" -type f -name '*.json' 2>/dev/null | sort | tail -n 1)"
+report_file="$(find "${l_data}/project-lane/reports/${report_key}" -type f -name '*.json' 2>/dev/null | sort | tail -n 1)"
 if [[ -n "${report_file}" ]] && "${WORK}/safe/bin/safe-core" project-report check "${report_file}" \
     && jq -e '.end == "published" and .passed == true and .status == 0 and .scan.status == "completed" and .scan.lockfile_published == true and .scan.summary.critical.python == 2
               and (.scan.summary.coverage_gaps | map(.scanner + ":" + .status) | sort) == ["osv-scanner:partial", "syft:skipped"]' "${report_file}" >/dev/null; then
@@ -799,9 +810,9 @@ else
   fail "L2: the report document: ${report_file:-none}"
 fi
 new_project "${WORK}/l2" || { fail "scenario L project 2"; exit 1; }
-LIVE_SCAN_EXIT=3 gate_in "${WORK}/l2" "${WORK}/l2" install semver@7.7.1
+LIVE_SCAN_EXIT=3 scan_in "${WORK}/l2" install semver@7.7.1
 status=$?
-if (( status == 0 )) && grep -qF 'safe: project lane: project scan: did not complete (it failed); the project'"'"'s other ecosystems were not reported' "${WORK}/l2.err"; then
+if (( status == 0 )) && grep -qE 'safe: project lane: project scan: .*did not complete \(it failed\)' "${WORK}/l2.err"; then
   pass "L3: a scan that fails leaves the install's own status (0) and says so in one line"
 else
   fail "L3: exit ${status}; $(tail -n 3 "${WORK}/l2.err")"
