@@ -147,26 +147,35 @@ func (c *command) read(name string) []byte {
 	return raw
 }
 
-// npmrc reads the project's own .npmrc for what pnpm takes from it: registries
-// and how to reach them. The other settings of that file have no effect since
-// pnpm 11.
+// npmrc holds the project's own .npmrc to the same allow-list as npm's lane
+// before any pnpm reads it. A credential helper refuses outright; any other
+// setting outside the allow-list takes the one-shot route when committed, and
+// refuses by setting name when introduced.
 func (c *command) npmrc(r *lane.Run) *lane.Stop {
-	for line := range strings.Lines(string(c.read(".npmrc"))) {
+	if c.live[".npmrc"] == "absent" {
+		return nil
+	}
+	raw := c.read(".npmrc")
+	for line := range strings.Lines(string(raw)) {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
 		}
-		key, value, _ := strings.Cut(line, "=")
-		key, value = strings.TrimSpace(key), strings.Trim(strings.TrimSpace(value), `"'`)
-		lower := strings.ToLower(key)
-		switch {
-		case isTokenHelper(key):
+		key, _, _ := strings.Cut(line, "=")
+		if isTokenHelper(strings.TrimSpace(key)) {
 			return r.Unsupported("a tokenHelper, a program pnpm starts, in the project's .npmrc")
-		case strings.Contains(key, "$"):
-			r.Collect("a setting of the project's .npmrc whose name expands a variable", ".npmrc")
-		case lower == "registry" && strings.TrimSuffix(value, "/") != strings.TrimSuffix(projectlane.CanonicalRegistry, "/"):
-			r.Collect("a default registry of its own in the project's .npmrc", ".npmrc")
 		}
+	}
+	view, stop := r.Private()
+	if stop != nil {
+		return stop
+	}
+	for _, refusal := range projectlane.AdmitNpmrcWithPrivate(raw, view) {
+		text := refusal.Where + ": " + refusal.Reason
+		if refusal.Text != "" {
+			text += " (" + refusal.Text + ")"
+		}
+		r.Collect(laneredact.Text(text), ".npmrc")
 	}
 	return nil
 }

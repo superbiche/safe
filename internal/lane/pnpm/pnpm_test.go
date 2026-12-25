@@ -150,7 +150,7 @@ func TestGroupedSettings(t *testing.T) {
 		t.Errorf("%v %+v", err, w)
 	}
 	for _, text := range []string{"permissions:\n  a:\n    skills: true\n", "permissions:\n  a:\n    skills: [x]\n", "skills:\n  dirs: [.claude/skills]\n", "python:\n  enabled: true\n", "cargo:\n  enabled: true\n",
-		"overrides:\n  a:\n    b: 1\n", "patchedDependencies:\n  include: [x]\n", "registries:\n  https://x.test/:\n    scopes: ['@a']\n", "runtimeOnFail: download\n", "nodeLinker:\n  type: loaded\n", "strictSsl: false\nblockExoticSubdeps: false\n"} {
+		"overrides:\n  a:\n    b: 1\n", "patchedDependencies:\n  include: [x]\n", "registries:\n  https://x.test/:\n    scopes: ['@a']\n", "runtimeOnFail: download\n", "nodeLinker:\n  type: loaded\n", "strictSsl: false\n", "blockExoticSubdeps: false\n"} {
 		if w, err := readWorkspace([]byte(text)); err != nil || len(w.doubts) == 0 {
 			t.Errorf("%q is followed: %v", text, err)
 		}

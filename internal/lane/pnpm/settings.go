@@ -47,7 +47,7 @@ var personal = []string{
 // values are the settings the lane follows for these values alone.
 var values = map[string][]string{
 	"nodeLinker": {"isolated", "hoisted"}, "enableGlobalVirtualStore": {"false"}, "injectWorkspacePackages": {"false"}, "sharedWorkspaceLockfile": {"true"},
-	"lockfile": {"true"}, "blockExoticSubdeps": {"true"}, "symlink": {"true"}, "runtimeOnFail": {"ignore", "warn", "error"},
+	"lockfile": {"true"}, "blockExoticSubdeps": {"true"}, "symlink": {"true"}, "runtimeOnFail": {"ignore", "warn", "error"}, "strictSsl": {"true"},
 }
 
 // placing reports whether a setting says only where packages are put down, or

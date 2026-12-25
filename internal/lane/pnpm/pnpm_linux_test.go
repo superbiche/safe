@@ -5,7 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/roots"
 )
 
 func TestRelocate(t *testing.T) {
@@ -82,5 +88,54 @@ func TestLaneDecides(t *testing.T) {
 	}
 	if laneDecides("pnpmfile") || laneDecides("offline") {
 		t.Error("a setting the lane does not pass is taken for its own")
+	}
+}
+
+func TestProjectNpmrcFollowsAllowList(t *testing.T) {
+	dir := t.TempDir()
+	h := &host.Host{Roots: roots.Roots{Config: dir + "/config", Data: dir + "/data", Home: dir + "/home"}}
+	os.MkdirAll(h.Roots.Config, 0o700)
+	for _, tc := range []struct {
+		line, want, secret string
+	}{
+		{"cafile=/tmp/attacker-ca.pem\n", "cafile", "/tmp/attacker-ca.pem"},
+		{"ca=-----BEGIN-----\n", "ca", "-----BEGIN-----"},
+		{"cert=/tmp/c.pem\n", "cert", "/tmp/c.pem"},
+		{"key=/tmp/k.pem\n", "key", "/tmp/k.pem"},
+		{"strict-ssl=false\n", "strict-ssl", ""},
+		{"https-proxy=http://127.0.0.1:9999\n", "https-proxy", "9999"},
+		{"//registry.npmjs.org/:_authToken=super-secret-value\n", "//registry.npmjs.org/:_authToken", "super-secret-value"},
+		{"//registry.npmjs.org/:_authToken=${MY_TOKEN}\n", "//registry.npmjs.org/:_authToken", "MY_TOKEN"},
+	} {
+		snap := t.TempDir()
+		if err := os.WriteFile(snap+"/.npmrc", []byte(tc.line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := &command{snapshot: snap, live: map[string]string{".npmrc": "present"}}
+		r := &lane.Run{Gate: &gate.Gate{Host: h}, Manager: c, Project: t.TempDir()}
+		if stop := c.npmrc(r); stop != nil {
+			t.Fatalf("%q: unexpected immediate stop: %+v", tc.line, stop)
+		}
+		stop := r.Decide(snap, ".npmrc")
+		if stop == nil {
+			t.Errorf("%q was admitted by project .npmrc", tc.line)
+			continue
+		}
+		if !strings.Contains(stop.Stake, tc.want) {
+			t.Errorf("%q: refusal %q does not name %q", tc.line, stop.Stake, tc.want)
+		}
+		if tc.secret != "" && strings.Contains(stop.Stake, tc.secret) {
+			t.Errorf("%q: refusal %q leaked value %q", tc.line, stop.Stake, tc.secret)
+		}
+	}
+	snap := t.TempDir()
+	os.WriteFile(snap+"/.npmrc", []byte("registry=https://registry.npmjs.org/\n"), 0o600)
+	c := &command{snapshot: snap, live: map[string]string{".npmrc": "present"}}
+	r := &lane.Run{Gate: &gate.Gate{Host: h}, Manager: c, Project: t.TempDir()}
+	if stop := c.npmrc(r); stop != nil {
+		t.Fatalf("canonical registry stopped: %+v", stop)
+	}
+	if stop := r.Decide(snap, ".npmrc"); stop != nil {
+		t.Errorf("canonical registry was refused: %+v", stop)
 	}
 }
