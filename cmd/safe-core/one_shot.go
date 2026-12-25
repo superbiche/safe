@@ -139,7 +139,7 @@ func oneShotChange(verb string, store projectlane.OneShotStore, operands []strin
 		fmt.Fprintln(&out, line)
 	}
 	if verb == "add" {
-		fmt.Fprintln(&out, "safe run: today's gate runs their npm commands and the closure of a project install is NOT judged on that route (dedupe and prune go to the older differential path).")
+		fmt.Fprintln(&out, "safe run: today's gate runs their npm commands and the closure of a project install is NOT judged on that route.")
 		fmt.Fprint(&out, "safe run: put them on the one-shot route? [y/N] ")
 	} else {
 		fmt.Fprint(&out, "safe run: withdraw them? [y/N] ")

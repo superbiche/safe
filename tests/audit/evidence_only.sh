@@ -362,5 +362,46 @@ else
   fail "stall after a block: rc=$CALL_RC $(cat "$CASE/call.err")"
 fi
 
+# --- the batch: one call for all that a project command introduces (the Go program alone has it) ---------------------------
+if safe_test_ported safe-audit; then
+  three='{"roots":[{"name":"fixture","version":"1.0.0"},{"name":"@corp/inner","version":"1.0.0"},{"name":"other","version":"2.0.0"}],"cached":[{"name":"fixture","version":"1.0.0"}]}'
+  batch_call() { # <mock mode> [VAR=val ...]
+    printf '%s' "$three" > "$CASE/req.json"
+    audit "$1" "$CASE/req.json" --ecosystem npm --evidence-only --batch MOCK_SOCKET_BATCH_LOG="$CASE/batch.log" "${@:2}"
+    SAID="$(jq -r '[.roots[] | "\(.name)=\(.outcome)"] | join(",")' <<<"$OUT" 2>/dev/null || true)"
+  }
+  for row in 'clean|fixture=clear,@corp/inner=unavailable,other=clear|1' 'low|fixture=adverse,@corp/inner=unavailable,other=adverse|1' \
+      'malware|fixture=blocked,@corp/inner=unavailable,other=blocked|1' 'rate|fixture=rate_limited,@corp/inner=unavailable,other=rate_limited|2' \
+      'other|fixture=unavailable,@corp/inner=unavailable,other=unavailable|2'; do
+    IFS='|' read -r mode want calls_twice <<<"$row"
+    prepare_case "batch-$mode"
+    printf '{"schema":"safe-private-registries/2","registries":{"corp":{"ecosystem":"npm","origin":"https://npm.corp.example","namespace":["@corp/*"]}}}\n' > "$CASE_RUN_CONFIG/private-registries.json"
+    batch_call "$mode"
+    if [[ "$RC" == 0 && "$SAID" == "$want" && "$(cat "$CASE/batch.log" 2>/dev/null || true)" == "package shallow pkg:npm/fixture@1.0.0 pkg:npm/other@2.0.0 --json" ]]; then
+      pass "batch, $mode: one call without the private name, $want"
+    else
+      fail "batch, $mode: rc=$RC $SAID asked=$(cat "$CASE/batch.log" 2>/dev/null || true) err=$ERRTXT"
+    fi
+    # a score that was read is in the cache for the next command; a failure is not
+    batch_call "$mode"
+    [[ "$RC" == 0 && "$SAID" == "$want" && "$(calls)" == "$calls_twice" ]] && pass "batch, $mode: $calls_twice call(s) after a second command" || fail "batch, $mode, again: rc=$RC $SAID calls=$(calls)"
+  done
+  # a registry file that cannot be read keeps every name here
+  prepare_case batch-unreadable-registries
+  printf '{"registries":{"corp":{}}}\n' > "$CASE_RUN_CONFIG/private-registries.json"
+  batch_call clean
+  [[ "$RC" == 0 && "$SAID" == 'fixture=unavailable,@corp/inner=unavailable,other=unavailable' && "$(calls)" == 0 ]] && pass 'with private registries that cannot be read, no name is sent' || fail "unreadable registries: rc=$RC $SAID calls=$(calls)"
+  # the gate of a package finds what the batch read, and asks nothing
+  prepare_case batch-then-gate
+  batch_call clean
+  audit clean - fixture@1.0.0 --ecosystem npm --gate install --op install MOCK_RELEASE_FRESH=1
+  [[ "$RC" == 0 && "$(calls)" == 1 ]] && pass 'a fresh release the batch scored passes the install gate with no question and no call' || fail "gate after the batch: rc=$RC calls=$(calls) $ERRTXT"
+  for mode in reflect-error reflect-success; do
+    prepare_case "batch-$mode"
+    batch_call "$mode" SOCKET_SECURITY_API_TOKEN="$MARKER"
+    if [[ "$RC" == 0 ]] && ! grep -rqF "$MARKER" "$CASE" && [[ "$OUT$ERRTXT" != *"$MARKER"* ]]; then pass "batch, $mode: the credential is in no output, argument or file"; else fail "batch, $mode: the credential is somewhere"; fi
+  done
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

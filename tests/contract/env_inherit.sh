@@ -1022,7 +1022,7 @@ JSON
       fi
 
       # 21h. Polyglot non-npm ecosystems (pip, composer) and pnpm/yarn/bun reaching npm audit inside repo-audit
-      n29_cfg true
+      n29_cfg false   # the ordinary gate: with the switch on, the lane of pnpm takes its install
       local_bad=""
       for eco_cmd in "pip|install|-r|requirements.txt" "composer|install" "pnpm|install"; do
         IFS='|' read -r -a eco_parts <<<"$eco_cmd"

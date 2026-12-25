@@ -490,8 +490,9 @@ func confirmedRecordsFor(report Report, in Input, evidence evidenceIndex) []Conf
 		}
 		// A named root whose Socket reading was rate-limited or unavailable and passed on a command override (not a
 		// standing tolerance) never produces a confirmed record (2026-10-13 ruling: never infra-outage or rate-limit
-		// command overrides).
-		if (root.Outcome == SocketRateLimited || root.Outcome == SocketUnavailable) && !onlyTolerance(root.ClearedBy) {
+		// command overrides). Where Socket only informs, nobody was asked about any other result either: a record rests on a
+		// clear one.
+		if (root.Outcome == SocketRateLimited || root.Outcome == SocketUnavailable || in.Socket.Informs && root.Outcome != SocketClear) && !onlyTolerance(root.ClearedBy) {
 			continue
 		}
 		if _, isNew := introduced[identity]; !isNew {
