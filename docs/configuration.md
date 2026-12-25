@@ -319,8 +319,7 @@ pass and warnings under `environment.release_follow`.
   file: whoever can write the configuration root can write the switch). `bin/safe-run` and `safe doctor` read the same rule; `safe doctor`
   says the state and, when the lane is on, runs its offline readiness reading for this machine and this session (see
   [The npm project lane: machine readiness](#the-npm-project-lane-machine-readiness-safe-doctor)). With the lane off, an npm project command takes today's gate and says so on stderr, once for each pass of the gate. A command
-  passes the gate once; under `mise exec -- npm …` the pass is the gate's audit of the inner command, and where mise manages no npm of its own and
-  runs the gate's wrapper, that wrapper is a second pass of the gate, which says its line too (nothing a caller could set silences it):
+  passes the gate once; under `mise exec -- npm …` too, where mise starts the gate of npm:
   `safe: project lane: npm <verb> [lane: one-shot, the operator turned the project lane off in the configuration …] — the closure
   is not judged on this route`. On (the default), `npm
   install` (bare or with exact `name@version` registry specs), `npm update`, `npm ci`, `npm dedupe` and
@@ -519,7 +518,7 @@ pass and warnings under `environment.release_follow`.
   evidence reading); there is no default. The kinds, which are what the lane loses by not judging the closure: *command form* (a spelling
   of global mode, an option before the verb, the option terminator, a workspace selection the lane does not carry, a `--prefix`/`--cwd` selection, a combination
   the lane does not carry, a package named to `update`, `ci`, `dedupe` or `prune`, a name with a glob character, a version that is not
-  exact, `mise exec`); *project shape* (an unsupported source or a legacy lockfile in uncommitted changes or outside git, a regular
+  exact); *project shape* (an unsupported source or a legacy lockfile in uncommitted changes or outside git, a regular
   `npm-shrinkwrap.json` (the question says npm would use it), no lockfile, a plan that is not lockfile version 2 or 3, an unrecognised
   lockfile version); *npm capability* (an npm that lacks what the lane needs); *baseline history* (the
   lockfile committed at the head cannot be read, when it is not the file on disk); *npm setting* (an ordinary setting the lane cannot
@@ -578,9 +577,7 @@ pass and warnings under `environment.release_follow`.
   prefix names a pinned directory by identity (opened by the core, never taken as text) and that directory's `node_modules` is not a
   link. The prefix is what tells global mode from project mode: a project named `lib` under a global prefix prints the same root as
   the global tree. ONE deadline (10 s) covers the whole route: the core's version check, the delegate's resolution, both questions and the verification; when
-  it expires nothing is pinned and the lane goes on. An undetermined answer is no pin. **Under
-  `mise exec` the pin is not used** (the inner gate runs the ambient npm, the outer mise may run another one, so the question
-  could go to the wrong npm): the command meets the lane as if nothing were pinned. The window between the question and the command
+  it expires nothing is pinned and the lane goes on. An undetermined answer is no pin. The window between the question and the command
   is the ordinary one of any check made before a command (a directory replaced in it is the accepted residual below). **Accepted limits:** a command that
   selects a workspace (`-w`, `--workspaces`, or `workspace`/`workspaces` set in a file) is not served by a pin (npm gives no answer
   for it); a pin on a workspace member is not honoured where npm acts on the root above (npm 10 and later search across a git
@@ -820,12 +817,11 @@ pass and warnings under `environment.release_follow`.
   arguments say so in the plain form (`-g` or `--global`, with no value; no npm run decides the route, and
   any other spelling that selects or negates global mode, `--global=…`, a separate boolean value,
   `--no-global`, `--location…`, refuses with the plain form as the way out), `npm exec`, `npm uninstall`, every other verb and every other manager.
-  **`mise exec -- npm <lane command>` refuses**, with the lane's line and the way out: mise would run the
-  original command after an audit that binds nothing; run npm in the project directory instead (the mise
-  shims select the same tools). A plain-form global command, an inner command that
-  is not a lane command (`npm view`, `npm install-test`, `npm uninstall`) and every other tool mise wraps
-  behave exactly as without the lane. Whether the lane should own `mise exec` is the operator's decision
-  and its own ticket.
+  `mise exec -- npm <lane command>` goes through the lane like the command typed
+  in the project: mise starts npm's gate in its own environment. A plain-form
+  global command, an inner command that is not a lane command (`npm view`,
+  `npm install-test`, `npm uninstall`) and every other tool mise wraps behave
+  exactly as without the lane.
   `--dry-run` runs the decision
   and the report and writes nothing. `--package-lock-only` judges as usual, then
   publishes the judged `package.json` and `package-lock.json` (the binder's
@@ -1587,11 +1583,11 @@ groups the refusals by what they are, not by site (the lane has some 170 of them
 holds that every confirmable kind of the code has a row here and that the table names the lane's exits and no other; what a row says of its
 exit, of the terminal and of the way out is held by the case named in its last column (`tests/install/run.sh`). "Confirm" is the operator's deliberate confirmation at their terminal (stdin a terminal and
 no agent marker): never asked of an agent session, never recorded as an approval. "Pin" is `safe run one-shot-project add` for the project,
-which serves plain project commands, not a workspace selection, a global command or one under `mise exec`.
+which serves plain project commands, not a workspace selection or a global command.
 
 | Refusal | Exit | At the operator's terminal | Way out (besides the off-switch) | Case |
 | --- | --- | --- | --- | --- |
-| **`command_form`**: a form of the command the lane does not cover (an option before the verb, `--`, a selector, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, `mise exec -- npm …`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin, for a plain project command only (the standing decision serves no workspace selection, global spelling or `mise exec`) | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
+| **`command_form`**: a form of the command the lane does not cover (an option before the verb, `--`, a selector, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin, for a plain project command only (the standing decision serves no workspace selection or global spelling) | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
 | **`project_shape`**: a project shape the lane cannot bind that is not established (an unsupported entry or a shape only in uncommitted changes) | 100 | confirm | commit or remove the cause; pin | same |
 | **`npm_capability`**: the selected npm lacks what the lane needs (it needs 11.17.0 or later) | 100 | confirm | use an npm the lane can drive; pin | same |
 | **`npm_setting`**: an ordinary npm setting the lane cannot carry (host, project or environment) | 100 | confirm | remove the setting; pin | same |
