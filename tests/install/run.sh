@@ -1210,6 +1210,11 @@ for (( i = 0; i < ${#args[@]}; i++ )); do
     log_line MISEGATE mise "${args[@]:0:$((i + 1))}" "${inner[$((j + 2))]}" "${inner[@]:$((j + 4))}"
     while IFS= read -r pair; do export "$pair"; done \
       < <(/usr/bin/jq -r 'to_entries[] | select(.key != "PATH") | "\(.key)=\(.value)"' <<<"${MISE_ENV_JSON:-{\}}")
+    # mise enters the directory of -C before it starts anything: chdir(2), which follows a link before .. and reads no CDPATH
+    for (( k = 0; k < i; k++ )); do
+      [[ "${args[$k]}" == -C || "${args[$k]}" == --cd ]] || continue
+      CDPATH= cd -P -- "${args[$((k + 1))]}" 2>/dev/null || { printf 'mise ERROR No such file or directory (os error 2)\n' >&2; exit 1; }
+    done
     exec "${inner[@]}"
   done
   break
@@ -5414,11 +5419,11 @@ case_mise_infra_refusals_are_one_line() {
   fi
   assert_err_contains_fragment 'not a package verdict' "$FUNCNAME" || return
 
-  # The inner-exec route refuses the same way.
+  # On the inner-exec route mise enters the directory itself, and starts nothing when it cannot.
   : > "${ERR_FILE}"
   SAFE_INSTALL_TEST_SCRIPT='mise -C no-such-dir exec -- npm install okpkg' run_zsh
-  assert_status 100 "$FUNCNAME" || return
-  assert_err_contains_fragment 'not a package verdict' "$FUNCNAME" || return
+  assert_status 1 "$FUNCNAME" || return
+  assert_log_not_contains_fragment $'REAL\tnpm\tinstall' "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
@@ -6806,6 +6811,7 @@ JSON
   # different entry (a decoy the gate would otherwise audit instead of what
   # bun installs) leaves the specifier unresolved.
   prepare_case "catalog-bun-member-$((++CASE_SEQ))"
+  lane_off
   mkdir -p "${WORK_DIR}/packages/app" "${WORK_DIR}/packages/decoy"
   printf '{"name":"root","workspaces":{"packages":["packages/*"],"catalog":{"okpkg":"7.0.0"}}}\n' > "${WORK_DIR}/package.json"
   printf '{"name":"app"}\n' > "${WORK_DIR}/packages/app/package.json"
