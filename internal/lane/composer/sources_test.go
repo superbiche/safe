@@ -641,3 +641,65 @@ func TestRuntimeResolveUsesTrustedProgramLookup(t *testing.T) {
 		t.Errorf("relative PATH php should refuse 100, got %+v (%s)", res, out)
 	}
 }
+
+func TestAuthCredentialsAreConcealedAndValidated(t *testing.T) {
+	// Valid credentials from project auth.json, global auth.json and COMPOSER_AUTH
+	// are concealed in both rt.failed and r.SayText.
+	project := t.TempDir()
+	home := t.TempDir()
+	logFile, err := os.CreateTemp(t.TempDir(), "stderr-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := callerenv.Capture([]string{`COMPOSER_AUTH={"github-oauth":{"github.com":"ghp_envSecret1234"}}`})
+	g := gate.New(&host.Host{
+		Name: "safe", Version: "1", Dir: t.TempDir(), Caller: env,
+		Roots:  roots.Roots{Home: home, Config: home, Data: home},
+		Stdout: logFile, Stderr: logFile,
+	})
+	c, r := commandOf(t, project)
+	r.Gate = g
+	c.rt.home = home
+	c.auth = true
+	write(t, c.snapshot+"/auth.json", `{"http-basic":{"satis.example.invalid":{"username":"u","password":"projPass9876"}}}`)
+	write(t, home+"/auth.json", `{"bearer":{"x":"globalTok5678"}}`)
+
+	if _, _, _, stop := c.readAuth(r); stop != nil {
+		t.Fatalf("valid auth rejected: %+v", stop)
+	}
+	c.rt.failed(r, "boom", []byte("...x\":\"globalTok5678\" projPass9876 ghp_envSecret1234"), 1, "retry")
+	r.SayText("from bind: globalTok5678 projPass9876 ghp_envSecret1234")
+	logFile.Close()
+	out, _ := os.ReadFile(logFile.Name())
+	for _, secret := range []string{"globalTok5678", "projPass9876", "ghp_envSecret1234"} {
+		if strings.Contains(string(out), secret) {
+			t.Errorf("output leaked %s: %s", secret, out)
+		}
+	}
+	if !strings.Contains(string(out), "[credential]") {
+		t.Errorf("expected [credential] placeholder in %s", out)
+	}
+
+	// Malformed global auth.json refuses naming the file and shows no content.
+	write(t, home+"/auth.json", `{"bearer":{"x":"tok_S3cr3t9876",}}`)
+	_, _, _, stop := c.readAuth(r)
+	if stop == nil || stop.Code != host.Policy || !strings.Contains(stop.Stake, home+"/auth.json") || strings.Contains(stop.Stake, "tok_S3cr3t9876") {
+		t.Errorf("malformed global auth.json: %+v", stop)
+	}
+	os.Remove(home + "/auth.json")
+
+	// Malformed project auth.json refuses naming auth.json and shows no content.
+	write(t, c.snapshot+"/auth.json", `{"bearer":{"x":"proj_S3cr3t9876",}}`)
+	_, _, _, stop = c.readAuth(r)
+	if stop == nil || stop.Code != host.Policy || !strings.Contains(stop.Stake, "auth.json") || strings.Contains(stop.Stake, "proj_S3cr3t9876") {
+		t.Errorf("malformed project auth.json: %+v", stop)
+	}
+
+	// Malformed COMPOSER_AUTH refuses naming COMPOSER_AUTH and shows no content.
+	c.auth = false
+	r.Gate.Host.Caller = callerenv.Capture([]string{`COMPOSER_AUTH={"bearer":{"x":"env_S3cr3t9876",}}`})
+	_, _, _, stop = c.readAuth(r)
+	if stop == nil || stop.Code != host.Policy || !strings.Contains(stop.Stake, "COMPOSER_AUTH") || strings.Contains(stop.Stake, "env_S3cr3t9876") {
+		t.Errorf("malformed COMPOSER_AUTH: %+v", stop)
+	}
+}

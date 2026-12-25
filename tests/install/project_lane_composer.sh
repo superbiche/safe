@@ -522,6 +522,25 @@ case_credentials_stay_out_of_what_is_said() {
   expect "credentials of the project and of the environment are carried" 0
   [[ "${OUT}" != *s3cr3t* ]] && pass "no credential is printed" || fail "a credential is printed"
   holds "no credential stays in the tree" bash -c "! grep -rq s3cr3t '${PROJ}/vendor'"
+  # Malformed global auth.json names the file and never prints its credential.
+  mkdir -p "${USER_HOME}/.composer"
+  printf '{"bearer":{"x":"tok_S3cr3t9876",}}' > "${USER_HOME}/.composer/auth.json"
+  MORE_ENV=()
+  lane require acme/dev:3.0.0
+  expect "malformed global auth.json is refused naming the file" 100 "auth.json"
+  [[ "${OUT}" != *tok_S3cr3t9876* && "${OUT}" != *S3cr3t* ]] && pass "malformed global auth.json leaks no credential" || fail "global auth.json leaked credential: ${OUT}"
+  rm -f "${USER_HOME}/.composer/auth.json"
+  # Malformed project auth.json names the file and never prints its credential.
+  printf '{"bearer":{"x":"proj_S3cr3t9876",}}' > "${PROJ}/auth.json"
+  lane require acme/dev:3.0.0
+  expect "malformed project auth.json is refused naming the file" 100 "auth.json"
+  [[ "${OUT}" != *proj_S3cr3t9876* && "${OUT}" != *S3cr3t* ]] && pass "malformed project auth.json leaks no credential" || fail "project auth.json leaked credential: ${OUT}"
+  rm -f "${PROJ}/auth.json"
+  # Malformed COMPOSER_AUTH names the variable and never prints its credential.
+  MORE_ENV=('COMPOSER_AUTH={"bearer":{"x":"env_S3cr3t9876",}}')
+  lane require acme/dev:3.0.0
+  expect "malformed COMPOSER_AUTH is refused naming the variable" 100 "COMPOSER_AUTH"
+  [[ "${OUT}" != *env_S3cr3t9876* && "${OUT}" != *S3cr3t* ]] && pass "malformed COMPOSER_AUTH leaks no credential" || fail "COMPOSER_AUTH leaked credential: ${OUT}"
 }
 
 case_an_answer_that_is_missing() {

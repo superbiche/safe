@@ -35,6 +35,24 @@ type runtime struct {
 	home, cache string
 	// major and minor are Composer's version.
 	major, minor int
+	// secrets are credential values concealed from every Composer output.
+	secrets []string
+}
+
+func (rt *runtime) addSecrets(values ...string) {
+	for _, value := range values {
+		if value != "" && !slices.Contains(rt.secrets, value) {
+			rt.secrets = append(rt.secrets, value)
+		}
+	}
+	slices.SortFunc(rt.secrets, func(a, b string) int { return len(b) - len(a) })
+}
+
+func (rt *runtime) conceal(said []byte) []byte {
+	for _, secret := range rt.secrets {
+		said = bytes.ReplaceAll(said, []byte(secret), []byte("[credential]"))
+	}
+	return said
 }
 
 var errNoComposer = errors.New("no non-wrapper composer on PATH, or none that answers in this project")
@@ -280,7 +298,7 @@ func (rt *runtime) start(dir string, more []string, args ...string) (said []byte
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	code = rt.run.Child(cmd, composerLimit)
-	return out.Bytes(), code
+	return rt.conceal(out.Bytes()), code
 }
 
 var versionLine = regexp.MustCompile(`(?m)^Composer version ([0-9]+)\.([0-9]+)`)
@@ -289,7 +307,7 @@ func (rt *runtime) askVersion(r *lane.Run) *lane.Stop {
 	said, code := rt.start(r.Scratch+"/neutral", nil, "--version", "--no-ansi", "--no-plugins", "--no-interaction")
 	found := versionLine.FindSubmatch(said)
 	if code != 0 || found == nil {
-		return failed(r, "the selected Composer does not answer its own version", said, max(code, 1), "repair that Composer and retry")
+		return rt.failed(r, "the selected Composer does not answer its own version", said, max(code, 1), "repair that Composer and retry")
 	}
 	rt.major, _ = strconv.Atoi(string(found[1]))
 	rt.minor, _ = strconv.Atoi(string(found[2]))
@@ -326,9 +344,9 @@ func (rt *runtime) cooldown(policy projectlane.ReleasePolicy) []string {
 const maxDiagnostic = 40
 
 // failed shows the end of what Composer said and stops with its status.
-func failed(r *lane.Run, what string, said []byte, code int, todo string) *lane.Stop {
+func (rt *runtime) failed(r *lane.Run, what string, said []byte, code int, todo string) *lane.Stop {
 	var lines []string
-	for line := range strings.Lines(string(said)) {
+	for line := range strings.Lines(string(rt.conceal(said))) {
 		if text := laneredact.Text(strings.TrimRight(line, "\r\n")); strings.TrimSpace(text) != "" {
 			lines = append(lines, text)
 		}

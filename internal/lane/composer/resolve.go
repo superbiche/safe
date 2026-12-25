@@ -48,7 +48,7 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 func (c *command) keep(r *lane.Run) *lane.Stop {
 	said, code := c.rt.start(c.frozen, nil, c.line.install("--dry-run")...)
 	if code != 0 {
-		return failed(r, "Composer's own check of composer.lock failed", said, code, "fix the cause Composer printed and retry")
+		return c.rt.failed(r, "Composer's own check of composer.lock failed", said, code, "fix the cause Composer printed and retry")
 	}
 	return nil
 }
@@ -112,7 +112,7 @@ func (c *command) project(r *lane.Run) *lane.Stop {
 	}
 	if code != 0 {
 		// The first answer is about the project as it is.
-		return failed(r, "the resolution failed", first, status, "fix the cause Composer printed and retry")
+		return c.rt.failed(r, "the resolution failed", first, status, "fix the cause Composer printed and retry")
 	}
 	if len(off) > 0 {
 		r.Say("Composer makes no plan with %s; it was made without, and is judged below", strings.Join(off, " and "))
