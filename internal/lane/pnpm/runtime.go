@@ -40,6 +40,9 @@ type runtime struct {
 	// secrets are the values the environment carries for the operator's own
 	// npmrc. No output of pnpm is shown with one.
 	secrets []string
+	// startup marks an environment variable that names a program to start
+	// before judgement.
+	startup bool
 }
 
 const (
@@ -180,6 +183,10 @@ func (rt *runtime) environment(r *lane.Run, auth string) error {
 			rt.carry(name)
 		}
 		if setting, ok := strings.CutPrefix(key, settingPrefix); ok && !slices.Contains(decided, setting) && !slices.Contains(authNames, key) && caller.Get(name) != "" {
+			if isTokenHelper(setting) {
+				rt.startup = true
+				return unfit{"the environment variable " + name + ", a credential helper program, which is taken from the user's own configuration only"}
+			}
 			known := camel(setting)
 			if placing(known) {
 				rt.placed = append(rt.placed, name)
@@ -267,7 +274,7 @@ func (rt *runtime) credentials(chosen []string) (text string) {
 				return "a setting of " + filepath.Base(file) + " whose name expands ${" + found[1] + "}"
 			}
 			if !slices.Contains(own, file) {
-				if strings.Contains(strings.ToLower(key), "tokenhelper") || reference.MatchString(value) && takes(key) {
+				if isTokenHelper(key) || reference.MatchString(value) && takes(key) {
 					return "the setting " + key + " of " + filepath.Base(file) + ", a file the command or the environment names in place of the user's own: the lane takes a variable or a program from the user's own files only; put the setting in ~/.npmrc, or unset what names that file"
 				}
 				continue

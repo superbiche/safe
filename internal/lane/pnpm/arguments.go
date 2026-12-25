@@ -64,8 +64,10 @@ type commandLine struct {
 	offline, interactive       bool
 	// fruitless says why the command installs nothing.
 	fruitless string
-	// refused is the first word the lane cannot carry.
+	// refused is the first word the lane cannot carry. startup marks one that
+	// names a program to start before judgement.
 	refused string
+	startup bool
 }
 
 // valued are the options whose value is the next word when there is no "=".
@@ -270,8 +272,16 @@ func parse(args []string) (c commandLine) {
 			}
 			refuse("the option " + name + ": " + withheld[name])
 		case withheld[name] != "", name == "--no-changeset", name == "--lockfile":
+		case isTokenHelper(name):
+			c.startup = true
+			refuse("the option " + name + ", a credential helper program, which is taken from the user's own configuration only")
 		case o.setting && strings.Contains(name, ":"):
-			// A registry, or how to reach one.
+			// A scoped registry, or a non-executing setting for one.
+			key := name[2:]
+			if !registrySetting(key) && !(strings.HasPrefix(key, "@") && strings.HasSuffix(key, ":registry")) {
+				refuse("the option " + name + ", which the lane does not know and which can change what is installed,")
+				continue
+			}
 			c.settings = append(c.settings, o.written)
 		case o.setting && laneDecides(camel(strings.ReplaceAll(name[2:], "-", "_"))):
 			c.quiet = append(c.quiet, o.written)

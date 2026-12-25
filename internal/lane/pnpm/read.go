@@ -160,7 +160,7 @@ func (c *command) npmrc(r *lane.Run) *lane.Stop {
 		key, value = strings.TrimSpace(key), strings.Trim(strings.TrimSpace(value), `"'`)
 		lower := strings.ToLower(key)
 		switch {
-		case strings.Contains(lower, "tokenhelper"):
+		case isTokenHelper(key):
 			return r.Unsupported("a tokenHelper, a program pnpm starts, in the project's .npmrc")
 		case strings.Contains(key, "$"):
 			r.Collect("a setting of the project's .npmrc whose name expands a variable", ".npmrc")
@@ -507,6 +507,8 @@ func (c *command) settings(r *lane.Run) *lane.Stop {
 				c.place("the pnpm setting " + key + ": " + value)
 			}
 		case follows(key) && (!limited || slices.Contains(allowed, value)):
+		case strings.HasPrefix(key, "//") && isTokenHelper(key) && !c.asked(key):
+			// The operator's own user configuration keeps its credential helper.
 		case c.asked(key):
 			return r.Unsupported("the pnpm setting " + key + ": " + laneredact.Text(value) + ", from the command or the environment,").As(lane.ManagerSetting)
 		default:

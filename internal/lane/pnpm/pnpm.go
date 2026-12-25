@@ -143,7 +143,7 @@ func (*command) CoveredProject() string {
 // can look at it.
 func (c *command) StartupInput(r *lane.Run) bool {
 	_, dropped := gate.NodeOptions(r.Gate.Host.Caller.Get("NODE_OPTIONS"))
-	return dropped || len(c.chosen(r)) > 0
+	return c.line.startup || c.rt.startup || dropped || len(c.chosen(r)) > 0
 }
 
 // chosen are the files of credentials and registries the caller names in place

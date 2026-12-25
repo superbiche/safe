@@ -45,10 +45,21 @@ func TestParse(t *testing.T) {
 		"add x -- --y": "a dash", "ci x": "naming packages", "install --filter": "without its value", "add --lockfile-dir .. x": "--lockfile-dir", "install --new-option": "--new-option",
 		"install --config.pnpmfile=x": "--pnpmfile", "install --lockfile=false": "--no-lockfile", "add --config x": "a configuration dependency", "remove --save-exact x": "--save-exact",
 		"update -i --filter [main]": "changed in git", "install --env-file=x": "--env-file",
+		"install --config.//registry.npmjs.org/:tokenHelper=/tmp/h.sh":  "tokenHelper",
+		"install --config.//registry.npmjs.org/:token-helper=/tmp/h.sh": "token-helper",
+		"install --config.//registry.npmjs.org/:TOKEN_HELPER=/tmp/h.sh": "TOKEN_HELPER",
+		"install --config.tokenHelper=/tmp/h.sh":                        "token-helper",
+		"install --config.//registry.npmjs.org/:strict-ssl=false":       "strict-ssl",
 	} {
 		if c := words(line); !strings.Contains(c.refused, want) {
 			t.Errorf("%q: %q does not name %q", line, c.refused, want)
 		}
+	}
+	if c := words("install --config.//registry.npmjs.org/:tokenHelper=/tmp/h.sh"); !c.startup {
+		t.Error("a command-line tokenHelper is not marked as a start-up input")
+	}
+	if c := words("install --config.//registry.npmjs.org/:_authToken=tok"); c.refused != "" || len(c.settings) != 1 {
+		t.Errorf("a registry token setting is refused: %+v", c)
 	}
 	c := words("-C a add --save-exact -D x@1.0.0 --filter=w y@2.0.0 --reporter=silent -r")
 	if c.dir != "a" || !slices.Equal(c.specs, []string{"x@1.0.0", "y@2.0.0"}) || !slices.Equal(c.projected, []string{"--save-exact", "-D", "--recursive"}) || !slices.Equal(c.filters, []string{"--filter=w"}) || c.inGit {
@@ -147,9 +158,19 @@ func TestGroupedSettings(t *testing.T) {
 }
 
 func TestFollows(t *testing.T) {
-	for name, want := range map[string]bool{"python_enabled": false, "node_linker": true, "minimum_release_age": true, "offline": false, "tag": true, "global_pnpmfile": false, "https_proxy": true, "modules_dir": false, "of_tomorrow": false} {
-		if follows(camel(name)) != want {
-			t.Errorf("%s (%s) is followed: %v", name, camel(name), !want)
+	for name, want := range map[string]bool{
+		"python_enabled": false, "node_linker": true, "minimum_release_age": true, "offline": false, "tag": true,
+		"global_pnpmfile": false, "https_proxy": true, "modules_dir": false, "of_tomorrow": false,
+		"//registry.npmjs.org/:_authToken": true, "//127.0.0.1:4873/:_authToken": true,
+		"//registry.npmjs.org/:tokenHelper": false, "//127.0.0.1:4873/:token-helper": false,
+		"//registry.npmjs.org/:strict-ssl": false, "@acme:registry": true,
+	} {
+		key := name
+		if !strings.Contains(key, ":") {
+			key = camel(name)
+		}
+		if follows(key) != want {
+			t.Errorf("%s (%s) is followed: %v", name, key, !want)
 		}
 	}
 }

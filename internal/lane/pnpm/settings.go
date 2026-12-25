@@ -60,10 +60,34 @@ func placing(key string) bool {
 // lane does not check: the same, then.
 var layouts = map[string]string{"nodeLinker": "pnp", "enableGlobalVirtualStore": "true", "symlink": "false"}
 
+// isTokenHelper reports whether a setting key names a credential helper
+// program, in any spelling or case.
+func isTokenHelper(key string) bool {
+	norm := strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(key))
+	return strings.Contains(norm, "tokenhelper")
+}
+
+// registrySetting reports whether a //host/:<field> key is a non-executing
+// registry setting the lane follows on the command line or in the environment.
+func registrySetting(key string) bool {
+	if !strings.HasPrefix(key, "//") {
+		return false
+	}
+	at := strings.LastIndexByte(key, ':')
+	if at < 0 {
+		return false
+	}
+	switch strings.ToLower(key[at+1:]) {
+	case "_authtoken", "_auth", "_password", "username", "email", "always-auth", "alwaysauth", "always_auth", "certfile", "keyfile", "cafile":
+		return true
+	}
+	return false
+}
+
 // follows reports whether the lane knows a setting in effect, from wherever.
 func follows(key string) bool {
 	return slices.Contains(known, key) || slices.Contains(personal, key) ||
-		strings.HasPrefix(key, "//") || strings.HasPrefix(key, "@") && strings.HasSuffix(key, ":registry")
+		registrySetting(key) || strings.HasPrefix(key, "@") && strings.HasSuffix(key, ":registry")
 }
 
 // camel is the name in a file of a setting of the environment.
