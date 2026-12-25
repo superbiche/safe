@@ -37,6 +37,10 @@ type Entry struct {
 	// another protocol than a registry's. It is empty when the lockfile leaves
 	// that to the settings of the manager. npm's lockfiles are not read for it.
 	Source string
+	// place is the folder the lockfile gives the package
+	// ("node_modules/a/node_modules/b"): which copy a package gets depends on
+	// it. Only npm's lockfiles have it, since version 2.
+	place string
 	// ids are the descriptors this entry resolves ("nopt@npm:^10.0.0"),
 	// deps and optDeps the descriptors it depends on; a descriptor no entry
 	// claims falls back to every entry of that name.
@@ -210,7 +214,7 @@ func loadNpm(raw []byte) (Lockfile, error) {
 			}
 			// A bundled package ships inside its parent's tarball: it may be
 			// there or not, but never in another version.
-			lf.Entries = append(lf.Entries, Entry{Name: name, Version: p.Version, Optional: p.Optional || p.DevOptional || p.InBundle})
+			lf.Entries = append(lf.Entries, Entry{Name: name, Version: p.Version, Optional: p.Optional || p.DevOptional || p.InBundle, place: key})
 		}
 		return lf, nil
 	}

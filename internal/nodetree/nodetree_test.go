@@ -689,3 +689,32 @@ func TestTheSourceALockfileStates(t *testing.T) {
 		}
 	}
 }
+
+// The right versions in each other's folder are another tree: each package
+// would load the copy the lockfile gives to the other.
+func TestNpmPlacement(t *testing.T) {
+	const lock = `{"lockfileVersion":3,"packages":{"":{"name":"app","dependencies":{"a":"1.0.0","foo":"2.0.0"}},"node_modules/a":{"version":"1.0.0","dependencies":{"foo":"1.0.0"}},"node_modules/foo":{"version":"2.0.0"},"node_modules/a/node_modules/foo":{"version":"1.0.0"}}}`
+	for name, c := range map[string]struct {
+		copies map[string]string
+		want   string
+	}{
+		"as locked":      {map[string]string{"node_modules/foo": "2.0.0", "node_modules/a/node_modules/foo": "1.0.0"}, ""},
+		"exchanged":      {map[string]string{"node_modules/foo": "1.0.0", "node_modules/a/node_modules/foo": "2.0.0"}, "node_modules/foo holds foo@1.0.0, and the lockfile puts foo@2.0.0 there"},
+		"a copy too far": {map[string]string{"node_modules/foo": "2.0.0", "node_modules/a/node_modules/foo": "1.0.0", "node_modules/foo/node_modules/foo": "1.0.0"}, "node_modules/foo/node_modules/foo holds foo@1.0.0, and the lockfile puts nothing there"},
+	} {
+		dir := t.TempDir()
+		files := map[string]string{
+			"package.json":                `{"name":"app","dependencies":{"a":"1.0.0","foo":"2.0.0"}}`,
+			"package-lock.json":           lock,
+			"node_modules/a/package.json": `{"name":"a","version":"1.0.0","dependencies":{"foo":"1.0.0"}}`,
+		}
+		for place, version := range c.copies {
+			files[place+"/package.json"] = pkg("foo", version)
+		}
+		write(t, dir, files)
+		problems := strings.Join(check(t, dir, "package-lock.json").Problems, "; ")
+		if (problems == "") != (c.want == "") || !strings.Contains(problems, c.want) {
+			t.Errorf("%s: %q", name, problems)
+		}
+	}
+}
