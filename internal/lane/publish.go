@@ -46,12 +46,17 @@ func (r *Run) publish() *Stop {
 		r.deferred = false
 		return stop
 	}
-	r.facts.published = "tree"
+	r.facts.published, r.facts.carried = "tree", report.Carried
+	kept := report.Reason == projectlane.ReasonKept
 	if r.Plan.LockOnly {
 		r.facts.published = "lockfile"
 	}
 	r.step("scan")
-	r.startScan()
+	if kept {
+		r.startScan(keptLimit)
+	} else {
+		r.startScan(scanLimit)
+	}
 	r.logPrivate()
 	if !r.Plan.LockOnly {
 		// The tree is in place: only now is anything recorded about it.
@@ -67,10 +72,14 @@ func (r *Run) publish() *Stop {
 		r.sayScripts(false, previous, false)
 		return nil
 	}
+	if kept {
+		r.Say("%s is the one an earlier command installed for this %s: it was kept, and its files were not read again (remove it to have it installed anew)", r.Manager.TreeDir(), r.Manager.Lockfile())
+	}
 	if last, ok := r.Manager.(Finisher); ok {
 		stop = last.Finish(r)
 	}
-	r.sayScripts(true, previous, r.Plan.OwnScripts)
+	// The scripts of a tree that stays were reported when it was installed.
+	r.sayScripts(!kept, previous, r.Plan.OwnScripts)
 	return stop
 }
 
@@ -136,6 +145,9 @@ func (r *Run) bindOutcome(request projectlane.BindRequest, report projectlane.Bi
 	}
 	switch report.Outcome {
 	case "published":
+		if report.Reason == projectlane.ReasonKept && report.Verification != nil && report.Verification.Ok {
+			return nil
+		}
 		if !publishedWhole(request, report, r.Plan.LockOnly) {
 			return Refuse(host.Policy, "the publication reported a success it does not show; the project may hold a leftover staging directory", "rerun the command; run safe doctor if it repeats")
 		}

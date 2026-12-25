@@ -136,7 +136,8 @@ The same lane exists for pnpm 11 and 12 (`internal/lane/pnpm`), in front of the 
 [configuration](configuration.md#the-pnpm-project-lane).
 
 The same lane exists for Yarn 3.3 to 4 (`internal/lane/yarn`), in front of the compiled gate only, which no release runs yet:
-`safe gate yarn` keeps the gate above. See [configuration](configuration.md#the-yarn-berry-project-lane).
+`safe gate yarn` keeps the gate above. See [configuration](configuration.md#the-yarn-berry-project-lane), also for what it does
+with a `node_modules` that is already there.
 
 And for uv (`internal/lane/uv`: `uv sync`, `add`, `remove`, `lock` and `run` in a project), on the same terms: dependencies are installed from
 wheels, and `.venv` is published only when it is the judged plan. See [configuration](configuration.md#the-uv-project-lane).
