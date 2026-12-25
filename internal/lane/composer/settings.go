@@ -32,7 +32,7 @@ func init() {
 		autoloader-suffix sort-packages optimize-autoloader strict-psr-autoloader classmap-authoritative apcu-autoloader prepend-autoloader
 		update-with-minimal-changes bitbucket-expose-hostname github-expose-hostname store-auths platform archive-format archive-dir
 		htaccess-protect use-github-api platform-check bump-after-update allow-missing-requirements home
-		gitlab-domains github-domains forgejo-domains preferred-install source-fallback bitbucket-oauth github-oauth gitlab-oauth gitlab-token http-basic bearer forgejo-token custom-headers`) {
+		gitlab-domains github-domains forgejo-domains preferred-install bitbucket-oauth github-oauth gitlab-oauth gitlab-token http-basic bearer forgejo-token custom-headers`) {
 		free[name] = true
 	}
 }
@@ -43,13 +43,15 @@ var usual = map[string]func(any) bool{
 	"bin-dir":             func(v any) bool { return v == "vendor/bin" || v == "./vendor/bin" || v == "vendor/bin/" },
 	"lock":                isTrue,
 	"secure-http":         isTrue,
-	"disable-tls":         func(v any) bool { return v == false || v == "false" },
+	"disable-tls":         isFalse,
+	"source-fallback":     isFalse,
 	"cache-ttl":           positive,
 	"cache-files-ttl":     positive,
 	"cache-files-maxsize": func(v any) bool { return largeSize.MatchString(fmt.Sprint(v)) },
 }
 
-func isTrue(v any) bool { return v == true || v == "true" }
+func isTrue(v any) bool  { return v == true || v == "true" }
+func isFalse(v any) bool { return v == false || v == "false" }
 
 func positive(v any) bool {
 	text := fmt.Sprint(v)

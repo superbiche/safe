@@ -185,7 +185,7 @@ func (c *command) inventory(vendor string, wanted []pkg, cloned map[string]bool)
 			problem.FoundName, problem.FoundVersion = p.name, entry.text("version")
 			problems = append(problems, problem)
 		case p.kind == "metapackage":
-		case cloned[p.name] && (p.clone == "" || !commit.MatchString(p.cloneRef) || source.text("url") != p.clone || source.text("reference") != p.cloneRef),
+		case cloned[p.name] && (p.url != "" || p.clone == "" || !commit.MatchString(p.cloneRef) || source.text("url") != p.clone || source.text("reference") != p.cloneRef),
 			!cloned[p.name] && (p.url == "" || dist.text("url") != p.url || dist.text("reference") != p.reference || entry.text("installation-source") != "dist"):
 			problems = append(problems, trouble(p, projectlane.TreeWrongOrigin, "Composer records another source for it"))
 		case path.Join("composer", entry.text("install-path")) != p.name:

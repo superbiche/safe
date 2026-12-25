@@ -91,8 +91,8 @@ type pkg struct {
 	dev           bool
 
 	archive, url, reference, sha1 string
-	// clone is the repository to clone, for an entry without an archive or when
-	// the archive cannot be had, and cloneRef its commit.
+	// clone is the repository to clone, for an entry without an archive, and
+	// cloneRef its commit.
 	clone, cloneRef    string
 	packagist, patches bool // Packagist listed it; it brings patches for others
 	requires, provides []string
