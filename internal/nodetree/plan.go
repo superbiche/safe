@@ -15,6 +15,10 @@ import (
 	"syscall"
 )
 
+// Caches are the directories that tools keep in node_modules and can always
+// make again: a copy of a tree leaves them out.
+var Caches = []string{".cache", ".vite", ".vite-temp"}
+
 // Plan is what a frozen install must put in the node_modules of a project,
 // whatever the manager and its layout: each package, and which one Node must
 // reach from each package under each name.
@@ -33,6 +37,10 @@ type Plan struct {
 	// State are the names, besides .bin, that the manager keeps in the
 	// project's own node_modules for itself.
 	State []string
+	// Hidden: a tool may have a directory of its own, whose name starts with a
+	// dot, in the node_modules of a project. No package has such a name. A tree
+	// that is being used has them.
+	Hidden bool
 	// Store is the name of the virtual store in that directory, empty without
 	// one.
 	Store string
@@ -59,6 +67,10 @@ type PlanEdge struct {
 	Workspace bool
 	// Optional: the edge needs nothing when the package is left out.
 	Optional bool
+	// Any are the packages, by their ids, of which the name may reach whichever
+	// the layout gives it, or none: a peer dependency, that a virtual store
+	// takes from the package's importer.
+	Any []string
 }
 
 // PlanProblem is one difference between a tree and its plan.
@@ -126,6 +138,13 @@ func (p Plan) Verify(trees map[string]string) (PlanResult, error) {
 	var queue []visit
 	follow := func(from string, edges []PlanEdge) error {
 		for _, edge := range edges {
+			if len(edge.Any) > 0 {
+				id, found := w.choose(from, edge)
+				if !found {
+					continue
+				}
+				edge = PlanEdge{Name: edge.Name, ID: id}
+			}
 			dir, err := w.reach(from, edge)
 			if err != nil {
 				return err
@@ -383,6 +402,26 @@ func (w *planWalk) reach(from string, edge PlanEdge) (string, error) {
 	return found, nil
 }
 
+// choose is the package of edge.Any that the name reaches: the edge's own when
+// it reaches another one, which is then said. found is false when there is
+// nothing to hold: the name reaches nothing, or a workspace.
+func (w *planWalk) choose(from string, edge PlanEdge) (id string, found bool) {
+	at, err := w.lookup(from, edge.Name)
+	if errors.Is(err, errGone) || err == nil && w.members[at] {
+		return "", false
+	}
+	if err == nil {
+		if name, version, err := w.identity(at); err == nil {
+			for _, id := range edge.Any {
+				if pkg := w.plan.Packages[id]; pkg.Name == name && pkg.Version == version {
+					return id, true
+				}
+			}
+		}
+	}
+	return edge.ID, true
+}
+
 // identity reads the name and the version a folder says it holds.
 func (w *planWalk) identity(dir string) (name, version string, err error) {
 	at := path.Join(dir, "package.json")
@@ -426,6 +465,7 @@ func (w *planWalk) sweep(dir string, top bool) error {
 		case top && dir == "node_modules" && name == w.plan.Store && mode.IsDir():
 			err = w.sweepStore(at)
 		case top && slices.Contains(w.plan.State, name):
+		case top && w.plan.Hidden && strings.HasPrefix(name, ".") && mode.IsDir():
 		case strings.HasPrefix(name, "@") && mode.IsDir():
 			err = w.sweepScope(at)
 		default:

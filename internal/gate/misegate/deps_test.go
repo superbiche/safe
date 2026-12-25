@@ -20,7 +20,7 @@ func TestTheProvidersOfDeps(t *testing.T) {
 		first, args string
 		whole       bool // the command itself runs with the wrappers first
 	}{
-		{command: "exec node@22 -- npm test", configs: root, first: "exec node@22 -- /usr/bin/true", args: "exec --no-deps node@22 -- npm test"},
+		{command: "exec node@22 -- npm test", configs: root, first: "exec node@22 -- /usr/bin/true", args: "exec --no-deps node@22 -- GATE npm test"},
 		{command: "-q -C /tmp x -- true", configs: root, first: "-C /tmp -q exec -- /usr/bin/true", args: "-q -C /tmp x --no-deps -- true"},
 		{command: "exec --no-deps -- true", configs: root},
 		{command: "exec -- true --no-deps", configs: root, first: "exec -- /usr/bin/true", args: "exec --no-deps -- true --no-deps"},

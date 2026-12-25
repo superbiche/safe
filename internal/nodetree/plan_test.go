@@ -95,6 +95,24 @@ func TestATreeThatIsItsPlan(t *testing.T) {
 	}
 }
 
+func TestAToolMayHaveAFolderOfItsOwn(t *testing.T) {
+	entries := flat()
+	entries["node_modules/.tool/made"], entries["node_modules/a/node_modules/.tool/made"] = "x", "x"
+	_, trees := layout(t, entries)
+	plan := somePlan()
+	plan.Hidden = true
+	result, err := plan.Verify(trees)
+	if err != nil || len(result.Problems) != 1 || result.Problems[0].Path != "node_modules/a/node_modules/.tool" {
+		t.Fatalf("only the one at the top is a tool's: %v %+v", err, result.Problems)
+	}
+	entries = flat()
+	entries["node_modules/.file"], entries["node_modules/.link"] = "x", "-> ../../elsewhere"
+	_, trees = layout(t, entries)
+	if result, err = plan.Verify(trees); err != nil || len(result.Problems) != 2 {
+		t.Fatalf("a file or a link is no folder: %v %+v", err, result.Problems)
+	}
+}
+
 func TestEveryDifferenceIsSaid(t *testing.T) {
 	for _, c := range []struct {
 		what    string
@@ -198,5 +216,35 @@ func TestATreeOutsideThePlanIsAnError(t *testing.T) {
 	delete(trees, "elsewhere")
 	if _, err := plan.Verify(trees); err == nil {
 		t.Error("a plan that names a package it does not hold was checked")
+	}
+}
+
+// A virtual store gives a package the peer its importer has.
+func TestAPeerIsOneOfThePackagesOfItsName(t *testing.T) {
+	plan := Plan{
+		Store: ".store",
+		Packages: map[string]PlanPackage{
+			"a":      {Name: "a", Version: "1.0.0", Needs: []PlanEdge{{Name: "peer", ID: "peer", Any: []string{"peer", "w/peer"}}}},
+			"peer":   {Name: "peer", Version: "1.0.0"},
+			"w/peer": {Name: "peer", Version: "2.0.0", MayBeAbsent: true},
+		},
+		Projects: map[string][]PlanEdge{"": {{Name: "a", ID: "a"}, {Name: "peer", ID: "peer"}}},
+	}
+	for found, wrong := range map[string]bool{"peer@1.0.0": false, "peer@2.0.0": false, "peer@3.0.0": true, "other@1.0.0": true, "": false} {
+		entries := map[string]string{
+			"node_modules/a": "-> .store/a@1/node_modules/a", "node_modules/.store/a@1/node_modules/a": "a@1.0.0", "node_modules/peer": "peer@1.0.0",
+		}
+		if found != "" {
+			entries["node_modules/.store/a@1/node_modules/peer"] = found
+		} else {
+			// Without one of its own it reaches the project's.
+			delete(entries, "node_modules/.store/a@1/node_modules/a")
+			entries["node_modules/a"] = "a@1.0.0"
+		}
+		_, trees := layout(t, entries)
+		result, err := plan.Verify(trees)
+		if err != nil || len(result.Problems) > 0 != wrong {
+			t.Errorf("with %q: %v %+v", found, err, result.Problems)
+		}
 	}
 }

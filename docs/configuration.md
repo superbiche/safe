@@ -319,8 +319,7 @@ pass and warnings under `environment.release_follow`.
   file: whoever can write the configuration root can write the switch). `bin/safe-run` and `safe doctor` read the same rule; `safe doctor`
   says the state and, when the lane is on, runs its offline readiness reading for this machine and this session (see
   [The npm project lane: machine readiness](#the-npm-project-lane-machine-readiness-safe-doctor)). With the lane off, an npm project command takes today's gate and says so on stderr, once for each pass of the gate. A command
-  passes the gate once; under `mise exec -- npm …` the pass is the gate's audit of the inner command, and where mise manages no npm of its own and
-  runs the gate's wrapper, that wrapper is a second pass of the gate, which says its line too (nothing a caller could set silences it):
+  passes the gate once; under `mise exec -- npm …` too, where mise starts the gate of npm:
   `safe: project lane: npm <verb> [lane: one-shot, the operator turned the project lane off in the configuration …] — the closure
   is not judged on this route`. On (the default), `npm
   install` (bare or with exact `name@version` registry specs), `npm update`, `npm ci`, `npm dedupe` and
@@ -519,7 +518,7 @@ pass and warnings under `environment.release_follow`.
   evidence reading); there is no default. The kinds, which are what the lane loses by not judging the closure: *command form* (a spelling
   of global mode, an option before the verb, the option terminator, a workspace selection the lane does not carry, a `--prefix`/`--cwd` selection, a combination
   the lane does not carry, a package named to `update`, `ci`, `dedupe` or `prune`, a name with a glob character, a version that is not
-  exact, `mise exec`); *project shape* (an unsupported source or a legacy lockfile in uncommitted changes or outside git, a regular
+  exact); *project shape* (an unsupported source or a legacy lockfile in uncommitted changes or outside git, a regular
   `npm-shrinkwrap.json` (the question says npm would use it), no lockfile, a plan that is not lockfile version 2 or 3, an unrecognised
   lockfile version); *npm capability* (an npm that lacks what the lane needs); *baseline history* (the
   lockfile committed at the head cannot be read, when it is not the file on disk); *npm setting* (an ordinary setting the lane cannot
@@ -578,9 +577,7 @@ pass and warnings under `environment.release_follow`.
   prefix names a pinned directory by identity (opened by the core, never taken as text) and that directory's `node_modules` is not a
   link. The prefix is what tells global mode from project mode: a project named `lib` under a global prefix prints the same root as
   the global tree. ONE deadline (10 s) covers the whole route: the core's version check, the delegate's resolution, both questions and the verification; when
-  it expires nothing is pinned and the lane goes on. An undetermined answer is no pin. **Under
-  `mise exec` the pin is not used** (the inner gate runs the ambient npm, the outer mise may run another one, so the question
-  could go to the wrong npm): the command meets the lane as if nothing were pinned. The window between the question and the command
+  it expires nothing is pinned and the lane goes on. An undetermined answer is no pin. The window between the question and the command
   is the ordinary one of any check made before a command (a directory replaced in it is the accepted residual below). **Accepted limits:** a command that
   selects a workspace (`-w`, `--workspaces`, or `workspace`/`workspaces` set in a file) is not served by a pin (npm gives no answer
   for it); a pin on a workspace member is not honoured where npm acts on the root above (npm 10 and later search across a git
@@ -820,12 +817,11 @@ pass and warnings under `environment.release_follow`.
   arguments say so in the plain form (`-g` or `--global`, with no value; no npm run decides the route, and
   any other spelling that selects or negates global mode, `--global=…`, a separate boolean value,
   `--no-global`, `--location…`, refuses with the plain form as the way out), `npm exec`, `npm uninstall`, every other verb and every other manager.
-  **`mise exec -- npm <lane command>` refuses**, with the lane's line and the way out: mise would run the
-  original command after an audit that binds nothing; run npm in the project directory instead (the mise
-  shims select the same tools). A plain-form global command, an inner command that
-  is not a lane command (`npm view`, `npm install-test`, `npm uninstall`) and every other tool mise wraps
-  behave exactly as without the lane. Whether the lane should own `mise exec` is the operator's decision
-  and its own ticket.
+  `mise exec -- npm <lane command>` goes through the lane like the command typed
+  in the project: mise starts npm's gate in its own environment. A plain-form
+  global command, an inner command that is not a lane command (`npm view`,
+  `npm install-test`, `npm uninstall`) and every other tool mise wraps behave
+  exactly as without the lane.
   `--dry-run` runs the decision
   and the report and writes nothing. `--package-lock-only` judges as usual, then
   publishes the judged `package.json` and `package-lock.json` (the binder's
@@ -1587,11 +1583,11 @@ groups the refusals by what they are, not by site (the lane has some 170 of them
 holds that every confirmable kind of the code has a row here and that the table names the lane's exits and no other; what a row says of its
 exit, of the terminal and of the way out is held by the case named in its last column (`tests/install/run.sh`). "Confirm" is the operator's deliberate confirmation at their terminal (stdin a terminal and
 no agent marker): never asked of an agent session, never recorded as an approval. "Pin" is `safe run one-shot-project add` for the project,
-which serves plain project commands, not a workspace selection, a global command or one under `mise exec`.
+which serves plain project commands, not a workspace selection or a global command.
 
 | Refusal | Exit | At the operator's terminal | Way out (besides the off-switch) | Case |
 | --- | --- | --- | --- | --- |
-| **`command_form`**: a form of the command the lane does not cover (an option before the verb, `--`, a selector, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, `mise exec -- npm …`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin, for a plain project command only (the standing decision serves no workspace selection, global spelling or `mise exec`) | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
+| **`command_form`**: a form of the command the lane does not cover (an option before the verb, `--`, a selector, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin, for a plain project command only (the standing decision serves no workspace selection or global spelling) | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
 | **`project_shape`**: a project shape the lane cannot bind that is not established (an unsupported entry or a shape only in uncommitted changes) | 100 | confirm | commit or remove the cause; pin | same |
 | **`npm_capability`**: the selected npm lacks what the lane needs (it needs 11.17.0 or later) | 100 | confirm | use an npm the lane can drive; pin | same |
 | **`npm_setting`**: an ordinary npm setting the lane cannot carry (host, project or environment) | 100 | confirm | remove the setting; pin | same |
@@ -1746,6 +1742,12 @@ of the machine.
   from a cache that only it writes to, with `checksumBehavior: throw`, so the installed archive is the one of the judged
   lockfile. That the first archive of a version is the one the registry published rests on TLS. A package for one platform
   can have no checksum.
+- **A tree that is already there.** Advisories, the blocklist and private origins are read for every install. The installation itself
+  is skipped when the lane installed this `node_modules` for the same lockfile, manifests and settings, and every package is
+  still in its place: the output says that the tree was kept, and the project scan is waited for 5 seconds instead of 60. Another change starts from a copy of that tree. Like
+  Yarn, the lane does not read the files of a kept tree again, so one that was edited in place stays as it is; remove `node_modules`
+  to have everything installed anew. A tree that `safe install --reuse` copied from such a checkout counts as installed by the lane. One
+  that Yarn or anything else made does not, and is replaced.
 - **A lockfile of an older Yarn.** Yarn 4 moves the lockfile of Yarn 3 to its own format, and `yarn install` then adds settings to
   `.yarnrc.yml` that keep the old behaviour (`enableScripts: true` among them). The lane judges that new lockfile and publishes both files,
   without touching the lines that were there; the output names the formats and the settings. `--immutable` refuses, as in Yarn.
@@ -1755,6 +1757,76 @@ of the machine.
 - **Cooldown.** The longer of `install.cooldown_days` and the project's `npmMinimalAgeGate` applies.
 - **The one-shot route.** From a committed shape: `nodeLinker` `pnp` or `pnpm`, `portal:`, `link:`, `file:`, git and
   tarball sources, a lockfile of a newer Yarn than the one that runs, a committed `.yarn/cache` when the plan changes.
+
+### The Bun project lane
+
+`internal/lane/bun` is the project lane for Bun 1.4 and 1.5, on the same engine, rules and exits as npm's. **No installed command reaches it
+yet**: `safe gate bun` keeps today's gate until a release runs the compiled gate, where the lane is on under the same
+`install.project_lane` switch. It covers `install`, `ci`, `add`, `update` and `remove` with a text `bun.lock`: workspaces, catalogs,
+overrides, patches, both linkers. The suite is `tests/install/project_lane_bun.sh`, with the real Bun of the machine.
+
+- **What is judged.** Bun resolves in a private copy of the manifests, lockfile and patches, with `--lockfile-only` and scripts off. The lane
+  judges the difference between the two lockfiles, installs the judged one with `--frozen-lockfile` in a staged tree, and checks that tree
+  package by package before it replaces `node_modules`. A lockfile that fits the manifests keeps its bytes.
+- **What the installed tree is held to.** Bun compares an archive with the hash of the lockfile when it downloads it, and never again: what is in
+  its cache is installed as it is. So the lane never uses the user's cache. It keeps each package it saw Bun download and check, under that hash, and
+  gives every install a cache of its own with the packages the judged lockfile names by theirs. A lockfile entry without a hash is
+  refused. Not proved: the bytes of each file after the copy, and which of two versions a peer dependency gets.
+- **Settings.** Bun gets no settings file of the project or of the home directory. The lane reads `bunfig.toml` and `.npmrc` of both and writes its own
+  from what they say of registries, scopes, linker, hoisting and groups. A security scanner (`install.security.scanner`) is code that Bun loads
+  to resolve: with one, or with a setting the lane does not know, no Bun of the lane runs and the command takes the one-shot route from a committed
+  state. `BUN_OPTIONS`, a registry token in the environment, and settings of Bun in a `.env` file are refused.
+- **Credentials.** A `$NAME` or `${NAME}` reaches Bun when `~/.npmrc` or `~/.bunfig.toml` takes a registry credential from it. A project
+  file never makes a variable carried.
+- **Scripts** never run. The report names the commands for them: `bun pm trust <package>`, which also adds the package to `trustedDependencies`,
+  or `bun run --cwd <folder> <script>` for one that is trusted already.
+- **Cooldown.** The longer of `install.cooldown_days` and the project's `minimumReleaseAge` applies.
+- **A tree that is already there** is kept, or built upon, as with [Yarn](#the-yarn-berry-project-lane). Bun writes no record of its tree, so the lane knows
+  it by the `package.json` of every package in it.
+- **A binary lockfile** (`bun.lockb`) keeps today's gate. To have a text one: `bun install --save-text-lockfile --frozen-lockfile --lockfile-only`,
+  then commit `bun.lock` and remove `bun.lockb`. A project with no `bun.lock` and the lockfile of another manager keeps that gate too.
+
+### The Go project lane
+
+`internal/lane/golang` is the project lane for Go, on the same engine, rules and exits as npm's. **No installed command reaches it yet**:
+`safe gate go` keeps today's gate until a release runs the compiled gate, where the lane is on under the same `install.project_lane` switch.
+It covers `go build`, `test`, `run`, `vet`, `install` and `tool` in a module or a workspace, `go get`, and `go mod tidy`, `download` and
+`vendor`. A package given as `path@version` to `go install` or `go run` keeps the ordinary gate. The suite is
+`tests/install/project_lane_go.sh`, with the real go of the machine.
+
+- **A build that has nothing new starts at once.** safe keeps one small file for each `go.mod` and `go.sum` it judged, named by their content.
+  When it finds that file, go starts with no scan, no question and no network. Another checkout of the repository can use it once it has the
+  same files committed. A change of the blocklist or of the private registries, or a module that is gone from the module cache, has the
+  files judged again.
+- **What is judged.** The modules of the build that are new over the committed files, before go compiles any of them. A `go get` or
+  `go mod tidy` works on copies of `go.mod` and `go.sum` with a module cache of safe's own; the project gets the two files after the
+  judgement.
+- **What a build is held to.** go holds each module to `go.sum`, and the lane holds each new hash of `go.sum` to the public checksum database,
+  whatever `GONOSUMDB`, `GOFLAGS` or `GOPROXY` the project or the caller sets. Not proved: a module that the operator's own Go configuration
+  calls private (`GOPRIVATE`) rests on the hash of its first download, the publish time is the one the author wrote in the commit, and go
+  compares the files of `vendor/` with nothing.
+- **The ordinary gate** keeps a build when evidence about the committed files cannot be read and nothing in them is new, so an outage stops no
+  build that it did not stop before.
+
+### The Cargo project lane
+
+`internal/lane/cargo` is the project lane for Cargo, with the same switch, and **no installed command reaches it yet** either. It covers
+`cargo build`, `check`, `test`, `run`, `bench`, `doc`, `clippy`, `fix`, `rustc`, `rustdoc`, `fetch` and `vendor`, and `cargo add`, `update`,
+`remove` and `generate-lockfile`. `cargo install` keeps the ordinary gate. The suite is `tests/install/project_lane_cargo.sh`, with the real
+cargo of the machine.
+
+- **Nothing is compiled before the judgement**, because build scripts and procedural macros run in a build. A `Cargo.lock` that was judged with
+  these manifests starts at once, as for Go. Otherwise cargo works out the crates in a copy of the manifests, where it fetches the index and
+  no crate. The build then runs with `--locked`: cargo compiles the judged `Cargo.lock` or stops. What a build runs after that is the
+  user's own command.
+- **What a build is held to.** cargo holds each crate to the digest in `Cargo.lock`, and the lane holds the digest of each new crate to the index
+  of crates.io. Not proved: a crate of a git repository rests on its commit, and one of another registry on the digest of its first download.
+  Neither has a public advisory; the lane names them.
+- **What leaves the lane.** A source of crates that neither the baseline nor the operator's own cargo configuration has, and a project
+  `.cargo/config.toml` with `[patch]`, `paths`, `include`, `[unstable]` or a credential provider: the one-shot route from a committed state,
+  refused from an uncommitted one.
+- **Release age.** cargo 1.100 and later gets `install.cooldown_days` as its own `min-publish-age` and takes an older version by itself. safe
+  judges the result with any cargo.
 
 ### The npm project lane: machine readiness (`safe doctor`)
 

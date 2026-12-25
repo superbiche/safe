@@ -14,9 +14,6 @@ import (
 // nothing says which manager wrote a tree.
 var nodeLockfiles = []string{"npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"}
 
-// The caches that tools write in node_modules: never copied, never checked.
-var nodeCaches = []string{".cache", ".vite", ".vite-temp"}
-
 const yarnState = ".yarn/install-state.gz"
 
 func lockfilesIn(dir string) []string {
@@ -81,7 +78,7 @@ func (p *project) moduleItems(dirs []string) (items, skipped []string) {
 	for _, dir := range dirs {
 		entries, _ := os.ReadDir(p.source + "/" + dir)
 		for _, entry := range entries {
-			if path := dir + "/" + entry.Name(); slices.Contains(nodeCaches, entry.Name()) {
+			if path := dir + "/" + entry.Name(); slices.Contains(nodetree.Caches, entry.Name()) {
 				skipped = append(skipped, path)
 			} else {
 				items = append(items, path)
@@ -99,7 +96,7 @@ func (p *project) moduleItems(dirs []string) (items, skipped []string) {
 // project, are not what the lockfile describes.
 func (p *project) modulesProblem(root string, dirs []string) (string, nodetree.Report) {
 	report, err := nodetree.Check(nodetree.Options{
-		Lockfile: p.target + "/" + p.primary, Source: root, Target: p.target, Modules: dirs, Exclude: nodeCaches,
+		Lockfile: p.target + "/" + p.primary, Source: root, Target: p.target, Modules: dirs, Exclude: nodetree.Caches,
 	})
 	if err != nil {
 		return fmt.Sprintf("the tree cannot be checked against %s (%v)", p.primary, err), nodetree.Report{Format: "unknown"}
