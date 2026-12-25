@@ -149,6 +149,14 @@ func (r *run) top(args []string) Outcome {
 		return Outcome{Code: code}
 	}
 	providers, changed, code := r.providers(args, sub)
+	if r.gated && code == 0 {
+		if changed == nil {
+			changed = args
+		}
+		// The command is the end of the line in both.
+		before := changed[:len(changed)-len(r.cmd.inner)]
+		changed = append(slices.Clone(before), r.g.Gated(r.cmd.inner)...)
+	}
 	return Outcome{Code: code, Gated: code == 0, Args: changed, Providers: providers}
 }
 
