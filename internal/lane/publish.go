@@ -51,12 +51,7 @@ func (r *Run) publish() *Stop {
 	if r.Plan.LockOnly {
 		r.facts.published = "lockfile"
 	}
-	r.step("scan")
-	if kept {
-		r.startScan(keptLimit)
-	} else {
-		r.startScan(scanLimit)
-	}
+	r.facts.settled = true
 	r.logPrivate()
 	if !r.Plan.LockOnly {
 		// The tree is in place: only now is anything recorded about it.

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/superbiche/safe/internal/strictjson"
 )
@@ -71,6 +70,7 @@ var ScanReasonMessages = map[string]string{
 	"failed":      "it failed",
 	"no_result":   "it left no readable result",
 	"interrupted": "it was interrupted",
+	"started":     "it runs on its own",
 }
 
 const scanLinePrefix = "safe: project lane: project scan: "
@@ -534,20 +534,6 @@ func RenderReportScan(doc ReportScan) ([]string, error) {
 	detail := "safe audit repo-audit ."
 	if s != nil && s.PrivateNpmFiltered {
 		detail += " --filter-private-npm"
-	}
-	if doc.Earlier {
-		read, _ := time.Parse(time.RFC3339, doc.ReadAt)
-		said := []string{"the one of " + read.UTC().Format("2006-01-02 15:04") + " UTC stands for a day", "no critical finding"}
-		if s.CriticalTotal > 0 {
-			said[1] = "critical findings: " + s.criticals()
-		}
-		if warning := s.coverageWarning(); warning != "" {
-			said = append(said, warning)
-		}
-		if !doc.LockfilePublished {
-			said = append(said, "the lockfile changed since")
-		}
-		return []string{scanLinePrefix + strings.Join(append(said, "a new one: "+detail), "; ")}, nil
 	}
 	var lines []string
 	if doc.Status == "not_completed" {
