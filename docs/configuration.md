@@ -1687,8 +1687,13 @@ of the go gate, under the same `install.project_lane` switch. It covers `go buil
 
 `internal/lane/cargo` is the project lane for Cargo, in front of the cargo gate with the same switch. It covers
 `cargo build`, `check`, `test`, `run`, `bench`, `doc`, `clippy`, `fix`, `rustc`, `rustdoc`, `fetch` and `vendor`, and `cargo add`, `update`,
-`remove` and `generate-lockfile`. `cargo install` keeps the ordinary gate. The suite is `tests/install/project_lane_cargo.sh`, with the real
-cargo of the machine.
+`remove` and `generate-lockfile`. It also covers `cargo package`, `cargo publish` and `cargo install --path`, which compile the same crates.
+`cargo install <crate>` keeps the ordinary gate. The suite is `tests/install/project_lane_cargo.sh`, with the real cargo of the machine.
+
+- **Aliases and programs.** An alias of cargo's configuration is the command it stands for, for every gate: `i = "install"` is audited as
+  `cargo install`, and cargo is started with the words of that command. A program that extends cargo (`cargo nextest`, `cargo miri`) can start
+  builds that no gate sees, so the project is judged before it starts, as for `cargo build`. Those that compile nothing of the project
+  (`cargo fmt`, `cargo audit`, `cargo deny` and the like, listed in `readers`) start at once.
 
 - **Nothing is compiled before the judgement**, because build scripts and procedural macros run in a build. A `Cargo.lock` that was judged with
   these manifests starts at once, as for Go. Otherwise cargo works out the crates in a copy of the manifests, where it fetches the index and
@@ -1698,8 +1703,15 @@ cargo of the machine.
   of crates.io. Not proved: a crate of a git repository rests on its commit, and one of another registry on the digest of its first download.
   Neither has a public advisory; the lane names them.
 - **What leaves the lane.** A source of crates that neither the baseline nor the operator's own cargo configuration has, and a project
-  `.cargo/config.toml` with `[patch]`, `paths`, `include`, `[unstable]` or a credential provider: the one-shot route from a committed state,
-  refused from an uncommitted one.
+  `.cargo/config.toml` with `[patch]`, `paths`, `include`, `[unstable]` or a credential provider, or a `rust-toolchain.toml` with a `path`: the
+  one-shot route from a committed state, refused from an uncommitted one.
+- **Another source in the place of a registry** (`[source.crates-io] replace-with`, as `cargo vendor` proposes). The lane judges such a project
+  while the configuration is committed, and says that cargo compiles what that source has. One that is not committed is refused: with it, any
+  files can carry the name and the digest of a judged crate.
+- **Settings from elsewhere.** The operator's own configuration is `.cargo` of the home that safe's record names, whatever `HOME` and `CARGO_HOME`
+  say. The same reading holds for `--config` and for the configuration of another `CARGO_HOME`: a setting that can change the crates is refused, the
+  others pass. The variables `CARGO_SOURCE_*`, `CARGO_PATCH_*`, `CARGO_PATHS` and `CARGO_INCLUDE` are refused.
+- **The scan after a command** hears of the crates of crates.io only: those of another registry or of a git repository are left out of it.
 - **Release age.** cargo 1.100 and later gets `install.cooldown_days` as its own `min-publish-age` and takes an older version by itself. safe
   judges the result with any cargo.
 

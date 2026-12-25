@@ -26,8 +26,11 @@ type project struct {
 	manifests map[string][]byte
 	// workspace is that table of the root's manifest.
 	workspace tomlread.Table
-	// configs are the configuration files of the project, the nearest first.
+	// configs are the configuration files that cargo reads and that are not the
+	// operator's own, the nearest first.
 	configs []string
+	// toolchain is the file that names rustup's toolchain, "" without one.
+	toolchain string
 }
 
 const manifestName = "Cargo.toml"
@@ -35,9 +38,9 @@ const manifestName = "Cargo.toml"
 // errNone says that cargo has no project here, and says so better itself.
 var errNone = errors.New("no Cargo.toml")
 
-// findProject finds the project of a command as cargo does. home is cargo's
-// own directory, whose configuration is the operator's.
-func findProject(dir, manifest, home string) (*project, error) {
+// findProject finds the project of a command as cargo does. own is the
+// directory of the operator's own configuration.
+func findProject(dir, manifest, own string) (*project, error) {
 	p := &project{manifests: map[string][]byte{}}
 	var err error
 	if p.dir, err = physical(dir); err != nil {
@@ -66,18 +69,8 @@ func findProject(dir, manifest, home string) (*project, error) {
 	if err := p.gather(p.root, p.at); err != nil {
 		return nil, err
 	}
-	for above := p.dir; ; above = filepath.Dir(above) {
-		// cargo reads the older name when it is alone.
-		for _, name := range []string{"config", "config.toml"} {
-			if file := above + "/.cargo/" + name; lane.Exists(file) && above+"/.cargo" != home {
-				p.configs = append(p.configs, file)
-				break
-			}
-		}
-		if above == "/" {
-			return p, nil
-		}
-	}
+	p.configs, p.toolchain = configsOf(p.dir, own), toolchainOf(p.dir)
+	return p, nil
 }
 
 func physical(dir string) (string, error) {
@@ -226,15 +219,28 @@ func pathsOf(doc tomlread.Table) (paths []string) {
 	return slices.Compact(paths)
 }
 
-// state names every manifest with its content, relative to the root, so that
-// the state of two checkouts can be compared.
+// state names every manifest and configuration file with its content, relative
+// to the root, so that the state of two checkouts can be compared.
 func (p *project) state() (lines []string) {
-	for dir, raw := range p.manifests {
-		rel, err := filepath.Rel(p.root, dir)
+	add := func(kind, at string, raw []byte) {
+		rel, err := filepath.Rel(p.root, at)
 		if err != nil {
-			rel = dir
+			rel = at
 		}
-		lines = append(lines, "manifest "+strconv.Quote(rel)+" "+lane.Digest(raw))
+		lines = append(lines, kind+" "+strconv.Quote(rel)+" "+lane.Digest(raw))
+	}
+	for dir, raw := range p.manifests {
+		add("manifest", dir, raw)
+	}
+	for _, file := range append(slices.Clone(p.configs), p.toolchain) {
+		if file == "" {
+			continue
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			raw = []byte(err.Error())
+		}
+		add("configuration", file, raw)
 	}
 	slices.Sort(lines)
 	return lines
@@ -297,69 +303,6 @@ func (p *project) copyTo(base string) error {
 		}
 	}
 	return nil
-}
-
-// --- the configuration ----------------------------------------------------------
-
-// harmless are the tables of a configuration that change neither which crates
-// a command needs nor where they come from.
-var harmless = words(`alias build cache cargo-new doc env future-incompat-report host http install net profile target term`)
-
-// carried are the settings of a project that say where crates come from.
-var carried = map[string][]string{
-	"registries": words("index token protocol"),
-	"registry":   words("default token"),
-	"source":     words("replace-with registry local-registry directory git branch tag rev"),
-	"resolver":   words("incompatible-rust-versions feature-unification"),
-}
-
-// settings reads one configuration file: what of it the copy of the project
-// needs, in cargo's own form, and what the lane does not follow.
-func settings(file string, raw []byte) (out string, odd []string, err error) {
-	doc, err := tomlread.Parse(raw)
-	if err != nil {
-		return "", nil, fmt.Errorf("%s: %w", file, err)
-	}
-	var lines strings.Builder
-	keep := func(table string, path []string, value any) {
-		key := path[len(path)-1]
-		written, ok := value.(string)
-		if !ok || !slices.Contains(carried[table], key) {
-			odd = append(odd, strings.Join(path, "."))
-			return
-		}
-		if key == "directory" || key == "local-registry" {
-			// A path is relative to the directory that has .cargo.
-			written = join(filepath.Dir(filepath.Dir(file)), written)
-		}
-		quoted := make([]string, len(path))
-		for i, name := range path {
-			quoted[i] = quote(name)
-		}
-		lines.WriteString(strings.Join(quoted, ".") + " = " + quote(written) + "\n")
-	}
-	for table, value := range doc {
-		if slices.Contains(harmless, table) {
-			continue
-		}
-		members, ok := value.(tomlread.Table)
-		if !ok || carried[table] == nil {
-			odd = append(odd, table)
-			continue
-		}
-		for key, value := range members {
-			inner, nested := value.(tomlread.Table)
-			if !nested {
-				keep(table, []string{table, key}, value)
-				continue
-			}
-			for name, value := range inner {
-				keep(table, []string{table, key, name}, value)
-			}
-		}
-	}
-	slices.Sort(odd)
-	return lines.String(), odd, nil
 }
 
 // quote writes a string of TOML.

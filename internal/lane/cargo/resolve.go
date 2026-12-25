@@ -358,7 +358,7 @@ func (c *command) vouch(r *lane.Run) *lane.Stop {
 			return lane.Missing("the record of crates.io for "+asked[i].spec()+" could not be read: "+result.Failure, "check connectivity and retry")
 		case "sha256:"+found.Digest != asked[i].hash:
 			return lane.Refuse(host.Policy, "Cargo.lock is not what crates.io records: "+asked[i].spec()+" has another digest there",
-				"find out where that entry comes from; cargo update "+asked[i].name+" writes the one of crates.io").As(lane.ProjectShape)
+				"find out where that entry comes from; cargo update "+asked[i].name+" writes the one of crates.io")
 		}
 	}
 	return nil
@@ -373,13 +373,11 @@ const maxDiagnostic = 40
 func failed(r *lane.Run, what string, said []byte, code int) *lane.Stop {
 	var lines []string
 	for line := range strings.Lines(string(said)) {
-		if text := laneredact.Text(strings.TrimRight(line, "\r\n")); strings.TrimSpace(text) != "" {
-			lines = append(lines, strings.ReplaceAll(text, r.Scratch+"/project", ""))
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, strings.ReplaceAll(line, r.Scratch+"/project", ""))
 		}
 	}
-	for _, line := range lines[max(0, len(lines)-maxDiagnostic):] {
-		r.Gate.Host.Errorf("%s", line)
-	}
+	r.SayText(strings.Join(lines[max(0, len(lines)-maxDiagnostic):], ""))
 	where := "cargo's own output is above"
 	if len(lines) == 0 {
 		where = "cargo printed nothing"

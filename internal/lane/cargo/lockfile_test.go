@@ -113,3 +113,42 @@ func TestTheIndexIsReadForTheVersionsAskedAbout(t *testing.T) {
 		}
 	}
 }
+
+func TestAScanHearsOfPublicCratesOnly(t *testing.T) {
+	const registry = "registry+https://corp.test/index"
+	text := `[[package]]
+name = "own"
+version = "0.1.0"
+dependencies = ["serde 1.0.0", "secret 1.0.0 (` + registry + `)", "forked"]
+[[package]]
+name = "serde"
+version = "1.0.0"
+source = "` + cratesIO[0] + `"
+[[package]]
+name = "secret"
+version = "1.0.0"
+source = "` + registry + `"
+[[package]]
+name = "forked"
+version = "2.0.0"
+source = "git+https://corp.test/forked#0123456789abcdef0123456789abcdef01234567"
+[metadata]
+"checksum serde 1.0.0 (` + cratesIO[0] + `)" = "` + sum + `"
+"checksum secret 1.0.0 (` + registry + `)" = "` + sum + `"
+`
+	out, hidden := onlyPublic([]byte(text))
+	if hidden != 2 || strings.Contains(string(out), "secret") || strings.Contains(string(out), "forked") || strings.Contains(string(out), "corp.test") {
+		t.Errorf("%d hidden\n%s", hidden, out)
+	}
+	lock, err := readLock(out)
+	if err != nil || len(lock.crates) != 1 || lock.crates[0].hash != "sha256:"+sum || !lock.crates[0].direct {
+		t.Errorf("%+v %v\n%s", lock, err, out)
+	}
+	public := "version = 4\n[[package]]\nname = \"own\"\nversion = \"0.1.0\"\n"
+	if out, hidden := onlyPublic([]byte(public)); hidden != 0 || string(out) != public {
+		t.Errorf("%d %s", hidden, out)
+	}
+	if out, hidden := onlyPublic([]byte("nonsense")); hidden == 0 || out != nil {
+		t.Errorf("an unreadable lockfile: %d %s", hidden, out)
+	}
+}
