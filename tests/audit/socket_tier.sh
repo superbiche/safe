@@ -839,7 +839,12 @@ expect_rc 15 'a ledger with no recorded signer keeps the terminal requirement'
 prepare_case followed-grant-signers-malformed
 seed_followed_grant 1.0.0 "$(follow_ledger '["fixture@1.0.0"]' "$FOLLOW_SIGNER")" "[\"$FOLLOW_SIGNER\",\"DEADBEEF\"]" "$FRESH_AUTO"
 run_check clean MOCK_RELEASE_FRESH=1 --gate install --op install
-expect_rc 15 'a malformed follow.signers list authorizes nothing'
+expect_rc 30 'a malformed follow.signers list authorizes nothing, and the audit stops'
+if [[ "$(<"$CASE_ERR")" == *'follow.signers'* ]]; then
+  pass 'the stopped audit names the setting to repair'
+else
+  fail 'the stopped audit names the setting to repair'
+fi
 prepare_case followed-grant-signer-case
 seed_followed_grant 1.0.0 "$(follow_ledger '["fixture@1.0.0"]' "$FOLLOW_SIGNER")" "[\"${FOLLOW_SIGNER,,}\"]" "$FRESH_AUTO"
 run_check clean MOCK_RELEASE_FRESH=1 --gate install --op install
