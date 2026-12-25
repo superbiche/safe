@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Project lane: when the auditor cannot answer, a project whose packages all come from a private registry is no longer cleared without its blocklist check. The command ends as with any missing evidence: 102 for an agent, one question at the operator's terminal.
 - `safe-audit` is now part of the compiled `safe-core`. `install.sh` installs it as a link to that program, in place of the Bash script. The commands, their options and the files they keep are the same.
 
 - `safe audit machine-audit`, `setup`, `diff` and `ioc` refuse a machine name that `machines.json` does not have, and list the names it has. The name was taken for an SSH host, so a mistyped one said "host unreachable; skipping scan" and ended with status 0. To scan another host, add it to `machines.json`.
@@ -95,7 +96,7 @@
 
 - Security: packages that pnpm, yarn and bun install through a longer spelling of a command are now audited: `pnpm add -w <package>` (the gate took the package for the value of `-w`), `pnpm recursive add` with its aliases, `pnpm with <version> add`, `yarn workspace <name> add`, `yarn workspaces foreach add`, `yarn global` with an option before `add`, and `bun a`. A command inside another one counts too (`pnpm with <version> recursive add`, `yarn workspaces foreach dlx`). `pnpm fetch`, `pnpm deploy`, `yarn workspaces focus` and the other names of `pnpm ci` now take the project scan. pnpm's `--config.registry=` counts as a source, and the project scan follows `--dir` and `--cwd`.
 
-- The project lane for uv 0.11 and later is in the code, and no installed command uses it yet. It judges `uv sync`, `add`, `remove`, `lock` and `run` by what they introduce, installs dependencies from wheels only, and compares the new `.venv` with the judged plan, file by file. The project's own packages are built last, with build requirements that were judged. `uv run` starts at once when nothing is missing. `safe gate uv` keeps today's gate until a release runs the compiled gate. `uv pip`, `uv tool` and `pip` stay with that gate. `safe run one-shot-project add` takes a directory with a `pyproject.toml`.
+- uv 0.11 and later has the project lane, on by default and under the same `install.project_lane` switch as npm's. It judges `uv sync`, `add`, `remove`, `lock` and `run` by what they introduce, installs dependencies from wheels only, and compares the new `.venv` with the judged plan, file by file. The project's own packages are built last, with build requirements that were judged. `uv run` starts at once when nothing is missing. `uv pip`, `uv tool` and `pip` stay with the ordinary gate. `safe run one-shot-project add` takes a directory with a `pyproject.toml`.
 
 - Security: `pnpm create`, `yarn create` and `bun create` (with `bun c`) ran a `create-<name>` package from the registry without an audit. The gate now audits it, as it does for `npm create`. A template of Bun that is already on this machine is not a package.
 

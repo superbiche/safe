@@ -65,7 +65,6 @@ setup() {
   ln -s "${REAL_UV}" "${CASE}/bin/uv"
   LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
   install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-uv-lane"
-  : > "${LAYOUT}/safe-uv-lane.bash"
   packages '[]'
   printf '{}' > "${CASE}/advisories"
   cat > "${LAYOUT}/safe-audit" <<STUB
@@ -497,8 +496,6 @@ case_the_project_chooses_no_program() {
 case_the_gate_starts_the_lane() {
   setup "${FUNCNAME[0]}"; packages "${TWO}"
   base_project '"acme-app"' || return
-  mv "${LAYOUT}/safe" "${LAYOUT}/safe.bash"
-  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe"
   gate() { OUT="$(cd "${PROJ}" && caller "${LAYOUT}/safe" gate uv "$@" 2>&1 </dev/null)"; RC=$?; }
   gate sync
   expect "safe gate uv sync goes through the lane" 0 "safe: project lane: uv sync"
@@ -521,10 +518,6 @@ case_the_gate_starts_the_lane() {
 # An agent is never worse off for having the lane. Each command runs twice through the compiled gate from the same project, with the lane off
 # and with it on. One that today's gate lets through and the lane does not is a failure.
 
-both_gates() {
-  mv "${LAYOUT}/safe" "${LAYOUT}/safe.bash"
-  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe"
-}
 # once <true|false: the lane> <uv words>: from the state "start" of the project.
 once() {
   rm -rf "${PROJ}"; cp -a "${CASE}/start" "${PROJ}"
@@ -549,7 +542,7 @@ as_before() {
 }
 start() { rm -rf "${CASE}/start"; cp -a "${PROJ}" "${CASE}/start"; }
 usual_project() {
-  setup "$1"; packages "${TWO}"; both_gates; own_code
+  setup "$1"; packages "${TWO}"; own_code
   base_project '"acme-app"' "[dependency-groups]\ndev = [\"acme-dev\"]\n[project.optional-dependencies]\nmore = [\"acme-extra\"]\n${OWN}" || return
   mkdir -p "${PROJ}/lib/src/lib" "${PROJ}/files"
   printf 'X = 1\n' > "${PROJ}/lib/src/lib/__init__.py"

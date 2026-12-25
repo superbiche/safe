@@ -44,7 +44,7 @@ var (
 	classNames   = map[string]bool{ClassMalice: true, ClassBlockingAdvisory: true, ClassAdverseAdvisory: true, ClassPrivateReview: true, ClassMissingEvidence: true, "wait": true, ClassSocketRoot: true}
 	unscoredWhy  = map[string]bool{"": true, UnscoredAge: true, UnscoredMode: true, UnscoredEcosystem: true}
 	socketOut    = map[string]bool{SocketClear: true, SocketAdverse: true, SocketUnavailable: true, SocketRateLimited: true, SocketConsentRequired: true, SocketPending: true, SocketBlocked: true}
-	gapCauses    = map[string]bool{GapAdvisoryReading: true, GapPublishTime: true, GapSocketUntied: true, GapSocketCache: true, GapBaselineUnreadable: true, GapBundle: true, GapUnattested: true}
+	gapCauses    = map[string]bool{GapAdvisoryReading: true, GapPublishTime: true, GapSocketUntied: true, GapSocketCache: true, GapBaselineUnreadable: true, GapBlocklist: true, GapBundle: true, GapUnattested: true}
 	gapSides     = map[string]bool{"baseline": true, "target": true}
 	introReasons = map[string]bool{IntroducedNew: true, IntroducedOrigin: true, IntroducedIntegrity: true, IntroducedBoth: true, IntroducedCovering: true}
 	fixPolicies  = map[string]bool{SecurityFixExempt: true, SecurityFixEnforce: true, "": true}

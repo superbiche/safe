@@ -298,7 +298,8 @@ while IFS=$'\t' read -r n c p pd w nb rep; do
     if [[ "$prog" == safe-run || "$prog" == safe-audit ]]; then (( report )) || sweep_bad+=" [$n: $cmd: this program starts none of these tools to say its version: exit $out_rc]"
     else
       # the dispatcher starts without these tools: a program behind it may miss one, and its refusal stands on the last line, a gated install never goes through
-      if [[ "$out_rc" == 100 && "$last" == "safe: BLOCKED"* ]] || { (( report )) && [[ "$cmd" != "safe gate"* ]]; }; then :; else sweep_bad+=" [$n: $cmd: neither a refusal nor a full report: exit $out_rc: $last]"; fi
+      # (this PATH has no npm of its own on a machine without a system npm: the gate says so, and nothing is installed)
+      if [[ "$out_rc" == 100 && "$last" == "safe: BLOCKED"* || "$cmd" == "safe gate"* && "$out_rc" == 127 && "$last" == *"no non-wrapper npm on PATH"* ]] || { (( report )) && [[ "$cmd" != "safe gate"* ]]; }; then :; else sweep_bad+=" [$n: $cmd: neither a refusal nor a full report: exit $out_rc: $last]"; fi
     fi
   done
   ln -s "/usr/bin/$n" "$SWEEP/farm/$n"

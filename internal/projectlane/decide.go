@@ -1,6 +1,7 @@
 package projectlane
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -270,6 +271,7 @@ const (
 	GapSocketUntied       = "socket_untied"
 	GapSocketCache        = "socket_cache"
 	GapBaselineUnreadable = "baseline_unreadable"
+	GapBlocklist          = "blocklist"
 	GapBundle             = "bundle"
 	GapUnattested         = "unattested_source"
 )
@@ -384,6 +386,11 @@ func Decide(in Input) Report {
 		})
 	} else {
 		differential(&report, baseline, in.Target, evidence, in.Evidence, namedRoots)
+	}
+	// A public identity without its reading is a gap already. Private packages
+	// have no public reading, and the blocklist applies to them all the same.
+	if in.Evidence.Unread != "" && !slices.ContainsFunc(report.Coverage, func(gap CoverageGap) bool { return gap.Cause == GapAdvisoryReading }) {
+		report.Coverage = append(report.Coverage, CoverageGap{Sides: []string{"target"}, Gap: "blocklist not read: " + in.Evidence.Unread, Cause: GapBlocklist})
 	}
 	judgeUnattested(&report, in.Target, evidence)
 	sort.Slice(report.Coverage, func(i, j int) bool {

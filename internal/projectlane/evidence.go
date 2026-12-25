@@ -81,6 +81,9 @@ type Evidence struct {
 	Policy        Policy             `json:"policy"`
 	Identities    []IdentityEvidence `json:"identities"`
 	Blocklist     []BlocklistHit     `json:"blocklist"`
+	// Unread says why the blocklist was not read. The reader's caller sets it: a
+	// document that could be read holds the blocklist.
+	Unread string `json:"-"`
 	// Acceptances is set by the caller from the separate acceptances input;
 	// the evidence document never carries it.
 	Acceptances []Acceptance `json:"-"`
