@@ -230,7 +230,7 @@ case_cargo_audit_derives_severity_from_cvss() {
 case_cargo_audit_never_generates_lockfiles() {
   prepare_case "cargo-no-generation"
   printf '[package]\nname = "lockless"\n' > "$CASE_PROJECT/Cargo.toml"
-  mkdir -p "$CASE_PROJECT/locked" "$CASE_DIR/cargobin"
+  mkdir -p "$CASE_PROJECT/locked"
   mv "$MOCKBIN/cargo-audit" "$CASE_DIR/cargo-audit.saved"
   printf '[package]\nname = "locked"\n' > "$CASE_PROJECT/locked/Cargo.toml"
   printf 'version = 3\n' > "$CASE_PROJECT/locked/Cargo.lock"
@@ -238,21 +238,20 @@ case_cargo_audit_never_generates_lockfiles() {
   before=$(sha256sum "$CASE_PROJECT/locked/Cargo.lock")
   # Model cargo-audit's default-file behavior: without a lockfile it asks cargo to
   # generate one, and that call would be on the list.
-  cat > "$CASE_DIR/cargobin/cargo" <<'STUB'
+  cat > "$MOCKBIN/cargo-audit" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\t%s\n' "$PWD" "$*" >> "$CARGO_CALLS"
 [[ "$1" == audit ]] || exit 90
 if [[ "$*" != 'audit --json --file Cargo.lock' ]]; then
-  source "$GATE_LIB"
-  safe_gate_cargo update --workspace
-  exit $?
+  exec cargo update --workspace
 fi
 [[ -f Cargo.lock ]] || { printf 'missing lockfile\n' >&2; exit 1; }
 printf '{"vulnerabilities":{"list":[{"advisory":{"severity":"critical"}}]}}\n'
 exit 1
 STUB
-  chmod +x "$CASE_DIR/cargobin/cargo"
-  run_scan PATH="$CASE_DIR/cargobin:$MOCKBIN:/usr/bin:/bin" CARGO_CALLS="$CASE_DIR/cargo.calls"
+  chmod +x "$MOCKBIN/cargo-audit"
+  run_scan CARGO_CALLS="$CASE_DIR/cargo.calls"
+  mv "$CASE_DIR/cargo-audit.saved" "$MOCKBIN/cargo-audit"
   [[ ! -e "$CASE_PROJECT/Cargo.lock" ]] || { printf 'cargo-audit created a lockfile\n' >&2; fail "$FUNCNAME"; return; }
   [[ "$(cat "$CASE_DIR/cargo.calls")" == "$CASE_PROJECT/locked"$'\t''audit --json --file Cargo.lock' \
     && "$(sha256sum "$CASE_PROJECT/locked/Cargo.lock")" == "$before" ]] || {
