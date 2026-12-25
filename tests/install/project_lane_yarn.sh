@@ -607,8 +607,8 @@ case_after() {
   commit_all
   OUT="$(plain prod)"; RC=$?
   expect "a script of the project that calls Yarn again" 0 "tool ran"
-  OUT="$(cd "${PROJ}" && caller "${LAYOUT}/safe" gate yarn -- prod 2>&1 </dev/null)"; RC=$?
-  expect "the wrapper leaves a script to the gate" "${LEFT}"
+  lane prod
+  expect "the lane leaves a script to the gate" "${LEFT}"
 }
 
 ONLY=("$@")

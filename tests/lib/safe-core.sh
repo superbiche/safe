@@ -50,7 +50,7 @@ safe_core_test_prepare() {
 
 # safe_test_layout <repo-root> <dir> [--tools-dir <dir>] [--floor <N>] [--roots-under <dir>] [--root key=<dir>]...
 # Lays out an installed-shaped copy of safe in <dir>: the dispatcher, safe-run,
-# safe-audit, the gate library, the agent contract and the tools list beside them (as install.sh writes them) and the
+# safe-audit, the agent contract and the tools list beside them (as install.sh writes them) and the
 # core built by safe_core_test_prepare (when it was built). Copies, never
 # links: a component finds its siblings from its own RESOLVED location, so a
 # link would resolve back into the checkout. Prints <dir>.

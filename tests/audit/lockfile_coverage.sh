@@ -432,9 +432,9 @@ case_orchestrator_single_zero_package_lockfile_is_clean() {
 
 # --- a coverage gap is not a broken scanner ---------------------------------
 
-# bin/safe's install gate decides "scanner broken" — exit 100, unacceptable
-# even under --yes — from this predicate over the free-form note. It is copied
-# verbatim from bin/safe so the two cannot drift apart silently.
+# The install gates decide "scanner broken" from the status and the free-form
+# note (internal/projectlane/install_scan.go). This predicate reads them the
+# same way.
 GATE_BROKEN_PREDICATE='
   def broken: (.status // "ok") as $s
     | ($s == "error") or (($s != "ok") and (((.note // "") | test("fail|error"; "i"))));

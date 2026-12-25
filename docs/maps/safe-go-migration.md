@@ -12,7 +12,7 @@ shims and completions, and in an `install.sh` that builds the binary.
 
 ## Porting the four programs (from 2026-12-24)
 
-The dispatcher and the installer are Go. What is left of the Bash is `bin/safe-run`, `bin/safe-audit` and `lib/gate-lib.sh`. They go away whole. What stays in shell: the PATH wrappers (one small file per
+The dispatcher and the installer are Go. So are the gates: `lib/gate-lib.sh` is gone. What is left of the Bash is `bin/safe-run` and `bin/safe-audit`. They go away whole. What stays in shell: the PATH wrappers (one small file per
 tool, with the `safe-gate-wrapper v1` marker that package managers and the health checks read), the completions, and an `install.sh` that only builds the binary and starts its installer.
 
 ### The binary
@@ -67,7 +67,7 @@ program moves it from `ports` to `programs` and deletes the Bash, its lines in t
 
 ### What is retired with the Bash
 
-- The older differential route of npm (`safe_gate_npm_lockdiff_*` and `safe_gate_npm_lock_only_route*`). It is reached only with the project lane off or in a one-shot project. Both now
+- The older differential route of npm (two lockfiles compared for `npm dedupe` and `npm prune`, and the lockfile-only repair). It was reached only with the project lane off or in a one-shot project. Both now
   take the ordinary gate, which scans the project.
 - The remote scan's copied shell helpers: the remote machine runs the same static binary, copied for the run.
 
@@ -77,8 +77,8 @@ program moves it from `ports` to `programs` and deletes the Bash, its lines in t
   Go handles package verdicts, tool scans, npm graph comparison, install
   decisions and tree verification. See the [architecture](../architecture.md).
 - The npm project lane shipped behind `install.project_lane` in 1.76.0 and
-  became the default in 1.78.0. Bash still orchestrates the commands in
-  `lib/gate-lib.sh`. See [Safe Lanes](safe-lanes.md).
+  became the default in 1.78.0. Bash still orchestrated the commands. See
+  [Safe Lanes](safe-lanes.md).
 - The first Go feature, `binary-audit`, shipped in 1.34.0 and was retired
   after 1.66.1 when its only consumer moved to mise backends.
 
@@ -616,15 +616,11 @@ Shipped:
 
 Future (the Destination above):
 
-- gate-lib as its own migration lane under the sidecar rules, then its death
-  (ticket 124 ruling); the Go dispatcher takeover (deliberate fog, ticket
-  123); the single static Go binary; the end-state install and distribution
-  story.
+- The runner and the auditor as programs of the binary, then the deletion of
+  their Bash; the end-state distribution story.
 
 ## Not yet specified
 
-- The remaining order of migration for the gate library and dispatcher.
-  Each step keeps the existing CLI and the Bash suites that exercise it.
 - The remaining runner prompts and the recovery path for unbuilt checkouts.
 - Go package layout conventions as lanes multiply — mostly settled at
   1.80.0 (one `internal/` package per concern: lockdiff, verdict,

@@ -29,7 +29,7 @@
 #        and `node_modules/.bin/<cmd>` symlinks resolve to them;
 #      - `ci -w @ws/alpha` materialises only alpha's subgraph (`absent_deselected > 0`),
 #        while `install -w @ws/alpha <spec>` materialises the full judged lockfile.
-#   4. Workspace scripts report (`safe-core project-scripts`) + `safe_gate_project_lane_scripts_lines`
+#   4. Workspace scripts report (`safe-core project-scripts`) and the lane's lines
 #      covering `<member>/node_modules/...` and member root scripts.
 set -uo pipefail
 
@@ -96,7 +96,7 @@ npm_dir_of() {
 }
 
 lane_env_file() { printf 'PATH=%s:/usr/local/bin:/usr/bin:/bin\0HOME=%s\0' "$1/bin" "${WORK}/home" > "${WORK}/env"; }
-# the remote-source argument of a call is the gate's own (safe_gate_lane_remote_args): a projection carries it, no other call does
+# the remote-source argument of a call is the lane's own (tests/lib/lane-npm-args.sh asks it): a projection carries it, no other call does
 # shellcheck source=tests/lib/lane-npm-args.sh
 source "${ROOT}/tests/lib/lane-npm-args.sh"
 npm_in() { # <node dir> <cwd> <npm args…>
