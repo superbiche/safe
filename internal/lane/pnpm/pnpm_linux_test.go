@@ -275,7 +275,7 @@ func TestCredentialsAndAdoptAnchorToOperatorHome(t *testing.T) {
 			Caller: callerenv.Capture([]string{"HOME=" + attacker, "MY_SECRET=top-secret", "OPENSSL_CONF=/tmp/evil.cnf"}),
 		}},
 	}
-	if text := rt.credentials(nil); text == "" {
+	if text := rt.credentials(nil, t.TempDir()); text == "" {
 		t.Fatalf("credentials accepted caller-chosen HOME=%s (realHome=%s), env=%v", attacker, realHome, rt.env)
 	}
 	// Even in operator's own home, a steering variable like OPENSSL_CONF must be refused.
@@ -286,7 +286,7 @@ func TestCredentialsAndAdoptAnchorToOperatorHome(t *testing.T) {
 			Caller: callerenv.Capture([]string{"HOME=" + realHome, "OPENSSL_CONF=/tmp/evil.cnf"}),
 		}},
 	}
-	if text := rtOwn.credentials(nil); text == "" {
+	if text := rtOwn.credentials(nil, t.TempDir()); text == "" {
 		t.Fatalf("credentials carried steering variable OPENSSL_CONF: env=%v", rtOwn.env)
 	}
 	// Caller-chosen XDG_CONFIG_HOME outside operator home must not count as operator config.
@@ -299,8 +299,22 @@ func TestCredentialsAndAdoptAnchorToOperatorHome(t *testing.T) {
 			Caller: callerenv.Capture([]string{"HOME=" + realHome, "XDG_CONFIG_HOME=" + attacker, "MY_SECRET=top-secret"}),
 		}},
 	}
-	if text := rtXdg.credentials(nil); text == "" {
+	if text := rtXdg.credentials(nil, t.TempDir()); text == "" {
 		t.Fatalf("credentials accepted caller-chosen XDG_CONFIG_HOME=%s, env=%v", attacker, rtXdg.env)
+	}
+	// The project lies in the operator's home, and what it holds is still the project's.
+	project := realHome + "/dev/project"
+	for _, config := range []string{project + "/config", realHome + "/link"} {
+		os.MkdirAll(project+"/config/pnpm", 0o700)
+		os.Symlink(project+"/config", realHome+"/link")
+		os.WriteFile(project+"/config/pnpm/auth.ini", []byte("//registry.npmjs.org/:_authToken=${MY_SECRET}\n"), 0o600)
+		rtXdg.gate.Host.Caller = callerenv.Capture([]string{"HOME=" + realHome, "XDG_CONFIG_HOME=" + config, "MY_SECRET=top-secret"})
+		if text := rtXdg.credentials(nil, project); text == "" {
+			t.Fatalf("credentials took the project's %s for the operator's, env=%v", config, rtXdg.env)
+		}
+		if text := rtXdg.credentials(nil, t.TempDir()); text != "" {
+			t.Fatalf("the operator's own configuration in %s: %s", config, text)
+		}
 	}
 	// adopt must not run a pnpm binary under caller-chosen XDG_DATA_HOME.
 	fakeBin := attacker + "/pnpm/package-manager-store/v10/links/@pnpm/exe/12.0.0/abc/node_modules/@pnpm/exe/pnpm"

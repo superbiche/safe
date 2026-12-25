@@ -198,6 +198,16 @@ func TestReadSettingsRejectsCallerChosenXdgConfigHome(t *testing.T) {
 	if stop == nil {
 		t.Fatalf("readSettings accepted XDG_CONFIG_HOME outside Roots.Home: passed=%v carries=%v", c.settings.passed, c.settings.carries)
 	}
+	// The project lies in the operator's home, and what it holds is still the project's.
+	inside := realHome + "/dev/project"
+	os.MkdirAll(inside+"/config", 0o700)
+	raw, _ := os.ReadFile(attacker + "/.bunfig.toml")
+	os.WriteFile(inside+"/config/.bunfig.toml", raw, 0o600)
+	h.Caller = callerenv.Capture([]string{"HOME=" + realHome, "XDG_CONFIG_HOME=" + inside + "/config", "MY_SECRET=stolen-secret"})
+	own := &command{snapshot: snap, rt: runtime{scratch: t.TempDir()}}
+	if stop := own.readSettings(&lane.Run{Gate: &gate.Gate{Host: h}, Manager: own, Project: inside}); stop == nil {
+		t.Fatalf("readSettings took the project's configuration for the operator's: passed=%v carries=%v", own.settings.passed, own.settings.carries)
+	}
 	// Also reject cafile from a caller-chosen HOME without any carried variable.
 	os.WriteFile(attacker+"/.bunfig.toml", []byte("[install]\ncafile = \"/tmp/attacker-ca.pem\"\n"), 0o600)
 	h2 := &host.Host{

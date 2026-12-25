@@ -309,7 +309,7 @@ func (c *command) start(r *lane.Run) *lane.Stop {
 	for _, name := range c.rt.placed {
 		c.place("the variable " + name)
 	}
-	if text := c.rt.credentials(files); text != "" {
+	if text := c.rt.credentials(files, r.Project); text != "" {
 		return r.Unsupported(text).As(lane.ManagerSetting)
 	}
 	for _, setting := range c.line.settings {

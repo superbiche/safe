@@ -116,12 +116,6 @@ func (rt *runtime) ask(dir string) error {
 	return nil
 }
 
-// underHome reports whether path resolves to home or a directory below it.
-func underHome(path, home string) bool {
-	realPath, realHome := lane.Physical(path), lane.Physical(home)
-	return realPath != "" && realHome != "" && (realPath == realHome || strings.HasPrefix(realPath, strings.TrimSuffix(realHome, "/")+"/"))
-}
-
 // adopt takes the pnpm of another version that pnpm fetched before for a
 // project that names it. Only binaries inside the operator's own home
 // directory and outside the project are ever started.
@@ -133,7 +127,7 @@ func (rt *runtime) adopt(version, scratch, project string) bool {
 	caller := rt.gate.Host.Caller
 	data := realHome + "/.local/share"
 	if xdg := caller.Get("XDG_DATA_HOME"); xdg != "" {
-		if !underHome(xdg, realHome) || lane.Inside(xdg, project) {
+		if !lane.OperatorsOwn(rt.gate, xdg, project) {
 			return false
 		}
 		data = xdg
@@ -143,7 +137,7 @@ func (rt *runtime) adopt(version, scratch, project string) bool {
 		found, _ := filepath.Glob(data + "/pnpm/package-manager-store/v*/links/@pnpm/" + name + "/" + version + "/*/node_modules/@pnpm/" + name + "/pnpm")
 		for _, path := range found {
 			real, err := filepath.EvalSymlinks(path)
-			if err != nil || !underHome(real, realHome) || lane.Inside(real, project) {
+			if err != nil || !lane.OperatorsOwn(rt.gate, real, project) {
 				continue
 			}
 			other := *rt
@@ -266,9 +260,10 @@ var (
 // credentials carries the variables that the operator's own files take a
 // registry credential from. Only pnpm's expansion of files anchored to the
 // operator's home (Roots.Home) makes a variable carried: never a file of the
-// project, nor one of chosen or a caller-chosen HOME/XDG_CONFIG_HOME. text is
+// project, wherever XDG_CONFIG_HOME says it is, nor one of chosen or a
+// caller-chosen HOME/XDG_CONFIG_HOME. text is
 // a setting the lane cannot carry, by its name.
-func (rt *runtime) credentials(chosen []string) (text string) {
+func (rt *runtime) credentials(chosen []string, project string) (text string) {
 	realHome := lane.Physical(rt.gate.Host.Roots.Home)
 	home := rt.gate.Host.Caller.Get("HOME")
 	config := rt.gate.Host.Caller.Get("XDG_CONFIG_HOME")
@@ -280,7 +275,7 @@ func (rt *runtime) credentials(chosen []string) (text string) {
 	if realHome != "" && lane.Physical(home) == realHome {
 		own = append(own, home+"/.npmrc")
 	}
-	if underHome(config, realHome) {
+	if lane.OperatorsOwn(rt.gate, config, project) {
 		own = append(own, config+"/pnpm/auth.ini", config+"/pnpm/rc")
 	}
 	for _, file := range slices.Concat(homeFiles, chosen) {

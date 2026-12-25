@@ -151,15 +151,11 @@ func (c *command) readSettings(r *lane.Run) *lane.Stop {
 	}
 	env := r.Gate.Host.Caller
 	realHome := lane.Physical(r.Gate.Host.Roots.Home)
-	underHome := func(dir string) bool {
-		realDir := lane.Physical(dir)
-		return realDir != "" && realHome != "" && (realDir == realHome || strings.HasPrefix(realDir, strings.TrimSuffix(realHome, "/")+"/"))
-	}
 	home, all := env.Get("HOME"), noSettings()
 	homeOwn := realHome != "" && lane.Physical(home) == realHome
 	bunfigHome, bunfigOwn := home+"/.bunfig.toml", homeOwn
 	if at := env.Get("XDG_CONFIG_HOME"); at != "" && lane.Exists(at+"/.bunfig.toml") {
-		bunfigHome, bunfigOwn = at+"/.bunfig.toml", underHome(at)
+		bunfigHome, bunfigOwn = at+"/.bunfig.toml", lane.OperatorsOwn(r.Gate, at, r.Project)
 	}
 	operator := noSettings()
 	if raw, err := os.ReadFile(home + "/.npmrc"); err == nil {

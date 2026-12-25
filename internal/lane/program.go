@@ -14,6 +14,14 @@ import (
 	"github.com/superbiche/safe/internal/host"
 )
 
+// OperatorsOwn reports whether a directory that the caller names, with
+// XDG_CONFIG_HOME for one, is the operator's: in the home of the record, and
+// not in the project.
+func OperatorsOwn(g *gate.Gate, dir, project string) bool {
+	home := Physical(g.Host.Roots.Home)
+	return home != "" && Inside(dir, home) && Physical(dir) != "" && !Inside(dir, project)
+}
+
 // Program finds the program that a name is for the caller in this project. A
 // version manager's shim is asked once, and its answer must lie among the
 // manager's own installations. why says what is wrong with the one there is:

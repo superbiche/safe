@@ -572,7 +572,7 @@ func (c *command) settings(r *lane.Run) *lane.Stop {
 func (c *command) operatorKeepsScriptsOff(r *lane.Run) bool {
 	home := r.Gate.Host.Roots.Home
 	config := home + "/.config"
-	if xdg := r.Gate.Host.Caller.Get("XDG_CONFIG_HOME"); underHome(xdg, home) {
+	if xdg := r.Gate.Host.Caller.Get("XDG_CONFIG_HOME"); lane.OperatorsOwn(r.Gate, xdg, r.Project) {
 		config = xdg
 	}
 	raw, err := os.ReadFile(config + "/pnpm/config.yaml")
