@@ -1339,7 +1339,7 @@ Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
 - **What never leaves.** A name under a registered private namespace, and a
   package that the lockfile does not take from npm's public registry or PyPI.
   pnpm, Yarn Berry and Bun leave the registry out of the lockfile when it comes
-  from their settings. safe then reads the `.npmrc`, `.yarnrc.yml`,
+  from their settings. safe then reads the `.npmrc`, `.yarnrc.yml`, `.yarnrc`,
   `pnpm-workspace.yaml` and `bunfig.toml` of the project, of the directories above
   it and of the home, and `~/.config/pnpm/rc`. A scope that one of them sends to
   another registry stays out, and so does the whole lockfile when one of these
