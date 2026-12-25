@@ -412,6 +412,10 @@ safe_test_write_roots() {
 # safe_test_root <layout-dir> <key> : the root a layout's record names (a suite reads its paths from here, never from a variable)
 safe_test_root() { sed -n "s/^$2=//p" "$1/safe-roots"; }
 
+# safe_test_ported <program>: whether the layouts start the Go of a program that still has a Bash file (SAFE_TEST_PORT). A case about a process the Go
+# does not have runs only when this is false, and goes with the Bash.
+safe_test_ported() { [[ " ${SAFE_TEST_PORT:-} " == *" $1 "* ]]; }
+
 # safe_test_set_aside <layout-dir> <program>: moves a program of a layout to <program>.real, for a suite that puts a stand-in in its place and still wants the real one for some commands.
 # A compiled program is chosen by the name it is started under, so its .real starts it under its own.
 safe_test_set_aside() {

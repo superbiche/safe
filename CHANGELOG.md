@@ -21,6 +21,8 @@
 - A Python project with a `uv.lock` or a `poetry.lock` is audited from the versions of its lockfile. `pip-audit` resolved `pyproject.toml` again before, with the Python of the auditor, and failed on a project that needs another one.
 
 - `safe audit repo-audit --result-out <file>` writes its report to that file only. It also replaced the report and the inventory of the day for the machine. The result now gives, for each lockfile, how many packages `osv-scanner` and `syft` read in it.
+- npm: a command whose directory is written in one of npm's rarer ways (`npm install -C=dir <package>`, `--prefi dir`, `-EC dir`) is judged on the project of that directory. The gate scanned the project of the current one.
+
 - Security: commands that fetched packages with no audit are now gated: `pip download`, `pip wheel` and `pip lock`, `uv tool upgrade`, the dependencies that a Python script declares in its own text (`uv run`, `uv sync --script`, pip's `--requirements-from-script`, which was refused), and the files and packages that the environment names for pip and uv (`PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `UV_CONSTRAINT`...). `uv run -` works again: the gate refused it.
 
 - Security: the release of a package manager is audited when a command fetches it: `pnpm self-update`, `pnpm with <version>`, `yarn set version`, `yarn policies set-version`, and everything corepack downloads.

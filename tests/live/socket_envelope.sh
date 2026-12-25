@@ -119,3 +119,28 @@ else
   printf 'not ok - live Socket alert contract changed: no critical/supplyChainRisk alert on a known-flagged version, or alert members moved (response withheld)\n' >&2
   exit 1
 fi
+
+# The batch of a project command, in the members safe reads: package URL, version, size, a score between 0 and 1, and alerts by
+# type. A package Socket does not know has a row of another shape, never a score. It costs one call, whatever its size.
+batch="$scratch/batch.json"
+if ! (
+  cd "$scratch" || exit 1
+  /usr/bin/timeout --kill-after=2s 60s /usr/bin/env -i HOME="$operator_home" \
+    PATH="${node%/*}:$operator_home/.local/bin:$operator_home/.local/share/mise/shims:/usr/bin:/bin" XDG_RUNTIME_DIR="/run/user/$UID" \
+    "${inv[@]}" package shallow pkg:npm/brace-expansion@2.1.4 pkg:npm/node-ipc@10.1.1 pkg:npm/brace-expansion@0.0.999 --json </dev/null
+) >"$batch" 2>"$error"; then
+  printf 'not ok - live Socket batch failed (response withheld)\n' >&2
+  exit 1
+fi
+if jq -e '
+  (.ok == true) and (.data | type == "array")
+  and ([.data[] | select(.inputPurl == "pkg:npm/brace-expansion@2.1.4" and .version == "2.1.4" and (.size | type) == "number" and .size > 0
+        and (.score.overall | type) == "number" and .score.overall > 0 and .score.overall <= 1 and (.alerts | type) == "array")] | length == 1)
+  and ([.data[] | select(.inputPurl == "pkg:npm/node-ipc@10.1.1") | .alerts[] | select(.severity == "critical" and .category == "supplyChainRisk" and (.type | type) == "string")] | length > 0)
+  and ([.data[] | select(.inputPurl == "pkg:npm/brace-expansion@0.0.999")] | length == 0)
+' "$batch" >/dev/null 2>&1; then
+  printf 'ok - live Socket batch rows match what safe reads of them\n'
+else
+  printf 'not ok - live Socket batch rows changed (response withheld)\n' >&2
+  exit 1
+fi
