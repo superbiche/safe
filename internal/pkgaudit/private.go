@@ -50,6 +50,14 @@ func (a *Auditor) privateView() (*privtrust.View, error) {
 	return view, nil
 }
 
+// registeredAs is an ecosystem's name in the private-registry stores.
+func registeredAs(ecosystem string) string {
+	if ecosystem == "php" {
+		return "composer"
+	}
+	return ecosystem
+}
+
 func isPrivate(m privtrust.Match) bool { return m.Lane == "private" || m.Lane == "conflict" }
 
 // A privateAnswer is what the lane says of one name.
@@ -204,7 +212,7 @@ func (a *Auditor) blocked(name, version string) *privateAnswer {
 // every other name: the public audit then goes on.
 func (a *Auditor) privateLane(q *question) (code int, private bool) {
 	switch q.ecosystem {
-	case "npm", "go", "python":
+	case "npm", "go", "python", "php":
 	default:
 		return 0, false
 	}
@@ -215,7 +223,7 @@ func (a *Auditor) privateLane(q *question) (code int, private bool) {
 	if view == nil {
 		return 0, false
 	}
-	m := view.Match(q.ecosystem, q.name)
+	m := view.Match(registeredAs(q.ecosystem), q.name)
 	if !isPrivate(m) {
 		return 0, false
 	}
@@ -238,6 +246,10 @@ func conflict(m privtrust.Match) *privateAnswer {
 func (a *Auditor) privatePackage(view *privtrust.View, q *question, m privtrust.Match) *privateAnswer {
 	if m.Lane == "conflict" {
 		return conflict(m)
+	}
+	if q.ecosystem == "php" {
+		return ask("private_route_unmodelled", "which repository Composer would take this private name from is in the project's own configuration, which only the project lane reads",
+			"require it in its project"+confirmHint)
 	}
 	if !exactVersion(q.ecosystem, q.version) {
 		return ask("private_version_not_exact", "private packages install by exact version only", "pin one exact version (no ranges, tags or latest)")

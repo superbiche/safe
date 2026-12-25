@@ -94,7 +94,7 @@ var (
 // ValidEcosystem reports whether eco is one this package supports.
 func ValidEcosystem(eco string) bool {
 	switch eco {
-	case "npm", "go", "python":
+	case "npm", "go", "python", "composer":
 		return true
 	}
 	return false
@@ -221,7 +221,8 @@ func NormalizeName(eco, name string) string {
 //   - go: a literal module path prefix whose first element is a domain
 //     ("superbiche.me", "example.com/private"); no globs;
 //   - python: one exact distribution name (PyPI has no namespaces, and a
-//     prefix pattern would amplify dependency confusion).
+//     prefix pattern would amplify dependency confusion);
+//   - composer: "vendor/*" or "vendor/project", in lower case.
 func ValidNamespace(eco, ns string) error {
 	switch eco {
 	case "npm":
@@ -252,6 +253,11 @@ func ValidNamespace(eco, ns string) error {
 			return fmt.Errorf("python namespace must be one exact distribution name")
 		}
 		return nil
+	case "composer":
+		if !validComposerNamespace(ns) {
+			return fmt.Errorf("composer namespace must be vendor/* or vendor/project, in lower case")
+		}
+		return nil
 	}
 	return fmt.Errorf("unsupported ecosystem %q", eco)
 }
@@ -259,7 +265,7 @@ func ValidNamespace(eco, ns string) error {
 // NamespaceMatches reports whether name belongs to namespace entry ns.
 func NamespaceMatches(eco, ns, name string) bool {
 	switch eco {
-	case "npm":
+	case "npm", "composer":
 		if strings.HasSuffix(ns, "/*") {
 			return strings.HasPrefix(name, strings.TrimSuffix(ns, "*")) && len(name) > len(ns)-1
 		}
@@ -275,7 +281,7 @@ func NamespaceMatches(eco, ns, name string) bool {
 // NamespacesOverlap reports whether two entries can match a common name.
 func NamespacesOverlap(eco, a, b string) bool {
 	switch eco {
-	case "npm":
+	case "npm", "composer":
 		aw, bw := strings.HasSuffix(a, "/*"), strings.HasSuffix(b, "/*")
 		switch {
 		case aw && bw:
@@ -301,7 +307,7 @@ func ValidateRegistry(id string, r Registry) (Registry, error) {
 		return r, fmt.Errorf("registry id %q is invalid (lower-case letters, digits, . _ -)", id)
 	}
 	if !ValidEcosystem(r.Ecosystem) {
-		return r, fmt.Errorf("registry %s: unsupported ecosystem %q (npm, go, python)", id, r.Ecosystem)
+		return r, fmt.Errorf("registry %s: unsupported ecosystem %q (npm, go, python, composer)", id, r.Ecosystem)
 	}
 	origin, err := CanonicalOrigin(r.Origin)
 	if err != nil {

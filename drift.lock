@@ -103,12 +103,17 @@ sig = "0f0d30b32ace2169"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "internal/pkgaudit/private.go"
-sig = "79eef37721ddd028"
+sig = "118d553cb1a5f587"
+
+[[bindings]]
+doc = "docs/private-registries.md"
+target = "internal/privtrust/composer.go"
+sig = "f219eb8f18670895"
 
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "internal/privtrust/privtrust.go"
-sig = "111bc7837246e6df"
+sig = "b73be1f87a88c65b"
 
 [[bindings]]
 doc = "docs/private-registries.md"

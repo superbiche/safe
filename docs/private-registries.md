@@ -1,7 +1,7 @@
 # Private registries
 
 Operator-managed trust for **owner-controlled private package registries**
-(npm, Go and PyPI). After the operator registers a registry once, installs of
+(npm, Go, PyPI and Composer). After the operator registers a registry once, installs of
 its packages run unattended through the normal entry points (the PATH
 wrappers, `safe install`, `safe gate`). There is no per-install terminal
 confirmation, and enforcement for every other package is unchanged.
@@ -300,7 +300,7 @@ An unattended edit exits 102 before reading options or initializing stores.
 Successful edits append a `TRUST` line to the audit log.
 
 ```bash
-safe run private-registry add <id> --ecosystem npm|go|python --origin <https-url> \
+safe run private-registry add <id> --ecosystem npm|go|python|composer --origin <https-url> \
   --namespace <ns> [--namespace <ns>]... [--owner <owner>]
 safe run private-registry remove <id>
 safe run private-registry list [--json]
@@ -332,7 +332,15 @@ Rules for the policy fields:
   - npm: `@scope/*` or `@scope/name`;
   - Go: a literal module path prefix starting with a domain (no globs);
   - Python: one exact distribution name per entry, because PyPI has no
-    namespaces and a pattern would amplify dependency confusion.
+    namespaces and a pattern would amplify dependency confusion;
+  - Composer: `vendor/*` or `vendor/project`. Only the project lane binds a
+    Composer origin. A `composer.lock` does not say which repository listed a
+    package, so the origin is where its archives and clones come from, written
+    as the repository is on the web: `https://github.com/acme`,
+    `https://gitlab.example.com/group` or `https://packages.example.com`. The
+    API and SSH addresses of the same repository count as that origin. A
+    machine whose safe does not know Composer registries refuses a whole
+    signed statement that carries one: update the followers first.
 - **Overlaps.** Two registries whose namespaces overlap with different origins
   are refused at `add`. If they meet through fleet propagation, they fail
   closed (19).
