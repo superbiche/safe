@@ -98,7 +98,7 @@ caller() {
     ${MORE_ENV[@]+"${MORE_ENV[@]}"} "$@"
 }
 # lane <go words>: through the gate, in the project. Sets RC and OUT.
-lane() { OUT="$(cd "${IN:-${PROJ}}" && caller "${LAYOUT}/safe" gate go -- "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- go $*: ${RC}" "${OUT}"; }
+lane() { OUT="$(cd "${IN:-${PROJ}}" && caller "${LAYOUT}/safe" gate go -- "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- go $*: ${RC}" "${OUT}"; safe_test_scans_done "${CASE}/roots/data"; }
 # plain <go words>: go itself, to make a state a case starts from.
 plain() { (cd "${IN:-${PROJ}}" && caller "${REAL_GO}" "$@" 2>&1 </dev/null); }
 

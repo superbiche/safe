@@ -161,13 +161,14 @@ caller() {
     YARN_HTTPS_PROXY="http://127.0.0.1:$(cat "${CASE}/front.port")" NODE_EXTRA_CA_CERTS="${TLS}/ca.pem" ${MORE_ENV[@]+"${MORE_ENV[@]}"} "$@"
 }
 # lane <yarn words>: through the wrapper, in the project. Sets RC and OUT.
-lane() { OUT="$(cd "${PROJ}/${IN:-}" && caller "${LAYOUT}/safe" gate yarn -- "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- yarn $*: ${RC}" "${OUT}"; }
+lane() { OUT="$(cd "${PROJ}/${IN:-}" && caller "${LAYOUT}/safe" gate yarn -- "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- yarn $*: ${RC}" "${OUT}"; safe_test_scans_done "${CASE}/roots/data"; }
 # at_terminal <answers> <yarn words>: the same at an operator's terminal, a pty that is fed the answers. Its output is in OUT too.
 at_terminal() {
   printf '%s' "$1" > "${CASE}/answers"
   shift
   OUT="$(cd "${PROJ}" && caller bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${CASE}/answers"'"' bash "${LAYOUT}/safe" gate yarn -- "$@" 2>&1)"
   RC=$?
+  safe_test_scans_done "${CASE}/roots/data"
   [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- at a terminal: yarn $*: ${RC}" "${OUT}"
 }
 # plain <yarn words>: Yarn itself, to make a state a case starts from, or to see how it finds the tree afterwards.

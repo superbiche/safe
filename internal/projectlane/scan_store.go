@@ -3,9 +3,9 @@ package projectlane
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -46,6 +46,8 @@ type KeptScan struct {
 	// Failed is the scan after that one, without a result. It is written when
 	// the scan begins, so that one that was killed is said as well.
 	Failed *ReportScan `json:"failed,omitempty"`
+	// Running: a scan goes on now, and will replace Failed.
+	Running bool `json:"-"`
 }
 
 func (s ScanStore) path(project, kind string) (string, error) {
@@ -92,7 +94,18 @@ func (s ScanStore) Known(project string, now time.Time) KeptScan {
 			kept.Failed = nil
 		}
 	}
+	if kept.Running = s.running(project); kept.Running {
+		kept.Failed = nil
+	}
 	return kept
+}
+
+func (s ScanStore) running(project string) bool {
+	claim, err := s.Claim(project)
+	if claim != nil {
+		claim.Close()
+	}
+	return claim == nil && err == nil
 }
 
 func readScan(path string) (kept KeptScan, ok bool) {
@@ -119,6 +132,8 @@ func (kept KeptScan) Due(now time.Time) bool {
 		return now.Sub(at)
 	}
 	switch {
+	case kept.Running:
+		return false
 	case kept.Failed != nil:
 		return since(kept.Failed) >= scanAgain
 	case kept.Last == nil:
@@ -192,12 +207,9 @@ func (s ScanStore) Failed() (list []KeptScan) {
 		if info, err := os.Stat(kept.Project); err != nil || !info.IsDir() {
 			continue
 		}
-		if claim, err := s.Claim(kept.Project); claim != nil {
-			claim.Close()
-		} else if err == nil {
-			continue // it runs
+		if !s.running(kept.Project) {
+			list = append(list, kept)
 		}
-		list = append(list, kept)
 	}
 	return list
 }
@@ -235,11 +247,11 @@ func (kept KeptScan) Line(current, first bool, next string) string {
 				said = append(said, warning)
 			}
 			if s.PrivateNpmFiltered {
-				said = append(said, strconv.Itoa(s.PrivateNpmOmitted)+" private-registry lockfile entry(ies) were left out, so that no public scanner reads them")
+				said = append(said, fmt.Sprintf(privateOmitted, s.PrivateNpmOmitted))
 			}
 		}
 		if s.CriticalTotal > 0 {
-			said = append(said, "detail: safe audit repo-audit .")
+			said = append(said, s.detail())
 		}
 	}
 	switch {

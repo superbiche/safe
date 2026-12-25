@@ -531,19 +531,15 @@ func RenderReportScan(doc ReportScan) ([]string, error) {
 		return nil, err
 	}
 	s := doc.Summary
-	detail := "safe audit repo-audit ."
-	if s != nil && s.PrivateNpmFiltered {
-		detail += " --filter-private-npm"
-	}
 	var lines []string
 	if doc.Status == "not_completed" {
 		lines = append(lines, fmt.Sprintf("%sdid not complete (%s); the project's other ecosystems were not reported", scanLinePrefix, ScanReasonMessages[doc.Reason]))
 	} else {
 		if s.PrivateNpmFiltered {
-			lines = append(lines, fmt.Sprintf("%s%d private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners", scanLinePrefix, s.PrivateNpmOmitted))
+			lines = append(lines, scanLinePrefix+fmt.Sprintf(privateOmitted, s.PrivateNpmOmitted))
 		}
 		if s.CriticalTotal > 0 {
-			lines = append(lines, fmt.Sprintf("%scritical findings: %s; detail: %s", scanLinePrefix, s.criticals(), detail))
+			lines = append(lines, fmt.Sprintf("%scritical findings: %s; %s", scanLinePrefix, s.criticals(), s.detail()))
 		}
 		if warning := s.coverageWarning(); warning != "" {
 			lines = append(lines, scanLinePrefix+warning)
@@ -553,6 +549,17 @@ func RenderReportScan(doc ReportScan) ([]string, error) {
 		lines = append(lines, scanLinePrefix+"the lockfile it read is not the one this command published")
 	}
 	return lines, nil
+}
+
+const privateOmitted = "%d private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners"
+
+// detail is the command that shows the findings, and sends no more names than
+// the scan did.
+func (s ScanSummary) detail() string {
+	if s.PrivateNpmFiltered {
+		return "detail: safe audit repo-audit . --filter-private-npm"
+	}
+	return "detail: safe audit repo-audit ."
 }
 
 func (s ScanSummary) criticals() string {

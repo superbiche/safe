@@ -114,9 +114,9 @@ func TestWhatIsKnownOfAScanIsOneLine(t *testing.T) {
 		{KeptScan{Last: scanAt(at, 0, "")}, true, true, "", "the last one, of 2026-12-24 18:03 UTC, has no critical finding"},
 		{KeptScan{Last: scanAt(at, 0, "")}, false, false, "", "the last one, of 2026-12-24 18:03 UTC, has no critical finding; the lockfile changed since"},
 		{KeptScan{Last: found}, true, true, "", "the last one, of 2026-12-24 18:03 UTC, has critical findings: npm 3; scanner coverage: osv-scanner partial; that coverage is missing; " +
-			"4 private-registry lockfile entry(ies) were left out, so that no public scanner reads them; detail: safe audit repo-audit ."},
+			"4 private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners; detail: safe audit repo-audit . --filter-private-npm"},
 		// What was said once is not said at each command.
-		{KeptScan{Last: found}, true, false, "", "the last one, of 2026-12-24 18:03 UTC, has critical findings: npm 3; detail: safe audit repo-audit ."},
+		{KeptScan{Last: found}, true, false, "", "the last one, of 2026-12-24 18:03 UTC, has critical findings: npm 3; detail: safe audit repo-audit . --filter-private-npm"},
 		{KeptScan{Last: scanAt(at, 0, ""), Failed: failedScan(at.Add(time.Hour), "timeout")}, true, true, "",
 			"the last one, of 2026-12-24 18:03 UTC, has no critical finding; the one of 2026-12-24 19:03 UTC did not complete (it ran past its bound)"},
 		{KeptScan{Failed: failedScan(at, "interrupted")}, false, false, "", "the one of 2026-12-24 18:03 UTC did not complete (it was interrupted)"},
@@ -148,10 +148,19 @@ func TestOneScanAtATimeForAProject(t *testing.T) {
 	if second, err := s.Claim("/work/p"); second != nil || err != nil {
 		t.Errorf("a second one: %v, %v", second, err)
 	}
+	if err := s.Save(KeptScan{Project: "/work/p", Failed: failedScan(time.Now().Add(-2*time.Hour), "interrupted")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Known("/work/p", time.Now()); !got.Running || got.Failed != nil || got.Due(time.Now()) {
+		t.Errorf("while it runs: %+v", got)
+	}
 	if other, err := s.Claim("/work/q"); other == nil || err != nil {
 		t.Errorf("another project: %v, %v", other, err)
 	}
 	first.Close()
+	if got := s.Known("/work/p", time.Now()); got.Running || got.Failed == nil || !got.Due(time.Now()) {
+		t.Errorf("when it ended without a result: %+v", got)
+	}
 	if again, err := s.Claim("/work/p"); again == nil || err != nil {
 		t.Errorf("after it: %v, %v", again, err)
 	}

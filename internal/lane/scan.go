@@ -46,18 +46,21 @@ func (r *Run) scan() {
 	store := scanStore(r.Gate.Host)
 	kept := store.Known(r.Project, now)
 	doc := projectlane.ReportScan{Status: "not_completed", Reason: "started", ReadAt: now.Format(time.RFC3339)}
+	const running = "one runs now, and the next command says what it found"
 	next := ""
-	if kept.Due(now) {
-		started, why := r.startScan(store)
-		switch {
+	switch {
+	case kept.Running:
+		next = running
+	case kept.Due(now):
+		switch started, why := r.startScan(store); {
 		case why != "":
 			doc.Reason, next = why, "a new one could not start ("+projectlane.ScanReasonMessages[why]+")"
 		case started:
 			next = "a new one runs on its own, and the next command says what it found"
 		default:
-			next = "one runs now, and the next command says what it found"
+			next = running
 		}
-	} else if kept.Failed != nil {
+	case kept.Failed != nil:
 		doc.Reason, doc.ReadAt = kept.Failed.Reason, kept.Failed.ReadAt
 	}
 	current := kept.Last != nil && r.stillRead(kept)

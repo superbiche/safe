@@ -416,6 +416,13 @@ set_knobs() {
   } > "${STUB_HOME}/.stub-knobs"
 }
 
+# scan_found: what the scan after the last command found. The Bash lane waits for it and has it in its report; the compiled one leaves it to a process of its own.
+scan_found() {
+  if safe_test_ported safe; then jq -c '.last // .failed' "${ROOTS}"/data/project-lane/scans/*.json
+  else jq -c .scan "$(find "${ROOTS}/data" -name '*.json' -path '*/reports/*' | head -n 1)"; fi
+}
+bash_says() { safe_test_ported safe || grep -qE "$1" "${CASE}/stderr"; }
+
 run_gate() {
   local rc=0
   (
@@ -425,6 +432,7 @@ run_gate() {
       "${LAYOUT}/safe" gate npm -- "$@"
   ) >"${CASE}/stdout" 2>"${CASE}/stderr" </dev/null || rc=$?
   LAST_RC="${rc}"
+  safe_test_scans_done "${ROOTS}/data"
 }
 
 run_gate_with_marker() {
@@ -437,6 +445,7 @@ run_gate_with_marker() {
       "${LAYOUT}/safe" gate npm -- "$@"
   ) >"${CASE}/stdout" 2>"${CASE}/stderr" </dev/null || rc=$?
   LAST_RC="${rc}"
+  safe_test_scans_done "${ROOTS}/data"
 }
 
 # Assert that no public evidence (OSV packages or Socket roots/cached) carries a given package name.
@@ -587,8 +596,8 @@ if (( LAST_RC == 0 )) \
   && grep -E '^SYFT_FILE' "${LOG}" | grep -q 'composer\.lock' \
   && ! grep -E '^SYFT_FILE' "${LOG}" | grep -qE "${names_for_syft}" \
   && grep -q "^COMPOSER_AUDIT	${PROJ}	" "${LOG}" \
-  && grep -q '2 private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners' "${CASE}/stderr" \
-  && grep -q 'critical findings: composer 1; detail: safe audit repo-audit . --filter-private-npm' "${CASE}/stderr"; then
+  && bash_says '2 private-registry lockfile entry\(ies\) omitted from npm scanners so no private identity reaches public scanners' \
+  && bash_says 'critical findings: composer 1; detail: safe audit repo-audit . --filter-private-npm'; then
   pass "c1_trusted: install binds trusted private artifact, logs ALLOWED_VIA_PRIVATE_REGISTRY + JSONL, filters npm scanners while reporting composer critical"
 else
   fail "c1_trusted: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr") log=$(cat "${LOG}")"
@@ -598,7 +607,7 @@ fi
 rep_file="$(find "${ROOTS}/data" -name '*.json' -path '*/reports/*' 2>/dev/null | head -n 1)"
 if [[ -n "${rep_file}" ]] \
   && jq -e '.decision.private_artifacts | length == 1 and .[0].name == "@corp/lib" and .[0].host == "npm.corp.example"' "${rep_file}" >/dev/null 2>&1 \
-  && jq -e '.scan.status == "completed" and .scan.summary.private_npm_filtered == true and .scan.summary.private_npm_omitted == 2 and .scan.summary.critical.composer == 1' "${rep_file}" >/dev/null 2>&1 \
+  && jq -e '.status == "completed" and .summary.private_npm_filtered == true and .summary.private_npm_omitted == 2 and .summary.critical.composer == 1' <(scan_found) >/dev/null 2>&1 \
   && ! grep -q '/api/npm' "${rep_file}"; then
   pass "c1_trusted: report document carries host only for private_artifacts and filtered scan summary with composer critical"
 else
@@ -897,7 +906,7 @@ commit_proj
 run_gate ci
 if (( LAST_RC == 0 )) \
   && ! grep -qE '^(OSV_LOCK|NPM_AUDIT_CWD|SYFT_FILE|COMPOSER_AUDIT)' "${LOG}" \
-  && grep -q 'project scan: did not complete (it failed)' "${CASE}/stderr"; then
+  && bash_says 'project scan: did not complete \(it failed\)' && jq -e '.status == "not_completed" and .reason == "failed"' <(scan_found) >/dev/null; then
   pass "c8_scan_fail: filter failure aborts repo-audit before any scanner runs (never falls back to unfiltered project, never reports clean scan)"
 else
   fail "c8_scan_fail: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr") log=$(cat "${LOG}")"
@@ -1008,7 +1017,7 @@ rep_q1="$(find "${ROOTS}/data" -name '*.json' -path '*/reports/*' 2>/dev/null | 
 if (( LAST_RC == 0 )) \
   && ! grep -E '^OSV_LOCK' "${LOG}" | grep -q '@corp/lib' \
   && [[ -n "${rep_q1}" ]] \
-  && jq -e --argjson omitted "${q1_omitted}" '.scan.summary.private_npm_filtered == true and .scan.summary.private_npm_omitted == $omitted' "${rep_q1}" >/dev/null 2>&1 \
+  && jq -e --argjson omitted "${q1_omitted}" '.summary.private_npm_filtered == true and .summary.private_npm_omitted == $omitted' <(scan_found) >/dev/null 2>&1 \
   && { safe_test_ported safe-audit || { grep -qE 'project scan: scanner coverage:.*osv-scanner partial.*that coverage is missing' "${CASE}/stderr" \
     && jq -e 'any(.scan.summary.coverage_gaps[]; .scanner == "osv-scanner" and .status == "partial")' "${rep_q1}" >/dev/null 2>&1; }; }; then
   pass "c10_q1_iii: the lane's scan document says how many were left out (Bash: and the lane prints the partial coverage)"

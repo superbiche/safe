@@ -37,7 +37,7 @@ func (r *Run) publish() *Stop {
 		if stop := r.recordPlan(); stop != nil {
 			return stop
 		}
-		r.facts.published = "unchanged"
+		r.facts.published, r.facts.settled = "unchanged", true
 		r.Say("the installed tree is already the one of the judged %s: nothing was installed", r.Manager.Lockfile())
 		return nil
 	}
