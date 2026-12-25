@@ -43,7 +43,7 @@ exists today, and what each lane builds on:
   and `install.cooldown_security_fix: exempt` waives it when the version is the
   fix of an advisory. Socket has its own 7-day fresh window that ends in a
   question for the operator.
-- The project gate (`safe_gate_scan_project`): a scan of the whole project
+- The project gate (`Gate.ScanProject`): a scan of the whole project
   that gates on its critical findings in the tool's ecosystem, whether the
   command introduced them or not. This is the legacy gate: it still runs for
   project installs outside the npm project lane. For an npm project command served by the
