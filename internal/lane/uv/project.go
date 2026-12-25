@@ -226,11 +226,6 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 // and notes the sources the lane does not judge.
 func (c *command) follow(r *lane.Run, dir string) *lane.Stop {
 	head := c.headManifest(r, dir)
-	inside, own := rel(r.Project, dir+"/pyproject.toml")
-	var files []string
-	if own {
-		files = []string{inside}
-	}
 	m, err := readManifest(c.at(dir + "/pyproject.toml"))
 	if err != nil {
 		return c.beyond(r, "a "+dir+"/pyproject.toml that safe cannot read ("+err.Error()+")")
@@ -240,9 +235,9 @@ func (c *command) follow(r *lane.Run, dir string) *lane.Stop {
 		before := c.held(r, dir, head.hadSource(names[i], entry))
 		switch {
 		case entry["git"] != nil:
-			c.collect(r, "a package from git ("+names[i]+")", before, files...)
+			c.collect("a package from git ("+names[i]+")", before)
 		case entry["url"] != nil:
-			c.collect(r, "a package from an address of its own ("+names[i]+")", before, files...)
+			c.collect("a package from an address of its own ("+names[i]+")", before)
 		case entry["path"] != nil:
 			target := path.Clean(join(dir, entry.Text("path")))
 			info, err := os.Stat(target)
@@ -250,10 +245,10 @@ func (c *command) follow(r *lane.Run, dir string) *lane.Stop {
 			case err != nil:
 				continue // uv says so
 			case !info.IsDir():
-				c.collect(r, "a package from a file ("+names[i]+")", before, files...)
+				c.collect("a package from a file ("+names[i]+")", before)
 				continue
 			case !lane.Exists(target + "/pyproject.toml"):
-				c.collect(r, "a package of a directory without a pyproject.toml ("+names[i]+"), which only a build can read", before, files...)
+				c.collect("a package of a directory without a pyproject.toml ("+names[i]+"), which only a build can read", before)
 				continue
 			}
 			if _, known := c.taken[target+"/pyproject.toml"]; known {

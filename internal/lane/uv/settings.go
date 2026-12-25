@@ -83,7 +83,7 @@ func (c *command) configure(r *lane.Run) *lane.Stop {
 			before = manifest{before}.uv()
 		}
 		same := !slices.ContainsFunc(names, func(name string) bool { return !reflect.DeepEqual(before[name], settings[name]) })
-		c.collect(r, where+" with the uv setting "+strings.Join(names, ", "), same, where)
+		c.collect(where+" with the uv setting "+strings.Join(names, ", "), same)
 	}
 	if settings["offline"] == true {
 		return c.beyond(r, "the uv setting offline")
@@ -118,7 +118,7 @@ func (c *command) above(r *lane.Run) *lane.Stop {
 			if unknown := unknownSettings(settings); len(unknown) > 0 {
 				return c.beyond(r, "the uv setting "+strings.Join(unknown, ", ")+" of "+name)
 			}
-			c.fromFile = settings
+			c.fromFile, c.higher = settings, name
 			return c.take(r, name)
 		}
 		if dir == "/" {

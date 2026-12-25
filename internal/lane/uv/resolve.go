@@ -214,19 +214,8 @@ func (c *command) unresolved(r *lane.Run, said []byte, code int) *lane.Stop {
 		}
 		return failed(r, "the resolution failed", said, code, "fix the cause uv printed and retry")
 	}
-	files := []string{"pyproject.toml", "uv.lock"}
-	before := c.hadLocked(r, pkg{name: name})
-	if dir := c.ownDirectory(r, name); dir != "" {
-		// A static package of the project was in the committed uv.lock as well:
-		// what tells is whether it was built the same way.
-		before = before && c.builtAsBefore(r, dir)
-		if inside, own := rel(r.Project, dir+"/pyproject.toml"); !own {
-			before, files = c.held(r, dir, before), nil
-		} else if inside != files[0] {
-			files = append(files, inside)
-		}
-	}
-	c.collect(r, "a package whose metadata only a build can tell"+named(name), before, files...)
+	c.unregistered(r)
+	c.collect("a package whose metadata only a build can tell"+named(name), c.builtBefore(r, name))
 	return c.decide(r, c.snapshot)
 }
 
@@ -246,7 +235,7 @@ func (c *command) planShape(r *lane.Run) *lane.Stop {
 	known := func(p pkg) bool { return view.Match(ecosystem, p.name).Lane != "none" }
 	for _, one := range c.plan.outside(known, func(index string) bool { return registered(view, index) }) {
 		before := !slices.ContainsFunc(one.packages, func(p pkg) bool { return !c.hadLocked(r, p) })
-		c.collect(r, one.text(), before, "pyproject.toml", "uv.lock")
+		c.collect(one.text(), before)
 	}
 	return c.decide(r, c.snapshot)
 }
@@ -321,7 +310,7 @@ func (c *command) choose(r *lane.Run) *lane.Stop {
 	said, _, code := c.rt.plan(c.at(r.Project), c.sync("--dry-run", "--no-build", "--no-install-local")...)
 	if m := hasNoWheel.FindSubmatch(said); code != 0 && m != nil {
 		name := normal(string(m[1]))
-		c.collect(r, "a package without a wheel for this machine, which only a build can install ("+name+")", c.hadLocked(r, pkg{name: name}), "pyproject.toml", "uv.lock")
+		c.collect("a package without a wheel for this machine, which only a build can install ("+name+")", c.builtBefore(r, name))
 		return nil
 	}
 	if code != 0 {

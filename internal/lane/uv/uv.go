@@ -67,9 +67,12 @@ type command struct {
 	// headLock is the uv.lock of the head commit, once it was asked for.
 	headLock *lockfile
 	headRead bool
-	// beside are the causes that an uncommitted change in a directory beside the
-	// project brought.
-	beside []string
+	// noted are the causes collected since the last decision, and higher the file
+	// above the project that uv takes its settings from.
+	noted []noted
+	// commits are the files of the head commits that were asked for.
+	commits map[string]lane.Committed
+	higher  string
 	// wanted are the packages of the plan this machine gets, and own the
 	// project's own among what uv installs.
 	wanted, own []installed

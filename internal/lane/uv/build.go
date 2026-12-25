@@ -41,7 +41,8 @@ type build struct {
 	// committed manifest, and what it resolves to is older than the cooldown.
 	// Then nothing of it is new with this command.
 	committed bool
-	// asked: they are the ones of the committed manifests.
+	// asked: the committed manifests ask for them, for the same packages and with
+	// the same settings of uv.
 	asked bool
 }
 
@@ -111,33 +112,28 @@ func (m manifest) buildRequirements() (requires []string, why string) {
 func (c *command) readBuilds(r *lane.Run) *lane.Stop {
 	for _, own := range c.own {
 		name := own.from + "/pyproject.toml"
-		inside, inProject := rel(r.Project, name)
-		var files []string
-		if inProject {
-			files = []string{inside}
-		}
 		m, err := readManifest(c.at(name))
 		if err != nil {
 			return lane.Refuse(host.Policy, "the manifest of "+own.name+" cannot be read ("+err.Error()+")", "repair "+name+" and retry")
 		}
 		requires, why := m.buildRequirements()
 		if why != "" {
-			_, before := c.headManifest(r, own.from).buildRequirements()
-			c.collect(r, own.name+" with "+why, c.held(r, own.from, before == why), files...)
+			c.collect(own.name+" with "+why, c.ownBefore(r, own.name, own.from))
 			continue
 		}
-		if name := setupRequires(own.from); name != "" {
-			c.collect(r, own.name+" with a setup_requires, which only a run can tell", c.held(r, own.from, strings.Contains(string(c.head(r, own.from, name)), setupWord)), files...)
+		if setupRequires(own.from) != "" {
+			c.collect(own.name+" with a setup_requires, which only a run can tell", c.ownBefore(r, own.name, own.from))
 			continue
 		}
-		asked := c.asksTheSame(r, own.from, requires)
+		committed := c.asksTheSame(r, own.from, requires)
+		asked := committed && c.ownBefore(r, own.name, own.from) && c.sameSettings(r)
 		at := slices.IndexFunc(c.builds, func(b build) bool { return slices.Equal(b.requires, requires) })
 		if at >= 0 {
 			c.builds[at].asked = c.builds[at].asked && asked
-			c.builds[at].committed = c.builds[at].asked
+			c.builds[at].committed = c.builds[at].committed && committed
 			continue
 		}
-		c.builds = append(c.builds, build{requires: requires, committed: asked, asked: asked})
+		c.builds = append(c.builds, build{requires: requires, committed: committed, asked: asked})
 	}
 	if stop := c.decide(r, c.snapshot); stop != nil {
 		return stop
@@ -166,7 +162,8 @@ func setupRequires(dir string) string {
 func (c *command) asksTheSame(r *lane.Run, dir string, requires []string) bool {
 	head := c.headManifest(r, dir)
 	before, why := head.buildRequirements()
-	return len(head.Table) > 0 && why == "" && slices.Equal(before, requires)
+	limits := func(m manifest) []string { list, _ := m.uv().Strings("build-constraint-dependencies"); return list }
+	return len(head.Table) > 0 && why == "" && slices.Equal(before, requires) && slices.Equal(limits(c.root), limits(c.headManifest(r, r.Project)))
 }
 
 // ownDirectory is where a package of the project's own lies: a member of the
@@ -196,23 +193,79 @@ func (c *command) ownDirectory(r *lane.Run, name string) string {
 	return ""
 }
 
+// builtBefore reports whether the committed files of the project had a package
+// that needs a build.
+func (c *command) builtBefore(r *lane.Run, name string) bool {
+	if dir := c.ownDirectory(r, name); dir != "" {
+		return c.ownBefore(r, name, dir)
+	}
+	return c.hadLocked(r, pkg{name: name}) && slices.ContainsFunc(c.headLock.find(name), func(p pkg) bool { return len(c.usable(p)) == 0 })
+}
+
+// ownBefore reports whether a package of the project's own was one in the
+// committed files, built with the same.
+func (c *command) ownBefore(r *lane.Run, name, dir string) bool {
+	return (dir == r.Project || c.hadLocked(r, pkg{name: name}) || c.sameReferences(r)) && c.builtAsBefore(r, dir)
+}
+
+// read is the manifest of a directory as this command found it.
+func (c *command) read(r *lane.Run, dir string) (manifest, error) {
+	if inside, own := rel(r.Project, dir+"/pyproject.toml"); own {
+		return readManifest(c.snapshot + "/" + inside)
+	}
+	return readManifest(c.at(dir + "/pyproject.toml"))
+}
+
+// sameReferences reports whether the committed manifests name the same
+// directories: that tells for a project whose uv.lock is not committed.
+func (c *command) sameReferences(r *lane.Run) bool {
+	for _, name := range sortedKeys(c.taken) {
+		dir := path.Dir(name)
+		if path.Base(name) != "pyproject.toml" || name == c.higher || c.held(r, dir, false) {
+			continue
+		}
+		m, err := c.read(r, dir)
+		if head := c.headManifest(r, dir); err != nil || !reflect.DeepEqual(m.uv()["sources"], head.uv()["sources"]) || !reflect.DeepEqual(m.uv()["workspace"], head.uv()["workspace"]) {
+			return false
+		}
+	}
+	return true
+}
+
 // builtAsBefore reports whether the committed manifest of a directory leaves
 // the same to a build, and has it built with the same.
 func (c *command) builtAsBefore(r *lane.Run, dir string) bool {
-	m, err := readManifest(c.at(dir + "/pyproject.toml"))
+	if c.held(r, dir, false) {
+		return true
+	}
+	m, err := c.read(r, dir)
 	if err != nil {
 		return false
 	}
 	head := c.headManifest(r, dir)
+	root, _ := c.read(r, r.Project)
 	left := func(m manifest) []string {
 		words, _ := m.Table.Table("project").Strings("dynamic")
 		return slices.Sorted(slices.Values(words))
 	}
 	requires, why := m.buildRequirements()
 	had, whyThen := head.buildRequirements()
+	listed, _ := m.Table.Table("build-system").Strings("requires")
+	// from are the sources that a manifest gives those requirements.
+	from := func(m manifest) (found []any) {
+		table := m.uv().Table("sources")
+		for _, name := range sortedKeys(table) {
+			if slices.ContainsFunc(slices.Concat(listed, requires), func(text string) bool { return requirementName(text) == normal(name) }) {
+				found = append(found, name, table[name])
+			}
+		}
+		return found
+	}
 	setup := setupRequires(dir)
-	return len(head.Table) > 0 && slices.Equal(left(m), left(head)) && slices.Equal(requires, had) && why == whyThen &&
+	return (m.Table["project"] == nil) == (head.Table["project"] == nil) && len(head.Table) > 0 &&
+		slices.Equal(left(m), left(head)) && slices.Equal(requires, had) && why == whyThen &&
 		reflect.DeepEqual(m.Table.Table("build-system"), head.Table.Table("build-system")) &&
+		reflect.DeepEqual(from(m), from(head)) && reflect.DeepEqual(from(root), from(c.headManifest(r, r.Project))) &&
 		(setup == "" || strings.Contains(string(c.head(r, dir, setup)), setupWord))
 }
 

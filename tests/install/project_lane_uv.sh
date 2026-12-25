@@ -684,10 +684,79 @@ case_a_dynamic_package_is_held_to_its_committed_manifest() {
   git -C "${CASE}/beside" init -q; git -C "${CASE}/beside" add -A; git -C "${CASE}/beside" -c user.name=t -c user.email=t@example.test commit -qm one
   cp "${CASE}/beside.dynamic" "${CASE}/beside/pyproject.toml"
   lane sync
-  expect "one that a commit holds is held to it" 100 "only a build can tell (beside)" "beside the project"
+  expect "one that a commit holds is held to it" 100 "only a build can tell (beside)" "beside/pyproject.toml differs"
+  holds "and nothing says that the command goes on" said_nothing_of "one-shot,"
   sed -e 's/^dynamic = .*/version = "1"/' "${CASE}/beside.dynamic" > "${CASE}/beside/pyproject.toml"
   lane sync
-  expect "also when uv knows its metadata" 100 "beside with the build backend own_backend" "beside the project"
+  expect "also when uv knows its metadata" 100 "beside with the build backend own_backend" "beside/pyproject.toml differs"
+
+  cp "${CASE}/beside.dynamic" "${CASE}/beside/pyproject.toml"
+  git -C "${CASE}/beside" add -A; git -C "${CASE}/beside" -c user.name=t -c user.email=t@example.test commit -qm two
+  git -C "${PROJ}" rm -q --cached uv.lock; rm -f "${PROJ}/uv.lock"; commit_all
+  lane sync
+  expect "committed files are an established state without a uv.lock too" "${LEFT}" "only a build can tell (beside)"
+  printf '[tool.other]\nx = 1\n' >> "${PROJ}/pyproject.toml"
+  lane sync
+  expect "also with another change" "${LEFT}" "only a build can tell (beside)"
+}
+# The build of the project itself runs last, offline, with what was judged.
+case_a_build_that_is_made_to_ask_for_more() {
+  setup "${FUNCNAME[0]}"; packages "${TWO%]} , {name: \"evil-build\", version: \"1.0.0\"}]"; own_code
+  base_project '"acme-app"' "${OWN}" || return
+  printf '[[tool.uv.dependency-metadata]]\nname = "flit-core"\nversion = "3.9.0"\nrequires-dist = ["evil-build==1.0.0"]\n' >> "${PROJ}/pyproject.toml"
+  lane sync
+  holds "an uncommitted demand of a build requirement fails the build (${RC})" test "${RC}" != 0 -a "${RC}" != "${LEFT}"
+  holds "and says so" test "${OUT}" != "${OUT/the build of the project/}"
+  commit_all
+  lane sync
+  expect "a committed one is left to today's gate" "${LEFT}" "cannot be built with the judged build requirements alone"
+}
+# What the lane cannot judge goes to today's gate when the committed files had it. Each of these is a change that nobody committed.
+case_an_uncommitted_change_does_not_choose_todays_gate() {
+  setup "${FUNCNAME[0]}"; own_code
+  packages "${TWO%]} , {name: \"turned\", version: \"1.0.0\"}, {name: \"turned\", version: \"2.0.0\", kinds: [\"sdist\"]}, {name: \"only-src\", version: \"1.0.0\", kinds: [\"sdist\"]},
+    {name: \"evil-build\", version: \"1.0.0\"}]"
+  local change setup='[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n'
+  local metadata='[[tool.uv.dependency-metadata]]\nname = "flit-core"\nversion = "3.9.0"\nrequires-dist = ["evil-build==1.0.0"]\n'
+  mkdir -p "${PROJ}/lib" "${PROJ}/packages/one"
+  printf '[project]\nname = "lib"\nversion = "1"\nrequires-python = ">=3.11"\n%b' "${setup}" > "${PROJ}/lib/pyproject.toml"
+  printf '[project]\nname = "one"\nversion = "1"\nrequires-python = ">=3.11"\ndependencies = ["turned<2"]\n' > "${PROJ}/packages/one/pyproject.toml"
+  base_project '"acme-app", "lib"' "${OWN}[tool.uv.sources]\nlib = {path = \"lib\"}\n[tool.uv.workspace]\nmembers = [\"packages/*\"]\n" || return
+  refused() { expect "$1" 100 "$2 differs from the committed one" "${@:3}"; git -C "${PROJ}" checkout -q .; git -C "${PROJ}" clean -fdq; }
+
+  printf '%b' "${setup}" > "${PROJ}/lib/pyproject.toml"; printf 'import setuptools\n' > "${PROJ}/lib/setup.py"
+  lane sync
+  refused "the name and the version of a directory go to its setup.py" lib/pyproject.toml "(lib)"
+  for change in setup.py setup.cfg; do
+    printf '# setup_requires\n' > "${PROJ}/${change}"
+    lane sync
+    refused "a ${change} that asks for packages" "${change}" "demo with a setup_requires"
+    printf '# setup_requires\n' > "${PROJ}/${change}"
+    lane add acme-dev
+    refused "also when a package is added" "${change}" "demo with a setup_requires"
+  done
+  sed -i 's/turned<2/only-src/' "${PROJ}/packages/one/pyproject.toml"
+  lane sync --all-packages
+  refused "a member asks for a package without a wheel" packages/one/pyproject.toml "(only-src)"
+  sed -i 's/turned<2/turned>=2/' "${PROJ}/packages/one/pyproject.toml"
+  lane sync --all-packages
+  refused "a member asks for a version without a wheel" packages/one/pyproject.toml "(turned)"
+
+  { dynamic; printf '%b' "${OWN}"; } > "${PROJ}/pyproject.toml"
+  plain lock; commit_all
+  for change in "${metadata}" '[[tool.uv.index]]\nurl = "https://packages.example/simple"\ndefault = true\n' '[tool.uv]\nbuild-constraint-dependencies = ["flit_core==3.9.0"]\n' \
+    '[tool.uv.sources]\nflit_core = {path = "lib"}\n'; do
+    printf '%b' "${change}" >> "${PROJ}/pyproject.toml"
+    lane sync
+    refused "a dynamic project is built with something else: ${change%%\\n*}" pyproject.toml
+  done
+  printf '[[dependency-metadata]]\nname = "flit-core"\nversion = "3.9.0"\nrequires-dist = ["evil-build==1.0.0"]\n' > "${PROJ}/uv.toml"
+  lane sync
+  expect "also in a uv.toml" 100 "uv.toml is not committed" "(demo)"
+  commit_all
+  printf '[tool.uv]\ndev-dependencies = ["acme-dev"]\n' >> "${PROJ}/pyproject.toml"
+  lane sync
+  expect "a committed one is established, and a dependency more is an edit like any other" "${LEFT}" "(demo)"
 }
 case_as_before_with_a_dynamic_version() {
   usual_project "${FUNCNAME[0]}" || return
