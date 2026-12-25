@@ -65,7 +65,6 @@ func TestAMalformedRecordStaysAnAdvisory(t *testing.T) {
 	catalog := &kev.Catalog{}
 	for _, raw := range []string{
 		`{"id":"A","severity":"high"}`, `{"id":"A","severity":[1]}`, `{"id":"A","affected":{}}`, `{"id":"A","severity":[{"type":"CVSS_V3","score":9}]}`,
-		`{"id":"A","database_specific":{"severity":"LOW"},"affected":[{"package":{"ecosystem":"npm","name":"left"},"ranges":[7]}]}`,
 	} {
 		out := classify([]any{object(t, raw)}, "npm", "left", catalog)
 		if len(out.Affecting) != 1 || out.Affecting[0].Severity != "unknown" || !out.Affecting[0].Affects {
@@ -163,5 +162,39 @@ func TestAdvisoriesOfTwoVersionsCountOnce(t *testing.T) {
 	a.merge(b)
 	if raw, _ := json.Marshal(a.Affecting); len(a.Affecting) != 2 || a.Affecting[0].Severity != "critical" {
 		t.Errorf("%s", raw)
+	}
+}
+
+func TestAffectedNamesNormalizeByEcosystemAndMalformedRangesKeepSeverity(t *testing.T) {
+	catalog := &kev.Catalog{}
+	// PyPI (PEP 503), Packagist (lowercase), and crates.io (-/_ fold) match their normal forms.
+	for _, one := range []struct {
+		eco, queryName, advisoryName string
+	}{
+		{"PyPI", "flask", "Flask"},
+		{"PyPI", "typing_extensions", "Typing-Extensions"},
+		{"Packagist", "vendor/pkg", "Vendor/Pkg"},
+		{"crates.io", "my_crate", "my-crate"},
+	} {
+		raw := fmt.Sprintf(`{"id":"ADV-1","affected":[{"package":{"ecosystem":%q,"name":%q},"ecosystem_specific":{"severity":"CRITICAL"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"2.0.0"}]}]}]}`,
+			one.eco, one.advisoryName)
+		out := classify([]any{object(t, raw)}, one.eco, one.queryName, catalog)
+		if len(out.Affecting) != 1 || out.Affecting[0].Severity != "critical" || out.Affecting[0].Fixed != "2.0.0" {
+			t.Errorf("%s (%s vs %s): %+v", one.eco, one.queryName, one.advisoryName, out.Affecting)
+		}
+		if fixes := remediates([]any{object(t, raw)}, one.eco, one.queryName, []string{"2.0.0"}); !slices.Equal(fixes, []string{"ADV-1"}) {
+			t.Errorf("remediates %s (%s vs %s): %v", one.eco, one.queryName, one.advisoryName, fixes)
+		}
+	}
+	// Malformed optional ranges or events must not alter a valid severity band.
+	for _, one := range []struct{ raw, want string }{
+		{`{"id":"GHSA-crit-range","database_specific":{"severity":"CRITICAL"},"affected":[{"package":{"ecosystem":"npm","name":"left"},"ranges":7}]}`, "critical"},
+		{`{"id":"GHSA-crit-events","database_specific":{"severity":"CRITICAL"},"affected":[{"package":{"ecosystem":"npm","name":"left"},"ranges":[{"type":"SEMVER","events":7}]}]}`, "critical"},
+		{`{"id":"GHSA-low-range","database_specific":{"severity":"LOW"},"affected":[{"package":{"ecosystem":"npm","name":"left"},"ranges":[7]}]}`, "low"},
+	} {
+		out := classify([]any{object(t, one.raw)}, "npm", "left", catalog)
+		if len(out.Affecting) != 1 || out.Affecting[0].Severity != one.want || out.Affecting[0].Fixed != nil || out.Affecting[0].Ambiguous {
+			t.Errorf("%s: %+v", one.raw, out.Affecting)
+		}
 	}
 }

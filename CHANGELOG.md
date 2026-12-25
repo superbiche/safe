@@ -9,6 +9,12 @@
 - Security: `safe install --reuse` follows a link to where it leads. A link that goes through another one could leave the project while its text stayed inside.
 - Security: a blocked Python package stays blocked under every spelling PyPI accepts (`evil-pkg`, `Evil_Pkg`, `evil.pkg`), for the Python runners too.
 - `./uninstall.sh --purge` also removes the read-only clones of `safe ref`, on which it failed.
+- Security: local blocklist matching in `safe-audit` now compares Python names under PEP 503 normalization (`evil-pkg`, `Evil_Pkg`, `evil.pkg`) and Packagist names in lower case.
+- OSV advisory matching compares package names in their ecosystem's normal form (PEP 503 for PyPI, lowercase for Packagist, hyphen/underscore-folded for crates.io), and malformed range annotations no longer downgrade a valid severity band.
+- Security: registry and package URLs whose username or password holds `@` (or a uv named index) no longer leak credentials into audit output, logs, receipts, check files or `curl` process arguments.
+- Security: empty or dangling private-registry trust stores and repeated `follow.signers` keys in `config.json` now fail closed instead of reverting private namespaces to public.
+- Security: when the local blocklist cannot be read, prior approvals, host-allow pins and followed or peer decisions no longer let an install pass unattended; the operator terminal keeps its confirmation.
+- Security: followed host-allow grants and install allowances from signed statements apply only to the ecosystem's public default registry; install peers keep their source binding.
 - `safe install --reuse` checks where each package of an npm tree lies, not only which versions it holds. A stale tree with the right versions in each other's folders passed for the locked one; it is now an evidence gap that names the folders.
 - Security: a package named by an address that holds a password or a token (`uv tool install https://user:password@host/tool.whl`) no longer shows it in a refusal, a question, a report or the logs of `safe`.
 - Project lane: when the auditor cannot answer, a project whose packages all come from a private registry is no longer cleared without its blocklist check. The command ends as with any missing evidence: 102 for an agent, one question at the operator's terminal.

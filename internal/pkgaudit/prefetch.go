@@ -16,6 +16,7 @@ import (
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/discovery"
 	"github.com/superbiche/safe/internal/jsonfile"
+	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // The prefetch scores, some calls a day, what the lockfiles of this machine
@@ -159,6 +160,9 @@ func (a *Auditor) quotaLeft() string {
 	out, failed := a.runSocket(15, "organization", "quota", "--json")
 	if failed.Status != "" {
 		return failed.Note
+	}
+	if err := strictjson.ExactDocument(out); err != nil {
+		return "socket did not say how much quota is left"
 	}
 	document, _ := decode(out)
 	left, ok := member(document, "data", "quota").(json.Number)

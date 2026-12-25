@@ -145,22 +145,16 @@ func classify(vulns []any, ecosystem, name string, catalog *kev.Catalog) classif
 		row := advisory{ID: audittool.Clean(id), Severity: "unknown", Malware: malwareID(id), Affects: true}
 		affected, err := affectedEntries(record, ecosystem, name)
 		if err == nil {
-			var band string
-			if band, err = severity(record, affected, catalog); err == nil {
+			if band, sevErr := severity(record, affected, catalog); sevErr == nil {
 				row.Severity = band
 			}
-		}
-		if err == nil && record != nil {
-			var fixed string
-			var known bool
-			fixed, known, err = fixedVersion(affected)
-			row.Unfixed, row.Ambiguous = err == nil && fixed == "", err == nil && !known
-			if fixed != "" {
-				row.Fixed = audittool.Clean(fixed)
+			if record != nil {
+				fixed, known, rangeErr := fixedVersion(affected)
+				row.Unfixed, row.Ambiguous = rangeErr == nil && fixed == "", rangeErr == nil && !known
+				if fixed != "" {
+					row.Fixed = audittool.Clean(fixed)
+				}
 			}
-		}
-		if err != nil {
-			row.Severity = "unknown"
 		}
 		out.Affecting = append(out.Affecting, row)
 		if row.Ambiguous {

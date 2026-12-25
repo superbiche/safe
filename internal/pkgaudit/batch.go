@@ -477,7 +477,7 @@ func (b *batch) giveAdvisories(blocks *blocklist) int {
 	notices := []advisoryNotice{}
 	blocking := b.install().blocking
 	for _, name := range names(b.packages) {
-		if reason := blocks.reason(name); reason != "" {
+		if reason := blocks.reason(b.ecosystem, name); reason != "" {
 			notices = append(notices, advisoryNotice{Level: "fatal", Package: name, Description: "blocklisted on this host: " + reason})
 		}
 	}
@@ -548,7 +548,7 @@ func (b *batch) giveEvidence(blocks *blocklist, more []string) int {
 		d.Identities = append(d.Identities, row)
 	}
 	for _, name := range union(names(b.packages), more) {
-		if reason := blocks.reason(name); reason != "" {
+		if reason := blocks.reason(b.ecosystem, name); reason != "" {
 			d.Blocklist = append(d.Blocklist, blockedName{name, reason})
 		}
 	}

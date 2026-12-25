@@ -73,7 +73,7 @@ func (t *audit) hints(pin string, fixes []string) {
 		if command != "" {
 			say("safe audit: operator review, or pin the exact version if you accept it: %s", command)
 		} else {
-			say("safe audit: operator review only: safe audit package-audit %s --ecosystem %s --json", t.q.name, t.q.ecosystem)
+			say("safe audit: operator review only: safe audit package-audit %s --ecosystem %s --json", redactCredentials(t.q.name), t.q.ecosystem)
 		}
 	}
 	if has("socket_disabled") {
@@ -97,7 +97,7 @@ func (t *audit) hints(pin string, fixes []string) {
 		if command != "" {
 			say("safe audit: to allow this exact version: %s", command)
 		} else {
-			say("safe audit: operator review: safe audit package-audit %s@<x.y.z> --ecosystem %s --json", t.q.name, t.q.ecosystem)
+			say("safe audit: operator review: safe audit package-audit %s@<x.y.z> --ecosystem %s --json", redactCredentials(t.q.name), t.q.ecosystem)
 		}
 	}
 	if has("socket_unavailable", "socket_auth_failed", "socket_rate_limited", "socket_error") {
@@ -105,8 +105,8 @@ func (t *audit) hints(pin string, fixes []string) {
 		say("safe audit: fix now: socket login (auth) / wait and retry (rate limit) / safe doctor (wiring); escalate to the operator if it persists")
 	}
 	if has("version_unresolved") {
-		say("safe audit: could not resolve the target version for %s — pin an exact version and retry", t.q.name)
-		say("safe audit: inspect: safe audit package-audit %s@<x.y.z> --ecosystem %s", t.q.name, t.q.ecosystem)
+		say("safe audit: could not resolve the target version for %s — pin an exact version and retry", redactCredentials(t.q.name))
+		say("safe audit: inspect: safe audit package-audit %s@<x.y.z> --ecosystem %s", redactCredentials(t.q.name), t.q.ecosystem)
 	}
 	if has("osv_unavailable") {
 		if _, err := host.Tool("curl"); err != nil {
@@ -123,9 +123,9 @@ func (t *audit) hints(pin string, fixes []string) {
 // reviewHint names the command that shows the operator everything behind a
 // block.
 func (t *audit) reviewHint() {
-	spec := t.q.spec
+	spec := redactCredentials(t.q.spec)
 	if t.resolved.ok {
-		spec = t.exactSpec()
+		spec = redactCredentials(t.exactSpec())
 	}
 	t.host.Errorf("safe audit: operator review required: safe audit package-audit %s --ecosystem %s --json", spec, t.q.ecosystem)
 }

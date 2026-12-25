@@ -81,14 +81,14 @@ func (a *Auditor) acceptances(store map[string]any, id artifact, row auditcli.La
 		accept("local_exact_approval", nil, nil)
 	}
 	if pinned {
-		if s, ok := a.followedGrant(id.ecosystem, row.Name, pin); ok {
+		if s, ok := a.followedGrant(id, pin); ok {
 			accept("followed_grant", nil, nil)
 			if s.overridesBlock(id.ecosystem, row.Name, pin, row.Advisories) {
 				accept("followed_advisory_override", row.Advisories, nil)
 			}
 		}
 	}
-	_, installed := a.followedInstall(id.ecosystem, row.Name, row.Version)
+	_, installed := a.followedInstall(id)
 	if !installed {
 		_, installed = a.peerInstall(id, nil)
 	}

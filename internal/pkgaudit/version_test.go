@@ -63,9 +63,31 @@ func TestRangesOfNpm(t *testing.T) {
 			t.Errorf("%q = %q (%v), want %q", text, got, ok, want)
 		}
 	}
-	for _, text := range []string{"1 || 2", "git+ssh://x", "npm:other@1", "file:../x", "1.2.3.4", "^a", ">=1.0.0-rc.1.2"} {
+	for _, text := range []string{
+		"1 || 2", "git+ssh://x", "npm:other@1", "file:../x", "1.2.3.4", "^a", ">=1.0.0-rc.1.2",
+		"<=1.0.1a", "<=1.0.1-a", "^1.0.0-alpha", "1.0.0 - 1.0.1-a", "<=01.0.0", "1.2.", "1.x.0", "1.0.0+build",
+	} {
 		if _, ok := npmRange(text); ok {
 			t.Errorf("%q was taken for a range", text)
+		}
+	}
+	preLatest := packument{
+		Tags:     map[string]any{"latest": "1.0.1-a"},
+		Versions: map[string]any{"1.0.0": nil, "1.0.1-a": nil, "2.0.0": nil},
+	}
+	if bounds, ok := npmRange("<=2.0.0"); !ok || preLatest.pick(bounds) != "2.0.0" {
+		t.Errorf("range picked prerelease latest: %q (%v)", preLatest.pick(bounds), ok)
+	}
+}
+
+func TestPrereleaseAndLooseNpmRangesStayUnresolved(t *testing.T) {
+	d := newDesk(t)
+	d.answers["https://registry.npmjs.org/left"] = `{"dist-tags":{"latest":"2.0.0"},"versions":{"0.9.0":{},"1.0.0":{},"1.0.1-a":{},"2.0.0":{}}}`
+	d.answers["left@1.0.1-a"] = `{"vulns":[{"id":"MAL-2026-9999"}]}`
+	for _, spec := range []string{"left@<=1.0.1a", "left@<=1.0.1-a"} {
+		code, errOut := d.gateNpm(spec)
+		if code != exitWarn || !strings.Contains(errOut, "pin an exact version") {
+			t.Errorf("%s: exit %d, want %d\n%s", spec, code, exitWarn, errOut)
 		}
 	}
 }

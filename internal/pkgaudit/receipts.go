@@ -15,6 +15,7 @@ import (
 	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/runstore"
+	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // The install store (install-known.json) holds two kinds of record.
@@ -40,15 +41,20 @@ func (id artifact) key() string { return id.ecosystem + ":" + id.name }
 func (a *Auditor) stamp() string { return a.now().Format("2006-01-02T15:04:05-07:00") }
 func (a *Auditor) today() string { return a.now().Format(time.DateOnly) }
 
-// readStore reads a store of the runner. One that is not there is nil.
+// readStore reads a store of the runner. One that is not there is nil; a
+// dangling symlink, an empty file or a document with repeated members is an
+// error.
 func (a *Auditor) readStore(name string) (map[string]any, error) {
 	path := a.runStore(name)
-	raw, err := jsonfile.ReadRegular(path)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	raw, err := jsonfile.ReadRegular(path)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %s: %w", path, err)
+	}
+	if err := strictjson.ExactDocument(raw); err != nil {
+		return nil, fmt.Errorf("%s is not one JSON document: %w", path, err)
 	}
 	document, err := decode(raw)
 	if err != nil {

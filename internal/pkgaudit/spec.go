@@ -15,11 +15,14 @@ func guessEcosystem(spec string) string {
 	return "npm"
 }
 
-// splitSpec separates name@version. The @ that starts a scope separates
-// nothing. A name alone asks for the latest version.
+// splitSpec separates name@version. The @ that starts a scope or sits inside
+// a URL separates nothing. A name alone asks for the latest version.
 func splitSpec(spec string) (name, version string) {
 	at := strings.LastIndexByte(spec, '@')
 	if at <= 0 {
+		return spec, "latest"
+	}
+	if scheme := strings.Index(spec, "://"); scheme >= 0 && at > scheme {
 		return spec, "latest"
 	}
 	return spec[:at], spec[at+1:]

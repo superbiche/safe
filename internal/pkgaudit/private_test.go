@@ -144,6 +144,42 @@ func TestARegisterNobodyCanReadStopsTheAudit(t *testing.T) {
 			t.Errorf("%s: exit %d, asked %q\n%s", name, code, d.asked, errOut)
 		}
 	}
+	for name, setup := range map[string]func(*desk){
+		"empty private-registries.json": func(d *desk) {
+			d.write("config/run/private-registries.json", "")
+		},
+		"dangling private-registries.json": func(d *desk) {
+			if err := os.Symlink(d.path("missing.json"), d.path("config/run/private-registries.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"empty private-follow-state.json": func(d *desk) {
+			d.write("config/run/private-follow-state.json", "   \n")
+		},
+		"dangling private-follow-state.json": func(d *desk) {
+			if err := os.Symlink(d.path("missing.json"), d.path("config/run/private-follow-state.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"dangling config.json with follow state": func(d *desk) {
+			d.write("config/run/private-follow-state.json", `{"origins":{}}`)
+			os.Remove(d.path("config/run/config.json"))
+			if err := os.Symlink(d.path("missing.json"), d.path("config/run/config.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unicode-folded follow signers": func(d *desk) {
+			d.write("config/run/private-follow-state.json", `{"origins":{}}`)
+			d.write("config/run/config.json", "{\"follow\":{\"signers\":[\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"],\"\u017figners\":[]}}")
+		},
+	} {
+		d := newDesk(t)
+		setup(d)
+		code, errOut := d.gateNpm("@own/x@1.0.0")
+		if code != exitInfrastructure || !strings.Contains(errOut, "repair them at an operator terminal") || len(d.asked) != 0 {
+			t.Errorf("%s: exit %d, asked %q\n%s", name, code, d.asked, errOut)
+		}
+	}
 }
 
 func TestAPrivatePythonPackageHasOneIndex(t *testing.T) {

@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
@@ -32,8 +31,7 @@ func (a *Auditor) install() *policy {
 	if a.policy != nil {
 		return a.policy
 	}
-	raw, _ := jsonfile.ReadRegular(a.runStore("config.json"))
-	document, _ := decode(raw)
+	document, _ := a.readStore("config.json")
 	install := member(document, "install")
 	p := &policy{
 		install: install, autoAllow: member(install, "auto_allow") != false,

@@ -144,6 +144,8 @@ func TestAFailedBatchIsNeverClear(t *testing.T) {
 		"no login":              {`{"ok":false,"message":"Unauthorized"}`, failing, "unavailable"},
 		"not an answer":         {`<html>`, "", "unavailable"},
 		"not ok":                {`{"ok":false,"data":[]}`, "", "unavailable"},
+		"repeated alerts":       {`{"ok":true,"data":[{"type":"npm","name":"a","version":"1.0.0","inputPurl":"pkg:npm/a@1.0.0","size":10,"score":{"overall":0.9},"alerts":[` + batchAlert("malware", "critical", "supplyChainRisk") + `],"alerts":[]}]}`, "", "unavailable"},
+		"repeated data":         {`{"ok":true,"data":[` + row("a", "1.0.0", "0", 10, batchAlert("malware", "critical", "supplyChainRisk")) + `],"data":[]}`, "", "unavailable"},
 	} {
 		d := newDesk(t)
 		d.configure(socketOn)
@@ -185,6 +187,25 @@ func TestAPrivateNameIsNeverSent(t *testing.T) {
 	d.write("config/run/private-registries.json", "{")
 	if got := outcomes(d.introduce("other@1.0.0")); got != "other@1.0.0 unavailable" || d.socketQuestions() != 0 {
 		t.Errorf("with a store that cannot be read: %s, asked %d times", got, d.socketQuestions())
+	}
+}
+
+func TestAPrivateComposerNameIsNeverSentToSocketBatch(t *testing.T) {
+	d := newDesk(t)
+	d.configure(`{"install":{"cooldown_days":0,"socket":{"mode":"auto","ecosystems":["npm","python","php"]}}}`)
+	d.socket(rows())
+	d.private("composer", "acme/*")
+	d.give(`{"roots":[{"name":"acme/secret","version":"1.0.0"}],"cached":[]}`)
+	code, out, errOut := d.run(d.Package, "--ecosystem", "composer", "--evidence-only", "--batch")
+	d.readOnly = false
+	var answer struct {
+		Roots []socketFact `json:"roots"`
+	}
+	if err := json.Unmarshal([]byte(out), &answer); err != nil || code != 0 || len(answer.Roots) != 1 {
+		t.Fatalf("exit %d, %v\n%s%s", code, err, out, errOut)
+	}
+	if answer.Roots[0].Outcome != "unavailable" || d.socketQuestions() != 0 || strings.Contains(d.read("socket.log"), "acme") {
+		t.Errorf("private composer package sent to Socket: fact=%+v log=%q", answer.Roots[0], d.read("socket.log"))
 	}
 }
 
