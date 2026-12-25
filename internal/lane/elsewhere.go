@@ -105,7 +105,7 @@ func (r *Run) publishElsewhere(m Elsewhere) *Stop {
 		}
 		r.facts.published = "lockfile"
 		r.step("scan")
-		r.startScan()
+		r.startScan(scanLimit)
 	}
 	r.logPrivate()
 	m.Settled(r)
