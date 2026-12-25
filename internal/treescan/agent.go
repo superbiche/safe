@@ -174,10 +174,10 @@ func viewOf(registries []privtrust.ListEntry) *privtrust.View {
 
 // stageFiles lists what the scan of the other side needs of this tree.
 func stageFiles(base string, inv *discovery.Inventory, mode, own string) ([]string, error) {
-	files := inv.Sources
+	files := slices.Clone(inv.Sources)
 	switch mode {
 	case "deps":
-		files = inv.Manifests
+		files = slices.Clone(inv.Manifests)
 	case "full":
 		// Everything but the nested repositories, installed trees included.
 		files = nil
@@ -196,12 +196,73 @@ func stageFiles(base string, inv *discovery.Inventory, mode, own string) ([]stri
 		})
 		return files, err
 	}
+	addRegular := func(path string) {
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && !slices.Contains(files, path) {
+			files = append(files, path)
+		}
+	}
+	if mode == "deps" {
+		// Registry selection, workspace boundaries and lockfiles read by
+		// local scanners must travel with the manifests.
+		dirs := append([]string{base}, inv.Roots...)
+		for _, dir := range dirs {
+			for _, name := range []string{".npmrc", "pnpm-workspace.yaml", "requirements.lock"} {
+				addRegular(filepath.Join(dir, name))
+			}
+		}
+		if root, err := os.OpenRoot(base); err == nil {
+			defer root.Close()
+			seen := map[string]bool{}
+			var walkReq func(string)
+			walkReq = func(file string) {
+				clean := filepath.Clean(file)
+				if seen[clean] {
+					return
+				}
+				seen[clean] = true
+				rel, err := filepath.Rel(base, clean)
+				if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+					return
+				}
+				f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+				if err != nil {
+					return
+				}
+				info, statErr := f.Stat()
+				var raw []byte
+				if statErr == nil && info.Mode().IsRegular() {
+					raw, statErr = io.ReadAll(f)
+				}
+				f.Close()
+				if statErr != nil || !info.Mode().IsRegular() {
+					return
+				}
+				if !slices.Contains(files, clean) {
+					files = append(files, clean)
+				}
+				for _, line := range requirementLines(raw) {
+					other, ok := included(strings.TrimSpace(line))
+					if !ok || other == "" || strings.Contains(other, "://") {
+						continue
+					}
+					if !filepath.IsAbs(other) {
+						other = filepath.Join(filepath.Dir(clean), other)
+					}
+					walkReq(other)
+				}
+			}
+			for _, file := range slices.Clone(files) {
+				if isRequirementsName(file) {
+					walkReq(file)
+				}
+			}
+		}
+	}
 	// What pip resolves for a pyproject can be declared beside it.
 	for _, root := range inv.Roots {
 		for _, name := range []string{"setup.cfg", "setup.py"} {
-			path := filepath.Join(root, name)
-			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && !slices.Contains(files, path) && regular(filepath.Join(root, "pyproject.toml")) {
-				files = append(files, path)
+			if regular(filepath.Join(root, "pyproject.toml")) {
+				addRegular(filepath.Join(root, name))
 			}
 		}
 	}

@@ -304,6 +304,37 @@ func TestTheFilesOfACopy(t *testing.T) {
 	}
 }
 
+func TestDepsStageIncludesNpmrcWorkspaceAndPythonIncludes(t *testing.T) {
+	m := newMachine(t)
+	c := m.collector(t, nil)
+	outer := m.dir + "/outside.txt"
+	write(t, outer, "secret==1.0.0\n")
+	base := m.dir + "/deps-tree"
+	write(t, base+"/.npmrc", "registry=https://npm.corp.example/\n")
+	write(t, base+"/pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n")
+	write(t, base+"/package.json", `{"name":"ws"}`)
+	write(t, base+"/package-lock.json", npmLock)
+	write(t, base+"/py/requirements.txt", "-r base.txt\n-c ../limits.txt\n-r ../../outside.txt\n")
+	write(t, base+"/py/base.txt", "left-pad==1.3.0\n")
+	write(t, base+"/py/requirements.lock", "left-pad==1.3.0\n")
+	write(t, base+"/limits.txt", "left-pad<2\n")
+
+	list, err := stageFiles(base, m.discover(t, c, base, "deps"), "deps", base+"/safe-audit.own")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, file := range list {
+		rel, _ := filepath.Rel(base, file)
+		got = append(got, rel)
+	}
+	slices.Sort(got)
+	want := []string{".npmrc", "limits.txt", "package-lock.json", "package.json", "pnpm-workspace.yaml", "py/base.txt", "py/requirements.lock", "py/requirements.txt"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("deps staged %q, want %q", got, want)
+	}
+}
+
 func TestTheAgentRunsOnlyWhereAScanPutIt(t *testing.T) {
 	exe, _ := os.Executable()
 	if strings.HasPrefix(filepath.Base(filepath.Dir(exe)), "safe-audit.") {

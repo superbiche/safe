@@ -1,10 +1,13 @@
 package treescan
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/superbiche/safe/internal/discovery"
 	"github.com/superbiche/safe/internal/privtrust"
@@ -153,12 +156,99 @@ func (p *private) requirements(path string) (string, error) {
 // included reads the file name of a -r or -c line.
 func included(line string) (string, bool) {
 	for _, option := range []string{"--requirement", "--constraint", "-r", "-c"} {
-		if rest, ok := strings.CutPrefix(line, option); ok {
-			rest, _, _ = strings.Cut(rest, " #")
-			return strings.Trim(strings.TrimLeft(rest, "= \t"), " \t\"'"), true
+		rest, ok := strings.CutPrefix(line, option)
+		if !ok {
+			continue
 		}
+		if len(option) > 2 {
+			if rest != "" && rest[0] != '=' && rest[0] != ' ' && rest[0] != '\t' {
+				continue
+			}
+		} else if rest != "" && rest[0] == '-' {
+			continue
+		}
+		if at := strings.Index(rest, " #"); at >= 0 {
+			rest = rest[:at]
+		}
+		if at := strings.Index(rest, "\t#"); at >= 0 {
+			rest = rest[:at]
+		}
+		return strings.Trim(strings.TrimLeft(rest, "= \t"), " \t\"'"), true
 	}
 	return "", false
+}
+
+func isRequirementsName(path string) bool {
+	name := filepath.Base(path)
+	return strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt")
+}
+
+// readRegularFile reads a regular file without blocking on a FIFO.
+func readRegularFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	return io.ReadAll(f)
+}
+
+// requirementLines splits a requirements file into logical lines, joining
+// backslash continuations and normalizing CRLF.
+func requirementLines(raw []byte) []string {
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\\\n", " ")
+	return strings.Split(text, "\n")
+}
+
+// requirementIncludes returns every local file transitively included by seeds
+// via -r/--requirement/-c/--constraint. Remote URLs and unreadable or
+// non-regular files return an error.
+func requirementIncludes(seeds []string) ([]string, error) {
+	seen := map[string]bool{}
+	var found []string
+	var walk func(string) error
+	walk = func(file string) error {
+		clean := filepath.Clean(file)
+		if seen[clean] {
+			return nil
+		}
+		seen[clean] = true
+		raw, err := readRegularFile(clean)
+		if err != nil {
+			return err
+		}
+		for _, line := range requirementLines(raw) {
+			other, ok := included(strings.TrimSpace(line))
+			if !ok {
+				continue
+			}
+			if other == "" || strings.Contains(other, "://") {
+				return errors.New("uncacheable requirement include")
+			}
+			if !filepath.IsAbs(other) {
+				other = filepath.Join(filepath.Dir(clean), other)
+			}
+			other = filepath.Clean(other)
+			if !seen[other] {
+				found = append(found, other)
+			}
+			if err := walk(other); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, seed := range seeds {
+		if err := walk(seed); err != nil {
+			return nil, err
+		}
+	}
+	return found, nil
 }
 
 // declaresPrivate reports whether the metadata pip would resolve names a
