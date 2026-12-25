@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.0.0 - 2026-12-25
+
 - `safe` 2 is one Go program. Every command, the gates, the auditor, the runner, the installer and the followers are in `safe-core`; the Bash programs `safe`, `safe-run`, `safe-audit` and `gate-lib.sh` are gone. What a user or a script sees changes in few places, listed below. In particular: a store, a report or a reply that is malformed, incomplete or names a member twice stops the command instead of being read as far as it goes; output files are written whole or not at all, and never through a link; two commands that write the same store at once no longer lose one of the changes; a remote scan that copies less than it announced stops.
 
 - Security: a package named by an address (`https://user:password@host/pkg.tgz`, a git repository, a path) is no longer sent to OSV, to a registry or to Socket, which got the credential with it. The name written beside an address (`name @ https://…`) is held against the blocklist.
