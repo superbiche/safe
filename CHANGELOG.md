@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Security: empty or dangling private-registry trust stores and repeated `follow.signers` keys in `config.json` now fail closed instead of reverting private namespaces to public.
 - Security: when the local blocklist cannot be read, prior approvals, host-allow pins and followed or peer decisions no longer let an install pass unattended; the operator terminal keeps its confirmation.
 - Security: followed host-allow grants and install allowances from signed statements apply only to the ecosystem's public default registry; install peers keep their source binding.
 - `safe install --reuse` checks where each package of an npm tree lies, not only which versions it holds. A stale tree with the right versions in each other's folders passed for the locked one; it is now an evidence gap that names the folders.

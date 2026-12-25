@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -31,12 +32,12 @@ const (
 // list of signers that cannot be read is an error: without it every followed
 // namespace would be public again, without a word.
 func (a *Auditor) privateView() (*privtrust.View, error) {
-	filled := func(name string) bool {
-		info, err := os.Stat(a.runStore(name))
-		return err == nil && info.Size() > 0
+	exists := func(name string) bool {
+		_, err := os.Lstat(a.runStore(name))
+		return !errors.Is(err, os.ErrNotExist)
 	}
-	followed := filled("private-follow-state.json")
-	if !followed && !filled("private-registries.json") {
+	followed := exists("private-follow-state.json")
+	if !followed && !exists("private-registries.json") {
 		return nil, nil
 	}
 	load := privtrust.Load

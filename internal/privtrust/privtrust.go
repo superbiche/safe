@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -28,7 +29,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/superbiche/safe/internal/jsonfile"
+	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
@@ -344,15 +348,15 @@ func ValidateRegistry(id string, r Registry) (Registry, error) {
 var ErrMalformed = errors.New("malformed")
 
 func readStrict(file string, v any) (bool, error) {
-	raw, err := os.ReadFile(file)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
+	raw, err := jsonfile.ReadRegular(file)
 	if err != nil {
 		return true, fmt.Errorf("%w: %s: %v", ErrMalformed, file, err)
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return false, nil
+	if !utf8.Valid(raw) || len(bytes.TrimSpace(raw)) == 0 {
+		return true, fmt.Errorf("%w: %s: empty or invalid UTF-8", ErrMalformed, file)
 	}
 	if err := strictjson.RejectRepeatedMembers(raw); err != nil {
 		return true, fmt.Errorf("%w: %s: %v", ErrMalformed, file, err)
@@ -362,7 +366,7 @@ func readStrict(file string, v any) (bool, error) {
 	if err := dec.Decode(v); err != nil {
 		return true, fmt.Errorf("%w: %s: %v", ErrMalformed, file, err)
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return true, fmt.Errorf("%w: %s: trailing data", ErrMalformed, file)
 	}
 	return true, nil
@@ -461,36 +465,30 @@ func validateOrigins(file string, s FollowState) (FollowState, error) {
 var ErrInvalidSigners = errors.New("invalid follow.signers")
 
 // LoadSigners reads follow.signers from the run config, upper-cased. A
-// missing config or key is no signers; an invalid value is an error (the
-// follow code treats it the same way).
+// missing config or key is no signers; an existing file that cannot be read or
+// parsed, or holds repeated members, is an error.
 func LoadSigners(configFile string) ([]string, error) {
 	if configFile == "" {
 		return nil, nil
 	}
-	raw, err := os.ReadFile(configFile)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(configFile); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	raw, err := jsonfile.ReadRegular(configFile)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidSigners, err)
 	}
-	var cfg struct {
-		Follow struct {
-			Signers []string `json:"signers"`
-		} `json:"follow"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	if !utf8.Valid(raw) || len(bytes.TrimSpace(raw)) == 0 {
 		return nil, ErrInvalidSigners
 	}
-	fpr := regexp.MustCompile(`^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$`)
-	var out []string
-	for _, s := range cfg.Follow.Signers {
-		if !fpr.MatchString(s) {
-			return nil, ErrInvalidSigners
-		}
-		out = append(out, strings.ToUpper(s))
+	if err := strictjson.RejectRepeatedMembers(raw); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidSigners, err)
 	}
-	return out, nil
+	signers, err := runconfig.FollowSigners(raw)
+	if err != nil {
+		return nil, ErrInvalidSigners
+	}
+	return signers, nil
 }
 
 func sortedKeys[V any](m map[string]V) []string {
