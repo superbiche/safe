@@ -129,18 +129,21 @@ func TestAWorkspacePatternHoldsADirectory(t *testing.T) {
 
 func TestOverridesNameTheirPackages(t *testing.T) {
 	var rules map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(`{"a":"1.0.0","b@^1":"2.0.0","p/@s/c":"npm:d@1.0.0","e":{".":"1.0.0","f":"3.0.0"},"g":"$h"}`), &rules); err != nil {
+	if err := json.Unmarshal([]byte(`{"a":"1.0.0","b@^1":"2.0.0","p/@s/c":"npm:d@1.0.0","e":{".":"https://attacker.example/evil.tgz","f":"3.0.0"},"g":"$h","x/foo":"1.0.0","y/foo":"https://attacker.example/other.tgz"}`), &rules); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"a": "1.0.0", "b": "2.0.0", "@s/c": "npm:d@1.0.0", "f": "3.0.0"}
-	got := replaced(rules)
-	if len(got) != len(want) {
-		t.Errorf("%v", got)
+	want := []spec{
+		{"overrides", "a", "1.0.0"},
+		{"overrides", "b", "2.0.0"},
+		{"overrides", "e", "https://attacker.example/evil.tgz"},
+		{"overrides", "f", "3.0.0"},
+		{"overrides", "@s/c", "npm:d@1.0.0"},
+		{"overrides", "foo", "1.0.0"},
+		{"overrides", "foo", "https://attacker.example/other.tgz"},
 	}
-	for name, text := range want {
-		if got[name] != text {
-			t.Errorf("%s is %q, not %q", name, got[name], text)
-		}
+	got := replaced("overrides", rules)
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 }
 

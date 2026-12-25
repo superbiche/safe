@@ -294,8 +294,8 @@ func (c *command) manifest(r *lane.Run, dir string) *lane.Stop {
 	for _, catalog := range catalogs {
 		c.require(r, file, "catalog", catalog)
 	}
-	c.require(r, file, "overrides", replaced(m.Overrides))
-	c.require(r, file, "resolutions", replaced(m.Resolutions))
+	c.requireSpecs(r, file, replaced("overrides", m.Overrides))
+	c.requireSpecs(r, file, replaced("resolutions", m.Resolutions))
 	if dir != "" {
 		return nil
 	}
@@ -313,27 +313,31 @@ func (c *command) manifest(r *lane.Run, dir string) *lane.Stop {
 }
 
 // replaced are the packages that overrides or resolutions name, at any depth.
-func replaced(rules map[string]json.RawMessage) map[string]string {
-	all := map[string]string{}
-	for key, raw := range rules {
-		names := split(key)
-		name := names[len(names)-1]
-		if at := strings.LastIndexByte(name, '@'); at > 0 {
-			name = name[:at]
+func replaced(where string, rules map[string]json.RawMessage) []spec {
+	return replacedUnder(where, "", rules)
+}
+
+func replacedUnder(where, parent string, rules map[string]json.RawMessage) []spec {
+	var all []spec
+	for _, key := range sortedKeys(rules) {
+		raw := rules[key]
+		name := parent
+		if key != "." || parent == "" {
+			names := split(key)
+			name = names[len(names)-1]
+			if at := strings.LastIndexByte(name, '@'); at > 0 {
+				name = name[:at]
+			}
 		}
 		var text string
 		var below map[string]json.RawMessage
 		if json.Unmarshal(raw, &text) == nil {
 			// "$name" is the range the project has for a package.
-			if !strings.HasPrefix(text, "$") {
-				all[name] = text
+			if !strings.HasPrefix(text, "$") && name != "." {
+				all = append(all, spec{where, name, text})
 			}
 		} else if json.Unmarshal(raw, &below) == nil {
-			for name, text := range replaced(below) {
-				if name != "." {
-					all[name] = text
-				}
-			}
+			all = append(all, replacedUnder(where, name, below)...)
 		}
 	}
 	return all
@@ -341,10 +345,18 @@ func replaced(rules map[string]json.RawMessage) map[string]string {
 
 // require notes the packages that ranges name, and the sources that are none.
 func (c *command) require(r *lane.Run, file, where string, group map[string]string) {
+	specs := make([]spec, 0, len(group))
 	for _, name := range sortedKeys(group) {
-		names, ok := spec{where, name, group[name]}.registry()
+		specs = append(specs, spec{where, name, group[name]})
+	}
+	c.requireSpecs(r, file, specs)
+}
+
+func (c *command) requireSpecs(r *lane.Run, file string, specs []spec) {
+	for _, s := range specs {
+		names, ok := s.registry()
 		if !ok {
-			r.Collect(laneredact.Text(fmt.Sprintf("a source that is no registry package (%s %s: %s)", where, name, group[name])), file)
+			r.Collect(laneredact.Text(fmt.Sprintf("a source that is no registry package (%s %s: %s)", s.where, s.name, s.value)), file)
 			continue
 		}
 		c.names = append(c.names, names...)
