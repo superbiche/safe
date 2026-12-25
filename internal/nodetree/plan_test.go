@@ -95,6 +95,24 @@ func TestATreeThatIsItsPlan(t *testing.T) {
 	}
 }
 
+func TestAToolMayHaveAFolderOfItsOwn(t *testing.T) {
+	entries := flat()
+	entries["node_modules/.tool/made"], entries["node_modules/a/node_modules/.tool/made"] = "x", "x"
+	_, trees := layout(t, entries)
+	plan := somePlan()
+	plan.Hidden = true
+	result, err := plan.Verify(trees)
+	if err != nil || len(result.Problems) != 1 || result.Problems[0].Path != "node_modules/a/node_modules/.tool" {
+		t.Fatalf("only the one at the top is a tool's: %v %+v", err, result.Problems)
+	}
+	entries = flat()
+	entries["node_modules/.file"], entries["node_modules/.link"] = "x", "-> ../../elsewhere"
+	_, trees = layout(t, entries)
+	if result, err = plan.Verify(trees); err != nil || len(result.Problems) != 2 {
+		t.Fatalf("a file or a link is no folder: %v %+v", err, result.Problems)
+	}
+}
+
 func TestEveryDifferenceIsSaid(t *testing.T) {
 	for _, c := range []struct {
 		what    string
