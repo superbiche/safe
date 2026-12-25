@@ -67,12 +67,15 @@ func start(h *host.Host, do func(*run) error) int {
 		machine.close()
 	}
 	var code status
+	var missing *host.MissingTool
 	switch {
 	case ctx.Err() != nil:
 		audittool.Warnf(h, "interrupted; stopped the active scanners")
 		return 130
 	case errors.As(err, &code):
 		return int(code)
+	case errors.As(err, &missing):
+		return h.Refuse(host.Policy, "%v", missing)
 	case err != nil:
 		return audittool.Fail(h, "%v", err)
 	}
@@ -85,7 +88,7 @@ func (r *run) toolsFile() string    { return r.config + "/tools.json" }
 func (r *run) scratch(pattern string) (string, error) { return os.MkdirTemp(r.work, pattern) }
 
 // checkHosts refuses, before the first machine is touched, a selection ssh
-// would read as an option.
+// would read as an option, and one this machine has no ssh for.
 func (r *run) checkHosts(targets []auditmachine.Machine) error {
 	for _, m := range targets {
 		switch {
@@ -93,6 +96,12 @@ func (r *run) checkHosts(targets []auditmachine.Machine) error {
 			return fmt.Errorf("machine %s has no type safe knows (local or ssh) in %s", gate.ShellWord(m.Name), r.machinesFile())
 		case m.Kind == "ssh" && len(m.Host) > 0 && m.Host[0] == '-':
 			return fmt.Errorf("machine %s: its host %s in %s starts with a dash, which ssh would read as an option; refused", gate.ShellWord(m.Name), gate.ShellWord(m.Host), r.machinesFile())
+		case m.Kind == "ssh":
+			for _, name := range []string{"ssh", "scp"} {
+				if _, err := host.Tool(name); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

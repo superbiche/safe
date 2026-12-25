@@ -178,6 +178,9 @@ func (r references) add(names []string, option map[string]string) error {
 
 // clone puts one commit of upstream in dir, and names it with its date.
 func (r references) clone(dir, upstream, at string) (string, error) {
+	if _, err := host.Tool("git"); err != nil {
+		return "", errors.New(host.Remedy("git"))
+	}
 	for _, args := range [][]string{
 		{"init", "--quiet", "--template="},
 		{"config", "core.symlinks", "false"},

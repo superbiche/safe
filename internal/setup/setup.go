@@ -23,6 +23,7 @@ import (
 
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/roots"
+	"github.com/superbiche/safe/share"
 )
 
 // session is one run of the installer or of the uninstaller.
@@ -124,23 +125,27 @@ func printable(text string) string {
 	}, text)
 }
 
-// checkTools refuses a machine without a tool safe cannot start without, before
-// anything changes. features is what is missing for one feature only.
-func (s *session) checkTools(nothing string) (features string, err error) {
+// checkTools refuses a machine without a tool an installation does not work
+// without, before anything changes. features is what is missing for one
+// feature only.
+func checkTools() (features string, err error) {
 	missing := ""
-	for _, tool := range systemTools() {
-		if _, err := host.Tool(tool.name); err == nil {
+	for _, tool := range share.Tools() {
+		if tool.Class != "plain" {
 			continue
 		}
-		text := " " + tool.name + " (" + host.Package(tool.name) + ")"
-		if tool.start {
-			missing += text + ";"
+		if _, err := host.Tool(tool.Name); err == nil {
+			continue
+		}
+		text := " " + tool.Name + " (" + host.Package(tool.Name) + ") for " + tool.Feature + ";"
+		if tool.When == "start" {
+			missing += text
 		} else {
-			features += text + " for " + tool.feature + ";"
+			features += text
 		}
 	}
 	if missing != "" {
-		return "", fail("missing system tools (safe looks for them only in %s):%s install the packages, then rerun; %s", systemDirs(), missing, nothing)
+		return "", fail("missing system tools (safe looks for them only in %s):%s install the packages, then rerun; nothing was installed", systemDirs(), missing)
 	}
 	return features, nil
 }

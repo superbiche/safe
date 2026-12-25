@@ -125,7 +125,10 @@ func (r *run) search(ident string, doc []byte, search *indicators, targets []aud
 				return fmt.Errorf("%s: this machine was not searched: %v", m.Name, err)
 			}
 		} else {
-			hits = search.search(r.ctx, r.h, cmp.Or(root, r.h.Roots.Home))
+			var err error
+			if hits, err = search.search(r.ctx, r.h, cmp.Or(root, r.h.Roots.Home)); err != nil && r.ctx.Err() == nil {
+				return fmt.Errorf("%s: this machine was not searched: %w", m.Name, err)
+			}
 		}
 		if r.ctx.Err() != nil {
 			return r.ctx.Err()
@@ -176,9 +179,9 @@ func replaceFile(path string, raw []byte) error {
 	return os.Rename(file.Name(), path)
 }
 
-// search reads the machine this program runs on. What cannot be read is
-// passed over, as it can be another account's.
-func (i *indicators) search(ctx context.Context, h *host.Host, root string) iocHits {
+// search reads the machine this program runs on. A file that cannot be read
+// is passed over, as it can be another account's.
+func (i *indicators) search(ctx context.Context, h *host.Host, root string) (iocHits, error) {
 	hits := iocHits{Packages: []string{}, Files: []string{}, Strings: []string{}, Processes: []string{}}
 	var names []string
 	for _, p := range i.Packages {
@@ -208,14 +211,17 @@ func (i *indicators) search(ctx context.Context, h *host.Host, root string) iocH
 		return nil
 	})
 	if len(i.Processes) > 0 {
-		out, _ := h.Command(ctx, "ps", "aux").Output()
+		out, err := h.Command(ctx, "ps", "aux").Output()
+		if err != nil {
+			return hits, fmt.Errorf("its processes could not be read: %w", err)
+		}
 		for line := range lines(out) {
 			if slices.ContainsFunc(i.Processes, func(text string) bool { return text != "" && strings.Contains(line, text) }) {
 				hits.Processes = append(hits.Processes, line)
 			}
 		}
 	}
-	return hits
+	return hits, nil
 }
 
 func iocLockfile(name string) bool {
@@ -258,6 +264,9 @@ func grep(path string, packages, texts []string, hits *iocHits) {
 }
 
 func (r *run) fetch(url string) ([]byte, error) {
+	if _, err := host.Tool("curl"); err != nil {
+		return nil, err
+	}
 	out, stderr, code := output(r.h.Command(r.ctx, "curl", "-fsS", "--connect-timeout", "10", "--max-time", "120", url))
 	if code != 0 {
 		return nil, errors.New(extract(stderr, 240))
@@ -272,7 +281,7 @@ func (r *run) indicatorsOf(ident string) ([]byte, error) {
 	}
 	raw, err := r.fetch("https://api.osv.dev/v1/vulns/" + ident)
 	if err != nil {
-		return nil, fmt.Errorf("cannot read the advisory %s from OSV: %v", ident, err)
+		return nil, fmt.Errorf("cannot read the advisory %s from OSV: %w", ident, err)
 	}
 	var advisory struct {
 		Affected []struct {
@@ -347,7 +356,7 @@ func (r *run) updateCatalog(since string, report bool) ([]byte, error) {
 	}
 	raw, err := r.fetch(url)
 	if err != nil {
-		return nil, fmt.Errorf("cannot read the CISA KEV feed: %v", err)
+		return nil, fmt.Errorf("cannot read the CISA KEV feed: %w", err)
 	}
 	var catalog struct{ Vulnerabilities []kevEntry }
 	if json.Unmarshal(raw, &catalog) != nil || catalog.Vulnerabilities == nil {
@@ -356,7 +365,7 @@ func (r *run) updateCatalog(since string, report bool) ([]byte, error) {
 	var cutoff int64
 	if since != "" {
 		if cutoff, err = r.since(since); err != nil {
-			return nil, fmt.Errorf("invalid --since duration: %s", since)
+			return nil, err
 		}
 	}
 	active, ids := []kevIndicator{}, []string{}

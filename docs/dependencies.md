@@ -5,6 +5,36 @@
 This is intentional. A security tool cannot establish trust in the binaries it
 uses by downloading and running upstream installers on the user's behalf.
 
+## The tools of the system
+
+safe is one static program. It starts, reports, keeps its stores and removes itself without any other program. What it does start of the system is in
+`share/tools.list`, looked up in `/usr/bin` and `/bin` only. A feature that needs a missing tool refuses and names the package:
+
+| Tool | What needs it |
+| --- | --- |
+| `bash` | the PATH wrappers, and the installer of a release. The installer refuses without it |
+| `curl` | the Socket, OSV, KEV and registry checks. Without it an audit has no answer, and says so |
+| `git` | the project lane, `safe install --reuse`, `safe ref`, `safe release follow` |
+| `gpg` | signed releases and signed statements |
+| `tar` | `safe release follow` |
+| `podman` | the sandbox of `safe run` |
+| `ssh`, `scp` | auditing a remote machine |
+| `systemctl` | the timers |
+| `ps` | the process check of `safe audit ioc` |
+| `date` | a date in words given to `--since` (`last tuesday`) |
+| `cp` | `safe install --reuse` |
+| `getent` | finding the operator's home when `/etc/passwd` does not hold it |
+| `env`, `sh`, `true` | a package manager behind `mise exec` |
+| `mv`, `ln`, `rm`, `sudo` | `safe run link` (`sudo` for a directory of the system) |
+
+`install.sh` also needs Go, and `readlink`, `mkdir`, `mktemp`, `rm` and `stat` to build the program.
+
+A remote machine that `safe audit` scans needs an SSH server, `sh`, and `uname`, `mktemp`, `chmod` and `rm`: safe copies its own program there for the time of the
+scan. A process check of `safe audit ioc` needs `ps` there too, and the copy fails with a message that says what to change when the temporary directory of the account
+cannot run a program.
+
+## Scanners and package managers
+
 `safe audit` can use these external tools when they are already available. The scanners (OSV-Scanner, Syft, Grype, Socket CLI, govulncheck,
 cargo-audit, pip-audit) are found in the tool cache and the standard install directories, never on the caller's PATH; npm and Composer
 are the caller's own and are found on its PATH (see [safe audit](safe-audit.md#how-a-scanner-is-resolved)):
@@ -58,6 +88,5 @@ safe audit setup remote-a --bundle ./scanners.tar.gz
 
 Scanners installed with mise are packed as the programs behind their shims.
 Create bundles only from machines and binaries you have already chosen to trust.
-Local creation and extraction use Go. Remote installation uses tar on the
-destination. See [scanner setup](safe-audit.md#scanner-setup) for the accepted
+safe reads and writes the bundle itself, on both machines. See [scanner setup](safe-audit.md#scanner-setup) for the accepted
 archive members and temporary space requirements.

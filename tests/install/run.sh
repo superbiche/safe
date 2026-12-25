@@ -11394,7 +11394,7 @@ case_project_lane_no_plain_tool_shim_on_the_callers_path_runs() {
   unset SAFE_TEST_SHIMS
   assert_status 0 "$FUNCNAME: the lane's install" || return
   [[ ! -s "${CASE_DIR}/shim-ran" ]] || { fail "$FUNCNAME: shims ran: $(sort -u "${CASE_DIR}/shim-ran" | paste -sd' ')"; return; }
-  [[ "$(ls "${shims}" | wc -l)" -ge 50 ]] || { fail "$FUNCNAME: the shim directory is not the list (the case proves nothing)"; return; }
+  [[ -x "${shims}/curl" && -x "${shims}/git" ]] || { fail "$FUNCNAME: the shim directory is not the list (the case proves nothing)"; return; }
   pass "$FUNCNAME"
 }
 

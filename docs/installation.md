@@ -196,13 +196,13 @@ else). A missing runner refuses 100 with the way out.
 
 ## The tools
 
-The installer and the uninstaller look for the programs they start (`bash`, `systemctl`) in `/usr/bin` and `/bin`, like the programs of safe. Before
-anything changes they check the system tools of `share/tools.list` there. A missing tool that safe cannot start without (a `start` row) is a
-refusal that names the tool and its packages, and nothing is installed or removed. A missing tool that one feature needs (`podman`, `gpg`, `systemctl`,
-`ps`, `ssh` ...) is a warning that names the feature, which refuses with the same line when it is used. See
+safe is installed and runs without `jq`, `sed`, `awk` or any other tool of the shell. The installer looks for the system tools of `share/tools.list` in `/usr/bin` and
+`/bin`, like the programs of safe, before anything changes. Without `bash`, which the wrappers run under, it refuses in one line that names its package,
+and nothing is installed. Another missing tool (`curl`, `git`, `podman`, `gpg`, `systemctl`, `ssh` ...) is a warning that names the feature that needs it, and that feature refuses
+when it is used. The uninstaller needs none of them. See [dependencies](dependencies.md#the-tools-of-the-system) for what needs each tool, and
 [configuration](configuration.md#what-the-gate-looks-up-and-where) for the classes of tools, the missing-tool refusal and the deadlines.
 
-`install.sh` itself runs under `/usr/bin:/bin` too. The caller's `PATH` supplies only Go: the first `go` on an absolute entry that is not safe's own
+`install.sh` itself needs `bash` and five tools of coreutils to build the program (`readlink`, `mkdir`, `mktemp`, `rm`, `stat`), and refuses in one line without one. It runs under `/usr/bin:/bin` too. The caller's `PATH` supplies only Go: the first `go` on an absolute entry that is not safe's own
 wrapper, run with that `PATH` so that it finds its compiler, or its version manager. A machine whose Go is behind a version manager's shim needs
 nothing more.
 

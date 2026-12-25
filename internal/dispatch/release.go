@@ -84,7 +84,7 @@ func (f *follower) pass(explicit string) (string, error) {
 	}
 	for _, name := range []string{"git", "gpg", "tar", "bash"} {
 		if _, err := host.Tool(name); err != nil {
-			return "", fmt.Errorf("trusted %s is unavailable", name)
+			return "", errors.New(host.Remedy(name))
 		}
 	}
 	if err := f.readRecord(explicit); err != nil {

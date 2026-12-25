@@ -91,19 +91,22 @@ if [[ $RC == 0 ]] && grep -qx "home=$H" "$W/out"; then pass "another spelling of
 else fail "an alias of the home: rc=$RC $(cat "$W/out")"; fi
 
 # --- a system without some of the tools ---------------------------------------------------------------------------------------------------------------
-mkdir "$W/farm"; ln -s /usr/bin/* "$W/farm/"; ln -sf "$W/stub/systemctl" "$W/farm/systemctl"; rm "$W/farm/realpath" "$W/farm/curl"
+mkdir "$W/farm"
 mv "$SRC/built/safe-test-seams" "$W/seams"; printf 'passwd_home=%s\nsystem_path=%s\n' "$H" "$W/farm" > "$SRC/built/safe-test-seams"
-for script in install.sh:installed uninstall.sh:removed; do
-  run "${script%:*}"
-  if [[ $RC == 1 && "$(cat "$W/out")" == *"missing system tools (safe looks for them only in $W/farm): realpath (coreutils); install the packages, then rerun; nothing was ${script#*:}" && "$(wc -l < "$W/out")" == 1 && -z "$(ls -A "$H")" ]]; then
-    pass "${script%:*} without a tool safe cannot start without: one line names it and its package, and nothing changes"
-  else fail "${script%:*} without realpath: rc=$RC $(cat "$W/out")"; fi
-done
-ln -s /usr/bin/realpath "$W/farm/"
+run install.sh
+if [[ $RC == 1 && "$(cat "$W/out")" == *"missing system tools (safe looks for them only in $W/farm): bash (bash) for the PATH wrappers and the installer of a release; install the packages, then rerun; nothing was installed" && "$(wc -l < "$W/out")" == 1 && -z "$(ls -A "$H")" ]]; then
+  pass "a machine without the bash of the wrappers: one line names it and its package, and nothing changes"
+else fail "without bash: rc=$RC $(cat "$W/out")"; fi
+# (bash and nothing else: no jq, no curl, not one of the tools a feature needs)
+ln -s /usr/bin/bash "$W/farm/"
 run install.sh --home-dir "$W/other"
-if [[ $RC == 0 && -e "$W/other/.local/bin/safe" ]] && grep -q "missing system tools that a feature needs (safe looks for them only in $W/farm): curl (curl) for " "$W/out"; then
-  pass "a tool that one feature needs is a warning, and safe is installed"
-else fail "without curl: rc=$RC $(cat "$W/out")"; fi
+if [[ $RC == 0 && -e "$W/other/.local/bin/safe" ]] && grep -q "missing system tools that a feature needs (safe looks for them only in $W/farm): curl (curl) for the Socket, OSV, KEV and registry checks; git (git-core (Debian: git)) for " "$W/out"; then
+  pass "a machine with bash alone: safe is installed, and a warning names each tool and the feature that needs it"
+else fail "with bash alone: rc=$RC $(cat "$W/out")"; fi
+rm "$W/farm/bash"
+run uninstall.sh --home-dir "$W/other"
+if [[ $RC == 0 && ! -e "$W/other/.local/bin/safe" ]]; then pass "removing safe needs none of them"
+else fail "uninstall.sh without a tool: rc=$RC $(cat "$W/out")"; fi
 mv -f "$W/seams" "$SRC/built/safe-test-seams"
 
 # --- an installation in the usual places, over a dispatcher from before the record of the roots --------------------------------------------------------

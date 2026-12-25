@@ -139,7 +139,7 @@ operator directories. The remote login shell searches its own PATH
 and the installation directories under its own home.
 The tools that are the caller's own — the package managers a gate fronts, and
 `node` beside `npm` — are still taken from the caller's PATH; every other program
-safe runs (`jq`, `timeout`, `curl`, …) comes from `/usr/bin` and `/bin` only (see
+safe runs (`curl`, `git`, `podman`, …) comes from `/usr/bin` and `/bin` only (see
 [configuration](configuration.md#what-the-gate-looks-up-and-where)). `safe audit
 tools-report [--json]` prints, per tool, its class, what it resolved to and
 whether it is present.
@@ -1157,10 +1157,8 @@ files it does not hold, is `pending`. After a call that fails, no other call is 
 
 Both commands require one JSON object on non-terminal stdin. The entire
 batch must parse before any store lookup or removal. Names, versions and
-hosts must be strings without NUL, CR or LF. The installed Go reader also
-rejects duplicate JSON keys, invalid UTF-8 and unpaired Unicode escapes.
-The standalone checkout uses jq when there is no built core, so repeated
-keys follow jq's last-value rule. Empty arrays are valid.
+hosts must be strings without NUL, CR or LF. Duplicate JSON keys, invalid
+UTF-8 and unpaired Unicode escapes are rejected. Empty arrays are valid.
 
 Each entry must supply `name`, `version` and `host`. Order and duplicates
 are preserved.
@@ -1327,10 +1325,8 @@ array contains objects with nonempty `name` and `version` strings free of
 whitespace and control characters. The reader sorts these pairs by name,
 then version, and keeps one copy of each. Both modes use private scratch
 files for the request and the resulting list. Invalid input exits 2.
-Failure to stage the request or run the parser exits 4. The installed
-reader rejects repeated JSON keys and malformed Unicode. An unbuilt
-checkout uses jq's input conventions, including last-value handling of
-duplicate keys.
+Failure to stage the request exits 4. Repeated JSON keys and malformed
+Unicode are rejected.
 
 The default mode requires at least one pair and returns a Bun-shaped
 advisory array. An infrastructure failure exits nonzero with no advisories.
@@ -1342,7 +1338,7 @@ The evidence reader keeps the original limits from `validate-npm-package-name`
 (`lib/index.js`, 214 characters including the scope) and `node-semver`
 (`MAX_LENGTH` in `internal/constants.js`, 256 characters for the version).
 The original npm 12.2.2 check accepted a 214-character name and refused
-215. Both readers count Unicode code points, as the earlier jq parser did.
+215. The reader counts Unicode code points.
 
 The structured response has the following shape.
 
@@ -1360,8 +1356,7 @@ as `missing` and says why in `gap`; every other validated hit stays. Within a
 chunk whose answer is paired to the queries, each result stands or falls on its
 own; the hits of an identity whose pages are re-queried are the union of the
 batch answer's and of every page read, so a failure on page two keeps what page
-one carried. A malformed answer (`NaN` is accepted by `jq` and is not JSON), or one that
-repeats a member (which `jq` would resolve silently to the last), is a gap,
+one carried. A malformed answer (`NaN` is not JSON), or one that repeats a member, is a gap,
 never an empty reading; a repeated member inside one result costs that result
 only, one in the envelope costs the whole chunk. The mode asks `safe-core` (at
 safe's own version) for the paths of repeated members, so it needs it
