@@ -18,12 +18,12 @@ sig = "4ad8355980556f05"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "share/completions/safe.bash"
-sig = "3c28c088b5986422"
+sig = "0c6006b87444c58b"
 
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-audit"
-sig = "58847c59a7468d76"
+sig = "1991c24926c3ee2f"
 
 [[bindings]]
 doc = "docs/configuration.md"
@@ -33,7 +33,7 @@ sig = "f320a19811bd1042"
 [[bindings]]
 doc = "docs/dependencies.md"
 target = "bin/safe-audit"
-sig = "58847c59a7468d76"
+sig = "1991c24926c3ee2f"
 
 [[bindings]]
 doc = "docs/index.md"
@@ -83,7 +83,7 @@ sig = "f320a19811bd1042"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-audit"
-sig = "58847c59a7468d76"
+sig = "1991c24926c3ee2f"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -113,7 +113,7 @@ sig = "27f5e15cb086f9a4"
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "bin/safe-audit"
-sig = "58847c59a7468d76"
+sig = "1991c24926c3ee2f"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
@@ -143,9 +143,9 @@ sig = "5ea2d2d21de6c0d4"
 [[bindings]]
 doc = "docs/tools-scan.md"
 target = "systemd/safe-tools-scan.service"
-sig = "d0e82f6df0be6214"
+sig = "f3847e844302fcef"
 
 [[bindings]]
 doc = "docs/tools-scan.md"
 target = "systemd/safe-tools-scan.timer"
-sig = "c69f508eb41b637f"
+sig = "d346b00e37167ca7"

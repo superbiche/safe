@@ -1043,11 +1043,12 @@ the measurement behind the scope ruling.
 Successful envelopes are cached for the exact ecosystem, package name, and
 resolved version under `<cache>/socket/` (`~/.cache/safe/socket/` with the default roots; default TTL: 7 days; configure
 `install.socket.cache_ttl_days`). The cache root is configurable via
-`install.socket.cache_dir` (the only way: `SAFE_AUDIT_SOCKET_CACHE_DIR` is not read):
-point it at a synced path to share Socket's per-package scoring across trusted
-machines, since entries are per-package JSON keyed by purl (no secrets),
-atomically written, and TTL-bounded. Cache entries are private and atomically
-written. Expired entries never decide a verdict: if the refresh fails, safe
+`install.socket.cache_dir` (the only way: `SAFE_AUDIT_SOCKET_CACHE_DIR` is not read).
+An entry holds the score and the alerts a verdict is made of, and nothing else of
+Socket's answer. In a directory that is not safe's own, an entry this machine
+did not write can only warn or block, never clear
+([configuration](configuration.md)). Cache entries are private and atomically
+written. An entry dated in the future is not used. Expired entries never decide a verdict: if the refresh fails, safe
 returns the live infrastructure WARN and may disclose the last complete score
 and its age as context.
 
@@ -1173,8 +1174,9 @@ are preserved.
   true, it keeps operator decisions (`WARN_TTY_OVERRIDE`,
   `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED` and `WARN_TOLERATED`).
   It always removes matching clean `GO` receipts, `GO_PENDING_SOCKET`,
-  followed verdicts and unknown verdicts. It leaves approvals untouched,
-  runs no audit and makes no network requests.
+  followed verdicts and unknown verdicts. It keeps approvals, but without
+  `own_cleared` the signed export no longer states them until a check lets the
+  artifact pass again. It runs no audit and makes no network requests.
 
 ### Install gate mode
 
@@ -1197,36 +1199,23 @@ proceed:
 
 - **GO** proceeds and records the pinned resolved version in
   `~/.config/safe/run/install-known.json` (machine-written evidence with a
-  pointer to the check receipt) — no operator terminal involved. When the slot
-  already holds an operator-decision receipt (`WARN_TTY_OVERRIDE`,
-  `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`, `WARN_TOLERATED`) for that
-  exact version and source and the operator's own local authority stands (local
-  approval or a local non-followed `host-allow` pin on the default source), the
-  protected receipt is left untouched instead of being overwritten by `GO` or
-  `GO_PENDING_SOCKET`; because no `GO` receipt is written while it is
-  protected, the offline/timeout fallback (which reads `GO` only) does not
-  serve that artifact.
+  pointer to the check receipt) — no operator terminal involved. An approval of
+  the operator is another record
+  ([configuration](configuration.md)), so a confirmed artifact whose check is
+  clean gets its `GO` evidence, and the offline/timeout fallback serves it. The
+  one exception is a decision that only the receipt holds (a local
+  `host-allow` pin, or an approval that does not travel): it is left in place.
 - **WARN** proceeds when prior source-bound gate consent applies, a followed
   allowance applies, a pinned `host-allow` entry matches the
   **resolved** version, or when every WARN cause is listed in the opt-in
   `install.auto_allow_tolerate` config and no advisory affects the resolved
-  version. Adverse evidence still removes a clean `GO` receipt (as well as
-  `GO_PENDING_SOCKET`, followed verdicts, and unknown verdicts), while leaving
-  a protected operator-decision receipt untouched across adverse `WARN` checks
-  and non-terminal writers (`WARN_TOLERATED`, followed passes) whenever the
-  operator's own local authority stands and the blocklist passes; a `BLOCK`
-  (even an advisory-only `BLOCK` passed locally on an approval), an unreadable
-  blocklist, the operator's own authority gone (neither a matching local
-  approval nor a matching local non-followed `host-allow` pin on the default
-  source), a different source or version, or a followed-only pass without
-  local authority still removes or replaces it. A confirmation's receipt
-  (`WARN_TTY_OVERRIDE`, `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`) already
-  removed (including one lost before this change, after a
-  blocking advisory or unreadable blocklist, or evicted by another version of
-  the same package in the single slot per `ecosystem:name`) is not written
-  again without an operator terminal; the origin keeps passing on its approval
-  with no second prompt. A clean (`GO`) or tolerated (`WARN_TOLERATED`) receipt
-  is written again by the next check that earns it. When a local approval promotes a `WARN` or `BLOCK` to
+  version. Adverse evidence removes a clean `GO` receipt, `GO_PENDING_SOCKET`
+  and followed verdicts. It leaves the receipt of an operator's decision in
+  place while their own authority on that artifact stands (a local approval, or a
+  local non-followed `host-allow` pin on the default source). A `BLOCK`, or an
+  unreadable blocklist, removes every receipt of the version, and the signed
+  export no longer states the approval until a check lets the artifact pass
+  again. When a local approval promotes a `WARN` or `BLOCK` to
   exit 22 (`ALLOWED_VIA_LOCAL_APPROVAL`), refusal hints (`host-allow add`,
   `operator review required`, recorded-block terminal notice) are suppressed;
   audit-infrastructure recovery lines on exits 11 and 12 still print. Otherwise
@@ -1266,7 +1255,9 @@ proceed:
   npm-family, Go and requirements-file checks the wrappers run before
   delegating. `package-audit` takes the gate's Python context flags
   `--find-links-selected`, `--python-isolated` and
-  `--uv-config-file-selected`. See [private registries](private-registries.md).
+  `--uv-config-file-selected`. Exit 30 means the trust stores of the private
+  registries, `follow.signers` included, cannot be read: nothing was asked and
+  nothing decided. See [private registries](private-registries.md).
 - **BLOCK** refuses (exit 20) and points at operator review. At an operator
   terminal, a BLOCK on one exact resolved version takes a typed override
   (`<pkg>@<version>` installs once; `record <pkg>@<version>` also records an
@@ -1287,6 +1278,40 @@ socket login
 ```
 
 For predictable repeated use, use a Socket account token. The practical token scope for `socket package score` is `packages:list`. `safe doctor` reports the Socket CLI and token wiring.
+
+### Scores ahead of the installs
+
+`safe audit socket-prefetch [<project>...]` asks Socket about packages before a
+command needs them. Without a project it reads the lockfiles under the scan root
+of the local machine in `machines.json`, found as `machine-audit` finds them:
+`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` (Yarn
+Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
+[tools-scan](tools-scan.md) runs it.
+
+- **What is asked.** The packages of `install.socket.ecosystems` that have an
+  exact version and no score of this machine in the cache, or one that expires
+  within 26 hours. Those of the lockfiles that changed last come first. A package
+  Socket has no reading of is not asked about again until
+  `install.socket.cache_ttl_days` has passed. A score that another machine wrote
+  in a shared cache does not count: it can only make a verdict worse.
+- **What it costs.** One call scores up to 1,024 packages for 100 units of the
+  quota, like a call for one package. `install.socket.prefetch_daily_units` limits
+  a day ([configuration](configuration.md)). What does not fit waits for the next
+  runs.
+- **What never leaves.** A name under a registered private namespace, and a
+  package that the lockfile does not take from npm's public registry or PyPI.
+  pnpm, Yarn Berry and Bun leave the registry out of the lockfile when it comes
+  from their settings. safe then reads the `.npmrc`, `.yarnrc.yml`,
+  `pnpm-workspace.yaml` and `bunfig.toml` of the project, of the directories above
+  it and of the home, and `~/.config/pnpm/rc`. A scope that one of them sends to
+  another registry stays out, and so does the whole lockfile when one of these
+  files cannot be read. A registry that only an environment variable names is not
+  seen: register its namespace (`safe run private-registry add`).
+- **What it says.** One line of counts. A rate limit or an outage is part of that
+  line, and the exit status stays 0. It asks nothing. A package that Socket knows
+  as malware is named with the lockfiles that hold it and its page on socket.dev,
+  at each run while a lockfile holds it, and the command exits 20, so the unit
+  fails and shows.
 
 ### Advisory evidence for the project lane
 
@@ -1392,6 +1417,10 @@ the lane's other stores, and is never a decision, a policy label, a coverage sta
 could not be fetched, read or classified is not stored, so a known-malware record or a new advisory is seen by the
 next call. A `withdrawn` member of a record that is not a timestamp that existed (a date that converts to another, as 29 February 2025 does, is not one) makes the record malformed (missing evidence for the identities that carry it, nothing stored). No value whose size follows the number of identities travels as a process argument. The blocklist is read once for all the names (the per-name reading still decides each name a store holds
 an entry for).
+
+A name in the namespace of a registered private registry is not sent to OSV, in either mode. The evidence mode gives it the
+coverage `missing` with that reason, and the default mode names it on stderr. When the private-registry stores cannot be
+read, the command exits 4 and sends nothing.
 
 ## Arguments the gate hands the auditor
 

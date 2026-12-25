@@ -43,6 +43,27 @@ SAFE_TEST_OPERATOR_AGENT_MARKER=1 SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR=
   --result "$tmp/result.json" --verdict RECORDED_BLOCK_OVERRIDE_TTY --source-id implicit-default >/dev/null || rc=$?
 [[ "$rc" == 102 && ! -e "$tmp/run/install-known.json" ]]
 printf 'ok - headless and agent-marked terminal callers cannot mint approval from forged documents\n'
+# The operator takes an approval back by its exact name, at a terminal. Only the Go has the command.
+if safe_test_ported safe-audit; then
+  approvals() { SAFE_RUN_CONFIG_DIR="$tmp/run" "$@"; }
+  kept() { jq -r '[.approvals[]?[]?.source] | sort | join(" ")' "$tmp/run/install-known.json"; }
+  printf '{"gate_exit":13,"ecosystem":"python","package":"accepted","resolved_versions":["1.2.3"],"warn_causes":[]}\n' > "$tmp/result.json"
+  for source in implicit-default explicit:https://fixture.example; do
+    approvals safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" record-installed --result "$tmp/result.json" --verdict GO_SOCKET_CONFIRMED --source-id "$source" >/dev/null
+  done
+  [[ "$(approvals "$AUDIT_FRONT/safe-audit" approvals)" == $'python:accepted@1.2.3 GO_SOCKET_CONFIRMED\npython:accepted@1.2.3 GO_SOCKET_CONFIRMED --source explicit:https://fixture.example' ]]
+  rc=0; approvals "$AUDIT_FRONT/safe-audit" approvals remove python:accepted@1.2.3 >/dev/null 2>&1 || rc=$?
+  [[ "$rc" == 102 && "$(kept)" == 'explicit:https://fixture.example implicit-default' ]]
+  rc=0; SAFE_TEST_OPERATOR_AGENT_MARKER=1 approvals safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" approvals remove python:accepted@1.2.3 >/dev/null || rc=$?
+  [[ "$rc" == 102 && "$(kept)" == 'explicit:https://fixture.example implicit-default' ]]
+  rc=0; approvals safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" approvals remove python:accepted@1.2.4 >/dev/null || rc=$?
+  [[ "$rc" == 1 && "$(kept)" == 'explicit:https://fixture.example implicit-default' ]]
+  approvals safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" approvals remove python:accepted@1.2.3 >/dev/null
+  [[ "$(kept)" == 'explicit:https://fixture.example' ]]
+  approvals safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" approvals remove python:accepted@1.2.3 --source explicit:https://fixture.example >/dev/null
+  [[ -z "$(kept)" ]]
+  printf 'ok - the operator lists the approvals and takes back exactly the one they name; nobody else can\n'
+fi
 # A successful Y recheck must preserve consent even after its cache expires;
 # a failed recheck must never turn acceptance of a scan into install authority.
 printf '{"gate_exit":13,"ecosystem":"python","package":"accepted","source_identity":"explicit:https://fixture.example","resolved_versions":["1.2.3"]}\n' > "$tmp/recheck.json"

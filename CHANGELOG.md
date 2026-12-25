@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `safe audit socket-prefetch [<project>...]` scores with Socket, up to 1,024 packages in one call, what the lockfiles of this machine hold and the cache does not. The daily tools-scan timer runs it, so an install finds the score of a known version in the cache and has no question to ask about it. It uses at most `install.socket.prefetch_daily_units` of the quota a day (300 by default, 3 calls) and leaves 200 units for the commands of the hour. Private names are never sent. Only a package Socket knows as malware makes it fail (exit 20).
 - npm: a command whose directory is written in one of npm's rarer ways (`npm install -C=dir <package>`, `--prefi dir`, `-EC dir`) is judged on the project of that directory. The gate scanned the project of the current one.
 
 - `safe` and the installer are one static Go program. `safe`, `safe-run` and `safe-audit` are links to `safe-core`, the tool list, the environment list and the agent contract are built into it, and an install removes the files earlier releases kept beside the dispatcher. `safe release follow` of an earlier release upgrades to it. `./install.sh` still builds from the checkout, and a build that fails changes nothing.
@@ -40,6 +41,30 @@
 - The project lane for Yarn 3.3 to 4 is in the code, and no installed command uses it yet. It judges `yarn install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus` on what they introduce, and installs from the lockfile it judged. `safe gate yarn` keeps today's gate until a release runs the compiled gate. Yarn Classic stays with that gate. An install on an unchanged lockfile keeps the `node_modules` that the lane installed before, and another one starts from it: seconds, where a second whole tree took a minute on a large project.
 - pnpm 11 and 12 have the project lane, on by default and under the same `install.project_lane` switch as npm's. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. What it does not cover keeps the ordinary gate.
 - Yarn 3.3 to 4 has the project lane, on by default and under the same switch. It judges `yarn install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus` on what they introduce, and installs from the lockfile it judged. Yarn Classic keeps the ordinary gate.
+
+- Security: a package audit sees the registry that `CARGO_REGISTRY_DEFAULT` and `CARGO_REGISTRIES_<NAME>_INDEX` choose. The installed audit dropped both variables with the rest of the environment, so a crate that Cargo takes from another registry was judged by the crate of the same name on crates.io.
+
+- `safe audit approvals` lists the installs you accepted on this machine, and `safe audit approvals remove <ecosystem>:<package>@<version>` takes one back at your terminal. The next install of that artifact is judged and asked again, and the next signed export no longer states it. Before, the only way was to edit the install store by hand.
+
+- An install you confirmed at the terminal stays confirmed for the machines that follow this one. The confirmation shared one slot per package with the result of the last check, so a check of another version, or a block that was lifted later, removed it from the signed export without a word while this machine kept installing. The two are now separate records, and a clean check of a confirmed package counts again for the offline fallback.
+
+- Security: a Socket score that this machine did not read can no longer clear a package. When `install.socket.cache_dir` names a shared directory, an entry that another machine or program wrote there can make a verdict worse, never better. The cache keeps only the score and the alerts, not the rest of Socket's answer, and refuses an entry dated in the future.
+
+- Security: the advisory batch (`safe audit scanner-batch`, used by the npm project lane and the Bun scanner) no longer sends the names of registered private packages to OSV.
+
+- Security: a `follow.signers` setting that cannot be read stops the audit (exit 30, with the repair to make). Before, every private namespace known only through a signed statement became public again without a word, and its names went to the public registry.
+
+- A private npm scope whose registry URL holds a credential (`@scope:registry=https://user:password@host/`) is found. npm refuses to print such a setting, so safe took the scope for unmapped. The credential stays in npm's own process.
+
+- Rust and Composer installs reach the install peers. They were recorded under a name that the exchange between peers does not accept, so each machine asked again.
+
+- Security: an OSV answer that names a member twice is no longer read by its last one, which could hide advisories. It counts as a failed reading.
+
+- Package audits also read a CVSS v3 vector without its scope (`S:`) as an unknown severity, which warns.
+
+- `safe audit package-audit torch==2.4.1 --ecosystem python` reads the version. The whole text was taken for the name of the package.
+
+- The project lane for Yarn 3.3 to 4 is in the code, and no installed command uses it yet. It judges `yarn install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus` on what they introduce, and installs from the lockfile it judged. `safe gate yarn` keeps today's gate until a release runs the compiled gate. Yarn Classic stays with that gate.
 
 - Security: packages that pnpm, yarn and bun install through a longer spelling of a command are now audited: `pnpm add -w <package>` (the gate took the package for the value of `-w`), `pnpm recursive add` with its aliases, `pnpm with <version> add`, `yarn workspace <name> add`, `yarn workspaces foreach add`, `yarn global` with an option before `add`, and `bun a`. A command inside another one counts too (`pnpm with <version> recursive add`, `yarn workspaces foreach dlx`). `pnpm fetch`, `pnpm deploy`, `yarn workspaces focus` and the other names of `pnpm ci` now take the project scan. pnpm's `--config.registry=` counts as a source, and the project scan follows `--dir` and `--cwd`.
 

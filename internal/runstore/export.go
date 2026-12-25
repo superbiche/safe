@@ -75,7 +75,7 @@ func portablePins(raw []byte) (json.RawMessage, error) {
 	return pins.encode()
 }
 
-var allowanceVersion = regexp.MustCompile(`^v?[0-9][A-Za-z0-9.+_!-]*\n?$`)
+var allowanceVersion = regexp.MustCompile(`^v?[0-9][A-Za-z0-9.+_!-]*$`)
 
 func exactAllowance(v string) bool {
 	if !allowanceVersion.MatchString(v) {

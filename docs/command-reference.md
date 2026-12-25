@@ -130,12 +130,15 @@ safe audit private-npm-project --tool <npm|pnpm|yarn|bun> --class <class> --proj
 safe audit private-python-project [--gate install] -- <requirement files>
 safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm] [--grype-local-db]
 safe audit tools-scan [--publish [--out <file>]] [--host <name>]
+safe audit socket-prefetch [<project>...]
 safe audit ioc <identifier> [--all | --machine <csv>]
 safe audit ioc --list <ioc.json> [--all | --machine <csv>]
 safe audit ioc --update [--since <duration>] [--all | --machine <csv>]
 safe audit setup [<machine> | --all | --machine <csv>] [--bundle <scanners.tar.gz|latest>] [--validate-path <path>]
 safe audit setup --create-bundle [<scanners.tar.gz>]
 safe audit diff [--all | --machine <csv>] [--since <duration-or-date>] [--project <path>]
+safe audit approvals
+safe audit approvals remove <ecosystem>:<package>@<version> [--source <source>]
 safe audit lockfile-support [--json]
 safe audit tools-report [--json]
 safe audit status
@@ -156,6 +159,12 @@ and scanner inputs.
 High and Critical advisories; `--publish` writes the report to
 `~/Sync/state/tool-vulns/<host>.json` and prints nothing. See
 [tools-scan](tools-scan.md).
+
+`safe audit socket-prefetch` scores with Socket, up to 1,024 packages in one
+call, the public packages that the lockfiles of this machine (or of the named
+projects) hold and that have no score in the cache. It exits 20 when Socket
+knows one of them as malware, and 0 otherwise. See
+[safe-audit](safe-audit.md#scores-ahead-of-the-installs).
 
 Missing required scanners or audit tools for discovered project ecosystems stop
 the scan by default. If an interactive user explicitly continues, the missing
