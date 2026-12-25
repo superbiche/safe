@@ -232,20 +232,6 @@ func TestAssembleAndRenderReportScanCompleted(t *testing.T) {
 			t.Fatalf("free text or escape leaked: %q", line)
 		}
 	}
-
-	// Round-trip through JSON and ParseReportScan
-	encoded, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsed, err := ParseReportScan(encoded)
-	if err != nil {
-		t.Fatalf("ParseReportScan round-trip failed: %v", err)
-	}
-	lines2, err := RenderReportScan(parsed)
-	if err != nil || !reflect.DeepEqual(lines2, want) {
-		t.Fatalf("round-trip render mismatch: %v, %v", lines2, err)
-	}
 }
 
 func TestRenderReportScanCoverageUnreadableVariants(t *testing.T) {
@@ -347,71 +333,60 @@ func TestAssembleAndRenderReportScanNotCompleted(t *testing.T) {
 	}
 }
 
-func TestParseReportScanStrictlyRejectsInvalidDocuments(t *testing.T) {
-	// Valid without schema_version (omitted) and without private_npm_* fields
-	validMinimal := `{"status":"completed","reason":"","summary":{"critical_total":1,"critical":{"npm":1},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`
-	doc, err := ParseReportScan([]byte(validMinimal))
-	if err != nil || doc.Summary.SchemaVersion != 1 {
-		t.Fatalf("valid minimal rejected: %+v, %v", doc, err)
+// Every token of the report's scan section is held to its closed list, its grammar and its bounds.
+func TestValidateReportScan(t *testing.T) {
+	scan := func(change func(*ReportScan)) ReportScan {
+		doc := ReportScan{Status: "completed", LockfilePublished: true, Summary: &ScanSummary{SchemaVersion: 1, CriticalTotal: 1,
+			Critical: map[string]int{"npm": 1}, CoverageGaps: []ScanGap{{Scanner: "syft", Status: "error"}}}}
+		change(&doc)
+		return doc
 	}
-
-	// Too many gaps (> maxScanFailures)
-	var manyGaps []string
-	for i := 0; i < maxScanFailures+1; i++ {
-		manyGaps = append(manyGaps, `{"scanner":"s`+string(rune('a'+i%26))+string(rune('a'+i/26))+`","status":"error"}`)
+	if err := ValidateReportScan(scan(func(*ReportScan) {})); err != nil {
+		t.Fatal(err)
 	}
-	tooMany := `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[` + strings.Join(manyGaps, ",") + `],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`
-
-	cases := map[string]string{
-		"empty":                    ``,
-		"two docs":                 validMinimal + "\n" + validMinimal,
-		"array":                    `[]`,
-		"bad status":               `{"status":"ok","reason":"","summary":null,"lockfile_published":true}`,
-		"missing lockfile_pub":     `{"status":"not_completed","reason":"failed","summary":null}`,
-		"null lockfile_pub":        `{"status":"not_completed","reason":"failed","summary":null,"lockfile_published":null}`,
-		"unknown top field":        `{"status":"not_completed","reason":"failed","summary":null,"lockfile_published":true,"extra":1}`,
-		"case variant key":         `{"Status":"not_completed","reason":"failed","summary":null,"lockfile_published":true}`,
-		"repeated member":          `{"status":"not_completed","reason":"failed","reason":"timeout","summary":null,"lockfile_published":true}`,
-		"not_completed bad reason": `{"status":"not_completed","reason":"unknown","summary":null,"lockfile_published":true}`,
-		"not_completed empty rsn":  `{"status":"not_completed","reason":"","summary":null,"lockfile_published":true}`,
-		"not_completed with sum":   `{"status":"not_completed","reason":"failed","summary":{},"lockfile_published":true}`,
-		"completed null summary":   `{"status":"completed","reason":"","summary":null,"lockfile_published":true}`,
-		"completed with reason":    `{"status":"completed","reason":"failed","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
-		"escape in ecosystem":      `{"status":"completed","reason":"","summary":{"critical_total":1,"critical":{"npm\u001b":1},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
-		"unknown ecosystem":        `{"status":"completed","reason":"","summary":{"critical_total":1,"critical":{"ruby":1},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
-		"negative count":           `{"status":"completed","reason":"","summary":{"critical_total":-1,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
-		"float count":              `{"status":"completed","reason":"","summary":{"critical_total":1.5,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
-		"null count":               `{"status":"completed","reason":"","summary":{"critical_total":null,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
-		"null coverage_unreadable": `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":null},"lockfile_published":true}`,
-		"bad private_npm_filtered": `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false,"private_npm_filtered":"yes"},"lockfile_published":true}`,
-		"neg private_npm_omitted":  `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false,"private_npm_filtered":true,"private_npm_omitted":-1},"lockfile_published":true}`,
-		"bad scanner name":         `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[{"scanner":"Bad!","status":"error"}],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
-		"bad scanner status":       `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[{"scanner":"syft","status":"ok"}],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
-		"extra gap key":            `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[{"scanner":"syft","status":"error","note":"leak"}],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
-		"extra summary key":        `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false,"note":"leak"},"lockfile_published":true}`,
-		"bad schema version":       `{"status":"completed","reason":"","summary":{"schema_version":2,"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
-		"too many gaps":            tooMany,
+	if err := ValidateReportScan(ReportScan{Status: "not_completed", Reason: "failed"}); err != nil {
+		t.Fatal(err)
 	}
-	for name, raw := range cases {
-		if _, err := ParseReportScan([]byte(raw)); err == nil {
-			t.Errorf("%s: accepted invalid document %q", name, raw)
+	for name, change := range map[string]func(*ReportScan){
+		"a status outside the list":         func(d *ReportScan) { d.Status = "ok" },
+		"completed with a reason":           func(d *ReportScan) { d.Reason = "failed" },
+		"completed without a summary":       func(d *ReportScan) { d.Summary = nil },
+		"not completed with a summary":      func(d *ReportScan) { d.Status, d.Reason = "not_completed", "failed" },
+		"not completed without a reason":    func(d *ReportScan) { d.Status, d.Summary = "not_completed", nil },
+		"a reason outside the list":         func(d *ReportScan) { d.Status, d.Reason, d.Summary = "not_completed", "unknown", nil },
+		"another schema":                    func(d *ReportScan) { d.Summary.SchemaVersion = 2 },
+		"a negative total":                  func(d *ReportScan) { d.Summary.CriticalTotal = -1 },
+		"a negative count of an ecosystem":  func(d *ReportScan) { d.Summary.Critical["npm"] = -1 },
+		"a negative count of private names": func(d *ReportScan) { d.Summary.PrivateNpmOmitted = -1 },
+		"an escape in an ecosystem":         func(d *ReportScan) { d.Summary.Critical = map[string]int{"npm\x1b": 1} },
+		"an unknown ecosystem":              func(d *ReportScan) { d.Summary.Critical = map[string]int{"ruby": 1} },
+		"a scanner that is not a name":      func(d *ReportScan) { d.Summary.CoverageGaps[0].Scanner = "Bad!" },
+		"a gap whose status is not one":     func(d *ReportScan) { d.Summary.CoverageGaps[0].Status = "ok" },
+		"more gaps than a report names": func(d *ReportScan) {
+			for i := 0; i < maxScanFailures; i++ {
+				d.Summary.CoverageGaps = append(d.Summary.CoverageGaps, ScanGap{Scanner: fmt.Sprintf("s%d", i), Status: "error"})
+			}
+		},
+	} {
+		if err := ValidateReportScan(scan(change)); err == nil {
+			t.Errorf("%s: accepted", name)
 		}
 	}
 }
 
-func TestPreflightCoverage(t *testing.T) {
+func TestCoverageOfAPreflightScan(t *testing.T) {
 	for name, tc := range map[string]struct{ raw, want string }{
-		"clean":       {`{"tool_status":{"a":{},"b":{"status":"ok","note":"failure"}},"ecosystem_audits":[{"status":"covered"}]}`, ""},
-		"missing":     {`{}`, "scanner coverage could not be read; that coverage is unknown"},
-		"null status": {`{"tool_status":{"a":{"status":null}},"ecosystem_audits":[]}`, "scanner coverage could not be read; that coverage is unknown"},
-		"mixed":       {`{"tool_status":{"a":{"status":"partial"},"b":{"status":23}},"ecosystem_audits":[{"scanner":"a","status":"partial"}]}`, "scanner coverage: a partial; the rest of it could not be read; that coverage is missing"},
-		"sorted":      {`{"tool_status":{"z":{"status":"unsupported"},"a":{"status":"unavailable"}},"ecosystem_audits":[{"scanner":"a","status":"skipped"},{"scanner":"x","status":"error"}]}`, "scanner coverage: a skipped, a unavailable, x error, z unsupported; that coverage is missing"},
-		"unknown":     {`{"tool_status":{"a":{"status":"covered"},"bad name":{"status":"error"}},"ecosystem_audits":[{"Scanner":"wrong","status":"partial"},{"status":"unknown"}]}`, "scanner coverage: 4 other; that coverage is missing"},
+		"clean":       {`"tool_status":{"a":{},"b":{"status":"ok","note":"failure"}},"ecosystem_audits":[{"status":"covered"}]`, ""},
+		"missing":     {`"cve_scan":{}`, "scanner coverage could not be read; that coverage is unknown"},
+		"null status": {`"tool_status":{"a":{"status":null}},"ecosystem_audits":[]`, "scanner coverage could not be read; that coverage is unknown"},
+		"mixed":       {`"tool_status":{"a":{"status":"partial"},"b":{"status":23}},"ecosystem_audits":[{"scanner":"a","status":"partial"}]`, "scanner coverage: a partial; the rest of it could not be read; that coverage is missing"},
+		"sorted":      {`"tool_status":{"z":{"status":"unsupported"},"a":{"status":"unavailable"}},"ecosystem_audits":[{"scanner":"a","status":"skipped"},{"scanner":"x","status":"error"}]`, "scanner coverage: a skipped, a unavailable, x error, z unsupported; that coverage is missing"},
+		"unknown":     {`"tool_status":{"a":{"status":"covered"},"bad name":{"status":"error"}},"ecosystem_audits":[{"Scanner":"wrong","status":"partial"},{"status":"unknown"}]`, "scanner coverage: 4 other; that coverage is missing"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := PreflightCoverage([]byte(tc.raw))
-			if err != nil || got != tc.want {
-				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+			scan := readInstall(t, `{"audit_totals":{"critical":0},`+tc.raw+`}`, false)
+			if _, _, _, got := scan.Preflight("npm"); got != tc.want {
+				t.Fatalf("got %q; want %q", got, tc.want)
 			}
 		})
 	}
@@ -445,9 +420,6 @@ func TestEveryReaderBoundsTheNamedGapsAlike(t *testing.T) {
 		}
 		want := "scanner coverage: " + strings.Join(names, ", ") + "; that coverage is missing"
 
-		if got, err := PreflightCoverage(raw); err != nil || got != want {
-			t.Errorf("%d+%d: PreflightCoverage = %q, %v; want %q", tc.named, tc.unnamed, got, err, want)
-		}
 		scan, err := ReadInstallScan(bytes.NewReader(raw), false)
 		if err != nil {
 			t.Fatal(err)

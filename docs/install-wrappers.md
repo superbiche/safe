@@ -311,9 +311,9 @@ scanners could not attribute to an ecosystem: a `yarn install` does not stop on
 a PHP advisory it cannot change. Critical findings of the project's other
 ecosystems are named on stderr, never dropped silently.
 
-The preflight, projected lockfile check and `safe install --project` each
-pass their private result file to `safe-core project-scan-verdict` once.
-The reader uses `audit_totals.critical`, falling back to `cve_scan.critical`
+The preflight and `safe install --project` read the result document of their
+scan with one reader (`ReadInstallScan`, `internal/projectlane`).
+It uses `audit_totals.critical`, falling back to `cve_scan.critical`
 only when the aggregate is absent or null. A negative, fractional, overflowing
 or repeated total gives no verdict. In contrast, an unreadable or inconsistent
 `by_ecosystem` breakdown leaves the total usable. The full count applies if

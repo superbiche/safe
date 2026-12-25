@@ -360,7 +360,7 @@ the receipt records as `operator_override`:
 | Links | a symlink in the copied tree is absolute or leaves the project (also through another link in the target), or reaches a path repository that is absent in the target or holds another package there |
 | Integrity | the tree changed since its baseline (below), its baseline record is unreadable, or a file cannot be read and hashed |
 
-For a Node project `safe-core node-tree` checks the tree against the lockfile.
+For a Node project it checks the tree against the lockfile.
 It reads every `package.json` under the copied `node_modules` directories, so
 it does not depend on a manager's own state file, and compares the installed
 `name@version` set with the lockfile's:

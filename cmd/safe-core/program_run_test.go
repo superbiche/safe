@@ -216,3 +216,7 @@ func TestRetiredRunnerCommands(t *testing.T) {
 		t.Fatal(entries, err)
 	}
 }
+
+type failedDiscoveryWriter struct{}
+
+func (failedDiscoveryWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

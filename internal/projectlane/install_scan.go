@@ -176,63 +176,6 @@ func (s InstallScan) Preflight(tool string) (string, int, []string, string) {
 	return scope, gating, others, summary.coverageWarning()
 }
 
-type ProjectedScan struct {
-	Critical    int
-	NpmCovered  bool
-	NpmCritical int
-	Broken      []string
-}
-
-// Projected requires a complete status reading even for dedupe and prune.
-// Only lockfile-only remediation additionally needs the root coverage proof.
-func (s InstallScan) Projected() (ProjectedScan, error) {
-	var p ProjectedScan
-	p.Critical, _ = s.scoped("npm")
-	const maxCount = 999999999
-	if s.Total > maxCount {
-		p.Critical = -1
-	}
-	var osv, root bool
-	broken := map[string]bool{}
-	err := s.walkScanners(func(name string, row scanRow, eco bool) bool {
-		status, ok := decodeStrictString(row["status"])
-		if !ok {
-			return false
-		}
-		note := row["note"]
-		noNote := len(note) == 0 || isJSONNull(note)
-		if _, ok := decodeStrictString(note); !noNote && !ok {
-			return false
-		}
-		if status != "ok" && !(eco && status == "covered") {
-			broken[displayScanner(name)] = true
-		}
-		if !eco && name == "osv-scanner" {
-			osv = status == "ok" && noNote
-		}
-		if eco && name == "npm-audit" {
-			if v := row["critical"]; len(v) != 0 && !isJSONNull(v) {
-				n, ok := decodeStrictCount(v)
-				if !ok || n > maxCount-p.NpmCritical {
-					return false
-				}
-				p.NpmCritical += n
-				path, _ := decodeStrictString(row["root"])
-				if path == "." && status == "ok" {
-					root = true
-				}
-			}
-		}
-		return true
-	})
-	if err != nil {
-		return p, err
-	}
-	p.NpmCovered = s.primary && osv && root
-	p.Broken = sortedScanLabels(broken)
-	return p, nil
-}
-
 func displayScanner(name string) string {
 	if scannerName.MatchString(name) {
 		return name

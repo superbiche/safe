@@ -39,8 +39,8 @@ func (d *desk) introduce(names ...string) map[string]socketFact {
 	}
 	raw, _ := json.Marshal(map[string]any{"roots": wanted, "cached": wanted})
 	d.give(string(raw))
-	code, out, errOut := d.run(d.Package, "--evidence-only", "--batch")
-	d.readOnly = false
+	code, out, errOut := d.run(d.Package, "--evidence-only")
+	d.ownHelper = false
 	var answer struct {
 		Roots  []socketFact  `json:"roots"`
 		Blocks []cachedBlock `json:"cached_blocks"`
@@ -98,6 +98,12 @@ func TestOneCallScoresAllThatACommandIntroduces(t *testing.T) {
 	if got := outcomes(facts); got != "@scope/evil@1.0.0 blocked, fine@1.0.0 clear, weak@1.0.0 adverse" || !facts["fine@1.0.0"].Cached || d.socketQuestions() != 0 {
 		t.Errorf("from the cache: %s, asked %d times", got, d.socketQuestions())
 	}
+	// Of those, only known malware is a block for the rest of the graph.
+	d.give(`{"roots":[],"cached":[{"name":"fine","version":"1.0.0"},{"name":"odd","version":"1.0.0"},{"name":"weak","version":"1.0.0"},{"name":"@scope/evil","version":"1.0.0"}]}`)
+	if code, out, _ := d.run(d.Package, "--evidence-only"); code != 0 || out != `{"schema_version":1,"roots":[],"cached_blocks":[{"name":"@scope/evil","version":"1.0.0","line":"BLOCK (known malware)"}],"cache_gap":""}`+"\n" {
+		t.Errorf("exit %d, blocks of the cache: %s", code, out)
+	}
+	d.ownHelper = false
 	if d.readSocket("npm", "fine", "1.0.0", 0).score() != "90" {
 		t.Error("the gate does not read the score of the batch")
 	}
@@ -196,8 +202,7 @@ func TestAPrivateComposerNameIsNeverSentToSocketBatch(t *testing.T) {
 	d.socket(rows())
 	d.private("composer", "acme/*")
 	d.give(`{"roots":[{"name":"acme/secret","version":"1.0.0"}],"cached":[]}`)
-	code, out, errOut := d.run(d.Package, "--ecosystem", "composer", "--evidence-only", "--batch")
-	d.readOnly = false
+	code, out, errOut := d.run(d.Package, "--ecosystem", "composer", "--evidence-only")
 	var answer struct {
 		Roots []socketFact `json:"roots"`
 	}

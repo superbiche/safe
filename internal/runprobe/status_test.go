@@ -56,9 +56,6 @@ func TestManager(t *testing.T) {
 	if state, p := manager(dir + "/alias/"); state != "mise" || p != dir+"/alias/mise" {
 		t.Fatal(state, p)
 	}
-	if _, err := wrapper(dir); err == nil {
-		t.Fatal("classified directory")
-	}
 }
 
 func TestCollect(t *testing.T) {

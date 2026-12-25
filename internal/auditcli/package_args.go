@@ -11,17 +11,16 @@ func packageOption(flag string, sourcesOnly bool) (takesValue, known bool) {
 	switch flag {
 	case "--ecosystem", "--installer", "--npm-userconfig", "--npm-globalconfig", "--registry", "--project-dir":
 		return true, true
-	case "--op", "--gate", "--dist-tag", "--evidence-progress":
+	case "--op", "--gate", "--dist-tag":
 		return true, !sourcesOnly
-	case "--json", "--evidence-only", "--batch", "--find-links-selected", "--python-isolated", "--uv-config-file-selected":
+	case "--json", "--evidence-only", "--find-links-selected", "--python-isolated", "--uv-config-file-selected":
 		return false, !sourcesOnly
 	}
 	return false, false
 }
 
-// ParsePackageArgs validates syntax after startup and returns only the
-// ordered argument roles. The shell binds its own values and retains
-// command-specific checks, including batch stdin and gate requirements.
+// ParsePackageArgs returns the ordered roles of the arguments: an option by its
+// name, anything else as "spec". The checks of each command are its own.
 func ParsePackageArgs(command string, args []string) ([]string, error) {
 	if command != "package-audit" && command != "effective-sources" {
 		return nil, fmt.Errorf("unknown package command")
@@ -40,9 +39,6 @@ func ParsePackageArgs(command string, args []string) ([]string, error) {
 		}
 		if takesValue {
 			if len(args) == 0 {
-				if arg == "--evidence-progress" {
-					return nil, fmt.Errorf("--evidence-progress needs a file")
-				}
 				return nil, fmt.Errorf("%s requires a value", arg)
 			}
 			args = args[1:]
@@ -57,8 +53,8 @@ type PackageArgs struct {
 	Spec, Ecosystem, Installer             string
 	Registry                               []string
 	UserConfig, GlobalConfig, ProjectDir   string
-	Op, Gate, DistTag, Progress            string
-	JSON, EvidenceOnly, Batch              bool
+	Op, Gate, DistTag                      string
+	JSON, EvidenceOnly                     bool
 	FindLinks, PythonIsolated, UVConfigSet bool
 }
 
@@ -102,14 +98,10 @@ func BindPackageArgs(command string, args []string) (PackageArgs, error) {
 			p.Gate = value
 		case "--dist-tag":
 			p.DistTag = value
-		case "--evidence-progress":
-			p.Progress = value
 		case "--json":
 			p.JSON = true
 		case "--evidence-only":
 			p.EvidenceOnly = true
-		case "--batch":
-			p.Batch = true
 		case "--find-links-selected":
 			p.FindLinks = true
 		case "--python-isolated":

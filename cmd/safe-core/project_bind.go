@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -46,7 +47,7 @@ const (
 	projectBindUsage = "safe-core: usage: safe-core project-bind --project <dir> (--lock-fd <n> | --take-lock)\n" +
 		"    --publish <rel>=<judged-file>... --copy <rel>=<judged-file>... --live <rel>=(sha256:<hex>|absent)...\n" +
 		"    [--member <rel>]... [--select-root] [--selected-root <member>]... [--member-bin <member>=<rel>]...\n" +
-		"    (--env-fd <n> | --env-file <file>) --state-dir <dir> [--omit dev|optional|peer]... --os <os> --cpu <cpu> [--libc <libc>] -- <absolute-command> [<arg>...]\n" +
+		"    --env-file <file> --state-dir <dir> [--omit dev|optional|peer]... --os <os> --cpu <cpu> [--libc <libc>] -- <absolute-command> [<arg>...]\n" +
 		"    safe-core project-bind --files-only --project <dir> (--lock-fd <n> | --take-lock) --publish <rel>=<judged-file>... --copy <rel>=<judged-file>... --live <rel>=(sha256:<hex>|absent)... [--member <rel>]... --state-dir <dir>"
 )
 
@@ -57,7 +58,6 @@ type bindArgs struct {
 	live       []string
 	memberBins []string
 	envFile    string
-	envFD      int
 	stateDir   string
 	lockFD     int
 	take       bool
@@ -69,7 +69,7 @@ type bindArgs struct {
 }
 
 func parseBindArgs(args []string) (bindArgs, bool) {
-	parsed := bindArgs{lockFD: -1, envFD: -1}
+	parsed := bindArgs{lockFD: -1}
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--" {
 			parsed.argv = args[i+1:]
@@ -87,7 +87,7 @@ func parseBindArgs(args []string) (bindArgs, bool) {
 			parsed.take = true
 		case "--files-only":
 			parsed.filesOnly = true
-		case "--project", "--publish", "--copy", "--live", "--member-bin", "--env-file", "--env-fd", "--lock-fd", "--state-dir":
+		case "--project", "--publish", "--copy", "--live", "--member-bin", "--env-file", "--lock-fd", "--state-dir":
 			if i+1 >= len(args) || args[i+1] == "" {
 				return bindArgs{}, false
 			}
@@ -116,12 +116,6 @@ func parseBindArgs(args []string) (bindArgs, bool) {
 					return bindArgs{}, false
 				}
 				parsed.envFile = value
-			case "--env-fd":
-				fd, ok := parseEnvFD(value)
-				if !ok || parsed.envFD >= 0 {
-					return bindArgs{}, false
-				}
-				parsed.envFD = fd
 			case "--lock-fd":
 				fd, err := strconv.Atoi(value)
 				if err != nil || fd < 3 || parsed.hasFD {
@@ -139,10 +133,10 @@ func parseBindArgs(args []string) (bindArgs, bool) {
 	}
 	if parsed.filesOnly {
 		// no install command, environment, platform selection or bin stubs: nothing runs
-		if parsed.envFile != "" || parsed.envFD >= 0 || len(parsed.argv) != 0 || parsed.selected.os != "" || parsed.selected.cpu != "" || parsed.selected.lib != "" || len(parsed.selected.omit) != 0 || len(parsed.selected.selectedRoots) != 0 || len(parsed.memberBins) != 0 {
+		if parsed.envFile != "" || len(parsed.argv) != 0 || parsed.selected.os != "" || parsed.selected.cpu != "" || parsed.selected.lib != "" || len(parsed.selected.omit) != 0 || len(parsed.selected.selectedRoots) != 0 || len(parsed.memberBins) != 0 {
 			return bindArgs{}, false
 		}
-	} else if (parsed.envFile != "") == (parsed.envFD >= 0) || (parsed.envFD >= 0 && parsed.envFD == parsed.lockFD) || len(parsed.argv) == 0 || parsed.selected.os == "" || parsed.selected.cpu == "" {
+	} else if parsed.envFile == "" || len(parsed.argv) == 0 || parsed.selected.os == "" || parsed.selected.cpu == "" {
 		return bindArgs{}, false
 	}
 	return parsed, true
@@ -163,6 +157,28 @@ func readJudged(name string) ([]byte, error) {
 		return nil, fmt.Errorf("%s is not a regular file", name)
 	}
 	return os.ReadFile(name)
+}
+
+// parseEnv reads an environment as entries that each end with a NUL. No byte of
+// it is ever part of an error.
+func parseEnv(raw []byte) ([]string, error) {
+	env := []string{}
+	if len(raw) == 0 {
+		return env, nil
+	}
+	if raw[len(raw)-1] != 0 {
+		return nil, errors.New("the last entry is not whole")
+	}
+	seen := map[string]bool{}
+	for _, entry := range strings.Split(string(raw[:len(raw)-1]), "\x00") {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || key == "" || seen[key] {
+			return nil, errors.New("environment contains an invalid or duplicate entry")
+		}
+		seen[key] = true
+		env = append(env, entry)
+	}
+	return env, nil
 }
 
 func projectBind(args []string, stdout, stderr io.Writer) int {
@@ -218,15 +234,9 @@ func projectBind(args []string, stdout, stderr io.Writer) int {
 		request.MemberBins = append(request.MemberBins, projectlane.MemberBin{Member: member, Rel: rel})
 	}
 	if !parsed.filesOnly {
-		var err error
-		if parsed.envFD >= 0 {
-			request.Env, err = readEnvFD(parsed.envFD)
-		} else {
-			var rawEnv []byte
-			rawEnv, err = os.ReadFile(parsed.envFile)
-			if err == nil {
-				request.Env, err = parseEnv(rawEnv)
-			}
+		raw, err := os.ReadFile(parsed.envFile)
+		if err == nil {
+			request.Env, err = parseEnv(raw)
 		}
 		if err != nil {
 			return unusable("installation environment: %v", err)

@@ -693,14 +693,13 @@ bookkeeping: they may concern unrelated subkeys and do not invalidate a good
 signature. A healthy primary can therefore sign while an unrelated subkey has
 expired; an expired signing subkey still cannot authorize a grant.
 
-Release follow checks `safe-core gpg-status` against awk on the same bytes.
-Each exported key must
+Every reader of GPG's output is one parser (`internal/gpgstatus`), release
+follow included. Each exported key must
 have one primary with its own full fingerprint before any subkey. A subkey
 lookup in `follow-signer add` only supplies a hint. Verification requires
 exactly one `VALIDSIG`, even if a second record is truncated. The verifier
 uses its primary fingerprint or, on older records without that field, the
-signing fingerprint. On a missing or inconsistent parser reply, release
-follow refuses with exit 1 and prints the manual update command.
+signing fingerprint.
 
 Import revocation certificates and updated public keys into each follower's
 local GPG keyring; there is no automatic keyserver refresh.
@@ -1166,7 +1165,7 @@ errors, including timeouts, retain a simple local path when available.
 They omit remote URLs from both stderr and the refusal log. Inspect the
 checkout's `remote.origin.url` locally to diagnose connectivity.
 
-A NUL in the fetch output or an inconsistent parser reply stops the
+A NUL in the fetch output stops the
 update with the manual recovery path. A successful fetch otherwise
 continues without interpreting its messages.
 

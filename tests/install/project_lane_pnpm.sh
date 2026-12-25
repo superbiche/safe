@@ -111,7 +111,7 @@ case "$1" in
     if [[ "$*" == *" --gate install"* ]]; then [[ "$2" != *:* && "$2" != *//* && "$2" != [./]* ]] || exit 10; exit 0; fi
     /usr/bin/jq -c --slurpfile known "${known}" '$known[0].socket as $s | {schema_version: 1,
       roots: [.roots[] | {name, version, outcome: "clear", gate_exit: 0, line: "PASS (score=95)", causes: [], cached: false}],
-      cached_blocks: [.cached[]? | select($s[.name + "@" + .version]) | {name, version, line: "BLOCK (critical supply-chain-risk alert)"}], cache_gap: ""}' ;;
+      cached_blocks: [.cached[]? | select($s[.name + "@" + .version]) | {name, version, line: "BLOCK (known malware)"}], cache_gap: ""}' ;;
   record-installed | lane-acceptances | lane-revoke) exec "${0%/*}/safe-audit.real" "$@" ;;
 esac
 STUB

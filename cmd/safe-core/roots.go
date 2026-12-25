@@ -10,9 +10,8 @@ import (
 // loadRoots reads the record beside this program; a test replaces it (the test binary has no record beside it).
 var loadRoots = roots.ForExecutable
 
-// rootsCommand prints the roots record beside this program, one key=value per line, then source=: what the
-// bash programs' reader answers for the same directory (tests/contract/roots_record.sh holds the two to it),
-// and what `safe doctor` reports. A record that cannot be used is exit 100 and one line.
+// rootsCommand prints the roots record beside this program, one key=value per line, then source=: what every program of safe reads
+// for the same directory, and what `safe doctor` reports. A record that cannot be used is exit 100 and one line.
 func rootsCommand(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 0 {
 		fmt.Fprintln(stderr, "usage: safe-core roots")

@@ -951,13 +951,6 @@ fi
 # was not; stdin is the only thing a root travels in.
 if [[ "${1:-}" == "package-audit" && " $* " == *" --evidence-only "* ]]; then
   socket_input="$(cat)"
-  socket_progress=""
-  so_batch=false   # the batch has words of its own for a block and for a result that is missing
-  while (( $# > 0 )); do
-    [[ "$1" != "--evidence-progress" ]] || socket_progress="${2:-}"
-    [[ "$1" != "--batch" ]] || so_batch=true
-    shift
-  done
   # the private directory the lane gave this call for every temporary file
   printf 'SOCKET_TMPDIR\t%s\n' "${TMPDIR:-}" >> "${SAFE_INSTALL_COMMAND_LOG}"
   if [[ -n "${SAFE_AUDIT_SOCKET_LITTER:-}" ]]; then
@@ -976,15 +969,6 @@ if [[ "${1:-}" == "package-audit" && " $* " == *" --evidence-only "* ]]; then
     [[ -z "${SAFE_AUDIT_SOCKET_CACHE_RAW:-}" ]] || { printf '%s' "${SAFE_AUDIT_SOCKET_CACHE_RAW}"; exit 0; }
   else
     if [[ -n "${SAFE_AUDIT_SOCKET_STALL:-}" ]]; then
-      # the roots classified before the one that stalls are appended where the lane can read them
-      if [[ -n "${socket_progress}" && -n "${SAFE_AUDIT_SOCKET_STALL_AT:-}" ]]; then
-        jq -cn --argjson in "${socket_input}" --argjson out "${SAFE_AUDIT_SOCKET_OUTCOMES:-{\}}" --arg at "${SAFE_AUDIT_SOCKET_STALL_AT}" '
-          {"clear": 0, "adverse": 10, "blocked": 20} as $exit
-          | [$in.roots[] | select("\(.name)@\(.version)" != $at)][] | . as $r | ($out["\($r.name)@\($r.version)"] // "clear") as $o
-          | {name: $r.name, version: $r.version, outcome: $o, gate_exit: $exit[$o],
-             line: (if $o == "blocked" then "BLOCK (critical supply-chain-risk alert)" else "PASS (score=95)" end),
-             causes: (if $o == "blocked" then ["socket_malware"] else [] end), cached: false}' >> "${socket_progress}"
-      fi
       sleep "${SAFE_AUDIT_SOCKET_STALL}"
     fi
     [[ -z "${SAFE_AUDIT_SOCKET_STATUS:-}" ]] || exit "${SAFE_AUDIT_SOCKET_STATUS}"
@@ -992,19 +976,16 @@ if [[ "${1:-}" == "package-audit" && " $* " == *" --evidence-only "* ]]; then
   fi
   so_out="${SAFE_AUDIT_SOCKET_OUTCOMES:-}"; [[ -n "${so_out}" ]] || so_out='{}'
   so_blocks="${SAFE_AUDIT_SOCKET_CACHED_BLOCKS:-}"; [[ -n "${so_blocks}" ]] || so_blocks='[]'
-  jq -cn --argjson batch "${so_batch}" --argjson in "${socket_input}" --argjson out "${so_out}" --argjson blocks "${so_blocks}" --arg gap "${SAFE_AUDIT_SOCKET_CACHE_GAP:-}" --arg consent "${SAFE_AUDIT_SOCKET_CONSENT:-}" --argjson rows "${SAFE_AUDIT_SOCKET_ROWS:-{\}}" --argjson reread "${SAFE_AUDIT_SOCKET_REREAD_OUTCOMES:-{\}}" '
-    {"clear": 0, "adverse": 10, "unavailable": 11, "rate_limited": 12, "consent_required": 13, "pending": 14, "blocked": 20} as $exit
-    | (if $batch then "BLOCK (known malware)" else "BLOCK (critical supply-chain-risk alert)" end) as $block
+  jq -cn --argjson in "${socket_input}" --argjson out "${so_out}" --argjson blocks "${so_blocks}" --arg gap "${SAFE_AUDIT_SOCKET_CACHE_GAP:-}" --argjson rows "${SAFE_AUDIT_SOCKET_ROWS:-{\}}" '
+    {"clear": 0, "adverse": 10, "unavailable": 11, "rate_limited": 12, "pending": 14, "blocked": 20} as $exit
+    | "BLOCK (known malware)" as $block
     | {schema_version: 1,
-       roots: [$in.roots[] | . as $r | ($out["\($r.name)@\($r.version)"] // "clear") as $o0 | (if $consent == "granted" and $o0 == "consent_required" then ($reread["\($r.name)@\($r.version)"] // "clear") else $o0 end) as $o
+       roots: [$in.roots[] | . as $r | ($out["\($r.name)@\($r.version)"] // "clear") as $o
          | {name: $r.name, version: $r.version, outcome: $o, gate_exit: $exit[$o],
             line: (if $o == "clear" then "PASS (score=95)" elif $o == "adverse" then "WARN (score=40)" elif $o == "blocked" then $block
-                   elif $batch and $o == "rate_limited" then "socket rate-limited" elif $batch and $o == "unavailable" then "socket command failed"
-                   elif $o == "rate_limited" then "WARN (socket rate-limited, retry later)" elif $o == "unavailable" then "WARN (socket returned an unrecognized result)"
-                   elif $o == "consent_required" then "CONSENT (fresh release 0d old, inside the Socket fresh window — check proposed at the gate)"
-                   elif $o == "pending" then "PENDING (fresh release \($r.version), 0d old — Socket scan not yet complete)" else "WARN (\($o))" end),
-            causes: (if $o == "adverse" then ["socket_low_score"] elif $o == "blocked" then ["socket_malware"] elif $batch and $o == "unavailable" then [] elif $o == "rate_limited" then ["socket_rate_limited"]
-                     elif $o == "unavailable" then ["socket_error"] elif $o == "pending" then ["socket_score_pending"] else [] end), cached: false} + ($rows["\($r.name)@\($r.version)"] // {})],
+                   elif $o == "rate_limited" then "socket rate-limited" elif $o == "unavailable" then "socket command failed"
+                   elif $o == "pending" then "PENDING (Socket holds no reading of this version)" else error("no such outcome") end),
+            causes: (if $o == "adverse" then ["socket_low_score"] elif $o == "blocked" then ["socket_malware"] elif $o == "rate_limited" then ["socket_rate_limited"] else [] end), cached: false} + ($rows["\($r.name)@\($r.version)"] // {})],
        cached_blocks: [$in.cached[] | . as $c | select($blocks | index("\($c.name)@\($c.version)")) | {name: $c.name, version: $c.version, line: $block}],
        cache_gap: $gap}'
   exit 0
@@ -1698,12 +1679,12 @@ assert_scan_targets_logged() {
 }
 
 # No per-artifact audit of the closure ran: the project lane's Socket evidence-only readings (`package-audit --ecosystem npm
-# --evidence-only`, which ask nothing and record nothing) and, after a verified publication, today's ordinary audit of an EXACT
+# --evidence-only`, which ask nothing and record nothing of an install) and, after a verified publication, today's ordinary audit of an EXACT
 # named root (`package-audit <name>@<version> --ecosystem npm --gate install --op install`) are the only package-audits the log
 # may hold.
 assert_no_per_root_audit() {
   local label="$1"
-  if grep -P '^AUDIT\tpackage-audit\t' "${LOG_FILE}" | grep -vqP '^AUDIT\tpackage-audit\t(--ecosystem\tnpm\t--evidence-only(\t--batch|\t--evidence-progress\t[^\t]+)?|[^\t@][^\t]*@[0-9][^\t]*\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall)$'; then
+  if grep -P '^AUDIT\tpackage-audit\t' "${LOG_FILE}" | grep -vqP '^AUDIT\tpackage-audit\t(--ecosystem\tnpm\t--evidence-only|[^\t@][^\t]*@[0-9][^\t]*\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall)$'; then
     printf 'a per-root audit ran\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "${label}"
     return 1
@@ -11221,8 +11202,7 @@ case_project_lane_no_plain_tool_shim_on_the_callers_path_runs() {
   pass "$FUNCNAME"
 }
 
-# Graph and difference documents travel in files: a supported graph larger than
-# one argument may be reaches its verdict.
+# A lockfile larger than one argument of a program may be (128 KiB) reaches its verdict.
 case_project_lane_large_graph_reaches_a_verdict() {
   lane_prepare "lane-large-graph" kept@1.0.0
   local file="${CASE_DIR}/big-lock.json" integrity
@@ -11232,8 +11212,8 @@ case_project_lane_large_graph_reaches_a_verdict() {
       + ([range(0; 1500) | {key: "node_modules/bulk-package-\(.)", value: {version: "1.0.0",
           resolved: "https://registry.npmjs.org/bulk-package-\(.)/-/bulk-package-\(.)-1.0.0.tgz", integrity: $i}}] | from_entries))}' > "${file}"
   local size
-  size="$("${SAFE_CORE_TEST_BIN}" project-graph "${file}" | wc -c)"
-  (( size > 131072 )) || { fail "$FUNCNAME: the fixture's graph is only ${size} bytes"; return; }
+  size="$(wc -c < "${file}")"
+  (( size > 131072 )) || { fail "$FUNCNAME: the fixture is only ${size} bytes"; return; }
   NPM_LOCK_MUTATION_FILE="${file}" NPM_PROJECTION_MANIFEST_JSON="${LANE_MANIFEST}" lane_run 'npm install'
   assert_status 0 "$FUNCNAME" || return
   assert_err_contains_fragment '1500 packages added' "$FUNCNAME" || return
@@ -13032,17 +13012,14 @@ case_project_lane_baseline_a_directory_named_like_pathspec_syntax_is_read_litera
 # 4. A committed lockfile that is present is decoded before any record is considered.
 case_project_lane_baseline_a_malformed_committed_lockfile_is_not_hidden_by_a_recorded_match() {
   lane_prepare "lane-malformed-committed-record" kept@1.0.0
-  lane_lock kept@1.0.0 | head -c 60 > "${WORK_DIR}/package-lock.json"
+  # the lockfile on disk is a valid one, which the lane judged clear and recorded
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
+  assert_status 0 "$FUNCNAME (the command that is recorded)" || return
+  cp "${WORK_DIR}/package-lock.json" "${CASE_DIR}/judged-lock.json"
+  # the one that is committed is cut short
+  head -c 60 "${CASE_DIR}/judged-lock.json" > "${WORK_DIR}/package-lock.json"
   lane_commit
-  # the lockfile on disk is a valid one, recorded as judged clear
-  lane_lock kept@1.0.0 clean@2.0.0 > "${WORK_DIR}/package-lock.json"
-  local state="${HOME_DIR}/.local/share/safe/project-lane/state" d project
-  for d in "${HOME_DIR}/.local" "${HOME_DIR}/.local/share" "${HOME_DIR}/.local/share/safe" "${HOME_DIR}/.local/share/safe/project-lane" "${state}"; do
-    mkdir -p "${d}" && chmod 700 "${d}"
-  done
-  project="$(cd "${WORK_DIR}" && pwd -P)"
-  "${SAFE_CORE_TEST_BIN}" project-baseline record --state-dir "${state}" --project "${project}" --name package-lock.json --file "${WORK_DIR}/package-lock.json" \
-    || { fail "$FUNCNAME: cannot record"; return; }
+  cp "${CASE_DIR}/judged-lock.json" "${WORK_DIR}/package-lock.json"
   [[ "$(lane_record_count)" == 1 ]] || { fail "$FUNCNAME: record"; return; }
   local before
   before="$(lane_digests)"
@@ -15639,11 +15616,10 @@ case_project_lane_cooldown_reads_its_advisories_from_the_reader_beside_the_dispa
   pass "$FUNCNAME"
 }
 
-# ---- Socket on a named root (ticket 1636) ---------------------------------------------------------------------------
+# ---- Socket on the lane ---------------------------------------------------------------------------------------------
 #
-# The lane asks the reader beside the dispatcher for Socket's facts on the named roots, in its evidence-only mode (asks
-# nothing, decides nothing, records nothing), and decides them in safe-core. Every outcome keeps today's gate's exit
-# and final-line wording.
+# The lane asks the auditor beside the dispatcher what Socket says of the packages the command introduces or names
+# (`package-audit --evidence-only`, which asks nothing and decides nothing), and decides on the answer itself.
 
 # Files the install gates would write for an install (install-known, consents, receipts, grants): everything under the
 # test home but the lane's own directory, which holds its baseline and reports.
@@ -15657,7 +15633,6 @@ case_project_lane_socket_informs_about_all_that_is_introduced_and_only_malware_s
   local row outcome who said want want_said package label
   for row in 'adverse|0|socket finding, for information: %s: WARN (score=40) https://socket.dev/npm/package/' \
       'rate_limited|0|1 have none, which holds nothing back: Socket is rate-limited (%s)' \
-      'consent_required|0|1 have none, which holds nothing back: Socket has not read them (%s)' \
       'pending|0|1 have none, which holds nothing back: Socket has not read them (%s)' \
       'unavailable|0|1 have none, which holds nothing back: socket command failed (%s)' \
       'blocked|104|%s is BLOCKED: a known-malware record' \
@@ -16150,7 +16125,7 @@ case_project_lane_acceptances_clear_an_adverse_advisory_a_wait_and_a_socket_outc
   # a Socket outcome on a named root needs no acceptance
   local row outcome who
   for row in 'adverse|none' 'adverse|followed-install' 'adverse|tolerance-listed' 'adverse|tolerance-other' \
-      'consent_required|none' 'consent_required|followed-install' 'consent_required|tolerance-listed' 'rate_limited|approval' 'pending|followed-grant'; do
+      'rate_limited|none' 'rate_limited|approval' 'pending|none' 'pending|followed-grant'; do
     IFS='|' read -r outcome who <<<"${row}"
     lane_prepare "lane-accept-socket-${outcome}-${who}" kept@1.0.0
     case "${who}" in
@@ -17095,7 +17070,7 @@ case_project_lane_tty_an_unbound_graph_ends_at_the_terminal_as_it_does_unattende
 # An agent session is never prompted, at any class: the same terminal with a recognized agent marker ends as unattended.
 case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class() {
   local row label want
-  for row in 'adverse|100' 'blocking|104' 'malice|104' 'gap|102' 'rate|0' 'consent|0' 'pending|0' 'unavailable|0'; do
+  for row in 'adverse|100' 'blocking|104' 'malice|104' 'gap|102' 'rate|0' 'pending|0' 'unavailable|0'; do
     IFS='|' read -r label want <<<"${row}"
     lane_prepare "lane-tty-agent-${label}" kept@1.0.0
     lane_safe_run_stub
@@ -17105,7 +17080,6 @@ case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class() {
       malice) SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"clean","reason":"operator blocklist"}]' ;;
       gap) SAFE_AUDIT_EVIDENCE_MISSING='["clean@2.0.0"]' ;;
       rate) SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"rate_limited"}' ;;
-      consent) SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"consent_required"}' ;;
       pending) SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"pending"}' ;;
       unavailable) SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"unavailable"}' ;;
     esac

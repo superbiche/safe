@@ -121,26 +121,15 @@ var calls = map[string]struct {
 		return 0, os.WriteFile(a[3], raw, 0o600)
 	}},
 	// <request> <answer> <out> <why>
-	"socket_cache_doc": {4, -1, func(r *Run, a []string) (int, error) {
+	"socket_doc": {4, -1, func(r *Run, a []string) (int, error) {
 		request, err := read[socketRequest](a[0])
 		if err != nil {
 			return 1, err
 		}
 		raw, _ := os.ReadFile(a[1])
-		return 0, leave(a[2], cachedBlocks(request.Cached, raw, a[3]))
-	}},
-	// <request> <answer> <out> <why> <rows written on the way: none here> <untied>
-	"socket_roots_doc": {6, -1, func(r *Run, a []string) (int, error) {
-		request, err := read[socketRequest](a[0])
-		if err != nil {
-			return 1, err
-		}
-		untied, err := read[[]projectlane.SocketUntied](a[5])
-		if err != nil {
-			return 1, err
-		}
-		raw, _ := os.ReadFile(a[1])
-		return 0, leave(a[2], map[string]any{"roots": socketResults(request.Roots, raw, a[3]), "untied": nonNil(untied)})
+		doc := cachedBlocks(request.Cached, raw, a[3])
+		doc.Roots = socketResults(request.Roots, raw, a[3])
+		return 0, leave(a[2], doc)
 	}},
 	// <graph> <roots> <out> [<targets>]
 	"socket_ties": {3, -1, func(r *Run, a []string) (int, error) {
@@ -180,6 +169,35 @@ var calls = map[string]struct {
 		}
 		report := r.accepted(in)
 		return report.Outcome.Exit, leave(a[4], report)
+	}},
+	// <evidence options> <lockfile>: prints the decision itself, before the lane asks the auditor for an acceptance
+	"decide": {1, -1, func(r *Run, a []string) (int, error) {
+		in, err := input(r, a)
+		if err != nil {
+			return 3, err
+		}
+		report := projectlane.Decide(in)
+		return report.Outcome.Exit, json.NewEncoder(r.Gate.Host.Stdout).Encode(report)
+	}},
+	// <lockfile>: prints the graph the lane reads in it
+	"graph": {1, -1, func(r *Run, a []string) (int, error) {
+		in, err := input(r, a)
+		if err != nil {
+			return 3, err
+		}
+		return 0, json.NewEncoder(r.Gate.Host.Stdout).Encode(map[string]any{"graph": in.Target})
+	}},
+	// <result of a scan>: prints what the report says of it
+	"scan_summary": {1, -1, func(r *Run, a []string) (int, error) {
+		raw, err := os.ReadFile(a[0])
+		if err != nil {
+			return 3, err
+		}
+		summary, err := projectlane.ReadScanSummary(raw)
+		if err != nil {
+			return 3, err
+		}
+		return 0, json.NewEncoder(r.Gate.Host.Stdout).Encode(summary)
 	}},
 	// <auditor> <entry> <request> <out>
 	"store_call": {4, 0, func(r *Run, a []string) (int, error) {
@@ -293,8 +311,8 @@ func truth(ok bool) int {
 	return 1
 }
 
-// input reads the options of the core's own decision, as far as the suite
-// gives them.
+// input reads what a decision rests on from the files a suite names. The
+// evidence comes before the acceptances of it.
 func input(r *Run, words []string) (in projectlane.Input, err error) {
 	hosts, stop := r.Hosts()
 	if stop != nil {
@@ -315,6 +333,11 @@ func input(r *Run, words []string) (in projectlane.Input, err error) {
 				var socket projectlane.SocketEvidence
 				socket, err = projectlane.ReadSocket(raw)
 				in.Socket = &socket
+			}
+		case "--acceptances":
+			i++
+			if raw, err = os.ReadFile(words[i]); err == nil {
+				in.Evidence.Acceptances, err = projectlane.ReadAcceptances(raw)
 			}
 		default:
 			in.Target, err = projectlane.LoadGraph(words[i], hosts)

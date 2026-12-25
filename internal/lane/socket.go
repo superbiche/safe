@@ -56,7 +56,7 @@ func (r *Run) readSocket(request socketRequest) (out []byte, why string) {
 	if err != nil {
 		return nil, "the " + what + " could not be asked"
 	}
-	cmd := r.Gate.Auditor(context.Background(), "--scratch", r.Scratch, "package-audit", "--ecosystem", r.Manager.Ecosystem(), "--evidence-only", "--batch")
+	cmd := r.Gate.Auditor(context.Background(), "--scratch", r.Scratch, "package-audit", "--ecosystem", r.Manager.Ecosystem(), "--evidence-only")
 	var said bytes.Buffer
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(raw), &said
 	switch code := r.bounded(cmd, r.Gate.AtLeast(limit)); code {

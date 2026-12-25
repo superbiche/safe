@@ -34,7 +34,7 @@ safe-core ci-delta \
 | `--evaluated-at <UTC>` | Always | — | Deterministic UTC evaluation instant in exact `YYYY-MM-DDTHH:MM:SSZ` format. Never inferred from the system clock. |
 | `--format <mode>` | No | `auto` | Lockfile format selector: `auto`, `npm`, or `composer`. |
 | `--evidence <path>` | No | — | Optional path to a trusted CI evidence JSON document (`schema_version: 1`). |
-| `--registry-host <host>` | No (repeatable) | `registry.npmjs.org` | Additional trusted npm registry host(s) allowed for npm alias resolution (matches `safe-core lockdiff`). |
+| `--registry-host <host>` | No (repeatable) | `registry.npmjs.org` | Additional trusted npm registry host(s) allowed for npm alias resolution. |
 | `--base-status <status>` | No | `compared` | Base comparison status owned by the CI adapter: `compared`, `missing`, `failed`, or `inapplicable`. |
 
 Duplicate single-value flags, unknown flags, empty flag values, positional arguments, or non-canonical `--evaluated-at` timestamps are rejected.

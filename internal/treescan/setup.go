@@ -13,6 +13,7 @@ import (
 	"github.com/superbiche/safe/internal/auditremote"
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 // Setup checks that a machine has the scanners and a current vulnerability
@@ -187,11 +188,11 @@ func (r *run) mise() string {
 		if !filepath.IsAbs(dir) || !regular(path) || !host.Executable(path) {
 			continue
 		}
-		mark, err := audittool.WrapperMark(path)
+		header, err := wrapper.Read(path)
 		if err != nil {
 			return ""
 		}
-		if mark == "" {
+		if !header.Wrapper {
 			return path
 		}
 	}

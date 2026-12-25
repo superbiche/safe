@@ -40,6 +40,21 @@ func TestOperatorRefusal(t *testing.T) {
 	}
 }
 
+func TestAnAnswerIsOneWholeLine(t *testing.T) {
+	input := strings.NewReader("yes please\nn\n")
+	if line, ok := gateReply(input); !ok || line == "yes" {
+		t.Fatal("a long answer was taken for yes, or lost")
+	}
+	if line, ok := gateReply(input); !ok || line != "n" {
+		t.Fatal("the answer to the next question was read with the first")
+	}
+	for _, cut := range []string{"", "n", "yes", "n\x00\n"} {
+		if line, ok := gateReply(strings.NewReader(cut)); ok {
+			t.Errorf("%q answers %q", cut, line)
+		}
+	}
+}
+
 func TestRegistryEcosystems(t *testing.T) {
 	for word, want := range map[string]string{"bun": "npm", "golang": "go", "uv": "python", "composer": "composer", "php": "composer", "cargo": ""} {
 		reg, err := registryOptions([]string{"--ecosystem", word, "--origin", "https://packages.example.com", "--namespace", "acme/*"})

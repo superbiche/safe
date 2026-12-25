@@ -1,7 +1,6 @@
 package gate
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -10,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/host"
-	"github.com/superbiche/safe/internal/runprobe"
+	"github.com/superbiche/safe/internal/wrapper"
 )
 
 // Delegate is the real program behind a gated name.
@@ -85,24 +84,24 @@ func (g *Gate) lookup(tool string, every bool) (path string, managed bool, err e
 		if !g.executable(candidate) {
 			continue
 		}
-		wrapped, marker, err := g.wrapper(candidate)
+		header, err := readWrapper(g.Path(candidate))
 		if err != nil {
 			return "", false, &unreadable{path: candidate}
 		}
-		if !wrapped {
+		if !header.Wrapper {
 			return candidate, false, nil
 		}
-		if tool != "mise" && marker == "mise" {
+		if tool != "mise" && header.Tool == "mise" {
 			return candidate, true, nil
 		}
 		// The only installation of a tool can sit where its wrapper goes: the
 		// installer moves it to <tool>.original. A tool further along PATH
 		// still wins, so that the version of a project is never overridden.
 		if original := candidate + ".original"; displaced == "" && unread == nil && g.executable(original) {
-			switch wrapped, _, err := g.wrapper(original); {
+			switch header, err := readWrapper(g.Path(original)); {
 			case err != nil:
 				unread = &unreadable{path: original, displaced: true}
-			case !wrapped:
+			case !header.Wrapper:
 				displaced = original
 			}
 		}
@@ -134,29 +133,12 @@ func (g *Gate) Wrapped(path string) bool {
 	if !g.executable(path) {
 		return false
 	}
-	wrapped, _, err := g.wrapper(path)
-	return err == nil && wrapped
+	header, err := readWrapper(g.Path(path))
+	return err == nil && header.Wrapper
 }
 
-var readHeader = runprobe.WrapperHeader
-
-// wrapper reads the marker of the generated wrappers. marker is the tool the
-// second line names.
-func (g *Gate) wrapper(path string) (wrapped bool, marker string, err error) {
-	lines, err := readHeader(g.Path(path))
-	if err != nil {
-		return false, "", err
-	}
-	for _, line := range lines {
-		wrapped = wrapped || bytes.Contains(line, []byte("# safe-gate-wrapper"))
-	}
-	if len(lines) == 2 && bytes.HasPrefix(lines[1], []byte("# safe-gate-wrapper ")) {
-		if at := bytes.LastIndex(lines[1], []byte(" tool=")); at >= 0 {
-			marker = string(lines[1][at+len(" tool="):])
-		}
-	}
-	return wrapped, marker, nil
-}
+// readWrapper is a variable for the tests of a failed read.
+var readWrapper = wrapper.Read
 
 // FindManager finds the real mise behind its shims. An entry of PATH that is
 // not absolute would make the gate start a file of the project as the manager:
