@@ -642,10 +642,42 @@ rm -rf "$WT/vendor" "$WT/node_modules" "$WT/packages/ui/node_modules"
 printf '{"name":"left-pad","version":"1.2.0"}\n' > "$MAIN/node_modules/left-pad/package.json"
 reuse "$WT"
 [[ "$RC" == "102" && -d "$WT/vendor" && ! -e "$WT/node_modules" ]] &&
-  grep -Fq 'vendor/ was reused before this refusal and stays in place' "$tmp/err.txt" ||
+  grep -Fq 'vendor/ was reused and stays in place' "$tmp/err.txt" ||
   { cat "$tmp/out.txt" "$tmp/err.txt" >&2; fail "a node refusal after the vendor/ reuse does not say vendor/ stays (rc=$RC)"; }
 [[ "$(wc -l < "$tmp/err.txt")" == "1" ]] || fail "the refusal is not one stderr line"
 pass "a refusal of the second ecosystem says the first one was reused and stays"
+
+# The other way round: a gap in vendor/ is the operator's to settle, and node_modules/ does not wait for it.
+printf '{"name":"left-pad","version":"1.3.0","bin":"cli.js"}\n' > "$MAIN/node_modules/left-pad/package.json"
+rm -rf "$WT/vendor"
+mv "$MAIN/vendor/autoload.php" "$tmp/autoload-aside"
+reuse "$WT"
+[[ "$RC" == "102" && ! -e "$WT/vendor" && -d "$WT/node_modules/left-pad" && "$(wc -l < "$tmp/err.txt")" == "1" ]] &&
+  grep -Fq 'node_modules/ was reused and stays in place' "$tmp/err.txt" ||
+  { cat "$tmp/out.txt" "$tmp/err.txt" >&2; fail "a gap in vendor/ held node_modules/ back, or did not end the command as one (rc=$RC)"; }
+mv "$tmp/autoload-aside" "$MAIN/vendor/autoload.php"
+pass "a gap in vendor/ ends the command as an operator decision, with node_modules/ reused"
+
+# No checkout has a vendor/: what has a source is reused, and what has none is named.
+mv "$MAIN/vendor" "$tmp/vendor-aside"
+for args in "" "--reuse-from $MAIN" "--dry-run"; do
+  rm -rf "$WT/node_modules" "$WT/packages/ui/node_modules"
+  # shellcheck disable=SC2086  # an option and its value, or nothing
+  reuse "$WT" $args
+  [[ "$RC" == "0" && ! -s "$tmp/err.txt" && ! -e "$WT/vendor" ]] && grep -Eq '^safe install: not reused: .* installed vendor/' <(tail -n 1 "$tmp/out.txt") ||
+    { cat "$tmp/out.txt" "$tmp/err.txt" >&2; fail "a vendor/ without a source blocked the node_modules reuse, or was not named (${args:-no option}, rc=$RC)"; }
+  [[ "$args" == --dry-run || -d "$WT/node_modules/left-pad" ]] || fail "node_modules/ was not reused (${args:-no option})"
+done
+pass "a tree without a source is named, and the other one is reused with exit 0"
+gate_log | grep -Fq "reuse:composer | $WT | GATE | non-tty | REFUSED_REUSE_NO_SOURCE" || fail "the gate log lacks the tree that was not reused"
+pass "the gate log keeps the tree that was not reused"
+
+rm -rf "$WT/node_modules" "$WT/packages/ui/node_modules"
+mv "$MAIN/node_modules" "$tmp/modules-aside"
+reuse "$WT"
+grep -Fq 'holds an installed node_modules/ for this package-lock.json' "$tmp/err.txt" || { cat "$tmp/err.txt" >&2; fail "the refusal does not name node_modules/"; }
+expect_refusal 100 'holds an installed vendor/ for this composer.lock' "nothing has a source: one refusal names both trees"
+mv "$tmp/modules-aside" "$MAIN/node_modules"; mv "$tmp/vendor-aside" "$MAIN/vendor"
 
 # Composer: pest's coverage cache is not a dependency. A test run in the
 # source writes it; it is neither copied nor part of the baseline, and a

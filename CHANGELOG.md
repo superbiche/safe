@@ -65,6 +65,8 @@
 
 - The report document of the npm project lane says when a named package has no Socket result because your settings leave it out of scope: its `unscored` member names the setting (a release older than the fresh window, `install.socket.mode` set to `never`, or an ecosystem that is not listed). Such a package was recorded as `clear`, like one Socket had looked at.
 
+- `safe install --reuse` reuses what has a source. In a project with `vendor/` and `node_modules/`, a tree that no other checkout holds stopped the whole command, and the other tree was not copied. It is now named in a `not reused:` line, and the command ends 0. A tree refused for another reason no longer holds the other one back either; the command still ends with that refusal.
+
 - `safe install --reuse` copies `vendor/pestphp/pest/.temp` as an empty directory. It left the directory out with the files a test run writes in it, and Pest, which expects it, then passed an empty cache directory to PHPUnit.
 
 - Security: `safe install --reuse` no longer lets a checkout choose a program for its git questions. A checkout whose own `.git/config` names a file monitor (`core.fsmonitor`) or a hooks directory had it run by the gate's git.

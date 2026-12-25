@@ -315,7 +315,10 @@ projects (`package.json` with `package-lock.json`, `npm-shrinkwrap.json`,
 installed the tree: npm, Yarn classic, Yarn Berry with `nodeLinker:
 node-modules`, pnpm or bun. A project with both is reused in one run, one
 ecosystem after the other; each reports and records its own outcome. An
-ecosystem whose tree already exists in the target is left as it is.
+ecosystem whose tree already exists in the target is left as it is. One with
+nothing to copy from (no checkout holds that tree for the same lockfile, or the
+one named with `--reuse-from` does not) is named in a `not reused:` line, and
+the command still ends 0 when the other tree was reused.
 
 ```bash
 cd <worktree>/<project>
@@ -410,8 +413,10 @@ Every successful reuse ends as `reused-existing-vendor` or
 `reuse:node`, `REUSED_EXISTING`, or `REUSED_EXISTING_OPERATOR_OVERRIDE` after an
 accepted gap). The receipt names the source checkout, the lockfile and its
 hash, the package count (and for Node the lockfile format and the trees), the
-integrity state and `audit: not run`. When a later ecosystem is refused, the
-refusal says which tree was already reused; it stays in place. The copied dependencies keep
+integrity state and `audit: not run`. When one ecosystem is refused for another
+reason than a missing source (a gap in its tree, its provenance), the other one
+is reused all the same and the command ends with that refusal, which says which
+tree was reused and stays in place. The copied dependencies keep
 whatever advisories they had; audit them with `safe audit repo-audit .`.
 Platform compatibility is not checked: the project's runtime (for example its
 container image) decides it.

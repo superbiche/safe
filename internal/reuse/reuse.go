@@ -44,19 +44,33 @@ type project struct {
 
 	dry, enabled bool
 	overrides    []string // the gaps the operator accepted
-	published    string   // what an earlier ecosystem of this run reused
+	published    string   // what this run reused
 }
 
-// refusal ends a reuse. An empty text means the program was asked to stop.
+// refusal ends the reuse of a tree. An empty text means the program was asked
+// to stop.
 type refusal struct {
 	code           int
 	decision, text string
+	absent         bool // there is no tree to copy: the other one is reused all the same
 }
 
 func (r *refusal) Error() string { return r.text }
 
 func refuse(decision, format string, args ...any) error {
-	return &refusal{host.Policy, decision, fmt.Sprintf(format, args...)}
+	return &refusal{code: host.Policy, decision: decision, text: fmt.Sprintf(format, args...)}
+}
+
+// noSource says that no checkout, or not the named one, has the tree to copy.
+func noSource(decision, format string, args ...any) error {
+	return &refusal{code: host.Policy, decision: decision, text: fmt.Sprintf(format, args...), absent: true}
+}
+
+func asRefusal(err error) *refusal {
+	if r, ok := errors.AsType[*refusal](err); ok {
+		return r
+	}
+	return &refusal{code: host.Policy, decision: "REFUSED_REUSE_FAILED", text: err.Error()}
 }
 
 // Run is "safe install --reuse". from is the checkout to copy from, empty to
@@ -73,14 +87,13 @@ func Run(h *host.Host, from string, dry bool) int {
 	if err == nil {
 		return 0
 	}
-	r, ok := errors.AsType[*refusal](err)
-	if !ok {
-		r = &refusal{host.Policy, "REFUSED_REUSE_FAILED", err.Error()}
+	r := asRefusal(err)
+	if r.decision != "" {
+		g.Log("reuse:"+p.ecosystem, p.target, r.decision, "")
 	}
-	g.Log("reuse:"+p.ecosystem, p.target, r.decision, "")
 	kept := ""
 	if p.published != "" {
-		kept = "; " + p.published + " was reused before this refusal and stays in place"
+		kept = "; " + p.published + " was reused and stays in place"
 	}
 	return h.Refuse(r.code, "safe: BLOCKED reuse — %s%s; details: safe explain", r.text, kept)
 }
@@ -110,7 +123,7 @@ func (p *project) run(from string) error {
 	// session without either learns it before any work.
 	p.enabled = p.g.Config("install", "reuse", "enabled") == true
 	if !p.enabled && !p.dry && !p.g.Host.OperatorTerminal() {
-		return &refusal{host.Operator, "REFUSED_REUSE_POLICY_OFF", "reuse of installed dependencies is not enabled on this host (install.reuse.enabled), so an operator confirms it at an interactive terminal; to allow: ask the operator to run it, or to enable the rule for this host"}
+		return &refusal{code: host.Operator, decision: "REFUSED_REUSE_POLICY_OFF", text: "reuse of installed dependencies is not enabled on this host (install.reuse.enabled), so an operator confirms it at an interactive terminal; to allow: ask the operator to run it, or to enable the rule for this host"}
 	}
 	if p.repository, p.prefix, err = p.identity(here); err == nil {
 		p.top, err = p.line(here, "rev-parse", "--show-toplevel")
@@ -136,16 +149,52 @@ func (p *project) run(from string) error {
 	for _, tree := range present {
 		p.say("safe install: %s/%s already exists; reuse never overwrites, so it is left as it is", here, tree)
 	}
-	for _, name := range todo {
+	return p.each(todo, from)
+}
+
+// each reuses one tree after the other. A tree with nothing to copy from is
+// named and holds the others back no more than one that is there already. Any
+// other refusal is that of the command, once every tree had its turn.
+func (p *project) each(ecosystems []string, from string) error {
+	var missing, refused []*refusal
+	for _, name := range ecosystems {
 		p.ecosystem, p.tree, p.source, p.primary, p.overrides = name, treeOf(name), "", "", nil
-		if err := p.one(from); err != nil {
+		err := p.one(from)
+		if p.ctx.Err() != nil {
 			return err
 		}
-		if !p.dry {
-			p.published = strings.TrimPrefix(p.published+" and "+p.tree+"/", " and ")
+		if err == nil {
+			if !p.dry {
+				p.published = strings.TrimPrefix(p.published+" and "+p.tree+"/", " and ")
+			}
+			continue
+		}
+		r := asRefusal(err)
+		p.g.Log("reuse:"+name, p.target, r.decision, "")
+		if r.absent {
+			missing = append(missing, r)
+		} else {
+			refused = append(refused, r)
 		}
 	}
-	return nil
+	if len(refused) == 0 && len(missing) < len(ecosystems) {
+		for _, r := range missing {
+			p.say("safe install: not reused: %s", r.text)
+		}
+		return nil
+	}
+	all := &refusal{code: host.Policy}
+	var texts []string
+	for _, r := range append(refused, missing...) {
+		if r.code == host.Operator {
+			all.code = host.Operator
+		}
+		if !slices.Contains(texts, r.text) {
+			texts = append(texts, r.text)
+		}
+	}
+	all.text = strings.Join(texts, "; and ")
+	return all
 }
 
 func treeOf(ecosystem string) string {
@@ -237,7 +286,7 @@ func (p *project) findSource(from string) error {
 			return nil
 		}
 	}
-	return refuse("REFUSED_REUSE_NO_SOURCE", "none of the %d other checkout(s) of this repository holds an installed %s/ for this %s (sha256 %s); to allow: install once in the main checkout, or name a checkout with --reuse-from",
+	return noSource("REFUSED_REUSE_NO_SOURCE", "none of the %d other checkout(s) of this repository holds an installed %s/ for this %s (sha256 %s); to allow: install once in the main checkout, or name a checkout with --reuse-from",
 		looked, p.tree, strings.Join(p.locks, " + "), p.lock[:12])
 }
 
@@ -261,15 +310,15 @@ func (p *project) checkSource() error {
 	}
 	if p.ecosystem == "composer" {
 		if !p.installedIn(source) {
-			return refuse("REFUSED_REUSE_SOURCE", "%s has no installed vendor/ (composer.lock and vendor/composer/installed.json are both required)", source)
+			return noSource("REFUSED_REUSE_SOURCE", "%s has no installed vendor/ (composer.lock and vendor/composer/installed.json are both required)", source)
 		}
 	} else {
 		if !exists(source + "/node_modules") {
-			return refuse("REFUSED_REUSE_SOURCE", "%s has no installed node_modules/", source)
+			return noSource("REFUSED_REUSE_SOURCE", "%s has no installed node_modules/", source)
 		}
 		// Its loader encodes paths of the checkout: a copy would lead back.
 		if exists(source+"/.pnp.cjs") || exists(source+"/.pnp.js") {
-			return refuse("REFUSED_REUSE_UNSUPPORTED", "%s is a Yarn Plug'n'Play install, which reuse does not cover; to allow: run the gated install (yarn install) in this checkout", source)
+			return noSource("REFUSED_REUSE_UNSUPPORTED", "%s is a Yarn Plug'n'Play install, which reuse does not cover; to allow: run the gated install (yarn install) in this checkout", source)
 		}
 	}
 	info, err := os.Lstat(source + "/" + p.tree)
@@ -282,11 +331,11 @@ func (p *project) checkSource() error {
 			if names == "" {
 				names = "no lockfile"
 			}
-			return refuse("REFUSED_REUSE_LOCK_MISMATCH", "%s carries %s and this project %s; different lockfiles are a new install, not a reuse", source, names, strings.Join(p.locks, ","))
+			return noSource("REFUSED_REUSE_LOCK_MISMATCH", "%s carries %s and this project %s; different lockfiles are a new install, not a reuse", source, names, strings.Join(p.locks, ","))
 		}
 	}
 	if lock, _ := p.lockDigest(source); lock != p.lock {
-		return refuse("REFUSED_REUSE_LOCK_MISMATCH", "%s differs between %s (sha256 %.12s) and this project (sha256 %.12s); a changed lockfile is a new install, not a reuse", strings.Join(p.locks, " + "), source, lock, p.lock)
+		return noSource("REFUSED_REUSE_LOCK_MISMATCH", "%s differs between %s (sha256 %.12s) and this project (sha256 %.12s); a changed lockfile is a new install, not a reuse", strings.Join(p.locks, " + "), source, lock, p.lock)
 	}
 	return nil
 }
@@ -385,7 +434,7 @@ func (p *project) gap(problem string) error {
 		}
 		return refuse("REFUSED_REUSE_DECLINED", "%s; declined at the terminal; nothing was copied", problem)
 	}
-	return &refusal{host.Operator, "REFUSED_REUSE_EVIDENCE", problem + "; to allow: reinstall in the source checkout, or the operator accepts it at an interactive terminal (safe install --reuse)"}
+	return &refusal{code: host.Operator, decision: "REFUSED_REUSE_EVIDENCE", text: problem + "; to allow: reinstall in the source checkout, or the operator accepts it at an interactive terminal (safe install --reuse)"}
 }
 
 func (p *project) store() string { return p.g.Host.Roots.Data + "/install/reuse" }
