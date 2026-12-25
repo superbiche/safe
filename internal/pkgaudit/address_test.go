@@ -74,14 +74,45 @@ func TestWhatIsAnAddress(t *testing.T) {
 	}
 }
 
-// The name beside an address is the one the operator blocked.
-func TestTheNameBesideAnAddressIsBlocked(t *testing.T) {
-	for _, spec := range []string{"left @ https://alice:word@files.example/left.whl", "left@https://files.example/left.whl", "Left @ https://files.example/left.whl"} {
+// Whatever stands beside a name, it is the one the operator blocked.
+func TestTheNameInASpecIsBlocked(t *testing.T) {
+	for _, spec := range []string{
+		"left @ https://alice:word@files.example/left.whl", "left@https://files.example/left.whl", "Left @ https://files.example/left.whl",
+		"left[extra] @ https://files.example/left.whl", "left[extra]==1.0", "left[one, two]@1.0", "left [extra] == 1.0", "left[extra]", "left>=1,<2", "left[extra]~=1.0", "Left; python_version < '3.9'",
+	} {
 		d := newDesk(t)
 		d.write("config/run/blocked.json", `{"packages":{"left":{"reason":"operator"}}}`)
 		if code, out, errOut := d.run(d.Package, spec, "--ecosystem", "python", "--gate", "install"); code != exitBlock {
 			t.Errorf("%s: %d\n%s%s", spec, code, out, errOut)
 		}
+	}
+	for _, spec := range []string{"@own/left@https://files.example/left.tgz", "@own/left@^1.0.0", "@own/left"} {
+		for _, private := range []bool{false, true} {
+			d := newDesk(t)
+			if private {
+				d.private("npm", "@own/*")
+			}
+			d.write("config/run/blocked.json", `{"packages":{"@own/left":{"reason":"operator"}}}`)
+			if code, errOut := d.gateNpm(spec); code != exitBlock {
+				t.Errorf("%s, private %v: %d\n%s", spec, private, code, errOut)
+			}
+		}
+	}
+}
+
+// OSV knows left, not left[extra].
+func TestTheExtrasOfAPythonPackageAreNotItsName(t *testing.T) {
+	for _, spec := range []string{"left[extra]==1.0.0", "left[one,two]@1.0.0", "left [extra] == 1.0.0"} {
+		d := newDesk(t)
+		d.answers["left@1.0.0"] = highAdvisory
+		if code, out, errOut := d.run(d.Package, spec, "--ecosystem", "python", "--gate", "install"); code != exitWarn {
+			t.Errorf("%s: %d, asked %q\n%s%s", spec, code, d.asked, out, errOut)
+		}
+	}
+	d := newDesk(t)
+	d.private("python", "own-lib")
+	if code, _, errOut := d.run(d.Package, "Own_Lib[extra]>=1", "--ecosystem", "python", "--gate", "install"); code != exitPrivateAsk || len(d.asked) > 0 {
+		t.Errorf("a private name: %d, asked %q\n%s", code, d.asked, errOut)
 	}
 }
 

@@ -1,7 +1,6 @@
 package pkgaudit
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -69,7 +68,7 @@ func (a *Auditor) examine(q *question) (*audit, error) {
 	t.readAdvisories()
 	t.custom = slices.ContainsFunc(q.sources, func(source string) bool { return !p.trusts(sourceURL(source), q.ecosystem) })
 	list := a.blocklist()
-	t.listing = verdict.Blocklist{Readable: list.readable, Reason: list.reason(q.ecosystem, cmp.Or(q.called, q.name)), Path: list.path}
+	t.listing = verdict.Blocklist{Readable: list.readable, Reason: list.reason(q.ecosystem, q.listed()), Path: list.path}
 	if a.ctx.Err() != nil {
 		return nil, errors.New("the audit was interrupted")
 	}

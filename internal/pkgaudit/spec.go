@@ -31,6 +31,9 @@ func splitSpec(spec string) (name, version string) {
 	return strings.TrimSpace(spec[:at]), strings.TrimSpace(spec[at+1:])
 }
 
+// left[extra]
+var pythonExtras = regexp.MustCompile(`^([^\[\s]+)\s*\[[^\]]*\]$`)
+
 // addressed separates what a spec with an address calls the package ("left @
 // https://...") from the address, which can hold a credential. It reads the
 // whole spec: the address can stand where a version does. The name is empty

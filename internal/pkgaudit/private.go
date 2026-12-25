@@ -1,7 +1,6 @@
 package pkgaudit
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -221,17 +220,17 @@ func (a *Auditor) privateLane(q *question) (code int, private bool) {
 	if view == nil {
 		return 0, false
 	}
-	m := view.Match(registeredAs(q.ecosystem), cmp.Or(q.called, q.name))
+	m := view.Match(registeredAs(q.ecosystem), q.listed())
 	if !isPrivate(m) {
 		return 0, false
 	}
 	p := a.privatePackage(view, q, m)
-	if q.addressed {
+	if q.called != "" {
 		p.about(q.called, redactCredentials(strings.TrimLeft(strings.TrimPrefix(q.spec, q.called), " @")))
 	} else if p.name == "" {
 		p.about(q.name, q.version)
 	}
-	if m.Lane == "private" && p.name == cmp.Or(q.called, q.name) {
+	if m.Lane == "private" && p.name == q.listed() {
 		p.match = &m
 	}
 	return a.finish(q.ecosystem, q.gate, q.json, *p), true
@@ -244,6 +243,9 @@ func conflict(m privtrust.Match) *privateAnswer {
 }
 
 func (a *Auditor) privatePackage(view *privtrust.View, q *question, m privtrust.Match) *privateAnswer {
+	if p := a.blocked(q.ecosystem, q.listed(), q.version); p != nil {
+		return p
+	}
 	if m.Lane == "conflict" {
 		return conflict(m)
 	}
@@ -256,9 +258,6 @@ func (a *Auditor) privatePackage(view *privtrust.View, q *question, m privtrust.
 	}
 	if q.ecosystem == "npm" {
 		q.version = strings.TrimPrefix(q.version, "v")
-	}
-	if p := a.blocked(q.ecosystem, q.name, q.version); p != nil {
-		return p
 	}
 	route := ""
 	var p *privateAnswer

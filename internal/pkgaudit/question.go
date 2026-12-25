@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -20,10 +21,11 @@ type question struct {
 	json      bool
 	selection selection
 	// addressed: the spec holds an address, which no public service is asked
-	// about. name is then the whole spec, and called the package's name beside
-	// the address, when there is one.
+	// about. name is then the whole spec.
 	addressed bool
-	called    string
+	// called is the package's name where name holds more: an address beside it,
+	// or a range of pip.
+	called string
 	// sources are the places the package can come from, empty for the public
 	// default of its ecosystem.
 	sources []string
@@ -44,13 +46,23 @@ func (a *Auditor) ask(p auditcli.PackageArgs) (*question, error) {
 	}
 	q.ecosystem = ecosystemName(p.Ecosystem)
 	q.name, q.version = splitSpec(p.Spec)
-	if name, version, ok := strings.Cut(p.Spec, "=="); ok && q.ecosystem == "python" {
-		// The way pip writes it. A name read with its version in it would be
-		// neither the private one nor the blocked one.
-		q.name, q.version = name, version
+	if q.ecosystem == "python" {
+		// The way pip writes a version. A name read with its version or its
+		// extras in it would be no package that anyone knows, so no advisory
+		// would name it and no list would block it.
+		if name, version, ok := strings.Cut(p.Spec, "=="); ok {
+			q.name, q.version = strings.TrimSpace(name), strings.TrimSpace(version)
+		}
+		q.name = pythonExtras.ReplaceAllString(q.name, "$1")
+		if name := requirementName.FindString(q.name); name != q.name {
+			q.called = name
+		}
 	}
 	if name, ok := addressed(q.ecosystem, p.Spec); ok {
 		q.addressed, q.called = true, name
+		if q.ecosystem == "python" {
+			q.called = requirementName.FindString(name)
+		}
 		q.name, q.version = p.Spec, "latest"
 	}
 	if p.Installer == "" {
@@ -67,3 +79,7 @@ func (a *Auditor) ask(p auditcli.PackageArgs) (*question, error) {
 }
 
 func (q *question) source() string { return sourceIdentity(q.sources) }
+
+// listed is what the lists of the operator name: the blocklist and the
+// private registrations.
+func (q *question) listed() string { return cmp.Or(q.called, q.name) }
