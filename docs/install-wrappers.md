@@ -712,6 +712,10 @@ abbreviated spellings — are routed through the gate for script-policy
 enforcement only (no audit, no project scan, no project lane). The hold is for
 npm alone: `pnpm`, `yarn` and `bun` keep their own policy on install scripts.
 
+A session without the operator does not change that policy either: `npm config set`, `delete`, `edit` or `fix` (and `npm set`) on the
+script policy or the package sources (`registry`, a scope's registry, a credential) of the operator's own npm configuration refuses
+with exit 102. The way out is the operator's terminal, or `--location=project` to set it for this project alone.
+
 - **By construction:** the gate asks the delegate `npm` once (from an empty
   scratch directory of the gate's own holding a minimal `package.json`, with
   `HOME` set to the record's home and without caller `npm_config_*`, `PREFIX`,
