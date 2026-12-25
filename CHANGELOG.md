@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe audit` now reads scoped and default registry settings from `pnpm-workspace.yaml` (`registries:` and `namedRegistries:`), `.yarnrc.yml` (`npmScopes` and `npmRegistryServer`), `bunfig.toml` / `.bunfig.toml`, and `~/.config/pnpm/rc` (walking upward from the project directory and checking the caller's home) instead of auditing packages routed only by those files as public npm packages. Unreadable or malformed manager config files fail closed.
+
 ## 2.0.1 - 2026-12-25
 
 - Project scans and the daily `safe audit socket-prefetch` no longer enter a network or cloud file system mounted under what they scan (NFS, SMB, sshfs, rclone, an automatic mount, ...), and name the directories they left out: in the output, in the summary and in the result document (`not_entered`). On a machine with a mounted cloud drive the daily run read the whole drive. A project there is scanned when you name its path.
