@@ -128,10 +128,20 @@ func (s *session) remove(paths ...string) {
 }
 
 // removeTree deletes directories of safe's with everything in them. One that is
-// a link loses the link only.
+// a link loses the link only. The clones of "safe ref" let nobody write.
 func (s *session) removeTree(dirs ...string) {
 	for _, dir := range dirs {
-		if err := os.RemoveAll(dir); err != nil {
+		err := os.RemoveAll(dir)
+		if errors.Is(err, fs.ErrPermission) {
+			filepath.WalkDir(filepath.Clean(dir), func(path string, entry fs.DirEntry, err error) error {
+				if entry != nil && entry.IsDir() {
+					os.Chmod(path, 0o700)
+				}
+				return nil
+			})
+			err = os.RemoveAll(dir)
+		}
+		if err != nil {
 			s.left = append(s.left, err.Error())
 		}
 	}

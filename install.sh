@@ -25,9 +25,9 @@ for ((i = 0; i < $#; i++)); do
 done
 [[ $home == /* ]] || home=$(unset HOME; printf %s ~)   # the home the system gives this user, whatever HOME says
 
-# The installed program knows what it installed.
+# The installed program knows what it installed. A relative path is for the program built below to refuse.
 installed=${bin:-$home/.local/bin}/safe-core
-if [[ $verb == self-uninstall && -x $installed ]] && "$installed" "$verb" --help >/dev/null 2>&1; then
+if [[ $verb == self-uninstall && $installed == /* && -x $installed ]] && "$installed" "$verb" --help >/dev/null 2>&1; then
   PATH=$caller_path exec "$installed" "$verb" "$@"
 fi
 

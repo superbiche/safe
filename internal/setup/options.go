@@ -24,7 +24,7 @@ The roots (home, bin, config, data, completions, cache, zshrc) are the defaults
 of the passwd home: ~/.local/bin, ~/.config/safe, ~/.local/share/safe, ...
 Another layout is given as arguments, never by a variable or by HOME. The
 installer writes the roots to safe-roots beside the programs, where every
-program of safe reads them. --print-record prints that record and writes
+program of safe reads them. --print-record prints that record and installs
 nothing. Changing the roots of an installation needs a typed confirmation at an
 operator terminal (exit 102 anywhere else).
 
