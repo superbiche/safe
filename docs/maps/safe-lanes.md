@@ -50,12 +50,8 @@ exists today, and what each lane builds on:
   project lane the scan gates nothing — it is a report. Named packages are
   audited as roots; their dependency closure is not audited before delegation
   ([#752](https://superbiche.fibery.io/Superbiche/Tasks/752)).
-- One differential lane: `npm dedupe` and `npm prune` are projected to a
-  lockfile in a scratch directory, the two lockfiles are diffed by
-  `safe-core lockdiff`, and only the introduced set is audited (one audit process per
-  introduced artifact; an entry kept at its version with another location or integrity is introduced). The project lane (on by default since 1.78.0, ticket
-  1641; built behind `install.project_lane` from 1.76.0) carries both verbs; this
-  path is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind, or the lane switched off) and was not deleted.
+- The npm project lane (on by default since 1.78.0, ticket 1641) judges `install`, `update`, `ci`, `dedupe` and `prune` on what they
+  introduce. The older path that compared two lockfiles for `dedupe` and `prune` alone is gone: their one-shot route is the project gate.
 - Severity rules (updated at 1.80.0, [ticket 2331](https://superbiche.fibery.io/Superbiche/Tasks/2331)): the band is the advisory
   database's own label when the record has one, the ecosystem's label next,
   the most severe CVSS vector only when there is no label; a CVE in CISA's

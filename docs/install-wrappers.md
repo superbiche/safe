@@ -325,57 +325,9 @@ with status `error` stops the command even with `--yes`. Partial coverage
 appears in the summary. A critical finding or a `BLOCK` verdict still
 refuses with exit 104.
 
-A lockfile-only `npm install` or `npm update` (`--package-lock-only` on the
-command line) is the way out of such a lockfile, so in a session with no
-operator it is judged on the lockfile it would write rather than refused
-(ticket 2479; with `install.project_lane` off — the lane, the default, judges
-these commands on what they introduce, and a command it hands to the one-shot
-route does not take this route: ticket 2758). Before anything is written: every source the
-arguments, `package.json` and `package-lock.json` name is a registry package,
-an `npm:` alias counting when its target is one and being audited as that
-target (one reading of an alias target, the project lane's: for the alias
-dependency of an installed lockfile entry the lane's own rule, under which the
-entry the alias reaches must be that package; `--allow-registry-aliases`
-extends the reading to the manifest and to the lockfile's root entry, for this
-route only) (no workspace root, no shrinkwrap); the npm that projects is 12 or later
-(older ones run a git dependency's preparation scripts while they resolve,
-`--ignore-scripts` or not); a scan of the root files alone finds the critical
-there (one in another lockfile of the project is not this command's to
-remove); the command is projected in a scratch copy as `npm dedupe` and
-`npm prune` are (the same `@npmcli/config` configuration audit and launcher
-parity check, scripts off, and npm's own configuration must read it as lockfile-only), with every npm run in the
-project and copy (the configuration and version questions and the projection, on
-both this route and the older lock-diff path of `npm dedupe` and `npm prune`, whose
-real command too) started with the one Node and npm the configuration audit loads,
-resolved once in the project by the lane's resolver (ticket 2881: never the shim,
-whose dispatch would send the projection back into the gate, and never the manager
-under npm's name, which would pick npm again in each directory; the caller's
-`NODE_OPTIONS` goes through the lane's rule first), with git off as the project lane
-runs npm (`--git=/bin/false --allow-git=none`, which the command's arguments
-must not undo), and npm, asked `npm prefix` with
-the command's own arguments inside the copy, must name the copy, so no
-spelling of a prefix or a global location moves it; every entry of the
-projected lockfile, changed or not, is bindable by the project lane's rule
-(`safe-core project-graph`) with the public registry as the only expected
-host: a tarball with its integrity at the canonical location, on
-registry.npmjs.org, of the very name and version the audit and the scans
-read, or a bundled entry its bound parent covers and whose name and version
-are those of the `package.json` in that parent's tarball (ticket 2601; below,
-**Bundled entries on these two routes**); a `resolved` or an alias's
-`name` that points elsewhere, a tarball on a registry configured for a scope,
-an entry with no integrity, or any other source, a link or a local directory
-included, stops the route (102); the projected lockfile is scanned afresh (no scan cache) and must carry no critical finding in npm
-dependencies (nor unattributed, nor in npm audit's own rows), with
-osv-scanner having read the lockfile and npm's own audit run at its root, and
-every scanner complete; every artifact it introduces passes the ordinary
-package audit, an entry kept at its version with another location or another
-integrity included. Then the judged
-`package.json` and `package-lock.json` are published by `safe-core
-project-bind --files-only`, which refuses when a project file changed since it
-was copied; npm does not run in the project, nothing is installed and no script
-runs. A projection that still carries a critical keeps the 102 refusal (a
-partial remediation does not pass), and the operator's terminal keeps its
-prompt.
+Such a lockfile is repaired on the npm project lane, which judges a command on what it introduces and never stops on an advisory
+that was already there (`npm install --package-lock-only` writes the lockfile alone). With `install.project_lane` off, a session
+with no operator is refused (102), and the operator's terminal keeps its prompt.
 
 A failed or partial scanner produces a warning. The install can still
 proceed when the verdict permits it. The preflight and the npm project
@@ -391,9 +343,7 @@ safe install: scanner coverage: osv-scanner partial, syft unavailable; that cove
 A missing or unreadable coverage section makes preflight coverage unknown.
 The reader skips unrelated inventory as it reads the document, so a report
 larger than 16 MiB can still supply coverage. If the reader itself fails or
-returns no answer, the preflight has no verdict. The projected lockfile
-check requires both status sections and refuses an unreadable scan with
-exit 100.
+returns no answer, the preflight has no verdict.
 
 A scan that produced **no verdict at all** is different, and it is one terminus
 whatever the cause (ruled 2026-11-17): the scan failed outright (a non-zero exit
@@ -641,8 +591,7 @@ install-time scripts and `binding.gyp` files are on disk in what the command put
 disk, and malice is read over the whole graph. A shape the lane cannot judge that is established (every
 file it comes from committed and unchanged: a recognised legacy lockfile, a source that is not a registry
 package, a committed `.npmrc` setting outside the allow-list) goes to the checks below after a
-`[lane: one-shot, …]` line for `install`, `update` and `ci`, as do the `install-test` families; `dedupe`
-and `prune` go to today's older differential path, which judges them where it can and refuses the rest in its own words, with no override of its own but the question on an artifact its audit does not speak for (below). A flag or environment setting, a failed guard, an npm without
+`[lane: one-shot, …]` line, as do the `install-test` families. A flag or environment setting, a failed guard, an npm without
 the capabilities the lane needs, `mise exec -- npm <lane command>`, `ci` or `prune` with `--package-lock-only` and the same
 shapes in uncommitted changes refuse with `[lane: project]`; a global command, in the plain form `-g` or
 `--global` only, keeps the checks below ([routing](configuration.md)). Private names matching an
@@ -650,32 +599,7 @@ operator-authorized private registry are judged inside the lane by their origin 
 sending them to public audit services, and the post-publication scan passes `--filter-private-npm`
 to `repo-audit` so private npm entries are filtered out of npm scanners (`npm audit` runs in a
 fresh directory holding only the filtered lockfile and manifest, with no `.npmrc`) while every other
-ecosystem in the project is still scanned and reported ([private registries](private-registries.md)). The older lock-diff path of `dedupe` and
-`prune` is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind) and their whole gate with the lane switched off; its configuration probes, scratch projection and real command start the one Node and npm the configuration audit loads, resolved once in the project by the lane's resolver (ticket 2881; never the shim itself, and never the version manager, which would pick npm by directory), in the delegate's environment (a launcher that is a program of its own, a file named `npm-cli.js` whose first line does not start `node` included, is started as it is, the Node beside it held first on its `PATH` by a directory that holds nothing else; no other `PATH` entry moves); a `NODE_OPTIONS` token outside the lane's list refuses (100) before the route's own npm and Node runs. For the gate's own Node-backed steps outside those routes (the project scan's `npm audit`, the private-registry scope query, the standing-pin `prefix`/`root` questions and the `scripts-allow` `npm --version` check — ticket 2906), the same allow-list filters `NODE_OPTIONS` without refusing (admitted tokens are carried, every other token and `npm_config_node_options` are dropped), while the delegated command keeps the caller's environment as it came. The Socket CLI and the scanners get no `NODE_OPTIONS` at all.
-
-**What the older lock-diff path compares.** Two lockfile entries are the same artifact when the name, the version, the
-source, the resolved location and the integrity are the same (`safe-core lockdiff`, ticket 2563). An entry that `npm dedupe`
-or `npm prune` keeps at its version and moves to another registry, or gives another integrity, is therefore introduced and
-audited, and so is a registry entry with no integrity, even when it was there before. The audit reads the public registry's
-package of that name and version, so each registry artifact the command introduces, or would fetch because `node_modules`
-lacks it, must be tied to it by its own entry: an integrity npm can compare; on `registry.npmjs.org`, the canonical tarball
-of that name and version; on another registry of npm's configuration, for a version the project's lockfile already holds,
-the integrity recorded there. An artifact that is not tied refuses 102 on one line that names it, with nothing run. At the
-operator's terminal one question covers all of them, for that command alone; a no refuses 100.
-
-A bundled entry (`inBundle: true`, no location) is compared by the artifact that carries it, name, version, location and
-integrity (ticket 2601): when the parent changes, what it bundles is introduced and audited, even at the same version. The
-same parent installed at another path carries the same bundle. An introduced bundled entry that no registry artifact covers
-is still refused as one that is not a registry artifact.
-
-**Bundled entries on these two routes.** The older lock-diff path and the lockfile-only route hold every bundled entry of the
-lockfile the command would write to the tarball that carries it, as the project lane does (`safe-core project-bundles`,
-[configuration](configuration.md)): the route's npm fetches the tarball of each package that bundles others, with the
-configuration of the projection, and the tarball's bytes must match the lockfile's integrity before its content is read. An entry
-the tarball does not hold with that name and version refuses 102 with nothing run or written; `dedupe` and `prune` put it in the
-same question at the operator's terminal as an artifact that is not tied. A tarball that could not be fetched or read is
-audit-infrastructure breakage: 102 unattended, one question for that command at the operator's terminal, 100 when the answer
-is no.
+ecosystem in the project is still scanned and reported ([private registries](private-registries.md)). For the gate's own Node-backed steps outside the lane (the project scan's `npm audit`, the private-registry scope query, the standing-pin `prefix`/`root` questions and the `scripts-allow` `npm --version` check — ticket 2906), the lane's allow-list filters `NODE_OPTIONS` without refusing (admitted tokens are carried, every other token and `npm_config_node_options` are dropped), while the delegated command keeps the caller's environment as it came. The Socket CLI and the scanners get no `NODE_OPTIONS` at all.
 
 When an operator-authorized private registry exists, project operations also
 check the origin binding of their private identities before delegating
@@ -787,6 +711,10 @@ install route — `rebuild` (`rb`), `edit`, `link` (`ln`), `patch`, `uninstall`
 abbreviated spellings — are routed through the gate for script-policy
 enforcement only (no audit, no project scan, no project lane). The hold is for
 npm alone: `pnpm`, `yarn` and `bun` keep their own policy on install scripts.
+
+A session without the operator does not change that policy either: `npm config set`, `delete`, `edit` or `fix` (and `npm set`) on the
+script policy or the package sources (`registry`, a scope's registry, a credential) of the operator's own npm configuration refuses
+with exit 102. The way out is the operator's terminal, or `--location=project` to set it for this project alone.
 
 - **By construction:** the gate asks the delegate `npm` once (from an empty
   scratch directory of the gate's own holding a minimal `package.json`, with

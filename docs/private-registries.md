@@ -111,14 +111,7 @@ operator's user or global npmrc. Safe discovers variable names through the
 selected npm's config loader and passes the set values in the lane's process
 environment. The pipe and process environment carry the bytes in memory.
 Safe keeps them out of launch arguments, environment files, and audit records.
-Npm expands the reference and decides when to send the credential. The older
-differential path (`npm dedupe`, `npm prune` on the one-shot route or with
-`install.project_lane` off) and the lockfile-only remediation route (with
-`install.project_lane` off) also accept environment-backed credential
-references in the operator's default user or global npmrc, auditing npm's
-loaded configuration through `@npmcli/config` instead of text-scanning `.npmrc`
-files (see [configuration](configuration.md)).
-
+Npm expands the reference and decides when to send the credential.
 Go uses `GOAUTH` (default `~/.netrc`). Pip and uv use `~/.netrc` or the inline
 credentials of the argv index URL. Under Python isolation, a credential kept
 in a pip or uv configuration file is unavailable to the manager, so use
@@ -174,9 +167,7 @@ Each allow or refusal also writes a `private_registry` event to the verdict log
 
 The lane runs before the package manager is delegated to:
 
-- **npm, explicit specs and `-g`.** The scope mapping check. With the older
-  differential path (the one-shot route of `dedupe` and `prune`), the projected lockfile entries of the name are
-  checked too.
+- **npm, explicit specs and `-g`.** The scope mapping check.
   On the project lane (the gate of npm project commands unless the operator switched it off with `install.project_lane`), trusted private
   origins are handled directly by the lane (ticket 1653). `safe-core` reads the
   private-registry stores (`private-registries.json`, `private-follow-state.json`,
