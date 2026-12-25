@@ -167,7 +167,7 @@ func (c *collector) osv(files []string) (doc osvResult, counts map[string]int) {
 	audittool.Verbosef(c.h, "osv-scanner=%s lockfiles=%d dropped=%d", scanner, len(scannable), len(dropped))
 	var failed []string
 	if len(scannable) > 0 {
-		doc.Results, failed = c.osvFiles(scanner, scannable)
+		doc.Results, failed = c.osvFiles(scanner, scannable, origin)
 		if len(failed) == len(scannable) {
 			return osvResult{Results: []json.RawMessage{}, Error: "osv-scanner failed"}, nil
 		}
@@ -208,10 +208,26 @@ func (c *collector) osv(files []string) (doc osvResult, counts map[string]int) {
 	return doc, counts
 }
 
+// hasNoPackages reports whether stderr carries osv-scanner's empty-scan line
+// without an extractor or enricher error whose path might contain those words.
+func hasNoPackages(stderr []byte) bool {
+	found := false
+	for line := range lines(stderr) {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "Error running ") || strings.Contains(trimmed, "extraction failed") {
+			return false
+		}
+		if trimmed == noPackages || strings.HasPrefix(trimmed, noPackages+",") {
+			found = true
+		}
+	}
+	return found
+}
+
 // osvFiles scans the files together. A scanner that stops at one file loses
 // the others, so the files are then scanned one by one, and failed names those
 // it cannot read.
-func (c *collector) osvFiles(scanner string, files []string) (results []json.RawMessage, failed []string) {
+func (c *collector) osvFiles(scanner string, files []string, origin map[string]string) (results []json.RawMessage, failed []string) {
 	scan := func(files []string) ([]json.RawMessage, bool) {
 		// --all-packages: a lockfile whose packages are all clean must not look
 		// like one the scanner found empty.
@@ -220,17 +236,22 @@ func (c *collector) osvFiles(scanner string, files []string) (results []json.Raw
 			args = append(args, "--lockfile="+file)
 		}
 		out, stderr, code := output(c.tools.Probed(c.ctx, scanner, args...))
-		// The output decides, never the status: a finding is a failure status,
-		// and a scanner that wrote nothing can end well.
+		// osv-scanner documents 0 (clean), 1 (findings) and 128 (no packages).
+		// With --all-packages, error exits such as 127 still emit results with
+		// empty vulnerabilities, so only 0 and 1 carry a completed result.
 		var doc struct{ Results []json.RawMessage }
-		if json.Unmarshal(out, &doc) == nil && doc.Results != nil {
+		if (code == 0 || code == 1) && json.Unmarshal(out, &doc) == nil && doc.Results != nil {
 			return doc.Results, true
 		}
-		if bytes.Contains(stderr, []byte(noPackages)) {
+		if code == 128 && hasNoPackages(stderr) {
 			return nil, true
 		}
 		if len(files) == 1 {
-			audittool.Warnf(c.h, "osv-scanner failed (exit %d)", code)
+			name := origin[files[0]]
+			if name == "" {
+				name = files[0]
+			}
+			audittool.Warnf(c.h, "osv-scanner failed for %s (exit %d)", name, code)
 			audittool.Warnf(c.h, "osv-scanner stderr: %s", audittool.Clean(extract(stderr, 240)))
 		}
 		return nil, false

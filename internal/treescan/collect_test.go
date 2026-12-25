@@ -110,6 +110,63 @@ printf '{"results":[{"source":{"path":"%s"},"packages":[{},{}]}]}' "$f"; exit 1`
 	}
 }
 
+func TestOsvErrorExitWithAllPackagesOutputIsNotClean(t *testing.T) {
+	m := newMachine(t)
+	// With --all-packages, osv-scanner exits 127 on an API outage while still
+	// printing results with no vulnerabilities.
+	m.stub(t, "osv-scanner", `for arg; do case "$arg" in --lockfile=*) f=${arg#--lockfile=} ;; esac; done
+echo "Error running vulnmatch/osvdev enricher: connection refused" >&2
+printf '{"results":[{"source":{"path":"%s"},"packages":[{"package":{"name":"left-pad","version":"1.3.0"}}]}]}' "$f"
+exit 127`)
+	c := m.collector(t, nil)
+	base := t.TempDir()
+	good := write(t, filepath.Join(base, "package-lock.json"), npmLock)
+	doc, counts := c.osv([]string{good})
+	if doc.Error == "" || counts != nil {
+		t.Fatalf("API failure reported clean: %+v %v", doc, counts)
+	}
+	hasAll(t, "stderr", m.stderr(t), good, "exit 127")
+
+	// In a multi-lockfile batch, one unreadable file exits 127 while stdout
+	// still carries the readable file. The batch must retry per file and mark
+	// the unreadable file as partial rather than ok.
+	m.stub(t, "osv-scanner", `bad=0
+for arg; do
+  case "$arg" in
+    --lockfile=*bad*) bad=1 ;;
+    --lockfile=*) f=${arg#--lockfile=} ;;
+  esac
+done
+if [ "$bad" = 1 ]; then
+  echo "extraction failed on specified lockfile" >&2
+  [ -n "$f" ] && printf '{"results":[{"source":{"path":"%s"},"packages":[{}]}]}' "$f"
+  exit 127
+fi
+printf '{"results":[{"source":{"path":"%s"},"packages":[{}]}]}' "$f"
+exit 0`)
+	bad := write(t, filepath.Join(base, "bad", "yarn.lock"), "{")
+	doc, counts = c.osv([]string{good, bad})
+	if doc.Error != "" || doc.Partial == "" || len(doc.Results) != 1 || counts[good] != 1 {
+		t.Fatalf("partial batch failure: %+v %v", doc, counts)
+	}
+	hasAll(t, "partial note", doc.Partial, "yarn.lock")
+	hasAll(t, "stderr", m.stderr(t), bad)
+}
+
+func TestOsvEmptyPhraseInPathIsNotACleanScan(t *testing.T) {
+	m := newMachine(t)
+	m.stub(t, "osv-scanner", `for arg; do case "$arg" in --lockfile=*) f=${arg#--lockfile=} ;; esac; done
+printf 'Error running javascript/packagelockjson extractor: %s: could not extract: unexpected end of JSON input\n' "$f" >&2
+exit 127`)
+	c := m.collector(t, nil)
+	base := t.TempDir()
+	lock := write(t, filepath.Join(base, "No package sources found", "package-lock.json"), "{")
+	doc, counts := c.osv([]string{lock})
+	if doc.Error == "" || counts != nil {
+		t.Fatalf("path carrying the empty-scan phrase was read as clean: %+v %v", doc, counts)
+	}
+}
+
 func TestTheReportSetsTheCountsOfTheScannersSideBySide(t *testing.T) {
 	base := "/project"
 	files := []string{base + "/go.mod", base + "/web/bun.lockb", base + "/web/yarn.lock"}
