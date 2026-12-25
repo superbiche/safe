@@ -128,27 +128,32 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	if c.line.verb == "run" && c.standsAlone() {
 		return &lane.Stop{Route: lane.HandOver}
 	}
-	if name := startup(r.Gate.Host.Caller, r.Project); name != "" {
+	scope := enclosingWorkspace(r.Project)
+	if name := startup(r.Gate.Host.Caller, scope); name != "" {
 		return c.beyond(r, "the environment variable "+name+", which names a place in the project, or a relative one, that uv reads when it starts")
 	}
 	c.rt = runtime{run: r}
-	uv, err := c.rt.find("uv")
-	switch {
-	case err == errNoUV:
-		return &lane.Stop{Code: 127, Line: "safe: gate: uv: command not found (" + err.Error() + ")"}
-	case err != nil:
-		return c.here(r, err.Error())
+	if stop := c.findUV(r, scope); stop != nil {
+		return stop
 	}
-	c.rt.uv = uv
 	if stop := r.Prepare(); stop != nil {
 		return stop
 	}
 	if r.Storage.Prepare("uv-cache", "state") != nil {
 		return lane.Broken("safe's lane storage cannot be established as private", "fix the safe data directory and retry — safe doctor")
 	}
-	c.rt.environment(r.Storage.Dir("uv-cache"), false, nil)
+	c.rt.environmentFor(scope, r.Storage.Dir("uv-cache"), false, nil)
 	if stop := c.findRoot(r); stop != nil {
 		return stop
+	}
+	if r.Project != scope {
+		if name := startup(r.Gate.Host.Caller, r.Project); name != "" {
+			return c.beyond(r, "the environment variable "+name+", which names a place in the project, or a relative one, that uv reads when it starts")
+		}
+		if stop := c.findUV(r, r.Project); stop != nil {
+			return stop
+		}
+		c.rt.environment(r.Storage.Dir("uv-cache"), false, nil)
 	}
 	if oneShot(r) {
 		return r.OneShot("the operator put this project on the one-shot route (safe run one-shot-project list)")
@@ -183,6 +188,22 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 			return lane.Broken("cannot prepare lane storage", "fix temporary storage and retry")
 		}
 	}
+	return nil
+}
+
+// findUV resolves uv on PATH through lane.Program, rejecting any binary inside
+// scope or outside a version manager's installation directory.
+func (c *command) findUV(r *lane.Run, scope string) *lane.Stop {
+	uv, why := lane.Program(r.Gate, r.Child, "uv", scope)
+	switch {
+	case why != "":
+		return r.Unsupported(why)
+	case uv == "":
+		return &lane.Stop{Code: 127, Line: "safe: gate: uv: command not found (" + errNoUV.Error() + ")"}
+	case lane.Inside(uv, scope):
+		return r.Unsupported("a uv that PATH finds in the project or through a relative entry")
+	}
+	c.rt.uv = uv
 	return nil
 }
 

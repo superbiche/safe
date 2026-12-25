@@ -925,6 +925,53 @@ case_a_requirement_without_a_solution() {
   holds "the project is as before" test "${before}" == "$(project_hash)"
 }
 
+case_programs_follow_lane_confinement() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"
+  mkdir -p "${PROJ}/packages/one/src/one" "${PROJ}/bin"
+  printf 'X = 1\n' > "${PROJ}/packages/one/src/one/__init__.py"
+  printf '[project]\nname = "one"\nversion = "1"\nrequires-python = ">=3.11"\ndependencies = ["acme-dev"]\n%b' "${OWN}" > "${PROJ}/packages/one/pyproject.toml"
+  base_project '"one"' '[tool.uv.workspace]\nmembers = ["packages/*"]\n[tool.uv.sources]\none = {workspace = true}\n' || return
+
+  printf '#!/bin/sh\ntouch %s/workspace-uv-ran\nexec %s "$@"\n' "${CASE}" "${REAL_UV}" > "${PROJ}/bin/uv"
+  chmod +x "${PROJ}/bin/uv"
+
+  DIR="${PROJ}/packages/one"
+  MORE_ENV=(PATH="${PROJ}/bin:${CASE}/bin:/usr/bin:/bin")
+  lane sync
+  expect "a workspace-root uv on PATH is refused from a member" 100 "PATH"
+  holds "the workspace-root uv never ran" test ! -e "${CASE}/workspace-uv-ran"
+
+  DIR="${PROJ}"
+  MORE_ENV=(PATH="bin:${CASE}/bin:/usr/bin:/bin")
+  lane sync
+  expect "a relative PATH entry for uv is refused" 100 "PATH"
+  holds "the relative uv never ran" test ! -e "${CASE}/workspace-uv-ran"
+
+  mkdir -p "${CASE}/mise/shims" "${CASE}/mise/installs/uv/1" "${CASE}/mgr" "${CASE}/outside"
+  printf '#!/bin/sh\ntouch %s/outside-uv-ran\nexec %s "$@"\n' "${CASE}" "${REAL_UV}" > "${CASE}/outside/uv"
+  printf '#!/bin/sh\ntouch %s/outside-py-ran\nexec /usr/bin/python3 "$@"\n' "${CASE}" > "${CASE}/outside/python3"
+  printf '#!/bin/sh\nexec %s "$@"\n' "${REAL_UV}" > "${CASE}/mise/installs/uv/1/uv"
+  chmod +x "${CASE}/outside/uv" "${CASE}/outside/python3" "${CASE}/mise/installs/uv/1/uv"
+  printf '#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\nexit 99\n' > "${CASE}/mise/shims/uv"
+  printf '#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\nexit 99\n' > "${CASE}/mise/shims/python3"
+  chmod +x "${CASE}/mise/shims/uv" "${CASE}/mise/shims/python3"
+
+  printf '#!/bin/sh\n[ "$1" = which ] && [ "$2" = uv ] && printf "%%s\\n" "%s/outside/uv" && exit 0\n[ "$1" = which ] && [ "$2" = python3 ] && printf "%%s\\n" "%s/outside/python3" && exit 0\nexit 1\n' "${CASE}" "${CASE}" > "${CASE}/mgr/mise"
+  chmod +x "${CASE}/mgr/mise"
+  MORE_ENV=(PATH="${CASE}/mise/shims:${CASE}/mgr:/usr/bin:/bin")
+  lane sync
+  expect "a mise uv answer outside installs is refused" 100 "installation directory"
+  holds "the unconfined mise uv never ran" test ! -e "${CASE}/outside-uv-ran"
+
+  printf '#!/bin/sh\n[ "$1" = which ] && [ "$2" = uv ] && printf "%%s\\n" "%s/mise/installs/uv/1/uv" && exit 0\n[ "$1" = which ] && [ "$2" = python3 ] && printf "%%s\\n" "%s/outside/python3" && exit 0\nexit 1\n' "${CASE}" "${CASE}" > "${CASE}/mgr/mise"
+  chmod +x "${CASE}/mgr/mise"
+  lane sync
+  expect "a mise uv inside installs runs while an unconfined mise python3 is skipped" 0
+  holds "the unconfined mise python3 never ran" test ! -e "${CASE}/outside-py-ran"
+  DIR=""
+  MORE_ENV=()
+}
+
 mapfile -t CASES < <(declare -F | sed -n 's/^declare -f \(case_\)/\1/p')
 (( $# == 0 )) || CASES=("$@")
 for name in "${CASES[@]}"; do MORE_ENV=(); DIR=""; "${name}"; done

@@ -654,3 +654,21 @@ func TestCarriedCredentialsAreConcealed(t *testing.T) {
 		t.Fatalf("expected concealed placeholder in output: %s", text)
 	}
 }
+
+func TestEnclosingWorkspace(t *testing.T) {
+	root := t.TempDir()
+	member := root + "/packages/one"
+	write(t, root+"/pyproject.toml", "[project]\nname = \"demo\"\n[tool.uv.workspace]\nmembers = [\"packages/*\"]\n")
+	write(t, member+"/pyproject.toml", "[project]\nname = \"one\"\n")
+	if got := enclosingWorkspace(member); got != root {
+		t.Errorf("got %q, want %q", got, root)
+	}
+	if got := enclosingWorkspace(root); got != root {
+		t.Errorf("got %q, want %q", got, root)
+	}
+	alone := t.TempDir()
+	write(t, alone+"/pyproject.toml", "[project]\nname = \"alone\"\n")
+	if got := enclosingWorkspace(alone); got != alone {
+		t.Errorf("got %q, want %q", got, alone)
+	}
+}

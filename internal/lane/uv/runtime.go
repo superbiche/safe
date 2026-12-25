@@ -4,7 +4,6 @@ package uv
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/laneredact"
@@ -41,53 +41,6 @@ type runtime struct {
 }
 
 var errNoUV = errors.New("no non-wrapper uv on PATH, or none that answers in this project")
-
-// unfit is a uv that is there and that the lane cannot follow.
-type unfit struct{ why string }
-
-func (u unfit) Error() string { return u.why }
-
-// find is the real file behind a name on the caller's PATH. Behind a version
-// manager's shim, the manager says which one it runs in the project. A program
-// that lies in the project is the project's, and nothing of that is judged
-// yet.
-func (rt *runtime) find(tool string) (string, error) {
-	g := rt.run.Gate
-	path, managed, err := g.Lookup(tool)
-	if err != nil {
-		return "", errNoUV
-	}
-	if managed {
-		manager, found, refusal := g.FindManager()
-		if refusal != nil {
-			return "", unfit{refusal.Reason}
-		}
-		if !found {
-			return "", errNoUV
-		}
-		cmd := g.Host.AsCaller(context.Background(), manager, "which", tool)
-		var answer bytes.Buffer
-		cmd.Dir, cmd.Stdout = rt.run.Project, &answer
-		if rt.run.Child(cmd, managerLimit) != 0 {
-			return "", errNoUV
-		}
-		path = strings.TrimRight(answer.String(), "\n")
-	}
-	real, err := filepath.EvalSymlinks(g.Path(path))
-	if err == nil {
-		real, err = filepath.Abs(real)
-	}
-	if err != nil || !plainProgram(real) {
-		return "", errNoUV
-	}
-	if lane.Inside(real, rt.run.Project) {
-		return "", unfit{"a " + tool + " that lies in the project"}
-	}
-	return real, nil
-}
-
-// managerLimit ends a manager that waits for something.
-const managerLimit = time.Minute
 
 func plainProgram(path string) bool {
 	info, err := os.Stat(path)
@@ -157,8 +110,12 @@ func (c *command) StartupInput(r *lane.Run) bool {
 // decides are decided here, so that the project's own cannot move uv's cache
 // or have it fetch an interpreter.
 func (rt *runtime) environment(cache string, keyring bool, credentials []string) {
+	rt.environmentFor(rt.run.Project, cache, keyring, credentials)
+}
+
+func (rt *runtime) environmentFor(project, cache string, keyring bool, credentials []string) {
 	caller := rt.run.Gate.Host.Caller
-	rt.cache, rt.env = cache, []string{"PATH=" + rt.path()}
+	rt.cache, rt.env = cache, []string{"PATH=" + rt.path(project)}
 	for _, name := range caller.Names() {
 		if slices.Contains(carriedNames, name) || strings.HasPrefix(name, "LC_") || slices.Contains(credentials, name) ||
 			keyring && slices.Contains(keyringNames, name) {
@@ -169,17 +126,20 @@ func (rt *runtime) environment(cache string, keyring bool, credentials []string)
 			}
 		}
 	}
-	rt.env = append(rt.env, "UV_CACHE_DIR="+cache, "UV_PYTHON_DOWNLOADS=never", "UV_NO_PROGRESS=1", "UV_LINK_MODE="+linkMode(cache, rt.run.Project),
+	rt.env = append(rt.env, "UV_CACHE_DIR="+cache, "UV_PYTHON_DOWNLOADS=never", "UV_NO_PROGRESS=1", "UV_LINK_MODE="+linkMode(cache, project),
 		"NO_COLOR=1", "UV_NO_WRAP=1",
 		// A clone is no way to a package of the lane, and git never asks.
 		"GIT_ALLOW_PROTOCOL=https", "GIT_TERMINAL_PROMPT=0")
+	if rt.python != "" {
+		rt.env = append(rt.env, "UV_PYTHON="+rt.python)
+	}
 }
 
 // path is where uv looks for interpreters and for the keyring: the caller's
 // PATH, without what lies in the project. A version manager's shims answer by
 // the directory they are started in, so the interpreter the manager has for
 // the project takes their place.
-func (rt *runtime) path() string {
+func (rt *runtime) path(project string) string {
 	var dirs []string
 	add := func(dir string) {
 		if !slices.Contains(dirs, dir) {
@@ -188,12 +148,14 @@ func (rt *runtime) path() string {
 	}
 	for _, dir := range filepath.SplitList(rt.run.Gate.Host.Caller.Get("PATH")) {
 		real := lane.Physical(dir)
-		if !filepath.IsAbs(dir) || real == "" || lane.Inside(real, rt.run.Project) {
+		if !filepath.IsAbs(dir) || real == "" || lane.Inside(real, project) {
 			continue
 		}
-		if target, err := filepath.EvalSymlinks(real + "/python3"); err == nil && filepath.Base(target) == "mise" {
-			if python, err := rt.find("python3"); err == nil {
-				add(filepath.Dir(python))
+		if isMiseShimDir(rt.run.Gate, real) {
+			if python, why := lane.Program(rt.run.Gate, rt.run.Child, "python3", project); why == "" && python != "" && !lane.Inside(python, project) {
+				if target, err := filepath.EvalSymlinks(python); err == nil && filepath.Base(target) != "mise" {
+					add(filepath.Dir(python))
+				}
 			}
 			continue
 		}
@@ -203,6 +165,19 @@ func (rt *runtime) path() string {
 		add(dir)
 	}
 	return strings.Join(dirs, ":")
+}
+
+func isMiseShimDir(g *gate.Gate, dir string) bool {
+	for _, name := range []string{"python3", "python"} {
+		p := dir + "/" + name
+		if target, err := filepath.EvalSymlinks(p); err == nil && filepath.Base(target) == "mise" {
+			return true
+		}
+		if g.Wrapped(p) {
+			return true
+		}
+	}
+	return false
 }
 
 // linkMode is how uv brings files from the cache into a tree. A hard link
