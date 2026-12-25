@@ -2,10 +2,11 @@ package audittool
 
 import (
 	"fmt"
+	"strings"
+	"unicode"
 
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/laneredact"
-	"github.com/superbiche/safe/internal/scanreport"
 )
 
 // Errorf prints one line of the auditor on stderr, in the color of an error.
@@ -36,4 +37,12 @@ func say(h *host.Host, color, format string, args ...any) {
 
 // Clean makes a value of a package, a registry or a project safe to print on
 // one line.
-func Clean(value string) string { return scanreport.OneLine(value) }
+func Clean(value string) string {
+	value = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r) {
+			return -1
+		}
+		return r
+	}, value)
+	return strings.Join(strings.FieldsFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
+}

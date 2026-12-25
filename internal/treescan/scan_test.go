@@ -340,3 +340,26 @@ func TestDiffMakesTheFirstScanItNeeds(t *testing.T) {
 	}
 	hasAll(t, "stderr", m.stderr(t), "unsupported --since value: not a date")
 }
+
+func TestScanAppliesKEVCatalogToOSVSeverity(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	m.stub(t, "osv-scanner", `[ "$1" != --version ] || { echo osv 2.0.0; exit; }
+printf '{"results":[{"packages":[{"package":{"name":"left-pad","version":"1.3.0","ecosystem":"npm"},"vulnerabilities":[{"id":"GHSA-test-1","aliases":["CVE-2026-4242"],"database_specific":{"severity":"MODERATE"}}]}]}]}'
+exit 1`)
+	project := m.project(t)
+	now := strconv.FormatInt(time.Now().Unix(), 10)
+	write(t, m.data+"/ioc/catalogs/cisa-kev.json", `{"count":1,"vulnerabilities":[{"cveID":"CVE-2026-4242"}]}`)
+	write(t, m.data+"/ioc/catalogs/cisa-kev-fetched", now+"\n")
+	out := m.dir + "/kev.json"
+	if code := Scan(m.h, "repo-audit", []string{project, "--deps-only", "--no-cache", "--result-out", out}); code != 0 {
+		t.Fatalf("exit %d: %s", code, m.stderr(t))
+	}
+	var report scanreport.Report
+	if err := json.Unmarshal([]byte(read(t, out)), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.CVE.High != 1 || report.CVE.Medium != 0 {
+		t.Fatalf("KEV-listed advisory not raised to high: %+v", report.CVE.Bands)
+	}
+}
