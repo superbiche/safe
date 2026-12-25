@@ -13,15 +13,17 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/privtrust"
 )
 
 // goEnv is what "go env" says of where the modules of a command come from.
 type goEnv struct {
 	GOMOD, GOWORK, GOMODCACHE, GOFLAGS, GOTOOLCHAIN, GOVERSION string
 	GOPROXY, GONOPROXY, GONOSUMDB, GOPRIVATE, GOSUMDB          string
+	GOENV, GOROOT                                              string
 }
 
-var envNames = []string{"GOMOD", "GOWORK", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN", "GOVERSION", "GOPROXY", "GONOPROXY", "GONOSUMDB", "GOPRIVATE", "GOSUMDB"}
+var envNames = []string{"GOMOD", "GOWORK", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN", "GOVERSION", "GOPROXY", "GONOPROXY", "GONOSUMDB", "GOPRIVATE", "GOSUMDB", "GOENV", "GOROOT"}
 
 // replaceEnv deletes any existing entry whose key is set in overrides and
 // appends overrides.
@@ -51,7 +53,48 @@ func (c *command) ask(more ...string) (env goEnv, ok bool) {
 	cmd.Dir = c.dir
 	cmd.Env = replaceEnv(cmd.Env, append([]string{"GOTOOLCHAIN=local"}, more...))
 	out, err := cmd.Output()
-	return env, err == nil && json.Unmarshal(out, &env) == nil
+	if err != nil || json.Unmarshal(out, &env) != nil {
+		return env, false
+	}
+	if len(more) == 0 {
+		// ask passes GOTOOLCHAIN=local so "go env" never downloads a toolchain;
+		// recover the caller's real GOTOOLCHAIN from the environment and env files.
+		env.GOTOOLCHAIN = c.effectiveToolchain(env)
+	}
+	return env, true
+}
+
+func (c *command) effectiveToolchain(env goEnv) string {
+	if v := c.gate.Host.Caller.Get("GOTOOLCHAIN"); v != "" {
+		return v
+	}
+	if env.GOENV != "" && env.GOENV != "off" {
+		if v := readGoEnvKey(env.GOENV, "GOTOOLCHAIN"); v != "" {
+			return v
+		}
+	}
+	if env.GOROOT != "" {
+		if v := readGoEnvKey(filepath.Join(env.GOROOT, "go.env"), "GOTOOLCHAIN"); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func readGoEnvKey(file, key string) string {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	prefix := key + "="
+	val := ""
+	for line := range strings.Lines(string(raw)) {
+		line = strings.TrimRight(line, "\r\n")
+		if v, ok := strings.CutPrefix(line, prefix); ok {
+			val = v
+		}
+	}
+	return val
 }
 
 // askOperator reads the settings of the operator's own Go configuration from
@@ -205,6 +248,50 @@ func (c *command) overlaid(r *lane.Run) *lane.Stop {
 		base := filepath.Base(filepath.Clean(file))
 		if slices.Contains(guarded, base) {
 			return r.Unsupported("an -overlay that replaces " + base).As(lane.CommandForm)
+		}
+	}
+	return nil
+}
+
+// mayDownloadToolchain reports whether the delegated go command may download a
+// Go toolchain under GOTOOLCHAIN.
+func (c *command) mayDownloadToolchain() bool {
+	if c.line.verb == "get" || c.line.verb == "mod tidy" {
+		return false
+	}
+	tc := c.env.GOTOOLCHAIN
+	return tc != "" && tc != "local" && tc != "path" && !strings.HasSuffix(tc, "+path") && tc != c.env.GOVERSION
+}
+
+func (c *command) toolchainSumDBBypass() (soleFile, proxyAgent, customSumDB bool) {
+	if !c.mayDownloadToolchain() {
+		return false, false, false
+	}
+	skipped := c.env.GOSUMDB == "off" || privtrust.MatchPrefixPatterns(c.env.GONOSUMDB, "golang.org/toolchain")
+	soleFile = skipped && strings.HasPrefix(c.env.GOPROXY, "file://") && !strings.ContainsAny(c.env.GOPROXY, ",|")
+	proxyAgent = skipped && strings.Contains(c.gate.Host.Caller.Get("GIT_HTTP_USER_AGENT"), "proxy.golang.org")
+	customSumDB = c.env.GOSUMDB != "" && c.env.GOSUMDB != "off" && c.env.GOSUMDB != "sum.golang.org" && c.env.GOSUMDB != "sum.golang.google.cn"
+	return soleFile, proxyAgent, customSumDB
+}
+
+func (c *command) toolchainSumDBMaySkip() bool {
+	soleFile, proxyAgent, customSumDB := c.toolchainSumDBBypass()
+	return soleFile || proxyAgent || customSumDB
+}
+
+// toolchainCheck refuses settings that let go skip or replace the checksum
+// database check when downloading a Go toolchain (cmd/go/internal/modfetch/sumdb.go).
+func (c *command) toolchainCheck(r *lane.Run) *lane.Stop {
+	soleFile, proxyAgent, customSumDB := c.toolchainSumDBBypass()
+	switch {
+	case soleFile:
+		return r.Unsupported("a sole file:// GOPROXY with the checksum database off or bypassed, which lets go download a toolchain without verifying it").As(lane.CommandForm)
+	case proxyAgent:
+		return r.Unsupported("GIT_HTTP_USER_AGENT naming proxy.golang.org with the checksum database off or bypassed, which lets go download a toolchain without verifying it").As(lane.CommandForm)
+	case customSumDB:
+		c.askOperator()
+		if c.env.GOSUMDB != c.operator.GOSUMDB {
+			return r.Unsupported("GOSUMDB set by this command, which replaces the checksum database go verifies a downloaded toolchain against").As(lane.CommandForm)
 		}
 	}
 	return nil

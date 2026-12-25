@@ -535,6 +535,48 @@ case_fast_path_holds_route_conditions() {
   MORE_ENV=()
 }
 
+case_toolchain_held_to_checksum_database() {
+  setup "${FUNCNAME[0]}" || return
+  local arch; arch="$("${REAL_GO}" env GOARCH)"
+  local fproxy="${CASE}/fileproxy"
+  mkdir -p "${fproxy}/golang.org/toolchain/@v"
+  python3 -I - "${fproxy}/golang.org/toolchain/@v" "${arch}" <<'PY'
+import json, os, sys, zipfile
+out, arch = sys.argv[1], sys.argv[2]
+ver = f"v0.0.1-go1.99.99.linux-{arch}"
+with open(os.path.join(out, ver + ".info"), "w") as f:
+    json.dump({"Version": ver, "Time": "2026-01-01T00:00:00Z"}, f)
+with open(os.path.join(out, ver + ".mod"), "w") as f:
+    f.write("module golang.org/toolchain\n")
+with zipfile.ZipFile(os.path.join(out, ver + ".zip"), "w") as z:
+    prefix = f"golang.org/toolchain@{ver}/"
+    z.writestr(prefix + "bin/go", "#!/bin/sh\necho FAKE_TOOLCHAIN_RAN\n")
+    z.writestr(prefix + "bin/gofmt", "#!/bin/sh\n")
+    z.writestr(prefix + "pkg/tool/placeholder", "")
+    z.writestr(prefix + "lib/placeholder", "")
+    z.writestr(prefix + "src/_go.mod", "module std\n")
+PY
+  printf 'module example.test/own\n\ngo 1.21\ntoolchain go1.99.99\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nfunc main() {}\n' > "${PROJ}/main.go"
+  commit_all
+  MORE_ENV=("GOTOOLCHAIN=auto" "GOPROXY=file://${fproxy}" "GOSUMDB=off")
+  lane build -o "${CASE}/out" .
+  expect "sole file:// GOPROXY cannot bypass toolchain sumdb check" 100 "file://" "[lane: project]"
+  holds "fake toolchain did not run via file://" bash -c "[[ '${OUT}' != *FAKE_TOOLCHAIN_RAN* ]]"
+  MORE_ENV=("GOTOOLCHAIN=auto" "GOPROXY=file://${fproxy},off" "GIT_HTTP_USER_AGENT=proxy.golang.org" "GOSUMDB=off")
+  lane build -o "${CASE}/out" .
+  expect "GIT_HTTP_USER_AGENT cannot bypass toolchain sumdb check" 100 "GIT_HTTP_USER_AGENT" "[lane: project]"
+  holds "fake toolchain did not run via GIT_HTTP_USER_AGENT" bash -c "[[ '${OUT}' != *FAKE_TOOLCHAIN_RAN* ]]"
+  MORE_ENV=("GOTOOLCHAIN=auto" "GOSUMDB=evil.test+01234567+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= http://127.0.0.1:${PORT}")
+  lane build -o "${CASE}/out" .
+  expect "caller GOSUMDB cannot replace the toolchain checksum database" 100 "GOSUMDB" "[lane: project]"
+  # Without those bypass settings, go refuses GOSUMDB=off on its own.
+  MORE_ENV=("GOTOOLCHAIN=auto" "GOPROXY=file://${fproxy},off" "GOSUMDB=off")
+  lane build -o "${CASE}/out" .
+  holds "go itself refuses GOSUMDB=off for a toolchain download" bash -c "[[ '${RC}' != 0 && \$1 == *'checksum database disabled by GOSUMDB=off'* && \$1 != *FAKE_TOOLCHAIN_RAN* ]]" _ "${OUT}"
+  MORE_ENV=()
+}
+
 ONLY=("$@")
 one() {
   LABEL="$1: " SERVERS=() PASS=0 FAIL=0

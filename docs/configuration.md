@@ -1680,7 +1680,9 @@ of the go gate, under the same `install.project_lane` switch. It covers `go buil
   `go mod tidy` works on copies of `go.mod` and `go.sum` with a module cache of safe's own; the project gets the two files after the
   judgement.
 - **What a build is held to.** go holds each module to `go.sum`, and the lane holds each new hash of `go.sum` to the public checksum database,
-  whatever `GONOSUMDB`, `GOFLAGS` or `GOPROXY` the project or the caller sets. Not proved: a module that the operator's own Go configuration
+  whatever `GONOSUMDB`, `GOFLAGS` or `GOPROXY` the project or the caller sets. A Go toolchain that `go` downloads under `GOTOOLCHAIN` is held
+  by `go` to the public checksum database; the lane refuses settings that let `go` skip or replace that check (a sole `file://` `GOPROXY` or
+  `GIT_HTTP_USER_AGENT` naming `proxy.golang.org` with the checksum database off or bypassed, or a caller-chosen `GOSUMDB`). Not proved: a module that the operator's own Go configuration
   calls private (`GOPRIVATE`) rests on the hash of its first download, the publish time is the one the author wrote in the commit, and go
   compares the files of `vendor/` with nothing.
 - **The ordinary gate** keeps a build when evidence about the committed files cannot be read and nothing in them is new, so an outage stops no

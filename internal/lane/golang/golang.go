@@ -216,6 +216,9 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 			return stop
 		}
 	}
+	if stop := c.toolchainCheck(r); stop != nil {
+		return stop
+	}
 	if c.line.changes() {
 		for _, file := range []string{c.modules[0].mod, c.modules[0].sum} {
 			if rel, err := filepath.Rel(c.root, file); err != nil || !filepath.IsLocal(rel) {

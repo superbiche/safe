@@ -26,6 +26,7 @@ import (
 // assumptions say what the check takes as given.
 var assumptions = []string{
 	"go_trusted: the go command is the operator's; it holds each module to go.sum before it compiles it",
+	"toolchain_held_to_sumdb: a Go toolchain that go downloads under GOTOOLCHAIN is held by go to the public checksum database",
 	"private_modules_rest_on_go_sum: a module the operator's Go configuration calls private is held to the hash that the first download had",
 	"publish_time_is_the_author's: the module proxy gives the date of the commit as its author wrote it",
 	"vendor_is_project_code: files in vendor are compared with nothing, by go or by the lane",

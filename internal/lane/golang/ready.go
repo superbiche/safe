@@ -15,7 +15,7 @@ import (
 // fastPath reports whether the command holds every condition of Route and can
 // start go without entering the lane.
 func (c *command) fastPath() bool {
-	if c.odd != "" || c.line.changes() || c.line.overlay != "" || strings.Contains(c.root, "\n") {
+	if c.odd != "" || c.line.changes() || c.line.overlay != "" || strings.Contains(c.root, "\n") || c.toolchainSumDBMaySkip() {
 		return false
 	}
 	roots := c.gate.Host.Roots
