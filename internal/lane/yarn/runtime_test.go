@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/superbiche/safe/internal/callerenv"
@@ -86,20 +87,46 @@ func runtimeOf(environ ...string) *runtime {
 }
 
 func TestYarnInheritsNamedVariablesOnly(t *testing.T) {
-	rt := runtimeOf("HOME=/home/x", "PATH=/bin", "LC_ALL=C", "SECRET=s3cr3t", "TOKEN=t0k3n", "YARN_NPM_REGISTRY_SERVER=https://r.example", "YARN_ENABLE_SCRIPTS=true", "YARN_IGNORE_PATH=0", "YARN_PLUGINS=")
+	rt := runtimeOf("HOME=/home/x", "PATH=/bin", "LC_ALL=C", "SECRET=s3cr3t", "TOKEN=t0k3n",
+		"YARN_NPM_REGISTRY_SERVER=https://r.example", "YARN_HTTPS_PROXY=http://user:proxypass@127.0.0.1:8080",
+		"YARN_ENABLE_SCRIPTS=true", "YARN_IGNORE_PATH=0", "YARN_PLUGINS=", "YARN_NODE_LINKER=node-modules")
 	if err := rt.environment([]string{"TOKEN"}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"PATH=/s/bin", "HOME=/s/home", "TMPDIR=/s/tmp", "YARN_IGNORE_PATH=1", "YARN_RC_FILENAME=.rc", "LC_ALL=C", "YARN_NPM_REGISTRY_SERVER=https://r.example", "YARN_PLUGINS=", "TOKEN=t0k3n"}
-	if !reflect.DeepEqual(rt.env, want) {
-		t.Errorf("%q", rt.env)
+	want := []string{"PATH=/s/bin", "HOME=/s/home", "TMPDIR=/s/tmp", "YARN_IGNORE_PATH=1", "YARN_RC_FILENAME=.rc",
+		"LC_ALL=C", "YARN_NPM_REGISTRY_SERVER=https://r.example", "YARN_HTTPS_PROXY=http://user:proxypass@127.0.0.1:8080", "YARN_NODE_LINKER=node-modules", "TOKEN=t0k3n"}
+	if !reflect.DeepEqual(rt.env, want) || len(rt.uncarried) != 0 {
+		t.Errorf("env=%q uncarried=%q", rt.env, rt.uncarried)
 	}
-	if got := string(rt.hide([]byte("a t0k3n is s3cr3t"))); got != "a [hidden] is s3cr3t" {
+	if got := string(rt.hide([]byte("a t0k3n and proxypass is s3cr3t"))); got != "a [hidden] and [hidden] is s3cr3t" {
 		t.Error(got)
 	}
 	for _, entry := range []string{"YARN_PLUGINS=./x.js", "yarn_yarn_path=x", "YARN_RC_FILENAME=x", "YARN_LOCKFILE_FILENAME=x"} {
 		if err := runtimeOf(entry).environment(nil); err == nil {
 			t.Errorf("%s is carried", entry)
+		}
+	}
+	for _, entry := range []string{
+		"YARN_ENABLE_STRICT_SSL=false",
+		`YARN_UNSAFE_HTTP_WHITELIST=["evil.example"]`,
+		"YARN_DEFAULT_PROTOCOL=portal:",
+		"YARN_NPM_PREAPPROVED_PACKAGES=*",
+		"YARN_NPM_AUTH_TOKEN=super-secret-yarn-token",
+		"YARN_NPM_AUTH_IDENT=user:pass",
+		"YARN_HTTPS_CA_FILE_PATH=/tmp/ca.pem",
+		"YARN_UNKNOWN_FUTURE_SETTING=1",
+	} {
+		rt := runtimeOf(entry)
+		if err := rt.environment(nil); err != nil {
+			t.Errorf("%s failed unexpectedly: %v", entry, err)
+			continue
+		}
+		name, _, _ := strings.Cut(entry, "=")
+		if slices.Contains(rt.env, entry) {
+			t.Errorf("%s was carried into Yarn's environment", entry)
+		}
+		if !slices.Contains(rt.uncarried, name) {
+			t.Errorf("%s was silently dropped instead of recorded in uncarried: %v", entry, rt.uncarried)
 		}
 	}
 }

@@ -348,6 +348,9 @@ func (c *command) start(r *lane.Run) *lane.Stop {
 	if r.Gate.AuditOnly {
 		return r.StartedElsewhere()
 	}
+	for _, name := range c.rt.uncarried {
+		c.outside(r, "the environment variable "+name+", which the lane cannot carry", "package.json", "yarn.lock", configFile)
+	}
 	major, minor := numbers(c.rt.version)
 	if major < oldest || major == oldest && minor < oldestMinor || major > newest {
 		c.outside(r, fmt.Sprintf("Yarn %s (the lane follows Yarn %d.%d to %d)", c.rt.version, oldest, oldestMinor, newest), "package.json", configFile)

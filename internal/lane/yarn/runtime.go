@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,10 @@ type runtime struct {
 	imposed []string
 	// carried are the values that must not be printed.
 	carried []string
+	// uncarried are caller YARN_* variables outside the explicit allow-list;
+	// they route an established project to the one-shot route instead of being
+	// silently dropped or passed to Yarn.
+	uncarried []string
 }
 
 // unfit is a Yarn that is there and that the lane cannot follow.
@@ -186,6 +191,15 @@ var carriedNames = words(`USER LOGNAME LANG LANGUAGE TZ SSL_CERT_FILE SSL_CERT_D
 // reads: in the environment they are the caller's, before anything is judged.
 var choosing = words(`plugins yarnPath rcFilename lockfileFilename cacheKeyOverride injectEnvironmentFiles`)
 
+// carriedYarn are the YARN_* settings the lane carries from the caller's
+// environment. Security-sensitive settings (enableStrictSsl,
+// unsafeHttpWhitelist, defaultProtocol, npmPreapprovedPackages, credentials,
+// certificate files, scopes/registries, packageExtensions) and unknown settings
+// are never carried.
+var carriedYarn = words(`nodeLinker nmHoistingLimits nmSelfReferences compressionLevel defaultLanguageName
+	defaultSemverRangePrefix enableTransparentWorkspaces preferReuse tsEnableAutoTypes
+	enableImmutableInstalls npmMinimalAgeGate npmRegistryServer npmAlwaysAuth httpProxy httpsProxy`)
+
 // settingOf is the setting a variable of Yarn's gives, empty for another
 // variable: YARN_NODE_LINKER is nodeLinker, in any case.
 func settingOf(name string) string {
@@ -248,16 +262,32 @@ func (rt *runtime) environment(carries []string) error {
 	}
 	for _, name := range caller.Names() {
 		setting := settingOf(name)
+		value := caller.Get(name)
 		switch {
 		case strings.HasPrefix(name, "LC_"):
 			carry(name)
 		case setting == "" || setting == "ignorePath" || setting == "ignoreCwd" || slices.Contains(owned, setting):
-		case slices.Contains(choosing, setting) && caller.Get(name) != "":
+		case slices.Contains(carries, name):
+			// Carried and concealed below through the operator's own ~/.yarnrc.yml.
+		case slices.Contains(choosing, setting) && value != "":
 			return unfit{"the environment variable " + name + ", which chooses what Yarn loads or reads; unset it and retry"}
-		case setting == "npmRegistryServer" && caller.Get(name) != "":
-			rt.env = append(rt.env, name+"="+server(caller.Get(name)))
-		default:
+		case value == "":
+		case setting == "npmRegistryServer":
+			rt.env = append(rt.env, name+"="+server(value))
+		case slices.Contains(carriedYarn, setting):
 			carry(name)
+			if setting == "httpProxy" || setting == "httpsProxy" {
+				if parsed, err := url.Parse(value); err == nil && parsed.User != nil {
+					if pass, ok := parsed.User.Password(); ok && pass != "" {
+						rt.carried = append(rt.carried, pass)
+					}
+					if raw := parsed.User.String(); raw != "" {
+						rt.carried = append(rt.carried, raw)
+					}
+				}
+			}
+		default:
+			rt.uncarried = append(rt.uncarried, name)
 		}
 	}
 	for _, name := range carries {
