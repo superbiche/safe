@@ -879,7 +879,7 @@ pass and warnings under `environment.release_follow`.
   arguments are not kept), `end` (one of `published`, `published_lockfile`, `unchanged` (the tree in place was already the judged one),
   `dry_run`, `refused`, `declined`, `unread_answer`,
   `stopped`, `bind_refused`, `install_failed`, `verification_failed`, `inputs_changed`, `interrupted`, `publication_failed`,
-  `install_unsettled`, `bind_unreadable`; `interrupted` is also a signal that came in after the publication, while the scan ran or the
+  `install_unsettled`, `bind_unreadable`; `interrupted` is also a signal that came in after the publication, while the
   scripts were read), `status` (the command's PUBLIC status, the reserved statuses already normalised; an end that
   reads as a pass, `published`, `published_lockfile`, `unchanged` or `dry_run`, exists only with status 0, and every other end only with a status
   that is not 0: a dry run that ends in a refusal is `refused`), `passed` (true only for a publication or an unchanged tree, with status 0), `lockfiles` (the
@@ -893,9 +893,9 @@ pass and warnings under `environment.release_follow`.
   an established block ended the command first; not judged, not missing), the Socket outcome of each named root, the artifacts the evidence is on, and the counts of what a grammar
   left out), `prompts` (one entry per class the operator was asked about, the typed malice override and the missing-evidence
   confirmation included, and how it ended: accepted, declined or unread), `binder`, `scripts` (one reading, the whole list: the packages
-  with install-time scripts by identity and closed event; no path), `scan` (the summary, whether the lockfile it read is the one this
-  command published, when the scan began (`read_at`) and whether it is an earlier one (`earlier`), and not its full result: `safe audit
-  repo-audit .` shows the detail). `decision.refused` holds the versions that can take the place of a refused one (below). Every string is a member of a closed list or
+  with install-time scripts by identity and closed event; no path), `scan` (what the command said of the project scan: the summary of the last one, `earlier`, when
+  it began (`read_at`) and whether the lockfile it read is still the project's; or `not_completed` with its reason, `started` when
+  the first one runs since this command; not its full result: `safe audit repo-audit .` shows the detail). `decision.refused` holds the versions that can take the place of a refused one (below). Every string is a member of a closed list or
   has passed a grammar (an identity the lane admitted is an identity the document keeps); what does not is counted in an `*_other`
   member and never kept. No text of npm, of the scanner, of a registry or of the environment is in it, and a source is shown as its host
   alone, never as a location.
@@ -910,26 +910,26 @@ pass and warnings under `environment.release_follow`.
   table costs one request to the registry for each refused package and one advisory reading, after the refusal only; it asks nothing of
   Socket but its cache. It has 45 seconds, and a registry that does not answer costs the table alone. A version of the table is
   judged alone: the command that asks for it is judged again, with what it brings.
-  **The project scan is a report** (ticket 1639): the lane asks nothing of a scan at install time, and a project is scanned **at most once
-  a day**. When a complete scan of the project (no scanner failed) began less than 24 hours ago, an earlier command's or a
-  `safe audit repo-audit` the operator ran on that directory, one line gives its date and its counts, and says when the lockfile changed
-  since. A new one is `safe audit repo-audit .`. Otherwise, after a verified publication
-  (a lockfile-only one included; not after a refusal, a dry run, a signal or a hand-over to today's gate, which runs its own) and after
-  the project's lock is released, the lane runs the scan of the project (`safe audit repo-audit . --deps-only`, the auditor beside the
-  gate, never one an environment variable names) under one deadline that reaches the scanner's children (the reading of its result and
-  the digests are bounded too), and prints at most three lines after the command: the ecosystems with a critical finding, npm included,
-  with their count, and the findings the scan could not attribute to an ecosystem of its known set (`detail: safe audit repo-audit .`);
-  the scanners that did not give their whole coverage, by the producer's own rule (a scanner whose status is neither `ok` nor, on an ecosystem audit row, `covered` — an enclosing workspace root's `ok` audit covers that member — is a gap; the status
-  word is `partial`, `skipped`, `unavailable`, `error` or `unsupported`, anything else is counted, as is every gap past the first 20, and no note is read), for example `scanner coverage:
-  osv-scanner partial, syft skipped; that coverage is missing`, or `scanner coverage could not be read; that coverage is unknown` when
-  the section cannot be read (never zero gaps); or, when the scan did not complete, one line with a fixed reason (it failed, left no
-  readable result, ran past its bound, was interrupted by a signal: the scan and every process of it are stopped at once). A result with
-  no coverage section is unreadable coverage, not complete coverage. A third line says when the lockfile the scan read, before and after it, is not the one this
-  command published (by the digest taken while the lane held it), also when the scan found nothing. Nothing the scanner wrote is
-  printed. **The scan never changes the command's exit status**, whatever it finds or however it fails: a finding is a line, not a
-  refusal. Its limits: the scan reads the project as it is when it runs, and only the lockfile of the npm project is compared with what
-  was published (the inputs of the other ecosystems are not sampled); its timeout utility and the scanners it finds are looked up through
-  the inherited PATH, as everywhere in the gate.
+  **The project scan is a report, and no command waits for it** (tickets 1639 and 2328). It decides nothing: what a command introduces is
+  judged without it, and its findings never change an exit status. After a publication (a lockfile-only one included; not after a
+  refusal, a dry run, a build whose lockfile did not change or a hand-over to today's gate, which runs its own), once the project's lock
+  is released, the command prints one line with what is known: when the last scan of the project was, its critical findings by ecosystem
+  (npm included, and those the scan could not attribute), whether the lockfile changed since, and `detail: safe audit repo-audit .`. The
+  first command after a scan also says which scanners did not give their whole coverage, by the producer's own rule (a scanner whose
+  status is neither `ok` nor, on an ecosystem audit row, `covered` — an enclosing workspace root's `ok` audit covers that member — is a
+  gap; no note is read), for example `scanner coverage: osv-scanner partial, syft skipped; that coverage is missing`, or that the
+  coverage could not be read, and how many private entries were left out.
+  A project is scanned **at most once a day**. When the last complete scan (no scanner failed) began more than 24 hours ago, an earlier
+  command's or a `safe audit repo-audit` the operator ran on that directory, the command starts a new one and ends. The scan
+  (`safe audit repo-audit . --deps-only`, the auditor beside the gate, never one an environment variable names) then runs on its own:
+  its own session without a terminal, the lowest priority, 30 minutes at most, one at a time for a project. Neither the end of the
+  command nor a closed terminal ends it. It writes `<data>/project-lane/scans/<key>.json` and nothing else, with the same `<key>` as the
+  reports, and the next command says what it found. Its record says that it did not complete from the moment it starts, so one that was
+  killed is known: the next command says so with a fixed reason (it failed, left no readable result, ran past its bound, was
+  interrupted), `safe status` lists the projects whose last scan did not complete, and a command tries again after an hour. The record of
+  a project without a command for 30 days is removed. Nothing the scanner wrote is printed. What it reads is the project as it is when it
+  runs, or a copy of its lockfiles and manifests without the packages whose names no public service may have (`scans/<key>.tree`, removed
+  when it ends).
   **The baseline** is what the differential is taken against, and what decides which
   advisories are "already present" and never gate. It is the lockfile committed at the
   head of the project's git work tree, or one safe itself judged clear and recorded (below);
@@ -1717,7 +1717,7 @@ of the machine.
   can have no checksum.
 - **A tree that is already there.** Advisories, the blocklist and private origins are read for every install. The installation itself
   is skipped when the lane installed this `node_modules` for the same lockfile, manifests and settings, and every package is
-  still in its place: the output says that the tree was kept, and the project scan is waited for 5 seconds instead of 60. Another change starts from a copy of that tree. Like
+  still in its place: the output says that the tree was kept. Another change starts from a copy of that tree. Like
   Yarn, the lane does not read the files of a kept tree again, so one that was edited in place stays as it is; remove `node_modules`
   to have everything installed anew. A tree that `safe install --reuse` copied from such a checkout counts as installed by the lane. One
   that Yarn or anything else made does not, and is replaced.
