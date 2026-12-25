@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `safe audit` now also reads Yarn Classic `.yarnrc` (`registry` and `"@scope:registry"`), walks ancestor `.npmrc` files in the package-audit selection flow (matching the lockfile prefetch precedence), and fails closed on unreadable or malformed `.npmrc` and `.yarnrc` files instead of silently ignoring read errors.
 - `safe audit` now reads scoped and default registry settings from `pnpm-workspace.yaml` (`registries:` and `namedRegistries:`), `.yarnrc.yml` (`npmScopes` and `npmRegistryServer`), `bunfig.toml` / `.bunfig.toml`, and `~/.config/pnpm/rc` (walking upward from the project directory and checking the caller's home) instead of auditing packages routed only by those files as public npm packages. Unreadable or malformed manager config files fail closed.
 
 ## 2.0.1 - 2026-12-25

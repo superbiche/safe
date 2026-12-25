@@ -58,6 +58,10 @@ func TestOnlyPublicPackagesOfALockfileAreAskedAbout(t *testing.T) {
 			pnpmLock("@open/x", "plain"), "@open/x"},
 		"pnpm, a registry from the environment": {map[string]string{"p/.npmrc": "registry=${CORP_REGISTRY}\n"}, pnpmLock("plain"), ""},
 		"pnpm, unreadable settings":             {map[string]string{"p/pnpm-workspace.yaml": "registries: {\n"}, pnpmLock("plain"), "error: which can name a private registry"},
+		"pnpm, yarn classic .yarnrc scope":      {map[string]string{"p/.yarnrc": "registry \"https://registry.yarnpkg.com/\"\n\"@inner:registry\" \"https://npm.corp.example/\"\n"}, pnpmLock("@inner/x", "plain"), "plain"},
+		"pnpm, yarn classic .yarnrc default":    {map[string]string{"p/.yarnrc": "registry \"https://npm.corp.example/\"\n"}, pnpmLock("plain"), ""},
+		"pnpm, malformed .yarnrc":               {map[string]string{"p/.yarnrc": "registry \"https://npm.corp.example/\n"}, pnpmLock("plain"), "error: which can name a private registry"},
+		"pnpm, empty registry= in .npmrc":       {map[string]string{"p/.npmrc": "registry=\n"}, pnpmLock("plain"), "error: which can name a private registry"},
 		"berry": {map[string]string{"p/.yarnrc.yml": "npmScopes:\n  inner:\n    npmRegistryServer: \"https://npm.corp.example\"\n"},
 			"__metadata:\n  version: 8\n\n\"plain@npm:^1.0.0\":\n  version: 1.0.0\n  resolution: \"plain@npm:1.0.0\"\n  linkType: hard\n\n\"@inner/x@npm:^1.0.0\":\n  version: 1.0.0\n  resolution: \"@inner/x@npm:1.0.0\"\n  linkType: hard\n", "plain"},
 		"bun": {map[string]string{"p/bunfig.toml": "[install.scopes]\ninner = { url = \"https://npm.corp.example\", token = \"$TOKEN\" }\n"},
@@ -91,6 +95,22 @@ func TestOnlyPublicPackagesOfALockfileAreAskedAbout(t *testing.T) {
 			}
 		} else if err != nil || !read || strings.Join(got, " ") != one.want {
 			t.Errorf("%s: %v %v %v, want %s", name, got, read, err, one.want)
+		}
+	}
+
+	// Unreadable .npmrc or .yarnrc fails lockedPackages closed (directory triggers EISDIR even as root).
+	for _, bad := range []string{"p/.npmrc", ".npmrc", "p/.yarnrc"} {
+		d := newDesk(t)
+		if err := os.MkdirAll(d.path(bad), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		view, err := d.privateView()
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, read, err := d.lockedPackages(view, d.write("p/pnpm-lock.yaml", pnpmLock("plain")))
+		if err == nil || !read || len(found) > 0 || !strings.Contains(err.Error(), "which can name a private registry") {
+			t.Errorf("unreadable %s: found=%v read=%v err=%v", bad, found, read, err)
 		}
 	}
 }
