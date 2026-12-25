@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Security: project scans (`repo-audit`, `machine-audit`) and `tools-scan` no longer read configuration from the scanned project (`osv-scanner.toml`, `.syft.yaml`, `.grype.yaml`, `.cargo/audit.toml`, `composer.json` audit/policy ignores), and `composer audit` runs with `--no-plugins --no-scripts --no-interaction`; scanner configuration under the operator's home stays in effect.
+- Security: project scans refuse `npm audit` when a project's `.npmrc` sets a non-public scoped registry, keep registered private Composer packages out of `osv-scanner`, `composer audit`, and Grype, and stage `.npmrc` and workspace/requirements includes on remote dependency scans.
+- Project scans now reject `osv-scanner` error exits (such as API outages or unreadable lockfiles), empty Grype/Syft JSON objects, and malformed `uv.lock`/`poetry.lock` files; score OSV CVSS v4 vectors and apply the KEV severity ladder; warn on any lockless JavaScript subproject; and invalidate the dependency scan cache when included Python requirement files (`-r`/`-c`) or private registry origins change.
 - `safe install --reuse` checks where each package of an npm tree lies, not only which versions it holds. A stale tree with the right versions in each other's folders passed for the locked one; it is now an evidence gap that names the folders.
 - Security: a package named by an address that holds a password or a token (`uv tool install https://user:password@host/tool.whl`) no longer shows it in a refusal, a question, a report or the logs of `safe`.
 - Project lane: when the auditor cannot answer, a project whose packages all come from a private registry is no longer cleared without its blocklist check. The command ends as with any missing evidence: 102 for an agent, one question at the operator's terminal.
@@ -13,7 +16,7 @@
 
 - Security: `npm audit` in a project scan no longer runs under the `.npmrc` of the scanned project. That file could name a registry with a variable in its address, and npm expanded and sent it, with the npm project lane off too. It could also leave development dependencies out of an audit reported as `ok`. The audit now runs in a private directory with the lockfile and the manifest only, and covers every kind of dependency. A project with a registry of its own gets an `unsupported` row for `npm audit`. osv-scanner still covers its lockfile.
 
-- Security: no project scan sends the name of a registered private package to a public service. It took `--filter-private-npm`, and covered npm only. Private npm, Python and Go packages are now kept from `osv-scanner`, `npm audit`, `pip-audit` and the Go tools in every scan, and the result counts them in `private_omitted`. The SBOM, which stays on this machine, lists them.
+- Security: no project scan sends the name of a registered private package to a public service. It took `--filter-private-npm`, and covered npm only. Private npm, Python, Go and Composer packages are now kept from `osv-scanner`, `npm audit`, `composer audit`, `pip-audit` and the Go tools in every scan, and the result counts them in `private_omitted`. The SBOM, which stays on this machine, lists them.
 
 - Security: a scanner no longer starts a program of the caller's `PATH`, such as the `go` of `govulncheck`, the `node` of a scanner written for it, or the first `cargo-audit` that `cargo audit` finds there. They come from the operator's install directories, the system directories, `/usr/local/bin` and `/usr/local/go/bin`. `safe audit tools-report` and `safe doctor` name one that only your `PATH` holds.
 
