@@ -100,6 +100,34 @@
 
 - `safe doctor` states the Socket policy in force (`install.socket.mode`), in its text and as `.environment.socket.mode` in its JSON. A script or an agent can now tell whether a gated install will read Socket without reading the operator's configuration.
 
+- Security: `npm audit fix` no longer installs versions nobody audited. Without an operator it is refused: run `npm audit fix --package-lock-only`, then `npm ci`. At your terminal the gate asks first (2109).
+
+- Security: `npm init <name>` and `npm create <name>` audit the `create-<name>` package before npm fetches and runs it (2110).
+
+- Security: a session without the operator can no longer change the script policy, the registries or the credentials of your own npm configuration with `npm config set|delete|edit` or `npm set`. `--location=project` still works, and your terminal is not asked anything (2111).
+
+- Security: on the ordinary npm gate, a project `.npmrc` with `ignore-scripts=false` no longer overrides the `ignore-scripts=true` of your own configuration (2112).
+
+- Security: `npm link <name>` audits a package that is not installed globally yet, since npm then fetches it (2120).
+
+- Behind mise, the npm that runs the command now answers for your `ignore-scripts` setting, not the npm of another directory (2121).
+
+- A credential or a registry taken from the environment in your `.npmrc` no longer makes the gate hold install scripts. Only a variable that can decide the script policy does (2832).
+
+- npm project lane: `npm install`, `update` and `ci` are faster. The project scan, the audits of what was installed and the reading of publish times run beside each other.
+
+- Security: npm project lane: when a registry address in your npm configuration holds a password, the lane gives npm a cache that ends with the command. npm writes the address into its cache, which the lane keeps for the next command (2127).
+
+- npm project lane: a workspace root that appears above your project while a command runs no longer changes that command (2134).
+
+- npm project lane: a named package that Socket was not asked about is no longer counted as scored in the lane's Socket line. The line says why it was left out (2323).
+
+- npm project lane: the command after one that was killed while it published says so, and says what to run (2281).
+
+- npm project lane: a dependency whose only accepted versions are inside the cooldown no longer ends as a failed projection. The refusal names the version and the date from which it installs, and your terminal can accept it (2297).
+
+- With the npm project lane off, `npm dedupe`, `npm prune` and lockfile-only commands take the ordinary gate, as `npm update` does. The older comparison of two lockfiles is gone.
+
 - Project scans count an OSV advisory by its exact CVSS score. The report looked for digits anywhere in the text: a `CVSS:3.1/...` vector counted as low whatever its score, `19.0` as critical and `v9.1` as critical. An advisory without a readable database label now takes the most severe of its scores, CVSS v3 vectors included, and a label of blanks no longer hides them. A vector counts only when it is a complete CVSS 3.0 or 3.1 one: with a missing, repeated or invalid metric it counts as medium, never low. The count, the verdict and the advisory list always use the severity shown. A project whose lockfile holds such an advisory can now show a critical finding that was reported as low before. Cached dependency scans are recomputed once.
 
 - Security: text that an ecosystem auditor writes to stderr can no longer send control sequences to your terminal through the scan report. The report prints these notes, the project directory beside them and the lines of the source scan on one line without control characters, as it already did for advisory summaries. All of them now also lose invisible characters, such as the bidirectional controls that can show a text in another order than it is written.

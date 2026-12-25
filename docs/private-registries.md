@@ -113,13 +113,7 @@ operator's user or global npmrc. Safe discovers variable names through the
 selected npm's config loader and passes the set values in the lane's process
 environment. The pipe and process environment carry the bytes in memory.
 Safe keeps them out of launch arguments, environment files, and audit records.
-Npm expands the reference and decides when to send the credential. The older
-differential path (`npm dedupe`, `npm prune` on the one-shot route or with
-`install.project_lane` off) and the lockfile-only remediation route (with
-`install.project_lane` off) also accept environment-backed credential
-references in the operator's default user or global npmrc, auditing npm's
-loaded configuration through `@npmcli/config` instead of text-scanning `.npmrc`
-files (see [configuration](configuration.md)).
+Npm expands the reference and decides when to send the credential.
 
 Go uses `GOAUTH` (default `~/.netrc`). Pip and uv use `~/.netrc` or the inline
 credentials of the argv index URL. Under Python isolation, a credential kept
@@ -190,7 +184,9 @@ The lane runs before the package manager is delegated to:
   registry. Before projection, the lane probes npm's effective registry mappings
   through npm's own `@npmcli/config` loader across the snapshot, projection,
   and frozen check, and rechecks them in staging. It strips inline credentials
-  inside Node before returning a registry mapping to the gate and enforces ruling a43: any registered scope not mapped to
+  inside Node before returning a registry mapping to the gate, gives npm a cache that ends with the
+  command when a registry address of the configuration holds credentials (npm writes the address into its
+  cache), and enforces ruling a43: any registered scope not mapped to
   its registered origin blocks 104 before projection runs. Registered private
   namespaces are appended to npm's `--min-release-age-exclude` filter and
   asserted back so private packages are not subjected to the public cooldown.
