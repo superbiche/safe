@@ -151,7 +151,12 @@ func (a *Auditor) post(url string, seconds int, body any) ([]byte, error) {
 
 // get fetches a public address. more are arguments of curl after the address.
 func (a *Auditor) get(url string, seconds int, more ...string) ([]byte, error) {
-	return a.request(a.host.Stderr, append([]string{"-fsS", "--max-time", strconv.Itoa(seconds), url}, more...)...)
+	return a.getSaying(a.host.Stderr, url, seconds, more...)
+}
+
+// getSaying is get, with what curl says of a failure given to stderr.
+func (a *Auditor) getSaying(stderr io.Writer, url string, seconds int, more ...string) ([]byte, error) {
+	return a.request(stderr, append([]string{"-fsS", "--max-time", strconv.Itoa(seconds), url}, more...)...)
 }
 
 // download fetches a registry document in silence: the caller says what a

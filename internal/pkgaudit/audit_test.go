@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ type desk struct {
 	// advisory database is answered by its package and version.
 	answers map[string]string
 	asked   []string // every address, with the body of a query
+	asking  sync.Mutex
 	// published counts how many times the peers were told of a change.
 	published int
 }
@@ -105,7 +107,9 @@ func (d *desk) answer(_ io.Writer, args ...string) ([]byte, error) {
 			}
 		}
 	}
+	d.asking.Lock()
 	d.asked = append(d.asked, address+body)
+	d.asking.Unlock()
 	key := address
 	if body != "" {
 		var query osvQuery
