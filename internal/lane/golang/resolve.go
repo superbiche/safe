@@ -136,9 +136,14 @@ func goFiles(named []string) (files []string) {
 // withoutFiles leaves out the flags the lane sets itself.
 func withoutFiles(args []string) (rest []string) {
 	for i := 0; i < len(args); i++ {
-		name, _, attached := strings.Cut("-"+strings.TrimLeft(args[i], "-"), "=")
-		if args[i] == "--" || len(args[i]) < 2 || args[i][0] != '-' {
+		word := args[i]
+		if word == "--" || len(word) < 2 || word[0] != '-' {
 			return append(rest, args[i:]...)
+		}
+		name, _, attached, ok := flagParts(word)
+		if !ok {
+			rest = append(rest, word)
+			continue
 		}
 		if name == "-modfile" || name == "-modcacherw" || name == "-mod" {
 			if !attached && name != "-modcacherw" {
@@ -146,7 +151,11 @@ func withoutFiles(args []string) (rest []string) {
 			}
 			continue
 		}
-		rest = append(rest, args[i])
+		rest = append(rest, word)
+		if !attached && slices.Contains(valueFlags, name) && i+1 < len(args) {
+			i++
+			rest = append(rest, args[i])
+		}
 	}
 	return rest
 }

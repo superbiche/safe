@@ -126,10 +126,5 @@ func (c *command) deliver(r *lane.Run, neutral, from string, specs []string) *la
 // writable reports whether the user's settings leave the module cache
 // writable.
 func (c *command) writable() bool {
-	for _, flag := range splitQuoted(c.env.GOFLAGS) {
-		if strings.TrimLeft(flag, "-") == "modcacherw" {
-			return true
-		}
-	}
-	return false
+	return c.line.modcacherw
 }

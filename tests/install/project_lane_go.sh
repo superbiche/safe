@@ -398,6 +398,23 @@ case_two_builds_judge_once() {
   holds "and one judges for all" test "$(grep -c '^scanner-batch' "${CASE}/audit.log")" == 1
 }
 
+case_mod_tidy_diff_false() {
+  setup "${FUNCNAME[0]}" || return
+  printf 'module example.test/own\n\ngo 1.21\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nimport _ "acme.test/base"\n\nfunc main() {}\n' > "${PROJ}/main.go"
+  commit_all
+  advise acme.test/base@v1.1.0 MAL-2026-999 critical true
+  audit '.blocklist = ["acme.test/base"]'
+  printf '{"packages":{"acme.test/base":{"added":"2026-01-01"}}}' > "${CONFIG%/*}/blocked.json"
+  local before; before="$(files_hash)"
+  lane mod tidy -diff=false
+  expect "mod tidy -diff=false stays in the lane and blocks malware" 104 "acme.test/base" "[lane: project]"
+  holds "go.mod is unchanged" test "${before}" == "$(files_hash)"
+  holds "the module cache does not have it" test ! -e "${USER_HOME}/go/pkg/mod/acme.test/base@v1.1.0"
+  lane mod tidy -diff=0
+  expect "mod tidy -diff=0 stays in the lane too" 104 "acme.test/base" "[lane: project]"
+}
+
 ONLY=("$@")
 one() {
   LABEL="$1: " SERVERS=() PASS=0 FAIL=0
