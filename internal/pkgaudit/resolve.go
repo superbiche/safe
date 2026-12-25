@@ -128,8 +128,8 @@ func (a *Auditor) resolveNpm(q *question) resolution {
 		return resolution{}
 	}
 	registry := q.selection.npmRegistry(q.name)
-	raw, err := a.download("-fsS", "--max-time", "5", "-H", "Accept: application/vnd.npm.install-v1+json",
-		registry+"/"+strings.ReplaceAll(q.name, "/", "%2F"))
+	raw, err := a.downloadURL(registry+"/"+strings.ReplaceAll(q.name, "/", "%2F"),
+		"-fsS", "--max-time", "5", "-H", "Accept: application/vnd.npm.install-v1+json")
 	if err != nil {
 		return resolution{}
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/superbiche/safe/internal/auditcli"
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
@@ -214,5 +215,5 @@ func (one installApproval) line() string {
 	if one.source != implicitDefault {
 		line += " --source " + one.source
 	}
-	return audittool.Clean(line)
+	return laneredact.Text(redactCredentials(line))
 }

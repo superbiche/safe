@@ -10,6 +10,7 @@ import (
 
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/jsonfile"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/privtrust"
 )
 
@@ -115,13 +116,13 @@ func (a *Auditor) finish(ecosystem string, gate, asJSON bool, p privateAnswer) i
 		event[name] = value
 	}
 	a.log(event)
-	spec := audittool.Clean(p.name + "@" + p.version)
+	spec := laneredact.Text(redactCredentials(p.name + "@" + p.version))
 	if p.code == exitPrivate {
-		a.host.Errorf("[safe audit] ALLOWED_VIA_PRIVATE_REGISTRY: %s — %s", spec, audittool.Clean(p.detail))
+		a.host.Errorf("[safe audit] ALLOWED_VIA_PRIVATE_REGISTRY: %s — %s", spec, audittool.Clean(redactCredentials(p.detail)))
 	} else {
-		a.host.Errorf("safe audit: %s — %s", spec, audittool.Clean(p.detail))
+		a.host.Errorf("safe audit: %s — %s", spec, audittool.Clean(redactCredentials(p.detail)))
 		if p.hint != "" {
-			a.host.Errorf("safe audit: %s", audittool.Clean(p.hint))
+			a.host.Errorf("safe audit: %s", audittool.Clean(redactCredentials(p.hint)))
 		}
 	}
 	if gate {
@@ -172,7 +173,7 @@ func sourceLabel(source string) string {
 	} else if at := strings.LastIndexByte(source, '@'); at >= 0 {
 		source = source[at+1:]
 	}
-	return audittool.Clean(strings.TrimRight(source, "/"))
+	return laneredact.Text(strings.TrimRight(source, "/"))
 }
 
 const (
@@ -370,7 +371,7 @@ func (a *Auditor) namesake(name string, sources []string, origin string) *privat
 		indexes = append(indexes, public)
 	}
 	for _, index := range indexes {
-		status, err := a.download("-sS", "--max-time", "10", "-o", "/dev/null", "-w", "%{http_code}", index+"/"+name+"/")
+		status, err := a.downloadURL(index+"/"+name+"/", "-sS", "--max-time", "10", "-o", "/dev/null", "-w", "%{http_code}")
 		if err != nil {
 			status = nil
 		}

@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -162,6 +163,37 @@ func (a *Auditor) getSaying(stderr io.Writer, url string, seconds int, more ...s
 // download fetches a registry document in silence: the caller says what a
 // missing one means.
 func (a *Auditor) download(args ...string) ([]byte, error) { return a.request(nil, args...) }
+
+// downloadURL fetches address in silence. When address may carry a credential
+// (userinfo, query, or fragment), it passes the URL via a private 0600 curl
+// config file so credentials never appear in process arguments.
+func (a *Auditor) downloadURL(address string, args ...string) ([]byte, error) {
+	if !strings.ContainsAny(address, "@?#") {
+		return a.download(append(args, address)...)
+	}
+	if strings.ContainsAny(address, "\r\n\x00") {
+		return nil, errors.New("address contains a control character")
+	}
+	if a.scratch == "" {
+		dir, err := a.host.MkdirTemp("safe-audit.*")
+		if err != nil {
+			return nil, err
+		}
+		a.scratch = dir
+	}
+	f, err := os.CreateTemp(a.scratch, "curl-url-*")
+	if err != nil {
+		return nil, err
+	}
+	path := f.Name()
+	defer os.Remove(path)
+	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(address)
+	_, err = f.WriteString(`url = "` + escaped + "\"\n")
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	return a.download(append(args, "-K", path)...)
+}
 
 // curl runs one request and gives what the server answered.
 func (a *Auditor) curl(stderr io.Writer, args ...string) ([]byte, error) {

@@ -93,8 +93,19 @@ func (d *desk) configure(text string) {
 func (d *desk) answer(_ io.Writer, args ...string) ([]byte, error) {
 	address, body := "", ""
 	for i, arg := range args {
-		if strings.HasPrefix(arg, "https://") {
+		if strings.HasPrefix(arg, "https://") || strings.HasPrefix(arg, "http://") {
 			address = arg
+		}
+		if arg == "-K" && i+1 < len(args) {
+			raw, err := os.ReadFile(args[i+1])
+			if err != nil {
+				return nil, err
+			}
+			line := strings.TrimSpace(string(raw))
+			if rest, ok := strings.CutPrefix(line, `url = "`); ok {
+				rest = strings.TrimSuffix(rest, `"`)
+				address = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(rest)
+			}
 		}
 		if arg == "-d" {
 			body = args[i+1]

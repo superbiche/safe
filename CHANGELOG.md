@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Security: registry and package URLs whose username or password holds `@` (or a uv named index) no longer leak credentials into audit output, logs, receipts, check files or `curl` process arguments.
 - Security: empty or dangling private-registry trust stores and repeated `follow.signers` keys in `config.json` now fail closed instead of reverting private namespaces to public.
 - Security: when the local blocklist cannot be read, prior approvals, host-allow pins and followed or peer decisions no longer let an install pass unattended; the operator terminal keeps its confirmation.
 - Security: followed host-allow grants and install allowances from signed statements apply only to the ecosystem's public default registry; install peers keep their source binding.

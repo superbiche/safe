@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/laneredact"
 )
 
 // publicNpm is the registry npm uses when nothing selects another one.
@@ -45,21 +46,45 @@ func (s selection) first(names ...string) string {
 	return ""
 }
 
-var userinfo = regexp.MustCompile(`\A([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@]+@)(.+)\z`)
+var (
+	userinfo       = regexp.MustCompile(`\A([a-zA-Z][a-zA-Z0-9+.-]*://)([^/]*@)(.+)\z`)
+	inlineUserinfo = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s]*@)`)
+)
 
 // canonicalSource is the form of a source in identities, receipts and
 // messages. What can hold a credential (the user, the query, the fragment) is
 // not in it.
 func canonicalSource(source string) string {
-	scope, url := splitScoped(source)
-	if strings.Contains(url, "://") {
-		url, _, _ = strings.Cut(url, "#")
-		url, _, _ = strings.Cut(url, "?")
-		if m := userinfo.FindStringSubmatch(url); m != nil {
-			url = m[1] + m[3]
+	prefix, rawURL := splitSourcePrefix(source)
+	if strings.Contains(rawURL, "://") {
+		rawURL, _, _ = strings.Cut(rawURL, "#")
+		rawURL, _, _ = strings.Cut(rawURL, "?")
+		if m := userinfo.FindStringSubmatch(rawURL); m != nil {
+			rawURL = m[1] + m[3]
 		}
 	}
-	return scope + strings.TrimRight(url, "/")
+	return laneredact.Lines(prefix + strings.TrimRight(rawURL, "/"))
+}
+
+// redactCredentials strips URL userinfo (including when username or password
+// holds "@") and applies laneredact to remove any remaining credential shapes.
+func redactCredentials(s string) string {
+	if s == "" {
+		return s
+	}
+	return laneredact.Lines(inlineUserinfo.ReplaceAllString(s, `${1}***@`))
+}
+
+// splitSourcePrefix separates "@scope:registry=" or a uv named-index prefix
+// ("name=") from its URL.
+func splitSourcePrefix(source string) (prefix, url string) {
+	if scope, rest := splitScoped(source); scope != "" {
+		return scope, rest
+	}
+	if name, rest, ok := strings.Cut(source, "="); ok && indexName.MatchString(name) && strings.Contains(rest, "://") {
+		return name + "=", rest
+	}
+	return "", source
 }
 
 // splitScoped separates "@scope:registry=" from its URL.
