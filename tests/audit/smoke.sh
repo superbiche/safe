@@ -46,14 +46,14 @@ pass "help output"
 completed() { # <words...>: what the completion of safe offers for the last word
   /usr/bin/bash -c 'source "$1"; shift; COMP_WORDS=(safe "$@"); COMP_CWORD=$#; _safe; printf "%s\n" "${COMPREPLY[@]}"' _ "$ROOT/share/completions/safe.bash" "$@"
 }
-completes() { completed "${@:1:$#-1}" -- | grep -qxF -- "${!#}"; }   # <words...> <option>
-completed audit "" | grep -qx capabilities || fail "completion omits capabilities"
+completes() { completed "${@:1:$#-1}" -- | grep -xF -- "${!#}" >/dev/null; }   # <words...> <option> (read to the end: a closed pipe would be a failure)
+completed audit "" | grep -x capabilities >/dev/null || fail "completion omits capabilities"
 completes audit capabilities --json || fail "completion omits capabilities --json"
 # Every option the help advertises must be offered: the help is the list, so a new flag that is not offered is seen.
 for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit machine-audit .*' | grep -oE -- '--[a-z-]+' | sort -u); do
   completes audit machine-audit "$scan_flag" || fail "completion omits scan flag: $scan_flag"
 done
-! completed audit "" | grep -q 'binary-audit\|release-review' || fail "completion still offers the removed binary-audit"
+! completed audit "" | grep 'binary-audit\|release-review' >/dev/null || fail "completion still offers the removed binary-audit"
 for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit tools-scan .*' | grep -oE -- '--[a-z-]+' | sort -u); do
   completes audit tools-scan "$scan_flag" || fail "completion omits tools-scan flag: $scan_flag"
 done
