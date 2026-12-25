@@ -46,8 +46,8 @@ pass "help output"
 completed() { # <words...>: what the completion of safe offers for the last word
   /usr/bin/bash -c 'source "$1"; shift; COMP_WORDS=(safe "$@"); COMP_CWORD=$#; _safe; printf "%s\n" "${COMPREPLY[@]}"' _ "$ROOT/share/completions/safe.bash" "$@"
 }
-completes() { completed "${@:1:$#-1}" -- | grep -qxF -- "${!#}"; }   # <words...> <option>
-completed audit "" | grep -qx capabilities || fail "completion omits capabilities"
+completes() { grep -qxF -- "${!#}" <<<"$(completed "${@:1:$#-1}" --)"; }   # <words...> <option> (no pipe: grep -q leaves before the writer ends)
+grep -qx capabilities <<<"$(completed audit "")" || fail "completion omits capabilities"
 completes audit capabilities --json || fail "completion omits capabilities --json"
 # Every option the help advertises must be offered: the help is the list, so a new flag that is not offered is seen.
 for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit machine-audit .*' | grep -oE -- '--[a-z-]+' | sort -u); do
