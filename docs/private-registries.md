@@ -127,7 +127,7 @@ credential-stripping canonical form.
 | Gate exit | Meaning | Unattended | Operator lane |
 | --- | --- | --- | --- |
 | 18 `ALLOWED_VIA_PRIVATE_REGISTRY` | the manager fetches the name from its registered origin | proceeds | n/a |
-| 19 | operator decision needed: the namespace is claimed by two origins, the spec is not one exact version, the manager or its configuration route is not modelled (bun, `uv run --with`, `uv tool`, `uv add`, mise `pipx:`, a requirements file, `uv --config-file`, pnpm/yarn/bun projects, npm workspace roots, lockfile-redirecting flags), a lockfile entry carries no `resolved` URL or is bundled, the client could not answer, or this host's blocklist could not be read | refuses 102 with the reason and its remedy | `[y/N]` install once at a terminal |
+| 19 | operator decision needed: the namespace is claimed by two origins, the spec is not one exact version (an address, as in `@own/x@https://…`, is none), the manager or its configuration route is not modelled (bun, `uv run --with`, `uv tool`, `uv add`, mise `pipx:`, a requirements file, `uv --config-file`, pnpm/yarn/bun projects, npm workspace roots, lockfile-redirecting flags), a lockfile entry carries no `resolved` URL or is bundled, the client could not answer, or this host's blocklist could not be read | refuses 102 with the reason and its remedy | `[y/N]` install once at a terminal |
 | 20, class `private` | the manager would fetch the name from somewhere other than its origin: scope mapped elsewhere or not at all, a lockfile entry resolved elsewhere, a Go route ahead of the origin, no argv index at the origin, another index or PyPI serving the name, argv find-links or `--no-index` | refuses 104 | typed `<name>@<version>` installs once; never recorded |
 
 A plain `safe audit package-audit` of a private name reports `VERDICT: PRIVATE`
@@ -142,7 +142,7 @@ Every allowed install writes one gate line to
 
 The format of that line depends on the operation:
 
-- **Explicit specs** name their exact version. A private name written beside an address (`@own/x@https://…`) names none: the operator decides (19).
+- **Explicit specs** name their exact version.
 - **npm project operations** log one line per private lockfile entry.
 - **npm project operations** also log a line for a private name the operation
   names that has no lockfile entry yet (a first install, a new dependency):
