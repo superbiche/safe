@@ -652,19 +652,13 @@ case_operator_only() {
 
 # ---- the shapes: computed from the real answers above, held byte for byte to the generated file ---------------------------------------------------
 case_shapes_are_the_real_ones() {
-  local entry generated="$TEST_ROOT/shapes.json" held files
+  local entry generated="$TEST_ROOT/shapes.json" files
   { printf '{"generated_by":"tests/contract/lane_auditor.sh from the answers of the real entries (SAFE_TEST_LANE_SHAPES_UPDATE=1 rewrites this file; an edit by hand fails the suite)"'
     for entry in $(ls "$REAL_DIR" | LC_ALL=C sort); do
       files=("$REAL_DIR/$entry"/*.json)
       printf ',"%s":%s' "$entry" "$(lane_shape_derive "${files[@]}")"
     done
     printf '}\n'; } | jq -S . > "$generated"
-  held="$generated"
-  # The batch the compiled lane asks for has no consent and no pending score: the file keeps what the Bash lane is answered.
-  if (( compiled )); then
-    jq -S --slurpfile file "$LANE_SHAPES_FILE" '.socket_answer = $file[0].socket_answer' "$generated" > "$TEST_ROOT/shapes.compiled.json"
-    held="$TEST_ROOT/shapes.compiled.json"
-  fi
   if [[ -n "${SAFE_TEST_LANE_SHAPES_UPDATE:-}" ]]; then
     # Regeneration never blesses: it shows what changed, writes only when every case before it passed, and the run is RED whatever happens, so that
     # the file a change leaves behind is confirmed by a run without the variable and read as a diff, never taken for granted.
@@ -673,29 +667,29 @@ case_shapes_are_the_real_ones() {
       fail "shapes: SAFE_TEST_LANE_SHAPES_UPDATE=1 wrote nothing: $FAIL_COUNT case(s) failed before it (a real answer that broke a consumer is not a new shape to record)"
       return
     fi
-    diff <(jq -S . "$LANE_SHAPES_FILE") "$held" >&2 || true
-    if cmp -s "$held" "$LANE_SHAPES_FILE"; then
+    diff <(jq -S . "$LANE_SHAPES_FILE") "$generated" >&2 || true
+    if cmp -s "$generated" "$LANE_SHAPES_FILE"; then
       fail "shapes: SAFE_TEST_LANE_SHAPES_UPDATE=1 was given and nothing changed: run without it"
     else
-      cp -- "$held" "$LANE_SHAPES_FILE"
+      cp -- "$generated" "$LANE_SHAPES_FILE"
       fail "shapes: SAFE_TEST_LANE_SHAPES_UPDATE=1 rewrote $LANE_SHAPES_FILE (the changes are shown above); this run is red by design: read them, then run without the variable"
     fi
     return
   fi
   if [[ -z "${SAFE_TEST_LANE_CASES:-}" ]]; then
-    if cmp -s "$held" "$LANE_SHAPES_FILE"; then
+    if cmp -s "$generated" "$LANE_SHAPES_FILE"; then
       pass "shapes: the generated file is exactly what the real answers give"
     else
-      diff <(jq -S . "$LANE_SHAPES_FILE") "$held" >&2 || true
+      diff <(jq -S . "$LANE_SHAPES_FILE") "$generated" >&2 || true
       fail "shapes: tests/lib/lane_auditor_shapes.json is not what the real entries answer (regenerate it with SAFE_TEST_LANE_SHAPES_UPDATE=1, never by hand)"
     fi
   else
     # a partial run: each entry it ran is compared with the file's
     for entry in $(ls "$REAL_DIR" | LC_ALL=C sort); do
-      if [[ "$(jq -S --arg e "$entry" '.[$e]' "$held")" == "$(jq -S --arg e "$entry" '.[$e]' "$LANE_SHAPES_FILE")" ]]; then
+      if [[ "$(jq -S --arg e "$entry" '.[$e]' "$generated")" == "$(jq -S --arg e "$entry" '.[$e]' "$LANE_SHAPES_FILE")" ]]; then
         pass "shapes: the entry $entry is exactly what its real answers give"
       else
-        diff <(jq -S --arg e "$entry" '.[$e]' "$LANE_SHAPES_FILE") <(jq -S --arg e "$entry" '.[$e]' "$held") >&2 || true
+        diff <(jq -S --arg e "$entry" '.[$e]' "$LANE_SHAPES_FILE") <(jq -S --arg e "$entry" '.[$e]' "$generated") >&2 || true
         fail "shapes: the entry $entry of tests/lib/lane_auditor_shapes.json is not what the real entry answers (regenerate it with SAFE_TEST_LANE_SHAPES_UPDATE=1, never by hand)"
       fi
     done
