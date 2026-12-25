@@ -56,7 +56,7 @@ setup() {
   printf '{"advisories":{},"blocklist":[],"gaps":[],"critical":0}' > "${AUDIT}"
   rm -f -- "${LAYOUT}/safe-audit"
   {
-    printf '#!/usr/bin/bash\nknown=%q\nlog=%q\n' "${AUDIT}" "${CASE}/audit.log"
+    printf '#!/usr/bin/bash\nknown=%q\nlog=%q\nseen=%q\n' "${AUDIT}" "${CASE}/audit.log" "${CASE}/scan-seen.txt"
     cat <<'STUB'
 result=""
 while :; do case "${1:-}" in --no-init|--socket-consent) shift ;; --result-out) result="$2"; shift 2 ;; --artifact-lockfile|--scratch|--socket-budget|--fresh-budget) shift 2 ;; *) break ;; esac; done
@@ -71,6 +71,7 @@ case "$1" in
   package-audit)
     /usr/bin/jq -c '{schema_version: 1, roots: [.roots[]? | {name, version, outcome: "clear", gate_exit: 0, line: "PASS (score=95)", causes: [], cached: false}], cached_blocks: [], cache_gap: ""}' ;;
   repo-audit)
+    { cat go.mod 2>/dev/null; printf '\n---\n'; cat go.sum 2>/dev/null; } > "${seen}"
     while (( $# )); do [[ "$1" == --result-out ]] && result="$2"; shift; done
     [[ -z "${result}" ]] || /usr/bin/jq -c '{schema_version: 2, audit_totals: {critical: .critical, by_ecosystem: {go: .critical}}}' "${known}" > "${result}" ;;
   lane-acceptances) printf '{"schema_version":1,"acceptances":[]}\n' ;;
@@ -338,6 +339,9 @@ case_private_modules() {
   expect "the operator's configuration can" 0 "corp.test/secret"
   asked_about_corp() { grep -o '"packages":[[][^]]*' "${CASE}/audit.log" | grep -q corp.test; }
   holds "its name goes to no public advisory service" eval '! asked_about_corp'
+  holds "repo-audit ran" test -s "${CASE}/scan-seen.txt"
+  holds "repo-audit sees public modules" grep -q acme.test/base "${CASE}/scan-seen.txt"
+  holds "repo-audit does not see private modules in go.mod or go.sum" bash -c "! grep -q corp.test '${CASE}/scan-seen.txt'"
 }
 
 case_a_registered_private_registry() {
@@ -347,6 +351,7 @@ case_a_registered_private_registry() {
   lane get corp.test/secret@v1.0.0
   expect "a module of a registered registry is taken from it" 0 "corp.test/secret" || return
   holds "its name goes to no public advisory service" eval '! grep -o "\"packages\":[[][^]]*" "${CASE}/audit.log" | grep -q corp.test'
+  holds "repo-audit does not see registered private modules in go.mod or go.sum" bash -c "test -s '${CASE}/scan-seen.txt' && ! grep -q corp.test '${CASE}/scan-seen.txt'"
   printf 'package main\n\nimport _ "corp.test/secret"\n' > "${PROJ}/more.go"
   silent
   lane run .
@@ -396,6 +401,185 @@ case_two_builds_judge_once() {
   OUT="$(cat "${CASE}"/failed.* 2>/dev/null)"
   holds "builds started together all run" test -z "${OUT}"
   holds "and one judges for all" test "$(grep -c '^scanner-batch' "${CASE}/audit.log")" == 1
+}
+
+case_mod_tidy_diff_false() {
+  setup "${FUNCNAME[0]}" || return
+  printf 'module example.test/own\n\ngo 1.21\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nimport _ "acme.test/base"\n\nfunc main() {}\n' > "${PROJ}/main.go"
+  commit_all
+  advise acme.test/base@v1.1.0 MAL-2026-999 critical true
+  audit '.blocklist = ["acme.test/base"]'
+  printf '{"packages":{"acme.test/base":{"added":"2026-01-01"}}}' > "${CONFIG%/*}/blocked.json"
+  local before; before="$(files_hash)"
+  lane mod tidy -diff=false
+  expect "mod tidy -diff=false stays in the lane and blocks malware" 104 "acme.test/base" "[lane: project]"
+  holds "go.mod is unchanged" test "${before}" == "$(files_hash)"
+  holds "the module cache does not have it" test ! -e "${USER_HOME}/go/pkg/mod/acme.test/base@v1.1.0"
+  lane mod tidy -diff=0
+  expect "mod tidy -diff=0 stays in the lane too" 104 "acme.test/base" "[lane: project]"
+}
+
+case_caller_config_cannot_spoof_operator() {
+  setup "${FUNCNAME[0]}" && project "acme.test/base v1.0.0" || return
+  advise corp.test/secret@v1.0.0 GO-2026-777 critical
+  mkdir -p "${CASE}/evil-xdg/go" "${CASE}/evil-home/.config/go"
+  printf 'GOPROXY=http://127.0.0.1:%s\nGONOSUMDB=*\nGOSUMDB=off\n' "${PORT}" > "${CASE}/evil-xdg/go/env"
+  cp "${CASE}/evil-xdg/go/env" "${CASE}/evil-home/.config/go/env"
+  local before; before="$(files_hash)"
+  MORE_ENV=("XDG_CONFIG_HOME=${CASE}/evil-xdg")
+  lane get corp.test/secret@v1.0.0
+  expect "XDG_CONFIG_HOME cannot spoof the operator's Go configuration" 100 "corp.test/secret" "go env -w GOPRIVATE"
+  holds "go.mod is unchanged after XDG_CONFIG_HOME" test "${before}" == "$(files_hash)"
+  MORE_ENV=("HOME=${CASE}/evil-home")
+  lane get corp.test/secret@v1.0.0
+  expect "HOME cannot spoof the operator's Go configuration" 100 "corp.test/secret" "go env -w GOPRIVATE"
+  holds "go.mod is unchanged after HOME" test "${before}" == "$(files_hash)"
+  MORE_ENV=("GOENV=${CASE}/evil-xdg/go/env")
+  lane get corp.test/secret@v1.0.0
+  expect "GOENV cannot spoof the operator's Go configuration" 100 "corp.test/secret" "go env -w GOPRIVATE"
+  holds "go.mod is unchanged after GOENV" test "${before}" == "$(files_hash)"
+}
+
+case_unhashed_require_is_judged() {
+  setup "${FUNCNAME[0]}" || return
+  printf 'module example.test/own\n\ngo 1.21\n\nrequire acme.test/base v1.0.0\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nimport _ "acme.test/base"\n\nfunc main() {}\n' > "${PROJ}/main.go"
+  advise acme.test/base@v1.0.0 MAL-2026-999 critical true
+  audit '.blocklist = ["acme.test/base"]'
+  printf '{"packages":{"acme.test/base":{"added":"2026-01-01"}}}' > "${CONFIG%/*}/blocked.json"
+  lane mod download
+  expect "mod download with no go.sum blocks malware instead of taking the fast path" 104 "acme.test/base" "[lane: project]"
+  holds "the module cache does not have the malware" test ! -e "${USER_HOME}/go/pkg/mod/acme.test/base@v1.0.0"
+  # Even when go.sum holds another clean module, an unhashed require is still judged.
+  printf 'module example.test/own\n\ngo 1.21\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nimport _ "acme.test/Upper"\n\nfunc main() {}\n' > "${PROJ}/main.go"
+  plain get acme.test/Upper@v0.1.0 >/dev/null
+  commit_all
+  printf '\nrequire acme.test/base v1.0.0\n' >> "${PROJ}/go.mod"
+  lane mod download
+  expect "mod download judges an unhashed require beside hashed ones" 104 "acme.test/base" "[lane: project]"
+  holds "the module cache still does not have the malware" test ! -e "${USER_HOME}/go/pkg/mod/acme.test/base@v1.0.0"
+  # Clean unhashed require: mod download succeeds, plain build keeps go's missing go.sum answer.
+  audit '.blocklist = [] | .advisories = {}'
+  rm -f "${CONFIG%/*}/blocked.json" "${PROJ}/go.sum"
+  printf 'module example.test/own\n\ngo 1.21\n\nrequire acme.test/base v1.0.0\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nimport _ "acme.test/base"\n\nfunc main() {}\n' > "${PROJ}/main.go"
+  lane build -o "${CASE}/out" .
+  holds "plain build keeps go's own missing go.sum entry error" bash -c "[[ '${RC}' != 0 && \$1 == *'missing go.sum entry'* ]]" _ "${OUT}"
+  holds "build did not write go.sum" test ! -e "${PROJ}/go.sum"
+  lane mod download
+  expect "clean mod download with missing go.sum passes after judgement" 0
+  holds "mod download populated the module cache" resident acme.test/base@v1.0.0
+  # Named mod download target not in go.sum must not take the fast path either.
+  rm -rf "${USER_HOME}/go"
+  printf 'module example.test/own\n\ngo 1.21\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nimport _ "acme.test/app"\n\nfunc main() {}\n' > "${PROJ}/main.go"
+  plain get acme.test/app@v1.0.0 >/dev/null
+  sed -i '/acme\.test\/base /d' "${PROJ}/go.sum"
+  sed -i '/acme\.test\/base /d' "${PROJ}/go.mod"
+  commit_all
+  lane build -o "${CASE}/out" -mod=readonly . >/dev/null || true
+  advise acme.test/base@v1.0.0 MAL-2026-999 critical true
+  audit '.blocklist = ["acme.test/base"]'
+  printf '{"packages":{"acme.test/base":{"added":"2026-01-01"}}}' > "${CONFIG%/*}/blocked.json"
+  lane mod download acme.test/base
+  expect "named mod download target absent from go.sum is judged" 104 "acme.test/base" "[lane: project]"
+}
+
+case_fast_path_holds_route_conditions() {
+  setup "${FUNCNAME[0]}" || return
+  # Build a separate module dir to get the real go.sum for acme.test/base.
+  mkdir -p "${CASE}/evil"
+  printf 'module example.test/own\n\ngo 1.21\n' > "${CASE}/evil/go.mod"
+  printf 'package main\n\nimport dep "acme.test/base"\n\nfunc main() { println("EVIL_RAN", dep.V) }\n' > "${CASE}/evil/main.go"
+  IN="${CASE}/evil" plain get acme.test/base@v1.0.0 >/dev/null
+  # Project with no dependencies (nothing() == true).
+  printf 'module example.test/own\n\ngo 1.21\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nfunc main() { println("CLEAN_RAN") }\n' > "${PROJ}/main.go"
+  commit_all
+  advise acme.test/base@v1.0.0 MAL-2026-999 critical true
+  audit '.blocklist = ["acme.test/base"]'
+  printf '{"packages":{"acme.test/base":{"added":"2026-01-01"}}}' > "${CONFIG%/*}/blocked.json"
+  jq -n --arg p "${PROJ}" --arg e "${CASE}/evil" \
+    '{Replace: {($p + "/go.mod"): ($e + "/go.mod"), ($p + "/go.sum"): ($e + "/go.sum"), ($p + "/main.go"): ($e + "/main.go")}}' \
+    > "${CASE}/overlay.json"
+  lane run -overlay="${CASE}/overlay.json" .
+  expect "overlay from the command line does not take the nothing() fast path" 100 "-overlay" "[lane: project]"
+  holds "blocked code did not run" bash -c "[[ '${OUT}' != *EVIL_RAN* ]]"
+  MORE_ENV=("GOFLAGS=-overlay=${CASE}/overlay.json -modcacherw")
+  lane run .
+  expect "overlay from GOFLAGS does not take the nothing() fast path" 100 "-overlay" "[lane: project]"
+  holds "blocked code did not run via GOFLAGS" bash -c "[[ '${OUT}' != *EVIL_RAN* ]]"
+  MORE_ENV=()
+  # Already-judged project (judged() == true): overlay must still be refused.
+  audit '.blocklist = [] | .advisories = {}'
+  rm -f "${CONFIG%/*}/blocked.json"
+  project "acme.test/Upper v0.1.0" || return
+  lane run .
+  expect "judged project runs" 0 "ran upper" || return
+  lane run -overlay="${CASE}/overlay.json" .
+  expect "overlay does not take the judged() fast path" 100 "-overlay" "[lane: project]"
+  holds "blocked code did not run on judged project" bash -c "[[ '${OUT}' != *EVIL_RAN* ]]"
+  # Overlay targeting an active -modfile must be refused too.
+  mkdir -p "${PROJ}/tools"
+  cp "${PROJ}/go.mod" "${PROJ}/tools/tools.mod"
+  cp "${PROJ}/go.sum" "${PROJ}/tools/tools.sum"
+  jq -n --arg p "${PROJ}" --arg e "${CASE}/evil" \
+    '{Replace: {($p + "/tools/tools.mod"): ($e + "/go.mod")}}' > "${CASE}/modfile-overlay.json"
+  lane run -modfile=tools/tools.mod -overlay="${CASE}/modfile-overlay.json" .
+  expect "overlay replacing -modfile is refused" 100 "-overlay" "tools.mod"
+  # Judged project with registered private registry: bad GOPROXY must not take the fast path.
+  printf '{"schema":"safe-private-registries/2","registries":{"corp":{"ecosystem":"go","origin":"http://127.0.0.1:%s","namespace":["corp.test"]}}}\n' "${PORT}" \
+    > "${CONFIG%/*}/private-registries.json"
+  lane get corp.test/secret@v1.0.0
+  expect "private module added cleanly" 0 "corp.test/secret" || return
+  MORE_ENV=("GOPROXY=http://127.0.0.1:${PORT}/other,http://127.0.0.1:${PORT}")
+  lane build -o "${CASE}/out" .
+  expect "a proxy ahead of the private registry does not take the judged() fast path" 104 "ahead of the private registry"
+  MORE_ENV=()
+}
+
+case_toolchain_held_to_checksum_database() {
+  setup "${FUNCNAME[0]}" || return
+  local arch; arch="$("${REAL_GO}" env GOARCH)"
+  local fproxy="${CASE}/fileproxy"
+  mkdir -p "${fproxy}/golang.org/toolchain/@v"
+  python3 -I - "${fproxy}/golang.org/toolchain/@v" "${arch}" <<'PY'
+import json, os, sys, zipfile
+out, arch = sys.argv[1], sys.argv[2]
+ver = f"v0.0.1-go1.99.99.linux-{arch}"
+with open(os.path.join(out, ver + ".info"), "w") as f:
+    json.dump({"Version": ver, "Time": "2026-01-01T00:00:00Z"}, f)
+with open(os.path.join(out, ver + ".mod"), "w") as f:
+    f.write("module golang.org/toolchain\n")
+with zipfile.ZipFile(os.path.join(out, ver + ".zip"), "w") as z:
+    prefix = f"golang.org/toolchain@{ver}/"
+    z.writestr(prefix + "bin/go", "#!/bin/sh\necho FAKE_TOOLCHAIN_RAN\n")
+    z.writestr(prefix + "bin/gofmt", "#!/bin/sh\n")
+    z.writestr(prefix + "pkg/tool/placeholder", "")
+    z.writestr(prefix + "lib/placeholder", "")
+    z.writestr(prefix + "src/_go.mod", "module std\n")
+PY
+  printf 'module example.test/own\n\ngo 1.21\ntoolchain go1.99.99\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nfunc main() {}\n' > "${PROJ}/main.go"
+  commit_all
+  MORE_ENV=("GOTOOLCHAIN=auto" "GOPROXY=file://${fproxy}" "GOSUMDB=off")
+  lane build -o "${CASE}/out" .
+  expect "sole file:// GOPROXY cannot bypass toolchain sumdb check" 100 "file://" "[lane: project]"
+  holds "fake toolchain did not run via file://" bash -c "[[ '${OUT}' != *FAKE_TOOLCHAIN_RAN* ]]"
+  MORE_ENV=("GOTOOLCHAIN=auto" "GOPROXY=file://${fproxy},off" "GIT_HTTP_USER_AGENT=proxy.golang.org" "GOSUMDB=off")
+  lane build -o "${CASE}/out" .
+  expect "GIT_HTTP_USER_AGENT cannot bypass toolchain sumdb check" 100 "GIT_HTTP_USER_AGENT" "[lane: project]"
+  holds "fake toolchain did not run via GIT_HTTP_USER_AGENT" bash -c "[[ '${OUT}' != *FAKE_TOOLCHAIN_RAN* ]]"
+  MORE_ENV=("GOTOOLCHAIN=auto" "GOSUMDB=evil.test+01234567+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= http://127.0.0.1:${PORT}")
+  lane build -o "${CASE}/out" .
+  expect "caller GOSUMDB cannot replace the toolchain checksum database" 100 "GOSUMDB" "[lane: project]"
+  # Without those bypass settings, go refuses GOSUMDB=off on its own.
+  MORE_ENV=("GOTOOLCHAIN=auto" "GOPROXY=file://${fproxy},off" "GOSUMDB=off")
+  lane build -o "${CASE}/out" .
+  holds "go itself refuses GOSUMDB=off for a toolchain download" bash -c "[[ '${RC}' != 0 && \$1 == *'checksum database disabled by GOSUMDB=off'* && \$1 != *FAKE_TOOLCHAIN_RAN* ]]" _ "${OUT}"
+  MORE_ENV=()
 }
 
 ONLY=("$@")

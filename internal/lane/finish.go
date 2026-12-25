@@ -151,9 +151,9 @@ func (r *Run) runScan(result string, limit int) (reason string) {
 	return ""
 }
 
-// scanFilter is a manager whose lockfile can name packages that no public
-// service may hear of. ForScan gives the scan a lockfile without them, and how
-// many it left out; nil: it could make none.
+// scanFilter is a manager whose lockfile or manifest can name packages that no
+// public service may hear of. ForScan gives the scan a copy without them, and
+// how many it left out; nil: it could make none.
 type scanFilter interface {
 	ForScan(r *Run, name string, lockfile []byte) (filtered []byte, hidden int)
 }
@@ -170,8 +170,10 @@ func (r *Run) scanned() (dir, reason string) {
 	if err != nil {
 		return "", "failed"
 	}
+	candidates := slices.Concat(inventory.Lockfiles, inventory.Manifests)
+	slices.Sort(candidates)
 	replaced, hidden := map[string][]byte{}, 0
-	for _, file := range inventory.Lockfiles {
+	for _, file := range slices.Compact(candidates) {
 		raw, err := ReadFile(file)
 		if err != nil {
 			return "", "failed"

@@ -2,6 +2,7 @@ package golang
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -31,6 +32,8 @@ type line struct {
 	coverpkg              string
 	// tags select the files of the project whose imports count.
 	tags string
+	// Boolean flags parsed as Go's flag package reads them.
+	diff, help, modcacherw bool
 	// named are the words that are no flag: packages, modules or a program with
 	// its own words.
 	named []string
@@ -79,7 +82,33 @@ func chdir(args []string) (dir string, rest []string) {
 	return "", args
 }
 
-func (l *line) set(name, value string) {
+// flagParts splits a Go flag word into its single-dash name and any attached
+// value. Go's flag package accepts one or two leading dashes only.
+func flagParts(word string) (name, value string, attached, ok bool) {
+	if len(word) < 2 || word[0] != '-' {
+		return "", "", false, false
+	}
+	s := word[1:]
+	if s[0] == '-' {
+		s = s[1:]
+	}
+	if s == "" || s[0] == '-' || s[0] == '=' {
+		return "", "", false, false
+	}
+	name, value, attached = strings.Cut(s, "=")
+	return "-" + name, value, attached, true
+}
+
+// boolFlag reads a boolean flag as Go's flag package does.
+func boolFlag(value string, attached bool) (bool, bool) {
+	if !attached {
+		return true, true
+	}
+	v, err := strconv.ParseBool(value)
+	return v, err == nil
+}
+
+func (l *line) set(name, value string, attached bool) {
 	switch name {
 	case "-mod":
 		l.mod = value
@@ -91,10 +120,20 @@ func (l *line) set(name, value string) {
 		l.coverpkg = value
 	case "-tags":
 		l.tags = value
+	case "-diff":
+		v, ok := boolFlag(value, attached)
+		l.diff = ok && v
+	case "-modcacherw":
+		if v, ok := boolFlag(value, attached); ok {
+			l.modcacherw = v
+		}
+	case "-h", "-help":
+		l.help = true
 	}
 }
 
 func (l *line) flags(args []string, verb string) {
+	l.named = nil
 	for i := 0; i < len(args); i++ {
 		word := args[i]
 		if word == "--" {
@@ -115,7 +154,10 @@ func (l *line) flags(args []string, verb string) {
 			}
 			continue
 		}
-		name, value, attached := strings.Cut("-"+strings.TrimLeft(word, "-"), "=")
+		name, value, attached, ok := flagParts(word)
+		if !ok {
+			continue
+		}
 		if name == "-args" {
 			return
 		}
@@ -123,23 +165,22 @@ func (l *line) flags(args []string, verb string) {
 			i++
 			value = args[i]
 		}
-		l.set(name, value)
+		l.set(name, value, attached)
 	}
 }
 
 // settings adds the caller's GOFLAGS, under the flags of the command.
 func (l *line) settings(goflags string) {
-	own := *l
 	l.mod, l.modfile, l.overlay, l.coverpkg, l.tags = "", "", "", "", ""
+	l.diff, l.help, l.modcacherw = false, false, false
 	for _, word := range splitQuoted(goflags) {
-		name, value, _ := strings.Cut("-"+strings.TrimLeft(word, "-"), "=")
-		l.set(name, value)
-	}
-	for _, flag := range [][2]string{{"-mod", own.mod}, {"-modfile", own.modfile}, {"-overlay", own.overlay}, {"-coverpkg", own.coverpkg}, {"-tags", own.tags}} {
-		if flag[1] != "" {
-			l.set(flag[0], flag[1])
+		name, value, attached, ok := flagParts(word)
+		if !ok || name == "-diff" || name == "-h" || name == "-help" {
+			continue
 		}
+		l.set(name, value, attached)
 	}
+	l.flags(l.after, l.verb)
 }
 
 // splitQuoted splits a GOFLAGS as go does: at spaces, with quotes around a
@@ -179,10 +220,10 @@ func (l *line) covers(verb string) bool {
 	case "build", "test", "vet", "mod vendor":
 		return true
 	case "get":
-		return len(l.after) == 0 || !slices.Contains(l.after, "-h")
+		return !l.help
 	case "mod tidy":
 		// With -diff it writes nothing.
-		return !slices.ContainsFunc(l.after, func(word string) bool { return strings.HasPrefix(strings.TrimLeft(word, "-"), "diff") })
+		return !l.diff
 	case "install", "mod download":
 		return !versioned(l.named)
 	case "run":
