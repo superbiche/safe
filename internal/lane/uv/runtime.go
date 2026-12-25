@@ -344,7 +344,9 @@ func (c *command) choosePython(r *lane.Run, requires string) *lane.Stop {
 		request, from = pinned(c.start, r.Project)
 	}
 	if request == "" {
-		request, from = pinned(c.rt.config(), c.rt.config())
+		if dir := c.rt.config(); dir != "" {
+			request, from = pinned(dir, dir)
+		}
 	}
 	var asks []string
 	if request != "" {
@@ -420,13 +422,13 @@ func environmentVersion(tree string) string {
 	return ""
 }
 
-// config is the operator's directory of uv settings.
+// config is the operator's directory of uv settings, from the roots record
+// rather than the caller's environment.
 func (rt *runtime) config() string {
-	caller := rt.run.Gate.Host.Caller
-	if dir := caller.Get("XDG_CONFIG_HOME"); filepath.IsAbs(dir) {
-		return dir + "/uv"
+	if home := rt.run.Gate.Host.Roots.Home; home != "" {
+		return home + "/.config/uv"
 	}
-	return caller.Get("HOME") + "/.config/uv"
+	return ""
 }
 
 // join is a path the caller wrote, from the directory uv works in.

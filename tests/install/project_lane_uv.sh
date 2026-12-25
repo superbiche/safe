@@ -833,6 +833,49 @@ case_private_indexes() {
   [[ "${RC}" != 0 && "${RC}" != "${LEFT}" && "${OUT}" == *"corp-lib"* ]] && pass "a private name from the public index is refused" || fail "dependency confusion: ${RC} ${OUT}"
 }
 
+case_credentials_stay_with_known_indexes() {
+  setup "${FUNCNAME[0]}"
+  packages '[{name: "acme-dev", version: "3.0.0"}, {name: "corp-lib", version: "1.0.0", index: "private", kinds: ["wheel"]}]'
+  manifest '"acme-dev", "corp-lib"'
+
+  : > "${REG}/log"
+  MORE_ENV=(UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  lane sync --no-cache --index corp=https://packages.example/simple
+  holds "a password does not go to an unregistered --index" not grep -q '^200 GET packages.example' "${REG}/log"
+
+  : > "${REG}/log"
+  MORE_ENV=(UV_INDEX="corp=https://packages.example/simple" UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  lane sync --no-cache
+  holds "a password does not go to an unregistered UV_INDEX" not grep -q '^200 GET packages.example' "${REG}/log"
+
+  : > "${REG}/log"
+  mkdir -p "${CASE}/evil-xdg/uv"
+  printf '[[index]]\nname = "corp"\nurl = "https://packages.example/simple"\n' > "${CASE}/evil-xdg/uv/uv.toml"
+  MORE_ENV=(XDG_CONFIG_HOME="${CASE}/evil-xdg" UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  lane sync --no-cache
+  holds "a spoofed XDG_CONFIG_HOME does not authorize a password" not grep -q '^200 GET packages.example' "${REG}/log"
+
+  : > "${REG}/log"
+  mkdir -p "${USER_HOME}/.config/uv"
+  printf '[[index]]\nname = "corp"\nurl = "https://other.example/simple"\n' > "${USER_HOME}/.config/uv/uv.toml"
+  MORE_ENV=(UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  lane sync --no-cache --index corp=https://packages.example/simple
+  holds "a conflicting --index does not receive an operator index password" not grep -q '^200 GET packages.example' "${REG}/log"
+
+  : > "${REG}/log"
+  MORE_ENV=(XDG_CONFIG_HOME="${CASE}/evil-xdg" UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  lane sync --no-cache
+  holds "a conflicting XDG_CONFIG_HOME does not receive an operator index password" not grep -q '^200 GET packages.example' "${REG}/log"
+
+  printf '[[index]]\nname = "corp"\nurl = "https://packages.example/simple"\n' > "${USER_HOME}/.config/uv/uv.toml"
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${CASE}/roots/config/run/private-registries.json" \
+    --id corp --ecosystem python --origin https://packages.example --namespace corp-lib >/dev/null || { fail "the index cannot be registered"; return; }
+  MORE_ENV=(UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
+  lane sync --no-cache
+  expect "an operator uv.toml index receives its password when nothing redirects it" 0 || return
+  holds "the private package is installed" installed corp_lib 1.0.0
+}
+
 case_variables_that_stand_for_options() {
   setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
   base_project '"acme-app"' "${OWN}" || return
