@@ -97,7 +97,8 @@ caller() {
     HTTPS_PROXY="http://127.0.0.1:${PORT}" HTTP_PROXY="http://127.0.0.1:${PORT}" COMPOSER_CAFILE="${WORK}/cert.pem" "$@"
 }
 # lane <composer words>: through the lane, in the project. Sets RC and OUT.
-lane() { OUT="$(cd "${PROJ}" && caller ${MORE_ENV[@]+"${MORE_ENV[@]}"} "${LAYOUT}/safe-composer-lane" "$@" 2>&1 </dev/null)"; RC=$?; }
+lane() { OUT="$(cd "${PROJ}" && caller ${MORE_ENV[@]+"${MORE_ENV[@]}"} "${LAYOUT}/${LANE[0]}" "${LANE[@]:1}" "$@" 2>&1 </dev/null)"; RC=$?; }
+LANE=(safe-composer-lane)
 # plain <composer words>: Composer itself, to make a state a case starts from.
 plain() { (cd "${PROJ}" && caller COMPOSER_HOME="${CASE}/plain-home" COMPOSER_CACHE_DIR="${CASE}/plain-cache" COMPOSER_POLICY_ADVISORIES_BLOCK=0 "${REAL_COMPOSER}" --no-interaction --quiet "$@" 2>&1 </dev/null); }
 MORE_ENV=()
@@ -549,6 +550,25 @@ case_words_of_the_command() {
   expect "asking for help is not the lane's" "${LEFT}"
   lane update --prefer-source
   [[ "${RC}" != 0 ]] && pass "a word that takes another source does not pass" || fail "--prefer-source: ${OUT}"
+}
+
+# The compiled safe, as a release will have it: the gate of Composer has the lane in front of it.
+case_the_compiled_gate() {
+  local LANE=(safe gate composer)
+  SAFE_TEST_PORT="safe" setup "${FUNCNAME[0]}"
+  packages "${TWO}"
+  lane require acme/dev:3.0.0
+  expect "safe gate composer goes through the lane" 0 "project lane: composer require"
+  holds "the tree is installed" installed acme/dev 3.0.0
+  commit_all
+  printf '{"acme/app@2.0.0": [{"id": "CVE-2026-0004", "severity": "critical", "malware": false}]}' > "${CASE}/advisories"
+  lane require acme/app:2.0.0
+  expect "and refuses there" 104 "[lane: project]" "acme/app"
+  lane --version
+  expect "a command that installs nothing is Composer's" 0 "Composer version"
+  jq '.install.project_lane = false' "${CONFIG}" > "${CONFIG}.new" && mv "${CONFIG}.new" "${CONFIG}"
+  lane install
+  [[ "${OUT}" == *"install.project_lane"* && "${OUT}" != *"baseline:"* ]] && pass "the operator's switch turns the lane off, and the command says so" || fail "the switch: ${RC}: ${OUT}"
 }
 
 mapfile -t CASES < <(declare -F | sed -n 's/^declare -f \(case_\)/\1/p')
