@@ -1025,8 +1025,9 @@ JSON
         fail "ticket 2906: lockfile-only route (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] err=$(tail -n 2 "$N29/run.err")"
       fi
 
-      # 21h. Polyglot non-npm ecosystems (pip, composer) and pnpm/yarn/bun reaching npm audit inside repo-audit
-      n29_cfg true
+      # 21h. Polyglot non-npm ecosystems (pip, composer) and pnpm/yarn/bun reaching npm audit inside repo-audit, on the ordinary gate: the compiled lanes of these managers scan after
+      # an install they made, in a process of their own
+      n29_cfg false
       local_bad=""
       for eco_cmd in "pip|install|-r|requirements.txt" "composer|install" "pnpm|install"; do
         IFS='|' read -r -a eco_parts <<<"$eco_cmd"
