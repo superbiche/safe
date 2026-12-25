@@ -284,7 +284,9 @@ func (c *command) above(r *lane.Run) *lane.Stop {
 		case stop != nil:
 			return stop
 		case member != "" && (c.entered || c.settled()):
-			return lane.Refuse(host.Policy, "a project inside the workspace root "+laneredact.Text(a.dir), "run the command from "+laneredact.Text(a.dir)+" and select the workspace member with -w <member>")
+			// The project declares workspaces itself, so nothing can keep the
+			// lane's npm from working on the root above it.
+			return r.Standing(lane.Refuse(host.Policy, "a project inside the workspace root "+laneredact.Text(a.dir), "run the command from "+laneredact.Text(a.dir)+" and select the workspace member with -w <member>"), nil, a.dir)
 		case member != "":
 			return c.enter(r, a.dir, member)
 		}

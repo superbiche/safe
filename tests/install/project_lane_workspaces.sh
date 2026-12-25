@@ -508,6 +508,17 @@ fake_sri() {
   printf 'sha512-%s' "$(printf '%s' "$1" | openssl dgst -sha512 -binary | base64 -w0)"
 }
 
+# at_root <label> <member>: the compiled lane goes where npm goes, to the workspace root, for the member the command was typed in.
+# With the Bash lane, which refuses and names the root, it is false and the case goes on.
+at_root() {
+  compiled || return 1
+  if grep -qE "^NPM_CALL:.* (-w |--workspace=)$2( |$)" "${STUB_STATE}/npm.log" 2>/dev/null && ! grep -q "a project inside the workspace root" "${WORK}/err"; then
+    pass "$1: the lane works at the workspace root, for the member $2"
+  else
+    fail "$1 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
+  fi
+}
+
 # Commit everything in $1 as the fixture's committed state. A case that says "differs from the committed one" means
 # nothing over a commit that did not happen, so a failed one ends the suite here instead of blaming the product.
 ws_commit_all() {
@@ -566,11 +577,42 @@ set_default_ws_map() {
   printf '{"members":[{"name":"@ws/alpha","path":"packages/alpha"},{"name":"beta","path":"packages/beta"}]}\n' > "${STUB_STATE}/map-workspaces.json"
 }
 
-# --- Case 1: Cwd inside workspace root (member refuses; non-member subdir without package.json refuses missing manifest; standalone served in ticket 2123) ---
+# --- Case 1: Cwd inside workspace root (a member, a subdirectory without package.json; standalone served in ticket 2123) ---
+# The Bash lane refuses both. The compiled one works on the project npm works on.
 case_cwd_inside_workspace_root() {
   local ws="${WORK}/ws-cwd"
   make_ws_repo "${ws}"
   reset_stub_state; set_default_ws_map
+
+  if compiled; then
+    local clean_sri kept_sri from want
+    clean_sri="$(fake_sri "clean@2.0.0")"; kept_sri="$(fake_sri "kept@1.0.0")"
+    # typed in a member: the root's lockfile, the member's manifest, the whole tree at the root; in a directory of no package: the root itself
+    for from in packages/alpha packages/alpha/bin tools/unrelated; do
+      make_ws_repo "${ws}"; reset_stub_state; set_default_ws_map
+      want=packages/alpha/package.json; [[ "${from}" == packages/* ]] || want=package.json
+      mkdir -p "${STUB_STATE}/proj-files/packages/alpha" "${STUB_STATE}/ci-tree/node_modules/@ws" "${STUB_STATE}/ci-tree/node_modules/.bin" \
+        "${STUB_STATE}/ci-tree/node_modules/clean" "${STUB_STATE}/ci-tree/node_modules/kept"
+      jq -c --arg sri "${clean_sri}" --arg at "$([[ "${want}" == package.json ]] || printf packages/alpha)" \
+        '.packages["node_modules/clean"] = {version:"2.0.0",resolved:"https://registry.npmjs.org/clean/-/clean-2.0.0.tgz",integrity:$sri} | .packages[$at].dependencies = {clean:"2.0.0"}' \
+        "${ws}/package-lock.json" > "${STUB_STATE}/proj-lock.json"
+      jq -c '.dependencies = {clean:"2.0.0"}' "${ws}/${want}" > "${STUB_STATE}/proj-files/${want}"
+      ln -s "../../packages/alpha" "${STUB_STATE}/ci-tree/node_modules/@ws/alpha"
+      ln -s "../packages/beta" "${STUB_STATE}/ci-tree/node_modules/beta"
+      ln -s "../@ws/alpha/bin/cli.js" "${STUB_STATE}/ci-tree/node_modules/.bin/alpha-cli"
+      printf '{"name":"clean","version":"2.0.0"}\n' > "${STUB_STATE}/ci-tree/node_modules/clean/package.json"
+      printf '{"name":"kept","version":"1.0.0"}\n' > "${STUB_STATE}/ci-tree/node_modules/kept/package.json"
+      run_gate_npm "${ws}/${from}" install clean@2.0.0
+      if (( GATE_RC == 0 )) && [[ ! -s "${WORK}/err" || "$(grep -c 'is not covered\|one-shot' "${WORK}/err")" == 0 ]] \
+          && [[ "$(jq -r '.dependencies.clean' "${ws}/${want}")" == 2.0.0 && "$(jq -r '.packages["node_modules/clean"].version' "${ws}/package-lock.json")" == 2.0.0 ]] \
+          && [[ -f "${ws}/node_modules/clean/package.json" && ! -e "${ws}/packages/alpha/node_modules" && ! -e "${ws}/${from}/package-lock.json" ]]; then
+        pass "cwd ${from}: the lane works on the project npm works on, and ${want} gets the dependency"
+      else
+        fail "cwd ${from}: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
+      fi
+    done
+    return
+  fi
 
   run_gate_npm "${ws}/packages/alpha" install clean@2.0.0
   if (( GATE_RC == 100 )) \
@@ -1530,7 +1572,8 @@ case_section_g_h_i_j() {
   ( cd "${ws}/packages/alpha" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q -b main )
   reset_stub_state; set_default_ws_map
   run_gate_npm "${ws}/packages/alpha" install clean@2.0.0
-  if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws}" "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
+  if at_root "G1" packages/alpha; then :
+  elif (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws}" "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
     pass "G1: member with own .git directory refuses 100 naming workspace root (npm never called)"
   else
     fail "G1 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
@@ -1544,7 +1587,8 @@ case_section_g_h_i_j() {
   printf 'gitdir: %s\n' "${sub_gitdir}" > "${ws}/packages/alpha/.git"
   reset_stub_state; set_default_ws_map
   run_gate_npm "${ws}/packages/alpha" install clean@2.0.0
-  if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws}" "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
+  if at_root "G2" packages/alpha; then :
+  elif (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws}" "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
     pass "G2: member with .git file refuses 100 naming workspace root (npm never called)"
   else
     fail "G2 failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
@@ -1559,7 +1603,8 @@ case_section_g_h_i_j() {
     ws_commit_all "${ws}" "${number}"
     reset_stub_state; set_default_ws_map
     run_gate_npm "${ws}/packages/alpha" install clean@2.0.0
-    if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws}" "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/frozen.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
+    if at_root "G2b (${number})" packages/alpha; then :
+    elif (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws}" "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/frozen.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
       pass "G2b: member under a workspace root whose manifest holds ${number} refuses 100 naming workspace root (npm never called)"
     else
       fail "G2b (${number}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
@@ -2193,7 +2238,8 @@ JSON
   printf '{"name":"sub-b","version":"1.0.0"}\n' > "${w_outer}/packages/alpha/sub/b/package.json"
   reset_stub_state; set_default_ws_map
   run_gate_npm "${w_outer}/packages/alpha" install clean@2.0.0
-  if (( GATE_RC == 100 )) \
+  if at_root "T2b" packages/alpha; then :
+  elif (( GATE_RC == 100 )) \
       && grep -q "a project inside the workspace root ${w_outer}" "${WORK}/err" \
       && grep -q -- "-w <member>" "${WORK}/err" \
       && [[ ! -s "${STUB_STATE}/npm.log" ]]; then
@@ -2229,7 +2275,8 @@ JSON
   reset_stub_state
   printf '{"members":[{"name":"alpha","path":"packages/alpha"}]}\n' > "${STUB_STATE}/map-workspaces.json"
   run_gate_npm "${ws_neg}/packages/alpha" install clean@2.0.0
-  if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws_neg}" "${WORK}/err"; then
+  if at_root "T3a" packages/alpha; then :
+  elif (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws_neg}" "${WORK}/err"; then
     pass "T3a: negated-pattern workspace still refuses included member packages/alpha"
   else
     fail "T3a failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
@@ -2265,7 +2312,8 @@ JSON
   # T4a: only outer selects inner/apps/web -> refuses naming outer!
   reset_stub_state; write_nested_maps
   run_gate_npm "${nested}/inner/apps/web" install clean@2.0.0
-  if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${nested};" "${WORK}/err"; then
+  if at_root "T4a" inner/apps/web; then :
+  elif (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${nested};" "${WORK}/err"; then
     pass "T4a: nested roots (only outer selects) refuses naming outer root ${nested}"
   else
     fail "T4a failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
@@ -2286,7 +2334,14 @@ JSON
   # T4c: both select inner/packages/alpha -> refuses naming inner (nearest) root!
   reset_stub_state; write_nested_maps
   run_gate_npm "${nested}/inner/packages/alpha" install clean@2.0.0
-  if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${nested}/inner;" "${WORK}/err"; then
+  # The compiled lane goes to that root, and then judges the shape it is in (T2a).
+  if compiled; then
+    if (( GATE_RC == 100 )) && grep -q "a workspace root under the workspace root ${nested}, outside its members" "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" ]]; then
+      pass "T4c: nested roots (both select): the nearest one is the project, a workspace root under another"
+    else
+      fail "T4c failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+  elif (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${nested}/inner;" "${WORK}/err"; then
     pass "T4c: nested roots (both select) refuses naming nearest (inner) root"
   else
     fail "T4c failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
@@ -2441,7 +2496,8 @@ sys.exit(os.waitstatus_to_exitcode(st))
   printf '{"members":[{"name":"proj","path":"mid/proj"}]}\n' > "${STUB_STATE}/map-workspaces.json"
   run_gate_npm "${inner_bad}/mid/proj" install clean@2.0.0
   chmod 600 "${inner_bad}/mid/package.json"
-  if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${inner_bad};" "${WORK}/err"; then
+  if at_root "T6e" mid/proj; then :
+  elif (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${inner_bad};" "${WORK}/err"; then
     pass "T6e: unreadable inner ancestor (chmod 000) is skipped while real outer workspace root still refuses member"
   else
     fail "T6e failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
@@ -2452,7 +2508,22 @@ sys.exit(os.waitstatus_to_exitcode(st))
   mkdir -p "${ws}/examples/app"
   printf '{"name":"example-app","version":"1.0.0"}\n' > "${ws}/examples/app/package.json"
   local uflag
-  for uflag in --no-workspaces --workspaces=false; do
+  # With either, npm looks at no directory above and at no workspace: the compiled lane serves the project alone.
+  if compiled; then
+    printf '{"name":"@ws/alpha","version":"1.0.0"}\n' > "${ws}/packages/alpha/package.json"
+    for uflag in "packages/alpha --no-workspaces" "packages/alpha --workspaces=false" "examples/app --no-workspaces" "examples/app --workspaces=false"; do
+      local alone="${uflag% *}"
+      rm -rf "${ws}/${alone}/node_modules"; git -C "${ws}" checkout -q -- packages/beta package.json package-lock.json
+      reset_stub_state; set_default_ws_map; prep_standalone_install "$(jq -r .name "${ws}/${alone}/package.json")"
+      run_gate_npm "${ws}/${alone}" install "${uflag#* }" clean@2.0.0
+      if (( GATE_RC == 0 )) && grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null \
+          && [[ -f "${ws}/${alone}/node_modules/clean/package.json" && ! -e "${ws}/node_modules" && -z "$(git -C "${ws}" status --porcelain -- package.json package-lock.json packages/beta)" ]]; then
+        pass "T7 (${uflag}): the project is served alone, and the root is as it was"
+      else
+        fail "T7 (${uflag}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+      fi
+    done
+  else for uflag in --no-workspaces --workspaces=false; do
     reset_stub_state; set_default_ws_map
     run_gate_npm "${ws}/packages/alpha" install "${uflag}" clean@2.0.0
     if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws}" "${WORK}/err" && grep -q -- "-w <member>" "${WORK}/err"; then
@@ -2468,6 +2539,7 @@ sys.exit(os.waitstatus_to_exitcode(st))
       fail "T7b (${uflag}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
     fi
   done
+  fi
 
   # T8 (Layer b pin verification refusal): if npm ignores --no-workspaces in frozen probe, lane refuses exit 100!
   reset_stub_state; set_default_ws_map; prep_standalone_install "example-app"
@@ -2757,7 +2829,8 @@ JSON
     # The same command with nothing changing is the member refusal: the fixture selects the project.
     reset_stub_state; write_member_maps; prep_standalone_install "solo"
     run_gate_npm "${locked}/examples/solo" install clean@2.0.0
-    if (( GATE_RC == 100 )) && [[ ! -e "${STUB_STATE}/vanish.log" ]] \
+    if at_root "T11f (control)" examples/solo; then :
+    elif (( GATE_RC == 100 )) && [[ ! -e "${STUB_STATE}/vanish.log" ]] \
         && grep -q "a project inside the workspace root ${locked};" "${WORK}/err" && grep -q -- "-w <member>" "${WORK}/err"; then
       pass "T11f (control): with the manifest readable throughout, the same command is the member refusal"
     else

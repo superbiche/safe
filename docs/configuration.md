@@ -517,7 +517,7 @@ pass and warnings under `environment.release_follow`.
   itself and returns; the final line is printed once, at the lane's top level, after the lane's lock and scratch are freed. A refusal
   is **confirmable** only when the site gives it an explicit kind from a closed list, and only in the routing phase (before the first
   evidence reading); there is no default. The kinds, which are what the lane loses by not judging the closure: *command form* (a spelling
-  of global mode, an option before the verb, the option terminator, a workspace selection the lane does not carry, a `--prefix`/`--cwd` selection, a combination
+  of global mode, an option or a workspace selection the lane does not carry, a combination
   the lane does not carry, a package named to `ci`, `dedupe` or `prune`, a name with a glob character, a version that is not
   exact, `mise exec`); *project shape* (an unsupported source or a legacy lockfile in uncommitted changes or outside git, a regular
   `npm-shrinkwrap.json` (the question says npm would use it), no lockfile, a plan that is not lockfile version 2 or 3, an unrecognised
@@ -778,10 +778,16 @@ pass and warnings under `environment.release_follow`.
   established shape, which takes the one-shot route below.
   **Options.** What the command line may say beside the packages: the `--save…` options, `--omit`, `--include` and npm's older
   words for them (`--production`, `--only=prod`, `--no-optional`), `--os`, `--cpu`, `--libc`, `--legacy-peer-deps`,
-  `--strict-peer-deps`, `--force`, `--prefer-offline`, `--prefer-online`, `--progress`, the log level (`--loglevel`, `--silent`,
-  `--quiet`, `--verbose`, `-d`), `--ignore-scripts`, `--no-audit`, `--no-fund`, the workspace selection, `--package-lock-only`
-  and `--dry-run`. `npm update` takes the names of packages. The plan and the frozen install both get what changes the tree;
-  only the install gets the log level. With `legacy-peer-deps` the check of the tree reads no peer dependency, as npm does.
+  `--strict-peer-deps`, `--force`, `--prefer-offline`, `--prefer-online`, `--prefer-dedupe`, `--install-links`, `--bin-links`,
+  `--engine-strict`, `--foreground-scripts`, `--format-package-lock`, `--lockfile-version` (2 or 3), `--registry`, `--tag`, the
+  `--fetch-…` options, `--maxsockets`, `--progress`, `--color`, `--yes`, the log level (`--loglevel`, `--silent`, `--quiet`,
+  `--verbose`, `-d`), `--ignore-scripts`, `--audit`, `--fund`, the workspace selection, `--package-lock-only` and `--dry-run`. A
+  switch may be written with `=true` or `=false`, before the verb as well, and `--` may stand before the packages. `npm update`
+  takes the names of packages. The plan and the frozen install both get what changes the tree; only the install gets the log
+  level. With `legacy-peer-deps` the check of the tree reads no peer dependency, as npm does.
+  **Which project.** The one npm works on: the directory of `--prefix` or `-C`; without one, the nearest directory up with a
+  `package.json` or a `node_modules`, and the workspace root above it when it is a member there, for that member
+  (`-w <member>`). `--no-workspaces` in a member keeps the command to that member alone.
   **The checks.** The caller's arguments and environment, special files, the admission of the project's
   `.npmrc`, manifest and lockfile (a lockfile with ANY unsafe finding refuses whatever else it holds,
   committed or not: a key outside the tree, a link leaving the project, an identity that cannot stand in a
@@ -1615,7 +1621,7 @@ which serves plain project commands, not a workspace selection, a global command
 
 | Refusal | Exit | At the operator's terminal | Way out (besides the off-switch) | Case |
 | --- | --- | --- | --- | --- |
-| **`command_form`**: a form of the command the lane does not cover (an option before the verb, `--`, a selector, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, `mise exec -- npm …`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin, for a plain project command only (the standing decision serves no workspace selection, global spelling or `mise exec`) | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
+| **`command_form`**: a form of the command the lane does not cover (an option it does not carry, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, `mise exec -- npm …`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin, for a plain project command only (the standing decision serves no workspace selection, global spelling or `mise exec`) | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
 | **`project_shape`**: a project shape the lane cannot bind that is not established (an unsupported entry or a shape only in uncommitted changes; an established one takes the one-shot route) | 100 | confirm | commit or remove the cause; pin | same |
 | **`npm_capability`**: the selected npm lacks what the lane needs (it needs 11.17.0 or later), and the project is not established | 100 | confirm | use an npm the lane can drive; pin | same |
 | **`npm_setting`**: an ordinary npm setting the lane cannot carry, set by a variable or the command line, or on a project that is not established | 100 | confirm | remove the setting; pin | same |
