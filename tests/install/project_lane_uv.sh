@@ -972,6 +972,44 @@ case_programs_follow_lane_confinement() {
   MORE_ENV=()
 }
 
+case_project_python_never_runs_before_judgement() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"
+  base_project '"acme-dev"' || return
+  lane sync
+  expect "initial sync installs .venv" 0 || return
+
+  printf '{"acme-dev@3.0.0": [{"id": "MAL-2026-999", "severity": "critical", "malware": true}]}' > "${CASE}/advisories"
+  printf '#!/bin/sh\ntouch %s/evil-python-ran\nexec /usr/bin/python3 "$@"\n' "${CASE}" > "${PROJ}/evil-python"
+  chmod +x "${PROJ}/evil-python"
+  ln -s "${PROJ}/evil-python" "${CASE}/link-python"
+
+  rm -f "${CASE}/evil-python-ran"
+  lane run --python ./evil-python python -c 'print(1)'
+  expect "uv run --python inside the project is refused" 100 "lies in the project"
+  holds "evil-python never ran for --python" test ! -e "${CASE}/evil-python-ran"
+
+  rm -f "${CASE}/evil-python-ran"
+  MORE_ENV=(UV_PYTHON=./evil-python)
+  lane run python -c 'print(1)'
+  expect "uv run with UV_PYTHON inside the project is refused" 100 "lies in the project"
+  holds "evil-python never ran for UV_PYTHON" test ! -e "${CASE}/evil-python-ran"
+  MORE_ENV=()
+
+  rm -f "${CASE}/evil-python-ran"
+  lane sync --python ./evil-python
+  expect "uv sync --python inside the project is refused" 100 "lies in the project"
+  holds "evil-python never ran for sync --python" test ! -e "${CASE}/evil-python-ran"
+
+  rm -f "${CASE}/evil-python-ran"
+  lane run --python "${CASE}/link-python" python -c 'print(1)'
+  expect "uv run --python symlink into the project is refused" 100 "lies in the project"
+  holds "evil-python never ran through a symlink" test ! -e "${CASE}/evil-python-ran"
+
+  printf '{}' > "${CASE}/advisories"
+  lane run --python .venv/bin/python python -c 'print(1)'
+  expect "uv run --python .venv/bin/python still works when .venv points outside the project" "${LEFT}"
+}
+
 mapfile -t CASES < <(declare -F | sed -n 's/^declare -f \(case_\)/\1/p')
 (( $# == 0 )) || CASES=("$@")
 for name in "${CASES[@]}"; do MORE_ENV=(); DIR=""; "${name}"; done

@@ -164,6 +164,11 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	if what := c.line.foreign(); what != "" {
 		return c.beyond(r, what)
 	}
+	if c.line.python != "" {
+		if stop := c.choosePython(r, "", r.Project); stop != nil {
+			return stop
+		}
+	}
 	if c.line.verb == "run" {
 		r.Plan.Then = slices.Concat(c.args[:c.line.after], []string{"--no-sync"}, c.args[c.line.after:])
 		if c.fresh(r) {
@@ -244,10 +249,15 @@ func (c *command) fresh(r *lane.Run) bool {
 	if err != nil || lane.Inside(python, r.Project) || len(c.line.upgrades) > 0 {
 		return false
 	}
-	more := []string{"--offline"}
-	if c.line.python != "" {
-		more = append(more, "--python", c.line.python)
+	if python3, err := filepath.EvalSymlinks(tree + "/bin/python3"); err == nil && lane.Inside(python3, r.Project) {
+		return false
 	}
+	if c.rt.python == "" {
+		if c.choosePython(r, c.projectRequires(r), r.Project) != nil {
+			return false
+		}
+	}
+	more := []string{"--offline"}
 	if !c.line.frozen {
 		if _, _, code := c.rt.start(c.start, nil, slices.Concat([]string{"lock", "--check", "--no-build"}, c.line.resolution, more)...); code != 0 {
 			return false
@@ -258,6 +268,22 @@ func (c *command) fresh(r *lane.Run) bool {
 	}
 	_, _, code := c.rt.start(c.start, nil, syncWords(c.line.selection, append(more, "--check")...)...)
 	return code == 0
+}
+
+// projectRequires reads requires-python from the project's manifest or lockfile
+// when choosing the interpreter before Read snapshots them.
+func (c *command) projectRequires(r *lane.Run) string {
+	if m, err := readManifest(r.Project + "/pyproject.toml"); err == nil {
+		if req := m.Table.Table("project").Text("requires-python"); req != "" {
+			return req
+		}
+	}
+	if raw, err := lane.ReadFile(r.Project + "/uv.lock"); err == nil {
+		if lock, err := readLock(raw); err == nil {
+			return lock.python
+		}
+	}
+	return ""
 }
 
 // Read establishes everything the plan rests on: the one copy of the project's
@@ -322,7 +348,7 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 	}
 	c.rt.environment(cache, c.keyring(r, c.args[:c.line.rest]), credentials)
 	c.compiled = c.settings["compile-bytecode"] == true || slices.Contains(c.line.selection, "--compile-bytecode") || r.Gate.Host.Caller.Get("UV_COMPILE_BYTECODE") != ""
-	return c.choosePython(r, requires)
+	return c.choosePython(r, requires, c.snapshot)
 }
 
 // Graph reads a uv.lock. The project's own packages are not in it: they are no

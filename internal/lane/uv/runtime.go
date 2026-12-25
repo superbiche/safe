@@ -314,11 +314,21 @@ func pinned(from, root string) (request, name string) {
 	}
 }
 
+// isPathRequest reports whether a --python / UV_PYTHON value names a file path
+// rather than a version or bare executable name.
+func isPathRequest(request string) bool {
+	return strings.Contains(request, "/") || request == "." || request == ".."
+}
+
 // choosePython finds the interpreter of the environment as uv would: what the
 // command asks for, then the project's .python-version, then the operator's
 // global one, then the version of the environment that is there, always within
-// the project's requires-python. None is ever downloaded.
-func (c *command) choosePython(r *lane.Run, requires string) *lane.Stop {
+// the project's requires-python. None is ever downloaded, and no path below
+// the project is ever handed to uv.
+func (c *command) choosePython(r *lane.Run, requires, snapshot string) *lane.Stop {
+	if c.rt.python != "" {
+		return nil
+	}
 	request, from := c.line.python, "the command"
 	if request == "" {
 		request, from = pinned(c.start, r.Project)
@@ -330,8 +340,25 @@ func (c *command) choosePython(r *lane.Run, requires string) *lane.Stop {
 	}
 	var asks []string
 	if request != "" {
-		if strings.Contains(request, "/") {
-			request = join(c.directory, request)
+		if from == "the command" {
+			if isPathRequest(request) {
+				candidate := join(c.directory, request)
+				if lane.Inside(candidate, r.Project) {
+					return r.Unsupported("a Python interpreter that lies in the project").As(lane.CommandForm)
+				}
+				request = candidate
+			}
+		} else if inside, own := rel(r.Project, from); own {
+			if !pin.MatchString(request) {
+				r.Collect("a "+filepath.Base(from)+" that names a program instead of a version, which uv would start", inside)
+				return c.decide(r, snapshot)
+			}
+		} else if isPathRequest(request) {
+			candidate := join(c.rt.config(), request)
+			if lane.Inside(candidate, r.Project) {
+				return r.Unsupported("a Python interpreter that lies in the project").As(lane.CommandForm)
+			}
+			request = candidate
 		}
 		asks = []string{request}
 	} else {
@@ -347,7 +374,7 @@ func (c *command) choosePython(r *lane.Run, requires string) *lane.Stop {
 		if ask != "" {
 			words = append(words, "--", ask)
 		}
-		if _, out, code = c.rt.start(r.Scratch+"/neutral", nil, words...); code == 0 {
+		if _, out, code = c.rt.start("/", nil, words...); code == 0 {
 			break
 		}
 	}
@@ -359,7 +386,7 @@ func (c *command) choosePython(r *lane.Run, requires string) *lane.Stop {
 		if base := filepath.Base(from); request != "" && strings.HasPrefix(base, ".python-version") {
 			if inside, own := rel(r.Project, from); own {
 				r.Collect(what, inside)
-				return c.decide(r, c.snapshot)
+				return c.decide(r, snapshot)
 			}
 		}
 		if c.line.python == "" && (request != "" || c.headManifest(r, r.Project).Table.Table("project").Text("requires-python") == c.root.Table.Table("project").Text("requires-python")) {
@@ -367,17 +394,18 @@ func (c *command) choosePython(r *lane.Run, requires string) *lane.Stop {
 		}
 		return c.beyond(r, what)
 	}
-	c.rt.python = strings.TrimSpace(string(out))
-	real, err := filepath.EvalSymlinks(c.rt.python)
+	chosen := strings.TrimSpace(string(out))
+	real, err := filepath.EvalSymlinks(chosen)
 	if err != nil || !plainProgram(real) || lane.Inside(real, r.Project) {
-		return c.beyond(r, "a Python interpreter that lies in the project")
+		return r.Unsupported("a Python interpreter that lies in the project").As(lane.CommandForm)
 	}
-	_, out, code = c.rt.start(r.Scratch+"/neutral", nil, "python", "find", "--system", "--show-version", "--", c.rt.python)
+	_, out, code = c.rt.start("/", nil, "python", "find", "--system", "--show-version", "--", chosen)
 	if m := pythonNumber.FindStringSubmatch(string(out)); code == 0 && m != nil {
 		c.rt.version = m[1]
 	} else {
-		return lane.Broken("the version of the interpreter "+c.rt.python+" cannot be read", "repair it and retry")
+		return lane.Broken("the version of the interpreter "+chosen+" cannot be read", "repair it and retry")
 	}
+	c.rt.python = chosen
 	c.rt.env = append(c.rt.env, "UV_PYTHON="+c.rt.python)
 	return nil
 }
