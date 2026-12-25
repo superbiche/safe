@@ -6373,6 +6373,7 @@ case_mise_wrapper_gates_a_gated_argv0() {
   [[ -x "${wrapper}" ]] || { fail "$FUNCNAME"; return; }
 
   # the wrapper names the dispatcher by the absolute path the installer wrote: the stub takes that place
+  unlink "${dir}/home/.local/bin/safe"
   cat > "${dir}/home/.local/bin/safe" <<STUB
 #!/usr/bin/env bash
 printf 'SAFEARGV\t%s\n' "\$*" >> "${dir}/argv.log"
@@ -6425,6 +6426,7 @@ case_mise_shims_ahead_of_the_gate_still_audit() {
   ln -s "${dir}/home/.local/bin/mise" "${dir}/shims/npm"
 
   # the wrapper names the dispatcher by the absolute path the installer wrote: the stub takes that place
+  unlink "${dir}/home/.local/bin/safe"
   cat > "${dir}/home/.local/bin/safe" <<STUB
 #!/usr/bin/env bash
 printf 'SAFEARGV\t%s\n' "\$*" >> "${dir}/argv.log"
