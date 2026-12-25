@@ -50,10 +50,19 @@ var values = map[string][]string{
 	"lockfile": {"true"}, "blockExoticSubdeps": {"true"}, "symlink": {"true"}, "runtimeOnFail": {"ignore", "warn", "error"},
 }
 
+// placing reports whether a setting says only where packages are put down, or
+// which of the lockfile's. With one the lane judges, and pnpm itself installs.
+func placing(key string) bool {
+	return slices.Contains([]string{"virtualStoreDir", "modulesDir", "globalVirtualStoreDir", "virtualStoreType", "frozenStore", "offline", "cpu", "os", "libc"}, key)
+}
+
+// layouts are the values of a setting that choose a layout of the tree the
+// lane does not check: the same, then.
+var layouts = map[string]string{"nodeLinker": "pnp", "enableGlobalVirtualStore": "true", "symlink": "false"}
+
 // follows reports whether the lane knows a setting in effect, from wherever.
-// tag is harmless in a file, where only pnpm publish reads it.
 func follows(key string) bool {
-	return key != "tag" && (slices.Contains(known, key) || slices.Contains(personal, key)) ||
+	return slices.Contains(known, key) || slices.Contains(personal, key) ||
 		strings.HasPrefix(key, "//") || strings.HasPrefix(key, "@") && strings.HasSuffix(key, ":registry")
 }
 
@@ -78,6 +87,8 @@ type workspaceFile struct {
 	allowed []string
 	// foreign: supportedArchitectures asks for other machines' packages.
 	foreign bool
+	// placed are the settings that leave the installation to pnpm.
+	placed []string
 	// doubts are what keeps the lane from judging the project.
 	doubts []string
 }
@@ -106,6 +117,11 @@ func readWorkspace(raw []byte) (w workspaceFile, err error) {
 		value := doc.Get(key)
 		allowed, limited := values[key]
 		switch {
+		case placing(key) && !value.Empty():
+			w.placed = append(w.placed, "the setting "+key+" of pnpm-workspace.yaml")
+		case placing(key):
+		case layouts[key] != "" && layouts[key] == value.String():
+			w.placed = append(w.placed, "the setting "+key+": "+value.String()+" of pnpm-workspace.yaml")
 		case !slices.Contains(known, key):
 			doubt("the setting " + key + " of pnpm-workspace.yaml")
 		case limited && !value.Empty() && !slices.Contains(allowed, value.String()):

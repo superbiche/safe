@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -21,6 +22,15 @@ import (
 // Resolve makes the plan: the lockfile on disk when the command keeps it, or
 // one pnpm writes.
 func (c *command) Resolve(r *lane.Run) *lane.Stop {
+	if len(c.placed) > 0 && !r.Plan.LockOnly && !r.Plan.DryRun {
+		// The plan is judged and published, and pnpm itself puts it down.
+		c.hands, r.Plan.LockOnly = true, true
+		scripts := "with scripts off (pnpm rebuild runs those the project allows)"
+		if c.line.scripts {
+			scripts = "with the scripts the project allows"
+		}
+		r.Plan.InstalledBy = "pnpm itself installs that lockfile now, " + scripts + ", and safe does not check the tree: " + laneredact.Text(strings.Join(c.placed, "; "))
+	}
 	installs := slices.Contains([]string{"install", "ci"}, c.line.verb)
 	r.Plan.Frozen, r.Plan.AgeFilter = c.line.verb == "ci" || c.line.frozen, true
 	r.Plan.OwnScripts = installs && !c.line.lockOnly && !c.line.dryRun
@@ -43,7 +53,14 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 	if doubts := plan.doubts(); len(doubts) > 0 {
 		return r.Unsupported("a plan with " + laneredact.Text(doubts[0])).As(lane.ProjectShape)
 	}
-	if projects := plan.projects(); !slices.Equal(projects, sorted(append([]string{""}, c.members...))) {
+	members := slices.Clone(c.members)
+	if lane.Exists(r.Plan.Manifest) {
+		members = append(members, "")
+	} else {
+		r.Plan.Manifest = r.Scratch + "/neutral/package.json"
+	}
+	// With --ignore-workspace the lockfile can keep the other projects.
+	if projects := slices.DeleteFunc(plan.projects(), func(dir string) bool { return dir == "" && !slices.Contains(members, "") }); !slices.Equal(projects, sorted(members)) && !c.line.alone {
 		return lane.Refuse(host.Policy, "pnpm and safe do not see the same workspaces in this project (pnpm: "+laneredact.Text(strings.Join(projects, ", "))+")", "check packages: in pnpm-workspace.yaml, then retry").As(lane.ProjectShape)
 	}
 	c.plan = plan
@@ -86,6 +103,9 @@ func (c *command) resolution(r *lane.Run) *lane.Stop {
 			return c.keep(r)
 		}
 		if hasLock && !c.line.resolve {
+			if c.nothingToDo(r) {
+				return nil
+			}
 			if _, code := c.rt.run(c.projection, c.ages(false), c.check()...); code == 0 && c.untouched(r) {
 				return nil
 			}
@@ -106,6 +126,9 @@ func (c *command) check() []string {
 // keep makes the lockfile on disk the plan, byte for byte, once pnpm's own
 // frozen check accepts it.
 func (c *command) keep(r *lane.Run) *lane.Stop {
+	if c.nothingToDo(r) {
+		return nil
+	}
 	if said, code := c.rt.run(c.projection, c.ages(false), c.check()...); code != 0 {
 		return failed(r, "pnpm's own frozen check failed", said, code, "run pnpm install first, so that the lockfile fits the manifests, then retry")
 	}
@@ -131,7 +154,12 @@ func (c *command) ages(choosing bool, days ...int) []string {
 		window = max(window, days[0]*24*60)
 	}
 	list, _ := json.Marshal(slices.Concat([]string{}, c.exempt, c.excludes))
-	return []string{settingPrefix + "minimum_release_age=" + strconv.Itoa(window), settingPrefix + "minimum_release_age_exclude=" + string(list)}
+	settings := []string{settingPrefix + "minimum_release_age_exclude=" + string(list)}
+	if choosing && window == 0 && !c.windowed {
+		// Nobody set a window: pnpm's own of a day chooses, as without safe.
+		return settings
+	}
+	return append(settings, settingPrefix+"minimum_release_age="+strconv.Itoa(window))
 }
 
 // heldBackLimit is how many times one command resolves again because every
@@ -147,18 +175,29 @@ var young = regexp.MustCompile(`(?m)(@?[A-Za-z0-9~][^\s@]*)@([0-9]+\.[0-9]+\.[0-
 // that rule is the project's, and pnpm's word on it stands.
 func (c *command) write(r *lane.Run) *lane.Stop {
 	verb := c.line.verb
-	args := slices.Concat([]string{verb, "--lockfile-only"}, c.line.projected, c.line.both)
+	filters, stop := c.selection(r)
+	if stop != nil {
+		return stop
+	}
+	args := slices.Concat([]string{verb, "--lockfile-only"}, c.line.projected, filters, c.line.both)
 	if verb == "install" {
 		args = append(args, "--no-frozen-lockfile")
 		if c.line.resolve && !slices.Contains(c.line.projected, "--fix-lockfile") {
 			args = append(args, "--no-prefer-frozen-lockfile")
 		}
 	}
+	if c.line.interactive {
+		args = append(args, "--interactive")
+	}
 	args = append(args, c.line.specs...)
+	// Without a terminal pnpm chooses nothing and says so.
+	if c.line.interactive && host.IsTerminal(r.Gate.Host.Stdin) {
+		return c.choose(r, args)
+	}
 	for try := 1; ; try++ {
 		said, code := c.rt.run(c.projection+"/"+c.within, c.ages(true, r.Policy.CooldownDays), args...)
 		if code == 0 {
-			return nil
+			return c.settle(r)
 		}
 		var names []string
 		for _, found := range young.FindAllSubmatch(said, -1) {
@@ -175,6 +214,70 @@ func (c *command) write(r *lane.Run) *lane.Stop {
 			return stop
 		}
 	}
+}
+
+// choose lets pnpm ask at the terminal which updates to take.
+func (c *command) choose(r *lane.Run, args []string) *lane.Stop {
+	h := r.Gate.Host
+	cmd := c.rt.command(c.projection+"/"+c.within, c.ages(true, r.Policy.CooldownDays), args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = h.Stdin, h.Stdout, h.Stderr
+	// pnpm does not ask in CI.
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool { return entry == "CI=true" })
+	cmd.Env = append(cmd.Env, "TERM="+h.Caller.Get("TERM"))
+	if code := r.Converse(cmd); code != 0 {
+		return lane.Refuse(code, fmt.Sprintf("the resolution failed with pnpm exit %d; pnpm's diagnostic is above", code), "fix the cause pnpm printed and retry")
+	}
+	return c.settle(r)
+}
+
+// settle has pnpm finish a lockfile that does not fit the catalogs it wrote
+// with it: pnpm 11 updates a catalog for one workspace and leaves the others at
+// the old version, which its own frozen install then refuses.
+func (c *command) settle(r *lane.Run) *lane.Stop {
+	after, err := lane.ReadFile(c.projection + "/pnpm-workspace.yaml")
+	if err != nil || bytes.Equal(after, c.read("pnpm-workspace.yaml")) || c.line.alone {
+		return nil
+	}
+	if _, code := c.rt.run(c.projection, c.ages(false), c.check()...); code == 0 {
+		return nil
+	}
+	r.Say("the lockfile pnpm wrote does not fit the catalogs it changed: pnpm resolves the rest of the workspace too")
+	args := slices.Concat([]string{"install", "--lockfile-only", "--no-frozen-lockfile"}, c.line.both)
+	if said, code := c.rt.run(c.projection, c.ages(true, r.Policy.CooldownDays), args...); code != 0 {
+		return failed(r, "the resolution failed", said, code, "fix the cause pnpm printed and retry")
+	}
+	return nil
+}
+
+// selection is the filters of the command. The copy pnpm resolves in has no
+// history, so what changed in git is asked in the project, and the workspaces
+// pnpm names are selected by their directory.
+func (c *command) selection(r *lane.Run) (filters []string, stop *lane.Stop) {
+	if !c.line.inGit {
+		return c.line.filters, nil
+	}
+	here := r.Project + "/" + c.within
+	answer, code := c.rt.output(here, answerLimit, slices.Concat([]string{"list", "--recursive", "--depth=-1", "--json"}, c.line.filters)...)
+	var found []struct {
+		Path string `json:"path"`
+	}
+	if code != 0 || json.Unmarshal(answer, &found) != nil {
+		return nil, r.Unsupported("a --filter that pnpm cannot answer in this project (pnpm list --recursive with it says why)").As(lane.CommandForm)
+	}
+	for _, project := range found {
+		dir, err := filepath.Rel(filepath.Clean(here), project.Path)
+		if err != nil || !filepath.IsAbs(project.Path) {
+			return nil, lane.Broken("the workspaces that pnpm selects cannot be read", breakageAbove)
+		}
+		if dir != "." && !strings.HasPrefix(dir, "../") {
+			dir = "./" + dir
+		}
+		filters = append(filters, "--filter="+dir)
+	}
+	if len(filters) == 0 {
+		return nil, r.OneShot("no workspace matches the --filter, so nothing changes")
+	}
+	return filters, nil
 }
 
 // rewritten finds the files pnpm changed beside the lockfile. It may change
@@ -199,14 +302,20 @@ func (c *command) rewritten(r *lane.Run) *lane.Stop {
 		var specs []spec
 		if name == "pnpm-workspace.yaml" {
 			w, err := readWorkspace(after)
-			if err != nil || len(w.doubts) > 0 || !slices.Equal(w.patterns, c.workspace.patterns) {
-				return r.Unsupported("a pnpm-workspace.yaml that pnpm rewrote beyond its catalogs").As(lane.ProjectShape)
+			granted := func(name string) bool {
+				return !slices.Contains(c.workspace.allowed, name) && !slices.Contains(c.line.builds, name)
 			}
-			specs = w.specs
+			if err != nil || len(w.doubts) > 0 || !slices.Equal(w.patterns, c.workspace.patterns) || slices.ContainsFunc(w.allowed, granted) {
+				return r.Unsupported("a pnpm-workspace.yaml that pnpm rewrote beyond its catalogs and the scripts the command allows").As(lane.ProjectShape)
+			}
+			specs, c.workspace.allowed = w.specs, w.allowed
 		} else {
 			m, err := readManifest(after)
-			if err != nil || len(m.doubts) > 0 {
+			if err != nil {
 				return lane.Broken("the "+name+" pnpm wrote cannot be read", breakageAbove)
+			}
+			if len(m.doubts) > 0 {
+				return r.Unsupported(m.doubts[0]).As(lane.CommandForm)
 			}
 			specs = m.specs
 		}
@@ -226,18 +335,15 @@ func (c *command) roots(r *lane.Run) {
 	if c.line.verb != "add" && c.line.verb != "update" {
 		return
 	}
-	named := map[string]bool{}
+	direct := map[string]bool{}
 	for _, arg := range c.line.specs {
-		name, _, versioned := cutKey(arg)
-		if !versioned {
-			name = arg
-		}
-		named[name] = true
+		name, _ := named(arg)
+		direct[name] = true
 	}
 	for _, dir := range c.plan.projects() {
 		i := c.plan.importers[dir]
 		for _, e := range slices.Concat(i.prod, i.dev, i.optional) {
-			if e.to == "" || !named[e.name] {
+			if e.to == "" || !direct[e.name] {
 				continue
 			}
 			pkg := c.plan.packages[c.plan.snapshots[e.to].pkg]
@@ -300,7 +406,7 @@ func (c *command) Publication(r *lane.Run) (request projectlane.BindRequest, sto
 	request.Layout.Check = c.verify(r)
 	request.Layout.Assumptions = assumptions
 	request.Env = slices.Concat(c.rt.env, c.ages(false))
-	request.Argv = slices.Concat([]string{c.rt.path, "install", "--frozen-lockfile"}, c.line.groupFlags(), c.line.both)
+	request.Argv = slices.Concat([]string{c.rt.path}, c.line.settings, []string{"install", "--frozen-lockfile"}, c.line.groupFlags(), c.line.both)
 	return request, stop
 }
 

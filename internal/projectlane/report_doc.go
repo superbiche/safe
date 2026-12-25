@@ -33,7 +33,7 @@ const MaxReportBytes = 8 << 20
 // The closed lists.
 var (
 	reportVerbs  = map[string]bool{"install": true, "ci": true, "update": true, "dedupe": true, "prune": true, "add": true, "up": true, "remove": true, "workspaces focus": true}
-	reportEnds   = map[string]bool{"published": true, "published_lockfile": true, "dry_run": true, "refused": true, "declined": true, "unread_answer": true, "stopped": true, "bind_refused": true, "install_failed": true, "verification_failed": true, "inputs_changed": true, "interrupted": true, "publication_failed": true, "install_unsettled": true, "bind_unreadable": true}
+	reportEnds   = map[string]bool{"published": true, "published_lockfile": true, "unchanged": true, "dry_run": true, "refused": true, "declined": true, "unread_answer": true, "stopped": true, "bind_refused": true, "install_failed": true, "verification_failed": true, "inputs_changed": true, "interrupted": true, "publication_failed": true, "install_unsettled": true, "bind_unreadable": true}
 	bindOutcomes = map[string]int{"published": 0, "refused": 30, "install_failed": 31, "verification_failed": 32, "inputs_changed": 33, "interrupted": 34, "publication_failed": 35, "install_unsettled": 36}
 	promptEnded  = map[string]bool{"accepted": true, "declined": true, "unread": true}
 	severities   = map[string]bool{"critical": true, "high": true, "moderate": true, "low": true, "unknown": true}
@@ -51,7 +51,9 @@ var (
 	scriptEvents = map[string]bool{"preinstall": true, "install": true, "postinstall": true, "prepublish": true, "preprepare": true, "prepare": true, "postprepare": true}
 	pieceNames   = map[string]bool{"graph": true, "judged": true, "binder": true, "scripts": true, "scan": true}
 	// the ends that read as a pass of the command, and the ones that need a status other than 0
-	passEnds = map[string]bool{"published": true, "published_lockfile": true, "dry_run": true}
+	passEnds = map[string]bool{"published": true, "published_lockfile": true, "unchanged": true, "dry_run": true}
+	// the ends of a command that did what it was asked: the judged lockfile is the project's
+	doneEnds = map[string]bool{"published": true, "published_lockfile": true, "unchanged": true}
 )
 
 const maxFirstGaps = 5
@@ -398,7 +400,7 @@ type ReportInputs struct {
 	DryRun          bool
 	PackageLockOnly bool
 	Status          int
-	Published       string // "", "tree" or "lockfile": what the lane established after the binder
+	Published       string // "", "tree" or "lockfile": what the lane established after the binder; "unchanged": the tree in place is the judged one
 	Report          []byte
 	Bind            []byte
 	Prompts         []byte // class<TAB>ended per line
@@ -475,7 +477,7 @@ func BuildReportDocument(in ReportInputs) (ReportDocument, error) {
 	}
 	sort.Strings(doc.PiecesUnread)
 	doc.End = endOf(in, doc)
-	doc.Passed = (doc.End == "published" || doc.End == "published_lockfile") && doc.Status == 0
+	doc.Passed = doneEnds[doc.End] && doc.Status == 0
 	if err := ValidateReportDocument(doc); err != nil {
 		return doc, fmt.Errorf("the document built is not valid: %w", err)
 	}
@@ -578,6 +580,8 @@ func rawEndOf(in ReportInputs, doc ReportDocument) string {
 		return "refused"
 	case in.DryRun:
 		return "dry_run"
+	case in.Published == "unchanged":
+		return "unchanged"
 	}
 	return "stopped"
 }
@@ -1010,7 +1014,7 @@ func ValidateReportDocument(d ReportDocument) error {
 	if !e.verbs[d.Command.Verb] || !reportEnds[d.End] || d.Status < 0 || d.Status > 255 {
 		return bad("verb, end or status")
 	}
-	if d.Passed != ((d.End == "published" || d.End == "published_lockfile") && d.Status == 0) {
+	if d.Passed != (doneEnds[d.End] && d.Status == 0) {
 		return errors.New("passed does not follow from the end and the status")
 	}
 	// an end that reads as a pass exists only with status 0, and every other end needs a status that is not 0

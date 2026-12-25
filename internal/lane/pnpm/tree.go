@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -35,7 +36,7 @@ var limits = []string{
 // store it took the files from: those are put right first, since the trees are
 // moved and the store is the lane's.
 func (c *command) verify(r *lane.Run) func(context.Context, map[string]string) (projectlane.TreeReport, error) {
-	store, chosen := c.userStore(r)
+	store := c.userStore(r)
 	return func(_ context.Context, trees map[string]string) (projectlane.TreeReport, error) {
 		var report projectlane.TreeReport
 		staged := regexp.MustCompile(regexp.QuoteMeta(r.Project) + `/\.safe-bind-[0-9a-f]+`)
@@ -49,15 +50,11 @@ func (c *command) verify(r *lane.Run) func(context.Context, map[string]string) (
 			}); err != nil {
 				return report, err
 			}
-			if err := c.restate(tree, store, chosen); err != nil {
+			if err := c.restate(tree, store); err != nil {
 				return report, err
 			}
 		}
-		on := machine()
-		if c.workspace.foreign {
-			on = platform{}
-		}
-		plan := c.plan.plan(c.line.groups(), on)
+		plan := c.plan.plan(c.line.groups(), c.platform())
 		result, err := plan.Verify(trees)
 		if err != nil {
 			return report, err
@@ -80,10 +77,61 @@ func (c *command) verify(r *lane.Run) func(context.Context, map[string]string) (
 	}
 }
 
-// userStore is the store pnpm uses here without the lane, and whether a
-// setting chose it. The tree is made of copies and depends on no store, but
-// pnpm refuses to change a tree whose record names another one.
-func (c *command) userStore(r *lane.Run) (store string, chosen bool) {
+// Settled reports whether the installed tree is already the one of the plan,
+// as after a second install: pnpm finds nothing to do for the lockfile and the
+// settings, and the tree holds every package of the plan where Node looks.
+func (c *command) Settled(r *lane.Run) bool {
+	if !c.inPlace || len(c.changed) > 0 || !c.untouched(r) {
+		return false
+	}
+	// pnpm keeps the lockfile it installed, without what the command left out.
+	raw, err := lane.ReadFile(r.Project + "/" + c.TreeRecord())
+	if err != nil {
+		return false
+	}
+	installed, err := readLockfile(raw)
+	if err != nil || !c.plan.installed(installed, c.line.groups()) {
+		return false
+	}
+	trees := map[string]string{}
+	for _, dir := range append([]string{""}, c.members...) {
+		if tree := path.Join(r.Project, dir, "node_modules"); lane.Exists(tree) {
+			trees[dir] = tree
+		}
+	}
+	result, err := c.plan.plan(c.line.groups(), c.platform()).Verify(trees)
+	return err == nil && len(result.Problems) == 0
+}
+
+// nothingToDo asks pnpm whether the installed tree is up to date with the
+// manifests, the lockfile and the settings, as it does before it runs a
+// script. The lockfile then fits the manifests as well, and the frozen check,
+// which is slow for a large one, has nothing to add.
+func (c *command) nothingToDo(r *lane.Run) bool {
+	if c.line.verb != "install" || c.line.lockOnly || c.line.dryRun || len(c.placed) > 0 || slices.Contains(c.line.quiet, "--force") ||
+		!lane.Exists(r.Project+"/"+c.TreeRecord()) {
+		return false
+	}
+	user := c.user(r)
+	// The lane turns this check off for the scripts it could start.
+	user.env = slices.DeleteFunc(user.env, func(entry string) bool { return strings.HasPrefix(entry, settingPrefix+"verify_deps_before_run=") })
+	_, code := user.output(r.Project, answerLimit, "--config.verify-deps-before-run=error", "exec", "/usr/bin/true")
+	c.inPlace = code == 0
+	return c.inPlace
+}
+
+// platform is the machine the optional packages are for: any, when the
+// project asks for other ones too.
+func (c *command) platform() platform {
+	if c.workspace.foreign {
+		return platform{}
+	}
+	return machine()
+}
+
+// user is pnpm as the user runs it here, without the settings the lane
+// decides about its store and its release-age filter.
+func (c *command) user(r *lane.Run) runtime {
 	user := c.rt
 	user.env = slices.DeleteFunc(slices.Clone(c.rt.env), func(entry string) bool { return strings.HasPrefix(entry, settingPrefix+"store_dir=") })
 	for _, name := range r.Gate.Host.Caller.Names() {
@@ -91,19 +139,26 @@ func (c *command) userStore(r *lane.Run) (store string, chosen bool) {
 			user.env = append(user.env, name+"="+r.Gate.Host.Caller.Get(name))
 		}
 	}
+	return user
+}
+
+// userStore is the store pnpm uses here without the lane. The tree is made of
+// copies and depends on no store, but pnpm refuses to change a tree whose
+// record names another one.
+func (c *command) userStore(r *lane.Run) string {
+	user := c.user(r)
 	answer, code := user.output(r.Project, answerLimit, "store", "path")
 	path := strings.TrimSpace(string(answer))
 	if code != 0 || !filepath.IsAbs(path) || strings.ContainsAny(path, "\n\"\\") {
-		return "", false
+		return ""
 	}
-	settings, _ := user.effective(r.Project)
-	return filepath.Dir(path), settings["storeDir"] != nil
+	return filepath.Dir(path)
 }
 
 // restate puts the settings of the project back into the record pnpm keeps of
 // the ones it installed with. pnpm run compares it with those in effect, and
 // asks for another install when the lane's are still there.
-func (c *command) restate(tree, store string, chosen bool) error {
+func (c *command) restate(tree, store string) error {
 	for _, name := range []string{".pnpm-workspace-state-v1.json", ".pnpm-workspace-state.json"} {
 		file := tree + "/" + name
 		if !lane.Regular(file) {
@@ -123,10 +178,14 @@ func (c *command) restate(tree, store string, chosen bool) error {
 				settings[key] = value
 			}
 		}
-		if settings["minimumReleaseAge"] == nil {
+		switch {
+		case settings["minimumReleaseAge"] == nil:
 			settings["minimumReleaseAge"] = json.RawMessage(defaultAge)
+		case settings["minimumReleaseAgeStrict"] == nil:
+			// pnpm holds to a window that somebody set.
+			settings["minimumReleaseAgeStrict"] = json.RawMessage("true")
 		}
-		if !chosen || store == "" {
+		if !c.ownStore || store == "" {
 			delete(settings, "storeDir")
 		}
 		if state["pnpmfiles"] == nil {
