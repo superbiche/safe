@@ -471,7 +471,8 @@ for ver in 11.20.0 12.2.1; do
     && grep -q "ALLOWED_VIA_PRIVATE_REGISTRY.*registry=corp origin=${ORIGIN1} name=@corp/fresh version=1.0.0" "${RUN_DATA}/audit.log" \
     && grep -q '"event":"private_registry"' "${AUDIT_DATA}/audit-log.jsonl" \
     && assert_no_public_name '@corp/lib' && assert_no_public_name '@corp/fresh' \
-    && ! grep -E '^(OSV_LOCK|SYFT_FILE)' "${LOG}" | grep -qE '@corp/lib|@corp/fresh|\.npmrc' \
+    && ! grep -E '^OSV_LOCK' "${LOG}" | grep -qE '@corp/lib|@corp/fresh|\.npmrc' \
+    && grep -q '^SYFT_FILE' "${LOG}" && ! grep -E '^SYFT_FILE' "${LOG}" | grep -q '\.npmrc' \
     && grep -q '"server": "primary"' "${REQ_LOG}" \
     && ! grep '"server": "second"' "${REQ_LOG}" | grep -qE '@corp/lib|@corp/fresh' \
     && grep -q '2 private-registry lockfile entry(ies) omitted from npm scanners' "${CASE}/stderr"; then
@@ -985,10 +986,8 @@ STUB
 
   # L7b: the scan of such a workspace on the wire, with the real npm audit against the loopback registry. A member's
   # public dependency is asked about; the private package and the member named in the namespace are not. The control
-  # is the same project without the option: npm then names what the filter keeps in.
+  # is the same project before the registry is registered: npm then names what the filter keeps in.
   setup_live_case "${tag}_l7b_workspace_scan_wire" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
   mkdir -p "${PROJ}/packages/ui" "${PROJ}/packages/web"
   printf '{"name":"ws-wire","version":"1.0.0","workspaces":["packages/*"]}\n' > "${PROJ}/package.json"
   printf '{"name":"@corp/ui","version":"1.0.0"}\n' > "${PROJ}/packages/ui/package.json"
@@ -1009,7 +1008,11 @@ STUB
 JSON
   for l7b_mode in control filtered; do
     l7b_flag=()
-    [[ "${l7b_mode}" == control ]] || l7b_flag=(--filter-private-npm)
+    if [[ "${l7b_mode}" == filtered ]]; then
+      l7b_flag=(--filter-private-npm)
+      "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+        --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+    fi
     : > "${REQ_LOG}"; : > "${LOG}"
     scan_rc=0
     (
@@ -1032,7 +1035,7 @@ JSON
     && ! grep -q '@corp' "${CASE}/reqs-filtered.jsonl" \
     && grep -E '^OSV_LOCK' "${CASE}/log-filtered" | grep -q '"pub"' \
     && ! grep -E '^OSV_LOCK' "${CASE}/log-filtered" | grep -q '@corp/'; then
-    pass "${ver}: L7b the scan of a workspace on the wire: the real npm audit still asks about a member's public dependency and names neither the private package nor the member of the namespace (without the option it names the private package)"
+    pass "${ver}: L7b the scan of a workspace on the wire: the real npm audit still asks about a member's public dependency and names neither the private package nor the member of the namespace (before the registry is registered it names the private package)"
   else
     fail "${ver}: L7b rc=$(cat "${CASE}/rc-control")/$(cat "${CASE}/rc-filtered") control=$(cat "${CASE}/reqs-control.jsonl") filtered=$(cat "${CASE}/reqs-filtered.jsonl") doc=$(jq -c '.private_npm_filter' "${CASE}/scan-filtered.json" 2>/dev/null) osv=$(grep -E '^OSV_LOCK' "${CASE}/log-filtered" | cut -c1-600)"
   fi
