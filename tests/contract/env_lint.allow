@@ -6,7 +6,8 @@ internal/dispatch/start.go	value := h.Caller.Get(name)	every name the caller set
 internal/gate/corepack.go	c.gate.Host.Caller.Lookup(name)	the COREPACK_* setting the delegate itself will read
 internal/gate/pnpm.go	g.Host.Caller.Get(name)	the spellings pnpm accepts for one npm_config/pnpm_config setting the delegate itself will read
 internal/gate/misegate/query.go	r.g.Caller().Get(name)	a package-source name the delegate itself will read, when the configuration of mise does not set it
-internal/gate/misegate/tool.go	g.Host.Caller.Lookup(name)	the fixed list of names the gate of the inner command may set for the delegate
+internal/gate/misegate/tool.go	c.gate.Host.Caller.Get(toolsFirst)	a constant: mise's own setting activate_aggressive, which mise itself will read
+internal/gate/misegate/tool.go	value := c.gate.Host.Caller.Get(name)	the fixed list of agent markers, handed on so that the gate mise starts still knows an agent session
 internal/gate/npmgate/scripts.go	c.Host.Caller.Get(ignoreScripts)	a constant: the npm_config spelling of ignore-scripts, read to hold scripts back and never to allow them
 internal/host/host.go	value := h.Caller.Get(name); value != ""	the proxy and certificate names for a program that has no installation beside it
 internal/host/host.go	h.Caller.Get(name)	a suite hands its stubs their parameters: test builds only (seam)
