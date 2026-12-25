@@ -30,7 +30,7 @@ core_answer() { # $1 directory (a copy of the core sits there)
 # an installed-shaped directory: the core, and nothing of a checkout near it
 new_installed() { # $1 name [record text with @BIN@]
   local d="$W/$1"; rm -rf "$d"; mkdir -p "$d"
-  cp "$W/safe-core" "$d/safe-core"
+  safe_test_program "$ROOT" "$d" safe-core
   [[ $# -lt 2 ]] || printf '%s\n' "${2//@BIN@/$d}" > "$d/safe-roots"
   printf '%s' "$d"
 }
@@ -114,7 +114,7 @@ printf '%s\n' "${GOOD//@BIN@/$W/binlink}" > "$d/safe-roots"
 if ans="$(core_answer "$d")" && [[ "$(tail -n1 <<<"$ans")" == 0 ]]; then pass "a bin directory that is a symbolic link is accepted (resolved paths)"; else fail "a bin directory that is a link must be accepted: $ans"; fi
 
 # a development checkout: the source of the program in ../cmd, no record -> its own git-ignored directory, and the reader creates nothing
-mk_dev() { local c="$W/$1"; rm -rf "$c"; mkdir -p "$c/bin" "$c/cmd/safe-core"; : > "$c/cmd/safe-core/main.go"; cp "$W/safe-core" "$c/bin/safe-core"; printf '%s' "$c/bin"; }
+mk_dev() { local c="$W/$1"; rm -rf "$c"; mkdir -p "$c/bin" "$c/cmd/safe-core"; : > "$c/cmd/safe-core/main.go"; safe_test_program "$ROOT" "$c/bin" safe-core; printf '%s' "$c/bin"; }
 d="$(mk_dev devcheckout)"
 if ans="$(core_answer "$d")" && grep -qx "config=$W/devcheckout/.safe-dev-roots/config" <<<"$ans" && grep -qx "source=dev-checkout" <<<"$ans" \
    && grep -qx "home=$W/devcheckout/.safe-dev-roots/home" <<<"$ans" && [[ ! -e "$W/devcheckout/.safe-dev-roots" ]]; then

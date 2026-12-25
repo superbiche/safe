@@ -807,6 +807,7 @@ ticket_2123_live_cases() {
   mkdir -p "${live_cfg_dir}/run" "${live_data_dir}"
   printf '{"install":{"project_lane":true,"cooldown_days":0}}\n' > "${live_cfg_dir}/run/config.json"
   # Offline safe-audit stand-in (quoted heredoc, absolute paths & builtins only).
+  rm -f -- "${live_layout}/safe-audit"
   cat > "${live_layout}/safe-audit" <<'STUB'
 #!/usr/bin/env bash
 set -eu

@@ -48,6 +48,7 @@ RC=0; env "${OLD[@]}" "$L/safe-audit" --no-init package-audit malice-pkg@1.0.0 >
 [[ "$RC" == 20 ]] && grep -q '^Blocklist: *BLOCK' "$W/o" && pass "safe-audit reads the blocklist of the record's store whatever store a variable names empty" || fail "safe-audit blocklist: rc=$RC $(tail -n 3 "$W/o" "$W/e")"
 # the gate, with an auditor that warns about every package: only a grant lets a version through
 G="$(safe_test_layout "$ROOT" "$W/gate" --root "config=$CFG" --root "data=$DATA")"; mkdir -p "$W/manager"
+rm -f -- "$G/safe-audit"
 printf '#!/usr/bin/env bash\nexit 10\n' > "$G/safe-audit"; printf '#!/usr/bin/env bash\n[[ "$1" != install ]] || echo started\n' > "$W/manager/npm"; chmod +x "$G/safe-audit" "$W/manager/npm"
 gate_answer() { ( cd "$W" && env "${OLD[@]}" PATH="$W/manager:/usr/bin:/bin" "$G/safe" gate npm -- install -g "$1" </dev/null 2>/dev/null ) || true; }
 printf '{"packages":{"here-pkg":{"version":"1.0.0","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$CFG/run/host-allow.json"
@@ -76,7 +77,7 @@ run_safe "${OLD[@]}" SAFE_AUDIT_BIN="$W/x" SAFE_GATE_LIB="$W/y" SAFE_AGENT_CONTR
 if [[ "$(grep -c '' "$W/e")" == 1 && "$(cat "$W/e")" == *"SAFE_AGENT_CONTRACT"*"SAFE_AUDIT_BIN"*"SAFE_GATE_LIB"*"components are the ones beside safe"* && "$(cat "$W/e")" == *"nothing to bless"* ]]; then
   pass "every name part A, B1 and B2 ignore is on the one line"
 else fail "all names: $(cat "$W/e")"; fi
-# a refusal stays the last line: a layout whose record is gone refuses 100. The Bash dispatcher names the variable before it reads the record, the compiled one after
+# a refusal stays the last line: a layout whose record is gone refuses 100.
 mv "$L/safe-roots" "$W/roots.away"
 run_safe SAFE_CONFIG_DIR="$CFG" -- status
 if [[ "$RC" == 100 && "$(grep -v '^safe: ignoring SAFE_CONFIG_DIR' "$W/e")" == "$(tail -n1 "$W/e")" && "$(tail -n1 "$W/e")" == *"the roots record is missing"* ]]; then
@@ -116,8 +117,7 @@ grep -q 'NOT the defaults of the passwd home' "$W/o" && pass "doctor says so too
 # --- 4. a development checkout with no record never touches the home ---------------------------------------------------------------------------------
 DEV="$W/dev"; mkdir -p "$DEV/cmd/safe-core"
 printf 'package main\n' > "$DEV/cmd/safe-core/main.go"
-for f in safe safe-run safe-audit; do safe_test_program "$ROOT" "$DEV/bin" "$f"; done
-install -m 0755 "$SAFE_TEST_CORE" "$DEV/bin/safe-core"
+for f in safe safe-run safe-audit safe-core; do safe_test_program "$ROOT" "$DEV/bin" "$f"; done
 HOMEDIR="$W/dev-home"; mkdir -p "$HOMEDIR"
 RC=0; ( cd "$W" && env HOME="$HOMEDIR" "$DEV/bin/safe" status ) >"$W/o" 2>"$W/e" || RC=$?
 if [[ "$RC" == 0 && -z "$(find "$HOMEDIR" -mindepth 1 -print -quit)" ]] && grep -q 'development checkout: no record' "$W/o" && [[ -d "$DEV/.safe-dev-roots" ]]; then

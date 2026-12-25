@@ -26,7 +26,7 @@ unset SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR SAFE_A
 tmp="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 safe_core_test_prepare "$ROOT" "$tmp/safe-core" || { [[ "${SAFE_TEST_STRICT:-}" != 1 ]] || fail "safe-core cannot be built"; exit 0; }
-L="$(safe_test_layout "$ROOT" "$tmp/layout" --roots-under "$tmp/roots" --seam SAFE_RUN_NO_INIT)" || fail "layout"
+L="$(safe_test_layout "$ROOT" "$tmp/layout" --roots-under "$tmp/roots")" || fail "layout"
 safe_test_deny_network "$L" "$tmp/deny" || fail "the layout reaches the network"
 CFG="$(safe_test_root "$L" config)"; DATA="$(safe_test_root "$L" data)"
 STORE="$CFG/run"
@@ -40,7 +40,7 @@ printf '{"packages":{}}\n' > "$STORE/blocked.json"
 for cmd in "host-allow add evil-pkg@1.0.0" "scripts-allow add evil-pkg@1.0.0"; do
   set +e
   # shellcheck disable=SC2086
-  out=$(SAFE_RUN_NO_INIT=1 "$SAFE_RUN" $cmd </dev/null 2>&1); rc=$?
+  out=$("$SAFE_RUN" $cmd </dev/null 2>&1); rc=$?
   set -e
   [[ "$rc" -eq 102 ]] || fail "$cmd must reach the operator-terminal gate (102), got $rc: $out"
   ! grep -qi 'redirect\|non-canonical\|SAFE_RUN_TRUST_OVERRIDE' <<<"$out" || fail "$cmd talks of a redirect that no longer exists: $out"
@@ -73,7 +73,7 @@ printf '#!/usr/bin/env bash\ncase "$1" in --version) echo 12.2.3 ;; install) pri
 printf '#!/usr/bin/env bash\ncase " $* " in *" effective-sources "*) echo implicit-default ;; *) exit 10 ;; esac\n' > "$tmp/warning-audit"; chmod +x "$tmp/manager/npm" "$tmp/warning-audit"
 # the gate of a layout whose auditor warns about every package: only the grant lets the exact version through, and its scripts run
 G="$(safe_test_layout "$ROOT" "$tmp/gate" --root "config=$CFG" --root "data=$DATA")" || fail "layout of the gate"
-cp "$tmp/warning-audit" "$G/safe-audit"
+install -m 0755 "$tmp/warning-audit" "$G/safe-audit"
 gate_probe() { ( cd "$tmp" && PATH="$tmp/manager:/usr/bin:/bin" "$G/safe" gate npm -- install -g "$1" </dev/null ) 2>"$tmp/gate.err"; }
 out=$(gate_probe gpkg@1.0.0) || fail "the gate must honour the record's host-allow store: $(cat "$tmp/gate.err")"
 [[ "$out" == 'install -g gpkg@1.0.0 scripts=gpkg@1.0.0' ]] || fail "the gate must honour the record's scripts-allow store (got: $out; $(cat "$tmp/gate.err"))"

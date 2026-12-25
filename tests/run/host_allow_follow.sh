@@ -28,7 +28,7 @@ safe_test_compose_exit_trap cleanup
 export HOME="$tmp/home" GNUPGHOME="$tmp/gnupg"
 export SAFE_RUN_CONFIG_DIR="$HOME/.config/safe/run" SAFE_RUN_DATA_DIR="$tmp/data"
 export TEST_STORE="$SAFE_RUN_CONFIG_DIR"   # the stub curl below names the store by this (the front removes the old selectors from what a program starts)
-export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0 SAFE_RUN_NO_INIT=0
+export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0
 mkdir -p "$GNUPGHOME" "$SAFE_RUN_CONFIG_DIR" "$tmp/bin"
 chmod 700 "$GNUPGHOME"
 ln -s "$GNUPGHOME" "$HOME/.gnupg" || exit 1
@@ -36,7 +36,7 @@ export PATH="$tmp/bin:$PATH"
 # the core is built once for the layout: a statement that carries closure_allowances is read through its repeated-key checker (ticket 1711)
 safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail 'the core could not be built'
 # safe_test_signed_runner puts the stub curl, with its parameters, in the place of the system's: the layout names no directory of stubs, which would be found first
-SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --seam SAFE_RUN_NO_INIT)")/safe-run"
+SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout")")/safe-run"
 SAFE_AUDIT="${SAFE_RUN%/*}/safe-audit"
 cat > "$tmp/bin/hostname" <<'STUB'
 #!/usr/bin/env bash

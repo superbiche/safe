@@ -38,7 +38,7 @@ AUDIT="$LAYOUT/safe-audit"
 
 export HOME="$tmp/home" GNUPGHOME="$tmp/gnupg"
 export SAFE_RUN_CONFIG_DIR="$HOME/.config/safe/run" SAFE_RUN_DATA_DIR="$tmp/data"
-export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0 SAFE_RUN_NO_INIT=0
+export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0
 export SAFE_AUDIT_AUDIT_LOG="$tmp/audit/audit-log.jsonl"
 mkdir -p "$GNUPGHOME" "$SAFE_RUN_CONFIG_DIR" "$tmp/bin"
 chmod 700 "$GNUPGHOME"

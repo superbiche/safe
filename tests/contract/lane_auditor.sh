@@ -472,7 +472,7 @@ case_preflight() {
     printf '{"packages":{"other":{"version":"2.0.0","sha":"a","ecosystem":"npm","added":"2026-07-01"}}}\n' > "$CASE_RUN_CONFIG/host-allow.json"
     mkdir -p "$CASE_DATA/audit/checks"
     # the audit itself, as the grant's preflight runs it (closed stdin, no initialisation), for the shape
-    SAFE_AUDIT_NO_INIT=1 MOCK_SOCKET_MODE="$mode" lane_env "$SAFE_AUDIT" package-audit other@2.0.0 --ecosystem npm --json </dev/null >"$CASE/preflight.json" 2>/dev/null || true
+    MOCK_SOCKET_MODE="$mode" lane_env "$SAFE_AUDIT" package-audit other@2.0.0 --ecosystem npm --json </dev/null >"$CASE/preflight.json" 2>/dev/null || true
     show "preflight $mode" "$CASE/preflight.json"
     collect package_audit_json "$mode" "$CASE/preflight.json"
     # The native review starts the sibling with a clean environment.
@@ -1422,7 +1422,7 @@ case_accept_block_reads_the_members_it_names() {
   prepare_case accept-block
   mkdir -p "$CASE_DATA/audit/checks"
   local advisory="$CASE/advisory.json" rc=0 go
-  MOCK_OSV_CRITICAL=GHSA-crit-0001 SAFE_AUDIT_NO_INIT=1 lane_env "$SAFE_AUDIT" package-audit fixture@1.0.0 --ecosystem npm --json </dev/null >"$advisory" 2>/dev/null || rc=$?
+  MOCK_OSV_CRITICAL=GHSA-crit-0001 lane_env "$SAFE_AUDIT" package-audit fixture@1.0.0 --ecosystem npm --json </dev/null >"$advisory" 2>/dev/null || rc=$?
   collect package_audit_json advisory "$advisory"
   expect "accept-block: advisory audit exits 20" "$rc" 20
 
@@ -1430,7 +1430,7 @@ case_accept_block_reads_the_members_it_names() {
   prepare_case accept-block-malware
   mkdir -p "$CASE_DATA/audit/checks"
   rc=0
-  MOCK_SOCKET_MODE=malware SAFE_AUDIT_NO_INIT=1 lane_env "$SAFE_AUDIT" package-audit fixture@1.0.0 --ecosystem npm --json </dev/null >"$CASE/malware.json" 2>/dev/null || rc=$?
+  MOCK_SOCKET_MODE=malware lane_env "$SAFE_AUDIT" package-audit fixture@1.0.0 --ecosystem npm --json </dev/null >"$CASE/malware.json" 2>/dev/null || rc=$?
   collect package_audit_json malware_block "$CASE/malware.json"
   expect "accept-block: malware audit exits 20" "$rc" 20
   expect "accept-block: Socket classifies the second result as malware" "$(jq -r '.block.class' "$CASE/malware.json")" malware

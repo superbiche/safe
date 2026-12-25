@@ -67,7 +67,7 @@ STUB
 printf '#!/usr/bin/bash\ntouch decoy-ran\n' >decoy/podman
 cp decoy/podman decoy/syft
 cp decoy/podman decoy/grype
-cp decoy/podman "$layout/safe-audit"
+install -m 0755 decoy/podman "$layout/safe-audit"
 chmod +x "$engine" roots/home/.local/bin/* decoy/* "$layout/safe-audit"
 ln -s safe-run "$layout/safe-pipx-run"
 invoke() {

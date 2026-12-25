@@ -57,27 +57,6 @@ git -C "$checkout" config commit.gpgSign false
 # VERSION and made the pre-commit release gate fail before testing followers.
 git -C "$ROOT" diff --binary HEAD -- | git -C "$checkout" apply --index --allow-empty
 git -C "$checkout" add -u
-# A program that is still Bash in this tree is not in the binary yet, and the version of safe asks all three: the fixture's binary answers for it.
-if [[ -f "$checkout/bin/safe-run" || -f "$checkout/bin/safe-audit" ]]; then
-  cat > "$checkout/cmd/safe-core/zz_fixture.go" <<'GO'
-package main
-
-import (
-	"fmt"
-
-	"github.com/superbiche/safe/internal/host"
-)
-
-func init() {
-	for _, name := range []string{"safe-run", "safe-audit"} {
-		if programs[name] == nil {
-			programs[name] = func(h *host.Host, _ string, _ []string) int { fmt.Fprintln(h.Stdout, name, h.Version); return 0 }
-		}
-	}
-}
-GO
-  git -C "$checkout" add cmd/safe-core/zz_fixture.go
-fi
 if ! git -C "$checkout" diff --cached --quiet; then
   git -C "$checkout" commit --quiet -m 'fixture tracked working-tree candidate'
 fi

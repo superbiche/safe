@@ -2135,6 +2135,7 @@ fi
 
 # A layout whose auditor runs out of time for a package and answers the rest, and two managers that note that they were started.
 KNOWN="$(safe_test_layout "$ROOT" "$TEST_ROOT/known" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")"
+rm -f -- "$KNOWN/safe-audit"
 printf '#!/usr/bin/env bash\ncase " $* " in *" package-audit "*) exit 124 ;; esac\nexec %q "$@"\n' "$LAYOUT/safe-audit" > "$KNOWN/safe-audit"
 mkdir -p "$TEST_ROOT/managers"
 printf '#!/usr/bin/env bash\n[[ "$1" != install ]] || : > "$STARTED"\n' > "$TEST_ROOT/managers/npm"

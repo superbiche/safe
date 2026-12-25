@@ -58,7 +58,7 @@ digest() { listing "$1" | sha256sum; }
 X0="$(digest "$X")"; listing "$X" > "$W/x0.list"
 run_second() { # <program> args...: the program of the layout, started in the second tree's environment, from a scratch directory
   local prog="$1"; shift
-  ( cd "$W" && env -i PATH="$XB:/usr/bin:/bin" "${SECOND[@]}" SAFE_RUN_NO_INIT=1 "$prog" "$@" ) >"$W/out" 2>"$W/err"; RC=$?
+  ( cd "$W" && env -i PATH="$XB:/usr/bin:/bin" "${SECOND[@]}" "$prog" "$@" ) >"$W/out" 2>"$W/err"; RC=$?
 }
 untouched() { # nothing recorded as run, and not one file of the second tree different
   [[ ! -s "$RAN" && "$(digest "$X")" == "$X0" ]] && return 0

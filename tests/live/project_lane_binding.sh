@@ -123,12 +123,11 @@ safe_test_compose_exit_trap "rm -rf -- \"\${WORK}\""
 mkdir -p "${WORK}/safe/bin" "${WORK}/control" "${WORK}/independent" "${WORK}/installs/node/delegate"
 # shellcheck source=tests/lib/safe-core.sh
 . "${ROOT}/tests/lib/safe-core.sh"
-# An installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots. SAFE_TEST_PORT=safe starts the compiled dispatcher.
-programs() { # <dir> <program...>: the programs of the checkout, with their lists beside them
+# An installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots.
+programs() { # <dir> <program...>: programs of the checkout
   local dir="$1" prog
   shift
   for prog in "$@"; do safe_test_program "${ROOT}" "${dir}" "${prog}" || return 1; done
-  cp "${ROOT}/share/tools.list" "${dir}/safe-tools.list" && cp "${ROOT}/share/env.list" "${dir}/safe-env.list" && cp "${ROOT}/docs/contract/agent-contract.json" "${dir}/safe-agent-contract.json"
 }
 programs "${WORK}/safe/bin" safe safe-run || { fail "the programs of the layout"; exit 1; }
 safe_test_write_roots "${WORK}/safe/bin" "${WORK}/safe/roots" "home=${HOME}" "config=${HOME}/.config/safe" "data=${HOME}/.local/share/safe" "cache=${HOME}/.cache/safe" \
@@ -949,9 +948,8 @@ fi
 
 r_case r3 "${R_LANE}" && {
 fixture_project "${WORK}/r3" "${R_DEPS}" "${R_ENTRIES}"
-# the compiled lane does not count a package Socket was not asked about as scored (ticket 2323)
-r3_said='semver@7\.5\.4: clear'
-! safe_test_ported safe || r3_said='socket: 0 named root\(s\) scored; 1 not scored, older than the fresh window \(semver@7\.5\.4\)'
+# the lane does not count a package Socket was not asked about as scored (ticket 2323)
+r3_said='socket: 0 named root\(s\) scored; 1 not scored, older than the fresh window \(semver@7\.5\.4\)'
 gate_real "${WORK}/r3" install semver@7.5.4 --ignore-scripts
 status=$?
 r_after r3; premise=$?

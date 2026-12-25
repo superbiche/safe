@@ -12,7 +12,7 @@ tmp=$(mktemp -d)
 safe_test_compose_exit_trap 'rm -rf "$tmp"'
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
-! safe_test_ported safe-audit || safe_core_test_prepare "$ROOT" "$tmp/safe-core"
+safe_core_test_prepare "$ROOT" "$tmp/safe-core"
 AUDIT_FRONT="$(safe_test_front "$(safe_test_default_layout "$ROOT")")"   # the auditor of a layout of its own (never bin/ of the checkout)
 mkdir -p "$tmp/run"
 for decision in '11 INFRA_TTY_OVERRIDE' '12 SOCKET_RATE_LIMIT_COMMAND_OVERRIDE' '13 GO_SOCKET_CONFIRMED' '14 GO_PENDING_CONFIRMED' '15 TOLERATED_WARN_TTY_OVERRIDE' '17 RECORDED_BLOCK_OVERRIDE_TTY'; do

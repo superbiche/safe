@@ -279,6 +279,7 @@ ln -s "../lib/node_modules/npm/bin/npm-cli.js" "${FAKEBIN}/npm"
 printf '{"name":"npm","version":"12.2.1"}\n' > "${FAKE_NPM_DIR}/package.json"
 
 # --- Stand-in safe-audit (quoted heredoc, absolute paths & builtins only) ---
+rm -f -- "${LAYOUT}/safe-audit"
 cat > "${LAYOUT}/safe-audit" <<'STUB'
 #!/usr/bin/env bash
 set -eu
