@@ -494,24 +494,17 @@ run_follow
 grep -q "v${RV[15]}" <<<"$FOLLOW_OUTPUT" || fail 'rejected tag name missing'
 grep -q 'repair with' <<<"$FOLLOW_OUTPUT" || fail 'rejected tag repair missing'
 git -C "$checkout" update-ref refs/tags/v${RV[15]} "$candidate_1656_tag"
+# The text a hostile remote can put before git's own is a case of internal/releasestate/fetch_test.go. Here: the checkout names no ssh program.
 hostile_ssh="$tmp/hostile-ssh"
-upload_pack_path="$(git --exec-path)/git-upload-pack"
-cat > "$hostile_ssh" <<EOF
-#!/usr/bin/env bash
-printf 'remote: [rejected] ;evil\$IFS\n' >&2
-exec $upload_pack_path '$origin'
-EOF
+printf '#!/usr/bin/env bash\n: > %q\n' "$tmp/hostile-ssh-ran" > "$hostile_ssh"
 chmod +x "$hostile_ssh"
-git -C "$checkout" config remote.origin.url ssh://git@local/tmp/origin.git
+git -C "$checkout" config remote.origin.url ssh://git@127.0.0.1:1/tmp/origin.git
 git -C "$checkout" config core.sshCommand "$hostile_ssh"
-git -C "$checkout" update-ref refs/tags/v${RV[15]} "$candidate_1655_commit"
 run_follow
-[[ "$FOLLOW_RC" == 1 ]] || fail 'hostile remote rejection was not refused'
-[[ "$FOLLOW_OUTPUT" != *evil* ]] || fail 'hostile remote text entered the repair command'
-grep -q "origin tag update rejected for v${RV[15]}" <<<"$FOLLOW_OUTPUT" || fail 'anchored rejected-tag parse missed the ref-status tag'
-git -C "$checkout" update-ref refs/tags/v${RV[15]} "$candidate_1656_tag"
+[[ "$FOLLOW_RC" == 1 ]] || fail 'an ssh origin that does not answer was not refused'
+grep -q 'transport failure fetching origin' <<<"$FOLLOW_OUTPUT" || fail 'ssh transport failure message missing'
+[[ ! -e "$tmp/hostile-ssh-ran" ]] || fail 'the ssh program that the checkout names ran'
 git -C "$checkout" config --unset core.sshCommand
-git -C "$checkout" remote set-url origin "$origin"
 git -C "$checkout" remote set-url origin "$tmp/missing-origin.git"
 run_follow
 [[ "$FOLLOW_RC" == 1 ]] || fail 'transport failure was not refused'
@@ -519,7 +512,7 @@ grep -q 'transport failure fetching origin' <<<"$FOLLOW_OUTPUT" || fail 'transpo
 grep -q 'missing-origin.git' <<<"$FOLLOW_OUTPUT" || fail 'origin URL missing from transport failure'
 grep -q 'origin must be fetchable with no agent and no credentials' <<<"$FOLLOW_OUTPUT" || fail 'anonymous-origin requirement missing'
 git -C "$checkout" remote set-url origin "$origin"
-pass 'fetch rejection parsing ignores hostile remote text and keeps transport repairs distinct'
+pass 'a rejected tag and a transport failure have distinct repairs, and no ssh program of the checkout runs'
 
 make_release ${RV[16]} signed
 printf 'install.sh export-ignore\n' > "$checkout/.git/info/attributes"
