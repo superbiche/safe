@@ -162,7 +162,11 @@ func (rt *runtime) environment(cache string, keyring bool, credentials []string)
 	for _, name := range caller.Names() {
 		if slices.Contains(carriedNames, name) || strings.HasPrefix(name, "LC_") || slices.Contains(credentials, name) ||
 			keyring && slices.Contains(keyringNames, name) {
-			rt.env = append(rt.env, name+"="+caller.Get(name))
+			value := caller.Get(name)
+			rt.env = append(rt.env, name+"="+value)
+			if value != "" && slices.Contains(credentials, name) {
+				rt.run.Conceal(value)
+			}
 		}
 	}
 	rt.env = append(rt.env, "UV_CACHE_DIR="+cache, "UV_PYTHON_DOWNLOADS=never", "UV_NO_PROGRESS=1", "UV_LINK_MODE="+linkMode(cache, rt.run.Project),
@@ -287,14 +291,15 @@ const maxDiagnostic = 40
 func say(r *lane.Run, said []byte) bool {
 	var lines []string
 	for line := range strings.Lines(string(said)) {
-		if text := laneredact.Text(strings.TrimRight(line, "\r\n")); strings.TrimSpace(text) != "" {
-			lines = append(lines, text)
+		if text := strings.TrimRight(line, "\r\n"); strings.TrimSpace(laneredact.Text(text)) != "" {
+			lines = append(lines, "uv: "+text)
 		}
 	}
-	for _, line := range lines[max(0, len(lines)-maxDiagnostic):] {
-		r.Gate.Host.Errorf("uv: %s", line)
+	if len(lines) == 0 {
+		return false
 	}
-	return len(lines) > 0
+	r.SayText(strings.Join(lines[max(0, len(lines)-maxDiagnostic):], "\n"))
+	return true
 }
 
 // failed says why and stops with uv's status.

@@ -17,7 +17,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/roots"
 	"github.com/superbiche/safe/internal/tomlread"
 )
 
@@ -608,5 +613,44 @@ func TestSwitchesAreGivenOnce(t *testing.T) {
 	}
 	if got := syncWords(nil, "--no-install-local"); !slices.Equal(got, []string{"sync", "--frozen", "--no-install-local"}) {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestCarriedCredentialsAreConcealed(t *testing.T) {
+	dir := t.TempDir()
+	stderr, err := os.CreateTemp(dir, "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stderr.Close() })
+	cache := dir + "/cache"
+	os.MkdirAll(cache, 0o700)
+	project := dir + "/project"
+	os.MkdirAll(project, 0o700)
+	h := &host.Host{
+		Name:    "safe",
+		Version: "1",
+		Dir:     dir,
+		Caller:  callerenv.Capture([]string{"PATH=/usr/bin:/bin", "UV_INDEX_CORP_PASSWORD=top-secret-value-42"}),
+		Roots:   roots.Roots{Home: dir, Data: dir + "/data"},
+		Stdout:  stderr,
+		Stderr:  stderr,
+	}
+	r := &lane.Run{Gate: gate.New(h), Project: project}
+	rt := runtime{run: r}
+	rt.environment(cache, false, []string{"UV_INDEX_CORP_PASSWORD"})
+
+	say(r, []byte("error: server rejected top-secret-value-42\n"))
+	r.SayText("bind failed with top-secret-value-42\n")
+	raw, err := os.ReadFile(stderr.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "top-secret-value-42") {
+		t.Fatalf("carried credential leaked to output: %s", text)
+	}
+	if !strings.Contains(text, "[credential]") {
+		t.Fatalf("expected concealed placeholder in output: %s", text)
 	}
 }
