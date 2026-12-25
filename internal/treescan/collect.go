@@ -336,14 +336,25 @@ func emptySBOM(note string) []byte {
 }
 
 func (c *collector) syft(source string, excludes []string) json.RawMessage {
+	if c.tools.Resolve("syft") == "" {
+		return emptySBOM("syft unavailable")
+	}
+	out, err := c.runSyft(source, excludes)
+	if err != nil {
+		return emptySBOM("syft failed")
+	}
+	return out
+}
+
+func (c *collector) runSyft(source string, excludes []string) (json.RawMessage, error) {
 	scanner := c.tools.Resolve("syft")
 	if scanner == "" {
-		return emptySBOM("syft unavailable")
+		return nil, errors.New("syft unavailable")
 	}
 	cwd, err := c.emptyDir()
 	if err != nil {
 		audittool.Warnf(c.h, "syft failed for %s: %v", source, err)
-		return emptySBOM("syft failed")
+		return nil, err
 	}
 	args := []string{"dir:" + source, "-o", "cyclonedx-json"}
 	for _, pattern := range excludes {
@@ -355,9 +366,9 @@ func (c *collector) syft(source string, excludes []string) json.RawMessage {
 	out, stderr, code := output(cmd)
 	if code != 0 {
 		audittool.Warnf(c.h, "syft failed for %s (exit %d): %s", source, code, audittool.Clean(extract(stderr, 240)))
-		return emptySBOM("syft failed")
+		return nil, fmt.Errorf("syft failed (exit %d)", code)
 	}
-	return out
+	return out, nil
 }
 
 // grype matches an inventory against its own database, which asks nobody. It

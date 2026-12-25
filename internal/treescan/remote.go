@@ -96,8 +96,14 @@ func (o *remote) stage(j job, dest string) error {
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
+	mode := j.mode
+	if j.inventory != "" && mode == "full" {
+		// The SBOM was already built on the remote host; stage only the
+		// first-party files that scanTree actually inspects locally.
+		mode = "first-party"
+	}
 	// The archive is read once its sender is done without an error.
-	if err := o.Call(o.r.ctx, order{Op: "stage", Verbose: o.r.h.Verbose(), Target: j.target, Mode: j.mode, Fallback: j.fallback}, file); err != nil {
+	if err := o.Call(o.r.ctx, order{Op: "stage", Verbose: o.r.h.Verbose(), Target: j.target, Mode: mode, Fallback: j.fallback}, file); err != nil {
 		return err
 	}
 	if _, err := file.Seek(0, 0); err != nil {

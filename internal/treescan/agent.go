@@ -152,7 +152,10 @@ func obey(ctx context.Context, h *host.Host, o order, out io.Writer) error {
 		return reply(ev, err)
 	case "sbom":
 		tools.Cached = auditmachine.Entry{"syft": &o.File}
-		sbom := c.syft(base, inv.Excludes)
+		sbom, err := c.runSyft(base, inv.Excludes)
+		if err != nil {
+			return err
+		}
 		return reply(sbom, ctx.Err())
 	case "stage":
 		files, err := stageFiles(base, inv, o.Mode, h.Dir)
