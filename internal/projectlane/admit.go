@@ -281,6 +281,32 @@ func ExactArg(arg string) bool {
 	return class == ClassVersion && name != "" && StrictVersion(spec) && strings.HasSuffix(arg, "@"+spec)
 }
 
+// LatestArg reports whether a command-line argument is `<name>@latest`: a valid
+// registry package name pinned to the explicit `latest` dist-tag.
+func LatestArg(arg string) (string, bool) {
+	class, name, spec := ClassifyArg(arg)
+	if class == ClassTag && name != "" && spec == "latest" && strings.HasSuffix(arg, "@latest") {
+		return name, true
+	}
+	return "", false
+}
+
+// IsCanonicalPublicRegistry reports whether npm's effective registry mapping
+// resolves name through the canonical public npm registry over HTTPS.
+func IsCanonicalPublicRegistry(rc RegistriesConfig, name string) (bool, string) {
+	config := make(map[string]any, len(rc.Scoped)+2)
+	config["registry"] = rc.Registry
+	config["scope"] = rc.Scope
+	for k, v := range rc.Scoped {
+		config[k] = v
+	}
+	picked, _ := pickRegistry(config, name)
+	if picked == "" || canonicalRegistry(picked) {
+		return true, stripCredentials(picked)
+	}
+	return false, stripCredentials(picked)
+}
+
 // Refusal route classes emitted by project-admit so the gate routes on
 // structured fields rather than pattern-matching the human-readable Where text.
 const (

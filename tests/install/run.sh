@@ -10780,7 +10780,7 @@ case_project_lane_unsupported_commands_refuse_without_a_fallback() {
   local before pair script verb
   before="$(lane_digests)"
   for pair in 'ci|npm ci --package-lock-only' 'ci|npm ci clean' 'dedupe|npm dedupe clean' 'prune|npm prune clean' \
-      'install|npm install clean' 'install|npm install clean@^2.0.0' 'install|npm install clean@latest' \
+      'install|npm install clean' 'install|npm install clean@^2.0.0' 'install|npm install clean@next' \
       'install|npm install fixture.tgz' 'install|npm install ./fixture.tgz' 'install|npm install file:../x' \
       'install|npm install github:user/repo' \
       'install|npm install clean@2.0.0 -w pkg' 'install|npm install clean@2.0.0 --workspaces' \
@@ -15247,6 +15247,149 @@ case_project_lane_cooldown_named_young_version_waits_with_the_date() {
   cooldown_registry_stop
   assert_status 0 "$FUNCNAME: an old version" || return
   assert_err_contains_fragment 'cooldown: 1 introduced version(s) judged against the 3-day window' "$FUNCNAME: old" || return
+  pass "$FUNCNAME"
+}
+
+case_project_lane_cooldown_latest_translates_to_newest_outside_window() {
+  local t10 t100 t200 t240 before run
+  t10="$(date -u -d '10 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+  t100="$(date -u -d '100 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+  t200="$(date -u -d '200 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+  t240="$(date -u -d '240 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+
+  # (1) dist-tags.latest is inside the 3-day cooldown: translate to the newest
+  # non-prerelease, non-deprecated version <= latest outside the cooldown (1.7.0,
+  # not 3.0.0 above latest, not 1.9.0-rc.1 prerelease, not deprecated 1.8.0, and
+  # not backport 1.6.0 even though 1.6.0 was published more recently than 1.7.0).
+  lane_prepare "lane-cooldown-latest-translate" kept@1.0.0
+  cooldown_registry_start "${CASE_DIR}" "kept@1.0.0=2400"
+  cat > "${CASE_DIR}/reg/packuments/fresh.json" <<JSON
+{"name":"fresh","dist-tags":{"latest":"2.0.0"},"time":{"modified":"${t10}","1.6.0":"${t100}","1.7.0":"${t200}","1.8.0":"${t200}","1.9.0-rc.1":"${t200}","2.0.0":"${t10}","3.0.0":"${t200}"},"versions":{"1.6.0":{},"1.7.0":{},"1.8.0":{"deprecated":"broken release"},"1.9.0-rc.1":{},"2.0.0":{},"3.0.0":{}}}
+JSON
+  : > "${CASE_DIR}/reg/log"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 fresh@1.7.0)" lane_run 'npm install fresh@latest'
+  assert_status 0 "$FUNCNAME: translate" || { cooldown_registry_stop; return; }
+  assert_err_contains_fragment 'translated fresh@latest -> fresh@1.7.0' "$FUNCNAME: translate line" || { cooldown_registry_stop; return; }
+  grep -qP '^PROJECTION\tnpm\t.*\t--min-release-age-exclude=fresh\t.*\tinstall\tfresh@1\.7\.0(\t|$)' "${LOG_FILE}" \
+    || { fail "$FUNCNAME: npm projection did not receive fresh@1.7.0 with exclude: $(grep '^PROJECTION' "${LOG_FILE}")"; cooldown_registry_stop; return; }
+  ! grep -P '^(PROJECTION|REAL\tnpm\t(?!config\t)|AUDIT|EVIDENCE|SOCKET)' "${LOG_FILE}" | grep -q 'fresh@latest' \
+    || { fail "$FUNCNAME: projection, install, or audit saw @latest"; cooldown_registry_stop; return; }
+  jq -e '.version == "1.7.0"' "${WORK_DIR}/node_modules/fresh/package.json" >/dev/null \
+    || { fail "$FUNCNAME: node_modules/fresh is not 1.7.0"; cooldown_registry_stop; return; }
+  [[ "$(grep -c '^GET /fresh$' "${CASE_DIR}/reg/log")" -eq 1 ]] \
+    || { fail "$FUNCNAME: expected 1 GET /fresh (cache warmed for cooldown), got $(grep -c '^GET /fresh$' "${CASE_DIR}/reg/log")"; cooldown_registry_stop; return; }
+
+  # (2) dist-tags.latest is already outside the cooldown: resolves directly to 2.0.0.
+  lane_prepare "lane-cooldown-latest-old" kept@1.0.0
+  cooldown_registry_start "${CASE_DIR}" "kept@1.0.0=2400"
+  cat > "${CASE_DIR}/reg/packuments/fresh.json" <<JSON
+{"name":"fresh","dist-tags":{"latest":"2.0.0"},"time":{"modified":"${t200}","1.7.0":"${t240}","2.0.0":"${t200}"},"versions":{"1.7.0":{},"2.0.0":{}}}
+JSON
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 fresh@2.0.0)" lane_run 'npm install fresh@latest'
+  assert_status 0 "$FUNCNAME: old latest" || { cooldown_registry_stop; return; }
+  assert_err_contains_fragment 'resolved fresh@latest -> fresh@2.0.0' "$FUNCNAME: old latest line" || { cooldown_registry_stop; return; }
+  grep -qP '^PROJECTION\tnpm\t.*\tinstall\tfresh@2\.0\.0(\t|$)' "${LOG_FILE}" \
+    || { fail "$FUNCNAME: old latest projection: $(grep '^PROJECTION' "${LOG_FILE}")"; cooldown_registry_stop; return; }
+
+  # (3) project already has 1.9.0 (newer than newest cooled-down 1.7.0): refuse, never downgrade.
+  lane_prepare "lane-cooldown-latest-nodowngrade" kept@1.0.0 fresh@1.9.0
+  cooldown_registry_start "${CASE_DIR}" "kept@1.0.0=2400"
+  cat > "${CASE_DIR}/reg/packuments/fresh.json" <<JSON
+{"name":"fresh","dist-tags":{"latest":"2.0.0"},"time":{"modified":"${t10}","1.7.0":"${t200}","1.9.0":"${t10}","2.0.0":"${t10}"},"versions":{"1.7.0":{},"1.9.0":{},"2.0.0":{}}}
+JSON
+  before="$(lane_digests)"
+  lane_run 'npm install fresh@latest'
+  assert_status 100 "$FUNCNAME: no downgrade" || { cooldown_registry_stop; return; }
+  assert_lane_final_line install "$FUNCNAME: no downgrade" || { cooldown_registry_stop; return; }
+  assert_err_contains_fragment '1.9.0' "$FUNCNAME: no downgrade has" || { cooldown_registry_stop; return; }
+  assert_err_contains_fragment '1.7.0' "$FUNCNAME: no downgrade translated" || { cooldown_registry_stop; return; }
+  assert_lane_untouched "${before}" "$FUNCNAME: no downgrade untouched" || { cooldown_registry_stop; return; }
+
+  # (4) cooldown_days=0 still pins @latest to the exact dist-tags.latest version.
+  lane_prepare "lane-cooldown-latest-zero" kept@1.0.0
+  cooldown_config 0
+  cooldown_registry_start "${CASE_DIR}" "kept@1.0.0=2400"
+  cat > "${CASE_DIR}/reg/packuments/fresh.json" <<JSON
+{"name":"fresh","dist-tags":{"latest":"2.0.0"},"time":{"modified":"${t10}","1.7.0":"${t200}","2.0.0":"${t10}"},"versions":{"1.7.0":{},"2.0.0":{}}}
+JSON
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 fresh@2.0.0)" lane_run 'npm install fresh@latest'
+  assert_status 0 "$FUNCNAME: cooldown 0" || { cooldown_registry_stop; return; }
+  grep -qP '^PROJECTION\tnpm\t.*\tinstall\tfresh@2\.0\.0(\t|$)' "${LOG_FILE}" \
+    || { fail "$FUNCNAME: cooldown 0 projection: $(grep '^PROJECTION' "${LOG_FILE}")"; cooldown_registry_stop; return; }
+
+  # (5) translated version carries an introduced critical advisory: refuse 104
+  # (never auto-skip advisories) and candidates command replaces fresh@latest cleanly.
+  lane_prepare "lane-cooldown-latest-advisory" kept@1.0.0
+  cooldown_registry_start "${CASE_DIR}" "kept@1.0.0=2400"
+  cat > "${CASE_DIR}/reg/packuments/fresh.json" <<JSON
+{"name":"fresh","dist-tags":{"latest":"2.0.0"},"time":{"modified":"${t10}","1.6.0":"${t240}","1.7.0":"${t200}","2.0.0":"${t10}"},"versions":{"1.6.0":{},"1.7.0":{},"2.0.0":{}}}
+JSON
+  SAFE_AUDIT_EVIDENCE_HITS="{\"fresh@1.7.0\":${LANE_HIT_CRITICAL}}" NPM_LOCK_MUTATION_JSON="$(lane_named_lock kept@1.0.0 fresh@1.7.0)" lane_run 'npm install fresh@latest'
+  cooldown_registry_stop
+  assert_status 104 "$FUNCNAME: advisory refusal" || return
+  assert_lane_final_line install "$FUNCNAME: advisory refusal" || return
+  assert_err_contains_fragment 'GHSA-crit-0001' "$FUNCNAME: advisory id" || return
+  run="$(tail -n 1 "${ERR_FILE}" | sed -n 's/.*run `\(npm [^`]*\)`.*/\1/p')"
+  [[ "${run}" == 'npm install fresh@1.6.0' ]] || { fail "$FUNCNAME: candidates command kept @latest or wrong version: ${run}"; return; }
+  pass "$FUNCNAME"
+}
+
+case_project_lane_cooldown_latest_waits_when_no_version_is_outside_window() {
+  local t10 t30 want before
+  t10="$(date -u -d '10 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+  t30="$(date -u -d '30 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+  want="$(date -u -d '30 hours ago + 3 days' +%Y-%m-%dT%H)"
+
+  # (1) every version <= latest is inside the cooldown: refuse 100 with the
+  # earliest installable version and date, leaving the project untouched.
+  lane_prepare "lane-cooldown-latest-none" kept@1.0.0
+  cooldown_registry_start "${CASE_DIR}" "kept@1.0.0=2400"
+  cat > "${CASE_DIR}/reg/packuments/fresh.json" <<JSON
+{"name":"fresh","dist-tags":{"latest":"1.1.0"},"time":{"modified":"${t10}","1.0.0":"${t30}","1.1.0":"${t10}"},"versions":{"1.0.0":{},"1.1.0":{}}}
+JSON
+  before="$(lane_digests)"
+  lane_run 'npm install fresh@latest'
+  cooldown_registry_stop
+  assert_status 100 "$FUNCNAME: all young" || return
+  assert_lane_final_line install "$FUNCNAME: all young" || return
+  assert_err_contains_fragment 'fresh@1.1.0' "$FUNCNAME: all young names tag" || return
+  assert_err_contains_fragment "fresh@1.0.0" "$FUNCNAME: all young names next" || return
+  assert_err_contains_fragment "${want}" "$FUNCNAME: all young names date" || return
+  assert_lane_untouched "${before}" "$FUNCNAME: all young untouched" || return
+
+  # (2) unreachable registry or missing dist-tags.latest: missing evidence (102).
+  lane_prepare "lane-cooldown-latest-unreachable" kept@1.0.0
+  before="$(lane_digests)"
+  LANE_RELEASES_BASE=http://127.0.0.1:1 lane_run 'npm install fresh@latest'
+  assert_status 102 "$FUNCNAME: unreachable" || return
+  assert_lane_final_line install "$FUNCNAME: unreachable" || return
+  assert_lane_untouched "${before}" "$FUNCNAME: unreachable untouched" || return
+
+  lane_prepare "lane-cooldown-latest-notag" kept@1.0.0
+  cooldown_registry_start "${CASE_DIR}" "kept@1.0.0=2400"
+  cat > "${CASE_DIR}/reg/packuments/fresh.json" <<JSON
+{"name":"fresh","time":{"modified":"${t30}","1.0.0":"${t30}"},"versions":{"1.0.0":{}}}
+JSON
+  before="$(lane_digests)"
+  lane_run 'npm install fresh@latest'
+  cooldown_registry_stop
+  assert_status 102 "$FUNCNAME: missing dist-tag" || return
+  assert_lane_final_line install "$FUNCNAME: missing dist-tag" || return
+  assert_lane_untouched "${before}" "$FUNCNAME: missing dist-tag untouched" || return
+
+  # (3) registered private namespace: refuse without contacting the public registry.
+  lane_prepare "lane-cooldown-latest-private" kept@1.0.0
+  cooldown_registry_start "${CASE_DIR}" "kept@1.0.0=2400"
+  printf '{"schema":"safe-private-registries/2","registries":{"corp":{"ecosystem":"npm","origin":"https://npm.corp.test","namespace":["@corp/*"]}}}\n' \
+    > "${HOME_DIR}/.config/safe/run/private-registries.json"
+  : > "${CASE_DIR}/reg/log"
+  before="$(lane_digests)"
+  lane_run 'npm install @corp/pkg@latest'
+  cooldown_registry_stop
+  assert_status 100 "$FUNCNAME: private refused" || return
+  assert_lane_final_line install "$FUNCNAME: private refused" || return
+  ! grep -qi 'corp' "${CASE_DIR}/reg/log" || { fail "$FUNCNAME: private package name leaked to public registry"; return; }
+  assert_lane_untouched "${before}" "$FUNCNAME: private untouched" || return
   pass "$FUNCNAME"
 }
 
@@ -20128,6 +20271,8 @@ main() {
     case_project_lane_cooldown_sets_npms_release_age_filter_on_every_run \
     case_project_lane_cooldown_cannot_be_widened_by_configuration \
     case_project_lane_cooldown_named_young_version_waits_with_the_date \
+    case_project_lane_cooldown_latest_translates_to_newest_outside_window \
+    case_project_lane_cooldown_latest_waits_when_no_version_is_outside_window \
     case_project_lane_cooldown_a_dependency_with_no_older_version_waits_with_the_date \
     case_project_lane_cooldown_judges_what_the_command_introduces_not_the_baseline \
     case_project_lane_cooldown_catches_another_young_version_and_a_young_entry_on_disk \

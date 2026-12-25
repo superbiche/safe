@@ -62,6 +62,10 @@ type command struct {
 
 	// What parse read.
 	projected, carried, specs []string
+	// specPos is the index in projected of each specs entry; origSpecs keeps
+	// translated arguments as the caller typed them so Again can replace them.
+	specPos   []int
+	origSpecs []string
 	// shown are the options that change what npm prints and nothing else.
 	shown  []string
 	saves  bool
