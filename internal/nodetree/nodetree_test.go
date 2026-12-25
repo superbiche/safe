@@ -416,6 +416,35 @@ func TestLinks(t *testing.T) {
 	)
 }
 
+// A ".." after a link leaves the directory the link leads to. The text of such a
+// link stays in the tree, and the link does not.
+func TestALinkThroughAnotherLink(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	lock := `{"lockfileVersion":3,"packages":{"":{},"node_modules/ws":{"resolved":"packages/ws","link":true},"node_modules/pkg":{"version":"1.0.0"}}}`
+	write(t, src, map[string]string{
+		"package-lock.json":             lock,
+		"packages/ws/package.json":      pkg("ws", "1.0.0"),
+		"packages/ws/dist/cli.js":       "",
+		"node_modules/ws":               "->../packages/ws",
+		"node_modules/pkg/ws":           "->../ws",
+		"node_modules/.bin/ws":          "->../ws/dist/cli.js", // built in the source only
+		"node_modules/pkg/a/b/c/ws":     "->../../../../ws",
+		"node_modules/pkg/package.json": pkg("pkg", "1.0.0"),
+	})
+	write(t, dst, map[string]string{"package-lock.json": lock, "packages/ws/package.json": pkg("ws", "1.0.0")})
+	opts := Options{Lockfile: filepath.Join(dst, "package-lock.json"), Source: src, Target: dst, Modules: []string{"node_modules"}}
+	r, err := Check(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProblems(t, r)
+	write(t, src, map[string]string{"node_modules/pkg/escape": "->a/b/c/ws/../../.."})
+	if r, err = Check(opts); err != nil {
+		t.Fatal(err)
+	}
+	wantProblems(t, r, "symlink node_modules/pkg/escape -> a/b/c/ws/../../.. leads outside the project through another link")
+}
+
 func TestSymlinkedModulesDirectory(t *testing.T) {
 	dir, other := t.TempDir(), t.TempDir()
 	write(t, dir, map[string]string{"package-lock.json": `{"lockfileVersion":3,"packages":{"":{}}}`, "node_modules": "->" + other})

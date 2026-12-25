@@ -10,6 +10,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/superbiche/safe/internal/linkpath"
 )
 
 // Options names the tree to check.
@@ -442,6 +444,11 @@ func checkLinks(o Options, rel string, exclude map[string]bool, optional, known 
 		}
 		return false
 	}
+	trees := map[string]string{}
+	for _, m := range o.Modules {
+		trees[filepath.Join(targetReal, m)] = filepath.Join(o.Source, m)
+	}
+	links := linkpath.New(trees)
 	root := filepath.Join(o.Source, rel)
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -474,6 +481,14 @@ func checkLinks(o Options, rel string, exclude map[string]bool, optional, known 
 			return nil
 		}
 		logical := filepath.Join(o.Target, filepath.Dir(where), dest)
+		// The text of a link says where it seems to lead. Another link on its
+		// way can take it elsewhere.
+		physical, lost := links.Follow(filepath.Join(targetReal, where))
+		if lost != nil && !errors.Is(lost, fs.ErrNotExist) {
+			problems = append(problems, fmt.Sprintf("symlink %s -> %s cannot be followed (%v)", where, dest, lost))
+			return nil
+		}
+		outside := !within(physical, targetReal)
 		if inModules(logical) {
 			// It travels with the copy: it must resolve in the tree copied.
 			// An isolated layout links every optional dependency, installed
@@ -486,6 +501,8 @@ func checkLinks(o Options, rel string, exclude map[string]bool, optional, known 
 			hoistOrphan := pkg != "" && !known[pkg] && inHoistDir(where)
 			if _, err := os.Stat(resolved); err != nil && !optional[pkg] && !hoistOrphan {
 				problems = append(problems, fmt.Sprintf("symlink %s -> %s dangles in the installed tree", where, dest))
+			} else if outside && !systemPath(physical) {
+				problems = append(problems, fmt.Sprintf("symlink %s -> %s leads outside the project through another link", where, dest))
 			}
 			return nil
 		}
@@ -494,12 +511,9 @@ func checkLinks(o Options, rel string, exclude map[string]bool, optional, known 
 			return nil
 		}
 		at, _ := filepath.Rel(o.Target, logical)
-		physical, err := filepath.EvalSymlinks(logical)
-		if err != nil {
+		if lost != nil {
 			problems = append(problems, fmt.Sprintf("symlink %s -> %s would dangle here (%s is absent)", where, dest, at))
-			return nil
-		}
-		if physical != targetReal && !strings.HasPrefix(physical, targetReal+string(filepath.Separator)) {
+		} else if outside {
 			problems = append(problems, fmt.Sprintf("symlink %s -> %s leads outside the project through another link", where, dest))
 		}
 		return nil

@@ -2,6 +2,7 @@ package reuse
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -159,4 +160,41 @@ func TestFilesThatFailTogetherAreAllNamed(t *testing.T) {
 	if n := strings.Count(err.Error(), "\n") + 1; n != len(gone) {
 		t.Errorf("%d causes for %d files: %v", n, len(gone), err)
 	}
+}
+
+// A link of vendor/ is judged by where it leads once vendor/ is in the target,
+// whatever other links are on its way.
+func TestVendorLinks(t *testing.T) {
+	const lock = `{"packages":[{"name":"acme/local","version":"1.0"},{"name":"foo/bar","version":"1.0"}]}`
+	const local = `{"name":"acme/local"}`
+	source := tree(t, map[string]string{
+		"composer.lock": lock, "packages/local/composer.json": local, "vendor/acme/": "", "vendor/foo/bar/code.php": "", "vendor/autoload.php": "", "vendor/composer/autoload_real.php": "",
+		"vendor/composer/installed.json": `{"packages":[{"name":"acme/local","version":"1.0","install-path":"../acme/local"},{"name":"foo/bar","version":"1.0","install-path":"../foo/bar"}]}`,
+	})
+	target := tree(t, map[string]string{"composer.lock": lock, "packages/local/composer.json": local, "packages/local/deep/": ""})
+	outside := tree(t, map[string]string{"bar/code.php": ""})
+	link := func(text, path string) {
+		t.Helper()
+		if err := errors.Join(os.RemoveAll(path), os.Symlink(text, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &project{ecosystem: "composer", source: source, target: target}
+	check := func(want string) {
+		t.Helper()
+		if got := p.vendorProblem(source + "/vendor"); got != want {
+			t.Errorf("%q, not %q", got, want)
+		}
+	}
+	link("../../packages/local", source+"/vendor/acme/local")
+	link("../../acme/local/composer.json", source+"/vendor/foo/bar/fine")
+	check("")
+	link(outside, target+"/packages/local/out")
+	link("../../acme/local/out", source+"/vendor/foo/bar/steal")
+	check("symlink vendor/foo/bar/steal -> ../../acme/local/out leads outside the project through another link")
+	link("../../acme/local/deep/../../..", source+"/vendor/foo/bar/steal")
+	check("symlink vendor/foo/bar/steal -> ../../acme/local/deep/../../.. leads outside the project through another link")
+	os.Remove(source + "/vendor/foo/bar/steal")
+	link(outside, source+"/vendor/foo")
+	check("package directory ../foo/bar is reached through a link")
 }
