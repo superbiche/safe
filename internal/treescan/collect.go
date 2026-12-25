@@ -501,6 +501,9 @@ func (c *collector) npm(dir string) ecoaudit.Row {
 		if has("pnpm-lock.yaml", "yarn.lock") {
 			return notRun(scanner, "unsupported", "npm audit cannot read pnpm/yarn lockfiles; osv-scanner covers that evidence")
 		}
+		if has("bun.lock") {
+			return notRun(scanner, "unsupported", "npm audit cannot read bun lockfiles; osv-scanner covers that evidence")
+		}
 		return notRun(scanner, "unsupported", "no lockfile: these npm dependencies are not audited")
 	}
 	registry, ok := npmRegistry(dir)

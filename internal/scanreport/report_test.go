@@ -85,6 +85,7 @@ func TestCoverageAndVerdict(t *testing.T) {
 		{"unavailable", `{"skip_reason":"scanner_unavailable"}`, `{"metadata":{"tools":{"components":[{"name":"safe-audit","note":"syft unavailable"}]}}}`, `{"error":"broken"}`, "", "", false, "WARN", "osv-scanner skipped (scanner unavailable); syft skipped (syft unavailable); grype error (broken)"},
 		{"covered", "", "", "", `[{"scanner":"npm-audit","status":"unsupported"}]`, "", true, "GO", ""},
 		{"uncovered", "", "", "", `[{"scanner":"npm-audit","status":"unsupported"}]`, "", false, "WARN", ""},
+		{"lockless beside locked", "", "", "", `[{"scanner":"npm-audit","root":"web","status":"unsupported","note":"npm audit cannot read pnpm/yarn lockfiles; osv-scanner covers that evidence"},{"scanner":"npm-audit","root":"api","status":"unsupported","note":"no lockfile: these npm dependencies are not audited"}]`, "", true, "WARN", ""},
 		{"scanner error", "", "", "", `[{"scanner":"cargo-audit","status":"error"}]`, "", false, "WARN", ""},
 		{"source only", "", "", "", "", `{"total":1}`, false, "WARN", ""},
 		{"unknown only", "", "", "", `[{"scanner":"pip-audit","status":"ok","unknown":1,"total":1}]`, "", false, "WARN", ""},

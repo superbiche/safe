@@ -294,6 +294,37 @@ func TestEmptyObjectFromGrypeOrSyftIsAnError(t *testing.T) {
 	}
 }
 
+func TestLocklessSubprojectBesideLockedOneWarns(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	base := m.dir + "/mono"
+	write(t, base+"/web/package.json", `{"name":"web"}`)
+	write(t, base+"/web/pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+	write(t, base+"/api/package.json", `{"name":"api"}`)
+	c := m.collector(t, nil)
+	ev := &evidence{}
+	if err := c.collect(ev, base, base, m.discover(t, c, base, "deps"), "deps", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !ev.NPMLock {
+		t.Fatal("expected repo-wide NPMLock to be true from web/pnpm-lock.yaml")
+	}
+	report, err := scanreport.Build(scanreport.Metadata{Date: "2026-01-01"}, scanreport.Artifacts{
+		SBOM: ev.SBOM, OSV: ev.OSV, Grype: ev.Grype, Audits: ev.Audits, Source: ev.Source, HasNPMLock: ev.NPMLock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Verdict != "WARN" {
+		t.Fatalf("lockless api/ beside locked web/ got verdict=%s, want WARN", report.Verdict)
+	}
+	rows := auditRows(t, ev)
+	api := rows["api npm-audit"]
+	if api.Status != "unsupported" || api.Note == nil || !strings.Contains(*api.Note, "no lockfile") {
+		t.Fatalf("api row: %+v", api)
+	}
+}
+
 func TestComposerAuditsTheLockfileWhenNothingIsInstalled(t *testing.T) {
 	m := newMachine(t)
 	m.stub(t, "composer", `case "$*" in *--locked*) printf '{"advisories":[]}' ;; *) echo "No installed packages found, run install" >&2; exit 1 ;; esac`)

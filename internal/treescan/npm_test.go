@@ -103,7 +103,12 @@ func TestAProjectWithoutAnNpmLockfileIsNotAudited(t *testing.T) {
 	m := newMachine(t)
 	m.stub(t, "npm", "exit 1")
 	c := m.collector(t, nil)
-	for file, note := range map[string]string{"pnpm-lock.yaml": "osv-scanner covers", "yarn.lock": "osv-scanner covers", "README": "not audited"} {
+	for file, note := range map[string]string{
+		"pnpm-lock.yaml": "osv-scanner covers",
+		"yarn.lock":      "osv-scanner covers",
+		"bun.lock":       "osv-scanner covers",
+		"README":         "not audited",
+	} {
 		dir := t.TempDir()
 		write(t, filepath.Join(dir, file), "")
 		if row := c.npm(dir); row.Status != "unsupported" || !strings.Contains(*row.Note, note) {

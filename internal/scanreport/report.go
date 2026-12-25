@@ -223,7 +223,7 @@ func Build(meta Metadata, in Artifacts) (Report, error) {
 		if row.Status != "ok" {
 			note := strings.ToLower(row.Note)
 			if row.Status == "error" || row.Status == "partial" || strings.Contains(note, "unavailable") || strings.Contains(note, "missing") ||
-				row.Scanner == "npm-audit" && row.Status == "unsupported" && !in.HasNPMLock {
+				row.Scanner == "npm-audit" && row.Status == "unsupported" && (!in.HasNPMLock || strings.Contains(note, "not audited")) {
 				r.Verdict = "WARN"
 			}
 		}
