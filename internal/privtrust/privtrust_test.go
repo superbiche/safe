@@ -253,28 +253,28 @@ func TestFollowLifecycle(t *testing.T) {
 	f := newFixture(t)
 	f.signers(t, signerA)
 	st1 := statement(t, "rainbow", "2026-10-10T10:00:00Z", map[string]Registry{"p": npmReg()})
-	if r, err := ApplyStatement(f.s.FollowState, "rainbow", signerA, st1, true); err != nil || r.Result != "applied" {
+	if r, err := ApplyStatement(f.s.FollowState, "rainbow", signerA, st1, true, anySigner); err != nil || r.Result != "applied" {
 		t.Fatalf("dry run = %+v %v", r, err)
 	}
 	if _, err := os.Stat(f.s.FollowState); !os.IsNotExist(err) {
 		t.Error("dry run wrote the ledger")
 	}
-	if r, err := ApplyStatement(f.s.FollowState, "rainbow", signerA, st1, false); err != nil || r.Result != "applied" {
+	if r, err := ApplyStatement(f.s.FollowState, "rainbow", signerA, st1, false, anySigner); err != nil || r.Result != "applied" {
 		t.Fatalf("apply = %+v %v", r, err)
 	}
 	m := f.view(t).Match("npm", "@p/x")
 	if m.Lane != "private" || m.Sources[0].Host != "rainbow" {
 		t.Fatalf("followed match = %+v", m)
 	}
-	if r, _ := ApplyStatement(f.s.FollowState, "rainbow", signerA, st1, false); r.Result != "current" {
+	if r, _ := ApplyStatement(f.s.FollowState, "rainbow", signerA, st1, false, anySigner); r.Result != "current" {
 		t.Errorf("same statement = %+v", r)
 	}
 	collide := statement(t, "rainbow", "2026-10-10T10:00:00Z", map[string]Registry{})
-	if r, _ := ApplyStatement(f.s.FollowState, "rainbow", signerA, collide, false); r.Result != "collision" {
+	if r, _ := ApplyStatement(f.s.FollowState, "rainbow", signerA, collide, false, anySigner); r.Result != "collision" {
 		t.Errorf("collision = %+v", r)
 	}
 	older := statement(t, "rainbow", "2026-10-09T10:00:00Z", map[string]Registry{})
-	if r, _ := ApplyStatement(f.s.FollowState, "rainbow", signerA, older, false); r.Result != "older" {
+	if r, _ := ApplyStatement(f.s.FollowState, "rainbow", signerA, older, false, anySigner); r.Result != "older" {
 		t.Errorf("older = %+v", r)
 	}
 	// Signer removal withdraws the followed state at once.
@@ -285,7 +285,7 @@ func TestFollowLifecycle(t *testing.T) {
 	f.signers(t, signerA)
 	// A newer statement without the registry withdraws it (replace, not union).
 	newer := statement(t, "rainbow", "2026-10-11T10:00:00Z", map[string]Registry{})
-	if r, _ := ApplyStatement(f.s.FollowState, "rainbow", signerA, newer, false); r.Result != "applied" {
+	if r, _ := ApplyStatement(f.s.FollowState, "rainbow", signerA, newer, false, anySigner); r.Result != "applied" {
 		t.Errorf("newer = %+v", r)
 	}
 	if m := f.view(t).Match("npm", "@p/x"); m.Lane != "none" {
@@ -296,10 +296,10 @@ func TestFollowLifecycle(t *testing.T) {
 func TestFollowConflicts(t *testing.T) {
 	f := newFixture(t)
 	f.signers(t, signerA, signerB)
-	if _, err := ApplyStatement(f.s.FollowState, "rainbow", signerA, statement(t, "rainbow", "2026-10-10T10:00:00Z", map[string]Registry{"p": npmReg()}), false); err != nil {
+	if _, err := ApplyStatement(f.s.FollowState, "rainbow", signerA, statement(t, "rainbow", "2026-10-10T10:00:00Z", map[string]Registry{"p": npmReg()}), false, anySigner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ApplyStatement(f.s.FollowState, "tuxedo", signerB, statement(t, "tuxedo", "2026-10-10T10:00:00Z", map[string]Registry{"p2": npmReg()}), false); err != nil {
+	if _, err := ApplyStatement(f.s.FollowState, "tuxedo", signerB, statement(t, "tuxedo", "2026-10-10T10:00:00Z", map[string]Registry{"p2": npmReg()}), false, anySigner); err != nil {
 		t.Fatal(err)
 	}
 	if m := f.view(t).Match("npm", "@p/x"); m.Lane != "private" {
@@ -307,7 +307,7 @@ func TestFollowConflicts(t *testing.T) {
 	}
 	evil := npmReg()
 	evil.Origin = "https://evil.example.test/npm"
-	if _, err := ApplyStatement(f.s.FollowState, "agent-dev", signerA, statement(t, "agent-dev", "2026-10-10T10:00:00Z", map[string]Registry{"p": evil}), false); err != nil {
+	if _, err := ApplyStatement(f.s.FollowState, "agent-dev", signerA, statement(t, "agent-dev", "2026-10-10T10:00:00Z", map[string]Registry{"p": evil}), false, anySigner); err != nil {
 		t.Fatal(err)
 	}
 	if m := f.view(t).Match("npm", "@p/x"); m.Lane != "conflict" || len(m.Origins) != 2 {
@@ -458,15 +458,17 @@ func TestStoresForConfigRootAndNpmHelpers(t *testing.T) {
 	}
 }
 
-func TestLoadStrictSigners(t *testing.T) {
+func anySigner(string) bool { return true }
+
+func TestSignersThatCannotBeReadAreAnError(t *testing.T) {
 	f := newFixture(t)
 	st := statement(t, "rainbow", "2026-10-10T10:00:00Z", map[string]Registry{"p": npmReg()})
-	if _, err := ApplyStatement(f.s.FollowState, "rainbow", signerA, st, false); err != nil {
+	if _, err := ApplyStatement(f.s.FollowState, "rainbow", signerA, st, false, anySigner); err != nil {
 		t.Fatal(err)
 	}
 
 	// Malformed follow.signers (string instead of array, bad hex, broken JSON)
-	// fails LoadStrict with ErrInvalidSigners while Load keeps its legacy fallback.
+	// is an error, never a view without the followed statements.
 	for name, body := range map[string]string{
 		"string":  `{"install":{"project_lane":true},"follow":{"signers":"` + signerA + `"}}`,
 		"bad_hex": `{"follow":{"signers":["not-a-fingerprint"]}}`,
@@ -476,23 +478,17 @@ func TestLoadStrictSigners(t *testing.T) {
 		if err := os.WriteFile(f.s.Config, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := LoadStrict(f.s); !errors.Is(err, ErrInvalidSigners) {
-			t.Errorf("%s: LoadStrict err = %v, want ErrInvalidSigners", name, err)
-		}
-		v, err := Load(f.s)
-		if err != nil {
-			t.Errorf("%s: legacy Load unexpectedly failed: %v", name, err)
-		} else if v.Match("npm", "@p/x").Lane != "none" {
-			t.Errorf("%s: legacy Load kept followed statement on invalid signers", name)
+		if _, err := Load(f.s); !errors.Is(err, ErrInvalidSigners) {
+			t.Errorf("%s: Load err = %v, want ErrInvalidSigners", name, err)
 		}
 	}
 
 	// A well-formed list that does not hold the statement's signer is valid and
 	// makes that statement invisible (2026-09-29 ruling).
 	f.signers(t, signerB)
-	v, err := LoadStrict(f.s)
+	v, err := Load(f.s)
 	if err != nil {
-		t.Fatalf("LoadStrict with other signer: %v", err)
+		t.Fatalf("Load with other signer: %v", err)
 	}
 	if v.Match("npm", "@p/x").Lane != "none" {
 		t.Errorf("unpinned signer statement must be invisible: %+v", v.Match("npm", "@p/x"))
@@ -500,19 +496,19 @@ func TestLoadStrictSigners(t *testing.T) {
 
 	// A well-formed list holding the signer loads the followed namespace.
 	f.signers(t, signerA)
-	v, err = LoadStrict(f.s)
+	v, err = Load(f.s)
 	if err != nil {
-		t.Fatalf("LoadStrict with pinned signer: %v", err)
+		t.Fatalf("Load with pinned signer: %v", err)
 	}
 	if m := v.Match("npm", "@p/x"); m.Lane != "private" || m.Origin != npmOrigin {
-		t.Errorf("LoadStrict match = %+v", m)
+		t.Errorf("Load match = %+v", m)
 	}
 
 	// Missing config file is not an error.
 	if err := os.Remove(f.s.Config); err != nil {
 		t.Fatal(err)
 	}
-	v, err = LoadStrict(f.s)
+	v, err = Load(f.s)
 	if err != nil || v.Match("npm", "@p/x").Lane != "none" {
 		t.Errorf("missing config: v=%+v err=%v", v, err)
 	}
@@ -552,8 +548,8 @@ func TestLoadStrictSigners(t *testing.T) {
 	} {
 		fx := newFixture(t)
 		setup.prepare(fx)
-		if _, err := LoadStrict(fx.s); !errors.Is(err, setup.wantErr) {
-			t.Errorf("%s: LoadStrict err = %v, want %v", name, err, setup.wantErr)
+		if _, err := Load(fx.s); !errors.Is(err, setup.wantErr) {
+			t.Errorf("%s: Load err = %v, want %v", name, err, setup.wantErr)
 		}
 	}
 }
@@ -563,7 +559,7 @@ func TestFollowChecksSignerInsideLock(t *testing.T) {
 	file := f.s.FollowState
 	raw := statement(t, "rainbow", "2026-10-10T10:00:00Z", map[string]Registry{"p": npmReg()})
 	checked := false
-	_, err := ApplyPinnedStatement(file, "rainbow", signerA, raw, false, func(key string) bool {
+	_, err := ApplyStatement(file, "rainbow", signerA, raw, false, func(key string) bool {
 		fd, e := os.Open(file + ".lock")
 		if e != nil {
 			t.Fatal(e)

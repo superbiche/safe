@@ -51,7 +51,6 @@ var commands = map[string]coreCommand{
 	"lane-redact":            laneRedact,
 	"npm-reading":            npmReading,
 	"one-shot-store":         oneShotStore,
-	"private-trust":          privateTrust,
 	"project-admit":          projectAdmit,
 	"project-bind":           reads(projectBind),
 	"project-lockfile-admit": reads(projectLockfileAdmit),

@@ -843,8 +843,7 @@ case_private_indexes() {
   lane sync
   expect "a password does not go to an index the operator did not register" 100 "UV_INDEX_CORP_PASSWORD is not given to uv" "an index that the operator did not register (packages.example)"
   holds "no request carried it" not grep -q '^200 GET packages.example' "${REG}/log"
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${CASE}/roots/config/run/private-registries.json" \
-    --id corp --ecosystem python --origin https://packages.example --namespace corp-lib >/dev/null || { fail "the index cannot be registered"; return; }
+  safe_test_private_registry "${LAYOUT}/safe-run" corp python https://packages.example corp-lib || { fail "the index cannot be registered"; return; }
   lane sync
   expect "it goes to a registered one" 0 || return
   holds "the private package is there" installed corp_lib 1.0.0
@@ -891,8 +890,7 @@ case_credentials_stay_with_known_indexes() {
   holds "a conflicting XDG_CONFIG_HOME does not receive an operator index password" not grep -q '^200 GET packages.example' "${REG}/log"
 
   printf '[[index]]\nname = "corp"\nurl = "https://packages.example/simple"\n' > "${USER_HOME}/.config/uv/uv.toml"
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${CASE}/roots/config/run/private-registries.json" \
-    --id corp --ecosystem python --origin https://packages.example --namespace corp-lib >/dev/null || { fail "the index cannot be registered"; return; }
+  safe_test_private_registry "${LAYOUT}/safe-run" corp python https://packages.example corp-lib || { fail "the index cannot be registered"; return; }
   MORE_ENV=(UV_INDEX_CORP_USERNAME=user UV_INDEX_CORP_PASSWORD=secret)
   lane sync --no-cache
   expect "an operator uv.toml index receives its password when nothing redirects it" 0 || return
@@ -1125,8 +1123,7 @@ case_run_fast_path_requires_judged_record() {
   expect "uv run after sync takes the fast path" "${LEFT}"
   holds "and prints nothing" test -z "${OUT}"
 
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${CASE}/roots/config/run/private-registries.json" \
-    --id corp --ecosystem python --origin https://packages.example --namespace acme-dev >/dev/null || { fail "registry-add failed"; return; }
+  safe_test_private_registry "${LAYOUT}/safe-run" corp python https://packages.example acme-dev || { fail "registry-add failed"; return; }
   lane run python -c 'print(1)'
   expect "a new private registry voids the judged record and forces re-judgement" 104 "acme-dev"
 }

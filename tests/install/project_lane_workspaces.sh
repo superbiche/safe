@@ -1551,8 +1551,7 @@ case_private_origin_in_workspace() {
   clean_sri="$(fake_sri "clean@2.0.0")"
   kept_sri="$(fake_sri "kept@1.0.0")"
   audit_log="$(safe_test_root "${LAYOUT}" data)/run/audit.log"
-  if ! "${LAYOUT}/safe-core" private-trust registry-add --policy "${store}" \
-      --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null; then
+  if ! safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*'; then
     fail "X: the private namespace could not be registered in the layout's store"
     return 0
   fi

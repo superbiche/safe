@@ -308,7 +308,7 @@ func (r *Run) Private() (*privtrust.View, *Stop) {
 	if r.private != nil {
 		return r.private, nil
 	}
-	view, err := privtrust.LoadStrict(privtrust.StoresForConfigRoot(r.Gate.Host.Roots.Config))
+	view, err := privtrust.Load(privtrust.StoresForConfigRoot(r.Gate.Host.Roots.Config))
 	if err != nil {
 		return nil, Broken("the private-registry stores cannot be read (private-registries.json, private-follow-state.json, or follow.signers in the run configuration)",
 			"repair the store files or set follow.signers to a list of fingerprints at an operator terminal, then retry")

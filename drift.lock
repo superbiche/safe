@@ -87,13 +87,13 @@ sig = "6927772cb412df9d"
 
 [[bindings]]
 doc = "docs/private-registries.md"
-target = "cmd/safe-core/private_trust.go"
-sig = "d2fb42bd31a9d268"
+target = "cmd/safe-core/program_run.go"
+sig = "6927772cb412df9d"
 
 [[bindings]]
 doc = "docs/private-registries.md"
-target = "cmd/safe-core/program_run.go"
-sig = "6927772cb412df9d"
+target = "cmd/safe-core/run_private.go"
+sig = "5f183fc01c0b5972"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -103,7 +103,7 @@ sig = "0f0d30b32ace2169"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "internal/pkgaudit/private.go"
-sig = "5e6eb4c2baf4c817"
+sig = "59d1f67da33fb02b"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -113,12 +113,12 @@ sig = "f219eb8f18670895"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "internal/privtrust/privtrust.go"
-sig = "faf1ae24810f7f2d"
+sig = "aaaf00e8d5c4832c"
 
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "internal/privtrust/store.go"
-sig = "6feed8466d1fc0c7"
+sig = "81fc63bf43b92b02"
 
 [[bindings]]
 doc = "docs/safe-audit.md"

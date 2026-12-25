@@ -201,13 +201,12 @@ pty_run "$RUN" private-registry remove p-npm > "$tmp/out" 2>&1 || fail "origin r
 set_host agent-dev
 mv "$SAFE_RUN_CONFIG_DIR" "$tmp/origin-config"; mv "$tmp/follower-config" "$SAFE_RUN_CONFIG_DIR"
 "$RUN" host-allow follow > "$tmp/out" 2>&1 || fail "follow gen3: $(cat "$tmp/out")"
-lane=$("$tmp/safe-core" private-trust match --policy "$policy" --follow-state "$ledger" --config "$config" --ecosystem npm --name @p/x | jq -r .lane)
-[[ "$lane" == none ]] || fail "registry removed at the origin still private on the follower: $lane"
+"$RUN" private-registry list --json > "$tmp/out" 2>&1 && jq -e '[.registries[] | .namespace[]] == ["@q/*"]' "$tmp/out" >/dev/null || fail "registry removed at the origin still private on the follower: $(cat "$tmp/out")"
 pass "a registry removed at the origin is withdrawn from followers by the newer statement"
 
 # a local registry for the same namespace on another origin conflicts
 cp "$tmp/statement-gen2.json" "$tmp/s2.json"
-"$tmp/safe-core" private-trust forget-origin --follow-state "$ledger" --host rainbow || fail "forget-origin"
+pty_run "$RUN" private-registry forget-origin rainbow > "$tmp/out" 2>&1 || fail "forget-origin: $(cat "$tmp/out")"
 jq -n '{schema: "safe-private-registries/2", registries: {"local": {ecosystem: "npm", origin: "https://other.example.test/npm", namespace: ["@p/*"]}}}' > "$policy"
 cp "$tmp/statement-gen2.json" "$statement"; cp "$tmp/statement-gen2.json.asc" "$statement.asc"
 "$RUN" host-allow follow > /dev/null 2>&1 || fail "re-follow gen2"

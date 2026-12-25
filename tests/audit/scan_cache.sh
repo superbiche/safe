@@ -370,8 +370,7 @@ case_workspace_private_filter_keys_the_original_lockfile() {
   layout="$(safe_test_layout "$ROOT" "$CASE_DIR/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")"
   cfg="$CASE_DIR/run-config"
   mkdir -p "$cfg"
-  "$layout/safe-core" private-trust registry-add --policy "$cfg/private-registries.json" --id corp --ecosystem npm \
-    --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || { fail "$FUNCNAME: cannot register the private namespace"; return; }
+  SAFE_RUN_CONFIG_DIR="$cfg" safe_test_private_registry "$(safe_test_front "$layout")/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || { fail "$FUNCNAME: cannot register the private namespace"; return; }
   SAFE_AUDIT="$(safe_test_front "$layout")/safe-audit"
   export SAFE_RUN_CONFIG_DIR="$cfg"
   mkdir -p "$CASE_PROJECT/packages/ui"

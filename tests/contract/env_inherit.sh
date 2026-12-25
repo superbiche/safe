@@ -831,11 +831,7 @@ EOF
     N29_DATA="$(safe_test_root "$L29" data)"
     N29_CACHE="$(safe_test_root "$L29" cache)"
     mkdir -p "$N29_CFG/run" "$N29_DATA/run"
-    "$L29/safe-core" private-trust registry-add \
-      --policy "$N29_CFG/run/private-registries.json" \
-      --id corp-npm --ecosystem npm \
-      --origin https://npm.private.example \
-      --namespace '@priv/*' >/dev/null || fail "ticket 2906: registry-add"
+    safe_test_private_registry "${L29}/safe-run" corp-npm npm https://npm.private.example '@priv/*' || fail "ticket 2906: registry-add"
 
     cat > "$N29/proj/package.json" <<'JSON'
 {"name":"p","version":"1.0.0","dependencies":{"@priv/pkg":"1.0.0"}}

@@ -444,6 +444,9 @@ run_gate_with_marker() {
   safe_test_scans_done "${ROOTS}/data"
 }
 
+# No install is remembered and no package is pinned. Registering the private registry created both stores, empty.
+nothing_is_recorded() { jq -es 'map(.packages) == [{}, {}]' "${RUN_CFG}/install-known.json" "${RUN_CFG}/host-allow.json" >/dev/null; }
+
 # Assert that no public evidence (OSV packages or Socket roots/cached) carries a given package name.
 assert_not_in_public_requests() {
   local needle="$1"
@@ -534,8 +537,7 @@ q1_status=ok q1_omitted=3
 
 # --- Case 1: Trusted private origin end-to-end (install + ci + scan filtering + logging) ---
 setup_case c1_trusted || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${PROJ}/.npmrc"
 printf '{"name":"@corp/app","version":"1.0.0","dependencies":{"pub":"1.0.0"}}\n' > "${PROJ}/package.json"
 printf '{"name":"demo/app","require":{"vendor/vuln":"1.0.0"}}\n' > "${PROJ}/composer.json"
@@ -613,8 +615,7 @@ fi
 
 # --- Case 2: Ruling a43 pre-projection block (104) on unmapped scope ---
 setup_case c2_ruling_a43 || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '{"name":"pub-app","version":"1.0.0","dependencies":{"pub":"1.0.0"}}\n' > "${PROJ}/package.json"
 commit_proj
 run_gate install pub@1.0.0
@@ -626,8 +627,7 @@ fi
 
 # --- Case 3: Public namesake violation (104) unattended + all 4 agent markers + PTY typed override ---
 setup_case c3_namesake || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${PROJ}/.npmrc"
 printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0"}}\n' > "${PROJ}/package.json"
 cat > "${PROJ}/package-lock.json" <<JSON
@@ -669,7 +669,7 @@ fi
 run_gate_pty $'@corp/lib@1.0.0\n' ci
 if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" ]] \
   && grep -q 'BLOCK_TTY_OVERRIDE.*signal=private_origin' "${RUN_DATA}/audit.log" \
-  && [[ ! -e "${RUN_CFG}/install-known.json" && ! -e "${RUN_CFG}/host-allow.json" ]] \
+  && nothing_is_recorded \
   && assert_not_in_public_requests '@corp/lib'; then
   pass "c3_namesake: PTY typed override installs once, logs BLOCK_TTY_OVERRIDE, records nothing, zero public requests"
 else
@@ -679,8 +679,7 @@ fi
 # --- Case 4: Conflicting trusted origins (102) -> confirmed at terminal ends in publication ---
 setup_case c4_conflict || exit 1
 SIGNER="DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id conf-a --ecosystem npm --origin https://one.corp.example --namespace '@conf/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" conf-a npm https://one.corp.example '@conf/*' || exit 1
 cat > "${RUN_CFG}/private-follow-state.json" <<JSON
 {
   "origins": {
@@ -738,7 +737,7 @@ run_gate_pty $'y\n' ci
 if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@conf/lib/package.json" && -f "${PROJ}/node_modules/pub/package.json" ]] \
   && grep -q 'PRIVATE_TTY_OVERRIDE.*cause=conflict' "${RUN_DATA}/audit.log" \
   && grep -q 'not recorded as judged: a private-origin review was confirmed' "${CASE}/pty.out" \
-  && [[ ! -e "${RUN_CFG}/install-known.json" && ! -e "${RUN_CFG}/host-allow.json" ]] \
+  && nothing_is_recorded \
   && assert_not_in_public_requests '@conf/lib'; then
   pass "c4_conflict: PTY [y] confirmation ends in verified publication, logs PRIVATE_TTY_OVERRIDE, records nothing"
 else
@@ -865,8 +864,7 @@ fi
 
 # --- Case 9: Direct repo-audit without --filter-private-npm; with it records private_npm_filter and isolates cache ---
 setup_case c9_repo_audit_flag || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0","pub":"1.0.0"}}\n' > "${PROJ}/package.json"
 cat > "${PROJ}/package-lock.json" <<JSON
 {
@@ -928,8 +926,7 @@ fi
 
 # (ii) @corp/* registered -> osv-scanner receives filtered package-lock.json only (neither yarn.lock nor pnpm-lock.yaml), status partial naming both
 setup_case c10_unfilt_reg || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${PROJ}/.npmrc"
 printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0","pub":"1.0.0"}}\n' > "${PROJ}/package.json"
 cat > "${PROJ}/package-lock.json" <<JSON
@@ -973,8 +970,7 @@ fi
 
 # --- Case 11 (Q2): npm-shrinkwrap.json filtered under --filter-private-npm ---
 setup_case c11_shrinkwrap || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${PROJ}/.npmrc"
 printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0","pub":"1.0.0"}}\n' > "${PROJ}/package.json"
 cat > "${PROJ}/npm-shrinkwrap.json" <<JSON
@@ -1059,8 +1055,7 @@ fi
 # link, or an ignored one, is still what `npm audit` reads in its directory: it is filtered like the others.
 for c14_shape in nested_link ignored_by_config; do
   setup_case "c14_${c14_shape}" || exit 1
-  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-    --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+  safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
   c14_lock="${CASE}/lock.json"
   cat > "${c14_lock}" <<JSON
 {
@@ -1105,8 +1100,7 @@ done
 # With a .safe-audit at the top, the top is the one project root: sub/ is not one, npm audit does
 # not run there, and sub/package-lock.json reaches osv-scanner only through the list of lockfiles.
 setup_case c15_lock_outside_roots || exit 1
-"${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
-  --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || exit 1
+safe_test_private_registry "${LAYOUT}/safe-run" corp npm https://npm.corp.example/api/npm '@corp/*' || exit 1
 printf '# one project\n' > "${PROJ}/.safe-audit"
 mkdir -p "${PROJ}/sub"
 printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0","pub":"1.0.0"}}\n' > "${PROJ}/sub/package.json"

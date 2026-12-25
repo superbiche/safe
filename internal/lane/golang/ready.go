@@ -82,7 +82,7 @@ func (c *command) judged() bool {
 	if err != nil || len(read.unhashed) > 0 || c.unhashedDownload(read) {
 		return false
 	}
-	view, err := privtrust.LoadStrict(privtrust.StoresForConfigRoot(c.gate.Host.Roots.Config))
+	view, err := privtrust.Load(privtrust.StoresForConfigRoot(c.gate.Host.Roots.Config))
 	if err != nil {
 		return false
 	}

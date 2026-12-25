@@ -95,8 +95,7 @@ mkdir -p "$policy_dir" "$tmp/bin"
 ln -s "$real_npm" "$tmp/bin/npm"
 export PATH="$tmp/bin:$PATH"
 printf '@p:registry=%s/\n' "$origin" > "$HOME/.npmrc"
-"$LAYOUT/safe-core" private-trust registry-add --policy "$policy_dir/private-registries.json" --id p --ecosystem npm \
-  --origin "$origin" --namespace '@p/*' >/dev/null || fail "registry-add"
+safe_test_private_registry "${LAYOUT}/safe-run" p npm "$origin" '@p/*' || fail "registry-add"
 
 rc=0
 "$LAYOUT/safe-audit" --result-out "$tmp/result.json" package-audit @p/x@1.0.0 --ecosystem npm --gate install > "$tmp/out" 2>&1 || rc=$?

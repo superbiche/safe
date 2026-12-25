@@ -37,15 +37,10 @@ func (a *Auditor) privateView() (*privtrust.View, error) {
 		_, err := os.Lstat(a.runStore(name))
 		return !errors.Is(err, os.ErrNotExist)
 	}
-	followed := exists("private-follow-state.json")
-	if !followed && !exists("private-registries.json") {
+	if !exists("private-follow-state.json") && !exists("private-registries.json") {
 		return nil, nil
 	}
-	load := privtrust.Load
-	if followed {
-		load = privtrust.LoadStrict
-	}
-	view, err := load(privtrust.StoresForConfigRoot(a.host.Roots.Config))
+	view, err := privtrust.Load(privtrust.StoresForConfigRoot(a.host.Roots.Config))
 	if err != nil {
 		return nil, fmt.Errorf("the private-registry trust stores are malformed (%w) — repair them at an operator terminal; nothing was decided", err)
 	}
