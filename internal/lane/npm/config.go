@@ -120,6 +120,8 @@ type lines struct {
 	// projected are the words of the command for the projection, its verb
 	// first. carried are those the frozen install gets as well.
 	projected, carried []string
+	// shown go to the frozen install alone, which prints for the caller.
+	shown []string
 	// allowRemote: see tarballs.
 	allowRemote bool
 }
@@ -168,7 +170,7 @@ func (l lines) projection() []string {
 }
 
 func (l lines) install() []string {
-	return slices.Concat([]string{"ci"}, l.common(), l.pin(), l.carried)
+	return slices.Concat([]string{"ci"}, l.common(), l.pin(), l.carried, l.shown)
 }
 
 // check is npm's own frozen check: the install without the installation.
@@ -200,6 +202,8 @@ type reading struct {
 	Platform   json.RawMessage `json:"platform"`
 	// InURL: a registry's own URL carries credentials.
 	InURL bool `json:"credentialsInURL"`
+	// LegacyPeers is npm's legacy-peer-deps.
+	LegacyPeers bool `json:"legacyPeers"`
 }
 
 var variableName = regexp.MustCompile(`\A[A-Za-z_][A-Za-z0-9_]*\z`)
@@ -312,6 +316,13 @@ func (c *command) refuse(r *lane.Run, f finding) *lane.Stop {
 	stop := r.Unsupported(detail)
 	if confirmable {
 		stop.As(lane.ManagerSetting)
+		switch f.Layer {
+		case "project":
+			return r.Standing(stop, []string{".npmrc"})
+		case "user", "global", "builtin":
+			// The operator's own files, never the command's.
+			return r.Standing(stop, nil)
+		}
 	}
 	return stop
 }
@@ -319,7 +330,7 @@ func (c *command) refuse(r *lane.Run, f finding) *lane.Stop {
 // lines are the command lines of this command.
 func (c *command) lines(r *lane.Run) lines {
 	l := lines{cache: r.Storage.Dir("npm-cache"), logs: r.Storage.Dir("npm-logs"), days: r.Policy.CooldownDays, excludes: c.excludes,
-		alone: c.alone, lockOnly: r.Plan.LockOnly, projected: c.projected, carried: c.carried, allowRemote: c.rt.allowRemote}
+		alone: c.alone, lockOnly: r.Plan.LockOnly, projected: c.projected, carried: c.carried, shown: c.shown, allowRemote: c.rt.allowRemote}
 	if c.ownCache {
 		l.cache = r.Scratch + "/npm-cache"
 	}
@@ -348,6 +359,7 @@ func (c *command) configure(r *lane.Run) *lane.Stop {
 	if c.selection, err = c.rt.selected(answer.Platform); err != nil {
 		return r.Unsupported("an npm whose platform selection cannot be read from its Node runtime")
 	}
+	c.selection.LegacyPeers = answer.LegacyPeers
 	if lane.WriteFile(c.registries(r), answer.Registries) != nil {
 		return lane.Broken("npm's registry mapping cannot be prepared", "fix temporary storage and retry")
 	}

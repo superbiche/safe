@@ -93,6 +93,9 @@ type Selection struct {
 	// SelectedRoots are the lockfile root keys selected by workspace flags
 	// ("" for root, or a member path). Empty means all roots are selected.
 	SelectedRoots []string `json:"selected_roots,omitempty"`
+	// LegacyPeers: npm runs with legacy-peer-deps, and a peer dependency is
+	// then no reason for a package to be there.
+	LegacyPeers bool `json:"legacy_peers,omitempty"`
 }
 
 // Validate refuses a selection the verifier cannot interpret.
@@ -744,6 +747,9 @@ func verifyTree(lockfile []byte, projectRoot, treeParent, treeRoot string, membe
 	lock, err := parseJudgedLockfileWithMembers(lockfile, false, selection.memberSet())
 	if err != nil {
 		return TreeReport{}, err
+	}
+	if selection.LegacyPeers {
+		lock.dropPeers()
 	}
 	// treeParent is a path the caller trusts (a project directory, or a
 	// descriptor path of a directory it holds); everything below it is read

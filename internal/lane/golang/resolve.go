@@ -317,6 +317,15 @@ var proxyRecords = releases.Registry{
 		}
 		return doc, nil
 	},
+	ListPath: func(name string) string { return "/" + escape(name) + "/@v/list" },
+	List: func(r io.Reader) (releases.Document, error) {
+		doc := releases.Document{Listed: map[string]bool{}}
+		raw, err := io.ReadAll(r)
+		for _, version := range strings.Fields(string(raw)) {
+			doc.Listed[version] = true
+		}
+		return doc, err
+	},
 }
 
 // maxDiagnostic is how many of go's lines a failure shows.

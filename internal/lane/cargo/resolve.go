@@ -258,6 +258,7 @@ type record struct {
 	Version string `json:"vers"`
 	Digest  string `json:"cksum"`
 	Time    string `json:"pubtime"`
+	Yanked  bool   `json:"yanked"`
 }
 
 // index reads the index of crates.io: one line for each version. keep, when it
@@ -266,37 +267,47 @@ func index(keep func(record)) releases.Registry {
 	return releases.Registry{
 		Path: func(name, _ string) string { return indexPath(name) },
 		Parse: func(r io.Reader, wanted []string) (releases.Document, error) {
-			doc := releases.Document{Times: map[string]string{}, Listed: map[string]bool{}}
-			lines := bufio.NewReader(r)
-			for {
-				line, err := lines.ReadBytes('\n')
-				if text := bytes.TrimSpace(line); len(text) > 0 {
-					var found record
-					if json.Unmarshal(text, &found) != nil || found.Name == "" || doc.Name != "" && found.Name != doc.Name {
-						return doc, errors.New("not the index of one crate")
-					}
-					doc.Name = found.Name
-					if slices.Contains(wanted, found.Version) {
-						if doc.Listed[found.Version] {
-							return doc, errors.New("a version is given twice")
-						}
-						doc.Listed[found.Version] = true
-						if found.Time != "" {
-							doc.Times[found.Version] = found.Time
-						}
-						if keep != nil {
-							keep(found)
-						}
-					}
+			return readIndex(r, func(version string) bool { return slices.Contains(wanted, version) }, keep)
+		},
+		List: func(r io.Reader) (releases.Document, error) {
+			return readIndex(r, func(string) bool { return true }, nil)
+		},
+	}
+}
+
+func readIndex(r io.Reader, wanted func(version string) bool, keep func(record)) (releases.Document, error) {
+	doc := releases.Document{Times: map[string]string{}, Listed: map[string]bool{}, Withdrawn: map[string]bool{}}
+	lines := bufio.NewReader(r)
+	for {
+		line, err := lines.ReadBytes('\n')
+		if text := bytes.TrimSpace(line); len(text) > 0 {
+			var found record
+			if json.Unmarshal(text, &found) != nil || found.Name == "" || doc.Name != "" && found.Name != doc.Name {
+				return doc, errors.New("not the index of one crate")
+			}
+			doc.Name = found.Name
+			if wanted(found.Version) {
+				if doc.Listed[found.Version] {
+					return doc, errors.New("a version is given twice")
 				}
-				if err == io.EOF {
-					return doc, nil
+				doc.Listed[found.Version] = true
+				if found.Yanked {
+					doc.Withdrawn[found.Version] = true
 				}
-				if err != nil {
-					return doc, err
+				if found.Time != "" {
+					doc.Times[found.Version] = found.Time
+				}
+				if keep != nil {
+					keep(found)
 				}
 			}
-		},
+		}
+		if err == io.EOF {
+			return doc, nil
+		}
+		if err != nil {
+			return doc, err
+		}
 	}
 }
 

@@ -411,3 +411,14 @@ func member(list []pattern, dir string, prefix bool) bool {
 	}
 	return in(false) && (prefix || !in(true))
 }
+
+// decided are the settings of the caller's environment that own or the
+// resolution replaces.
+var decided = []string{"ignore_scripts", "ignore_pnpmfile", "pm_on_fail", "verify_deps_before_run", "update_notifier", "side_effects_cache",
+	"package_import_method", "store_dir", "cache_dir", "state_dir", "frozen_lockfile", "prefer_frozen_lockfile", "reporter", "loglevel"}
+
+// laneDecides reports whether a setting in effect, by its name in a file, is
+// one of those.
+func laneDecides(key string) bool {
+	return slices.ContainsFunc(decided, func(name string) bool { return camel(name) == key })
+}

@@ -206,7 +206,7 @@ case_an_introduced_advisory_stops_the_command() {
   plain get acme.test/app@v1.0.0 >/dev/null
   lane run .
   expect "a build of an edited go.mod is judged before anything compiles" 104 "GO-2026-0001"
-  holds "nothing ran" bash -c "[[ '${OUT}' != *'ran upper'* ]]"
+  holds "nothing ran" bash -c '[[ "$1" != *"ran upper"* ]]' _ "${OUT}"
   advise acme.test/base@v1.0.0 GO-2026-0001 high
   lane run .
   expect "a high one stops an agent" 100 "GO-2026-0001"

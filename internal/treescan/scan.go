@@ -80,6 +80,7 @@ func (r *run) scanRoot(m auditmachine.Machine) string {
 type job struct {
 	machine   string
 	target    string // the path as the operator wrote it
+	project   string // where that is, on this machine
 	strategy  string
 	mode      string
 	fallback  bool // the root is a project even without a manifest
@@ -118,7 +119,7 @@ func (r *run) scan(m auditmachine.Machine, project string, options auditmachine.
 	if err != nil {
 		return "", fmt.Errorf("cannot open the scan root %s", target)
 	}
-	j.strategy = "local-direct"
+	j.strategy, j.project = "local-direct", base
 	return r.scanTree(base, j)
 }
 

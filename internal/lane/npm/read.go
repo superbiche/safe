@@ -25,7 +25,7 @@ import (
 //     shape keeps the lane from judging is collected, and decides the route
 //     after all the checks.
 func (c *command) Read(r *lane.Run) *lane.Stop {
-	if named := r.Gate.Selectors.ProjectDir; named != "" {
+	if named := r.Gate.Selectors.ProjectDir; named != "" && !c.prefixed {
 		return r.Unsupported("a --prefix/--cwd project selector naming the directory " + laneredact.Text(named)).As(lane.CommandForm)
 	}
 	for _, step := range []func(*lane.Run) *lane.Stop{c.parse, c.copyProject, c.workspaces, c.window, c.baseline} {
@@ -56,7 +56,7 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 	}
 	for _, h := range list {
 		if h.unknown != "" {
-			return r.Unsupported(h.unknown).As(lane.ProjectShape)
+			return r.Standing(r.Unsupported(h.unknown).As(lane.ProjectShape), nil)
 		}
 	}
 	if c.unadmitted {
@@ -65,7 +65,7 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 	}
 	switch err := c.rt.capability(); {
 	case errors.As(err, new(unfit)):
-		return r.Unsupported(err.Error()).As(lane.ManagerCapability)
+		return r.Standing(r.Unsupported(err.Error()).As(lane.ManagerCapability), nil)
 	case err != nil:
 		return lane.Broken("the selected npm's definitions cannot be read", breakageAbove)
 	}
@@ -104,7 +104,7 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 	case link("npm-shrinkwrap.json"):
 		return r.Unsupported("an npm-shrinkwrap.json that is a link or a special file")
 	case lane.Exists(at("npm-shrinkwrap.json")):
-		return r.Unsupported("a project with an npm-shrinkwrap.json (npm would use it instead of package-lock.json)").As(lane.ProjectShape)
+		return r.Standing(r.Unsupported("a project with an npm-shrinkwrap.json (npm would use it instead of package-lock.json)").As(lane.ProjectShape), []string{"npm-shrinkwrap.json"})
 	case link(".npmrc"):
 		return r.Unsupported("a project .npmrc that is not a regular file")
 	}

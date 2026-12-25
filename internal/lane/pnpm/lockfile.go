@@ -344,8 +344,12 @@ func (l *lockfile) artifacts(from registries) []projectlane.Artifact {
 			}
 		}
 	}
+	needs := map[string][]string{}
 	for key, s := range l.snapshots {
 		for _, e := range s.needs {
+			if to := l.snapshots[e.to].pkg; to != "" && !slices.Contains(needs[s.pkg], place(to)) {
+				needs[s.pkg] = append(needs[s.pkg], place(to))
+			}
 			note(strings.TrimSuffix(place(s.pkg), l.packages[s.pkg].name)+"("+key+")/", e, nil)
 		}
 	}
@@ -354,7 +358,7 @@ func (l *lockfile) artifacts(from registries) []projectlane.Artifact {
 		if a.Source == "" && e.kind == projectlane.KindRegistry {
 			a.Source = from.archive(e.name, e.version)
 		}
-		a.NamedBy = named[pkg]
+		a.NamedBy, a.Needs = named[pkg], needs[pkg]
 		sort.Strings(a.NamedBy)
 		list = append(list, a)
 		for _, m := range aliases[pkg] {

@@ -77,14 +77,49 @@ func (r *Run) Decide(snapshot string, loaded ...string) *Stop {
 	return r.OneShot(strings.Join(reasons, "; "))
 }
 
+// Standing is Decide for a refusal that comes before the other checks: about
+// the project as it stands, never about a word of the command, a variable or a
+// change that is not committed. files are those it comes from, besides the
+// manifest and the lockfile. above are directories above the project whose
+// manifest it comes from as well.
+func (r *Run) Standing(stop *Stop, files []string, above ...string) *Stop {
+	if r.judging || r.Manager.StartupInput(r) {
+		return stop
+	}
+	if r.unsettled(files) != "" {
+		return stop
+	}
+	for _, dir := range above {
+		if r.unestablishedIn(dir, dir, r.Manager.Manifest()) != "" {
+			return stop
+		}
+	}
+	return r.OneShot(strings.TrimSuffix(stop.Stake, notCovered))
+}
+
+// unsettled is unestablished for the manifest, the lockfile and these files, as
+// they are on the disk.
+func (r *Run) unsettled(files []string) string {
+	for _, file := range append([]string{r.Manager.Manifest(), r.Manager.Lockfile()}, files...) {
+		if why := r.unestablished(r.Project, file); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
 // unestablished says why a file is not what the head commit holds, and nothing
 // when it is, or when neither has it.
 func (r *Run) unestablished(snapshot, file string) string {
+	return r.unestablishedIn(r.Project, snapshot, file)
+}
+
+func (r *Run) unestablishedIn(dir, snapshot, file string) string {
 	disk, diskErr := os.ReadFile(filepath.Join(snapshot, file))
-	if os.IsNotExist(diskErr) && Exists(filepath.Join(r.Project, file)) {
+	if os.IsNotExist(diskErr) && Exists(filepath.Join(dir, file)) {
 		return file + " was not among the files read for this command"
 	}
-	committed, err := ReadCommitted(r.Gate.Host, r.Project, file)
+	committed, err := ReadCommitted(r.Gate.Host, dir, file)
 	switch {
 	case err != nil:
 		return fmt.Sprintf("the committed %s cannot be read (%v)", file, err)
@@ -104,12 +139,10 @@ func (r *Run) unestablished(snapshot, file string) string {
 // shape of its own files; one with uncommitted changes to its manifest, its
 // lockfile or one of the files that the cause lies in is refused.
 func (r *Run) OutOfReach(what string, files ...string) *Stop {
-	for _, file := range append([]string{r.Manager.Manifest(), r.Manager.Lockfile()}, files...) {
-		if why := r.unestablished(r.Project, file); why != "" {
-			stop := r.Unsupported(what).As(ManagerCapability)
-			stop.Stake += ", and " + laneredact.Text(why)
-			return stop
-		}
+	if why := r.unsettled(files); why != "" {
+		stop := r.Unsupported(what).As(ManagerCapability)
+		stop.Stake += ", and " + laneredact.Text(why)
+		return stop
 	}
 	return r.OneShot(what)
 }
@@ -123,7 +156,7 @@ func (r *Run) OneShot(reason string) *Stop {
 // confirmable reports whether the operator can answer a refusal by running
 // this one command on the one-shot route.
 func (r *Run) confirmable(stop *Stop) bool {
-	return r.routing && stop.Kind != "" && !r.Manager.StartupInput(r)
+	return !r.judging && stop.Kind != "" && !r.Manager.StartupInput(r)
 }
 
 // conclude prints the last line of a refusal, or puts the one question of the

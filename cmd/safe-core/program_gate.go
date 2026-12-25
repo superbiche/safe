@@ -29,7 +29,7 @@ func newGate(h *host.Host) *gate.Gate {
 	g.Tools["composer"] = lane.Before(g.Tools["composer"], composer.Covers, composer.Run)
 	g.Tools["go"] = lane.Before(g.Tools["go"], golang.Covers, golang.Run)
 	g.Tools["cargo"] = lane.Before(g.Tools["cargo"], cargo.Covers, cargo.Run)
-	g.Lane = npm.Run
+	g.Lane, g.Closure = npm.Run, npm.Closure
 	g.Tools["bun"] = lane.Before(g.Tools["bun"], bun.Covers, bun.Run)
 	return g
 }

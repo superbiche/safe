@@ -402,3 +402,22 @@ func TestARecordWithoutANameNeedsARegistryThatSaysSo(t *testing.T) {
 		}
 	}
 }
+
+func TestEveryVersionIsListedWithTheOnesTheirAuthorTookBack(t *testing.T) {
+	doc := packument("pk", map[string]string{"1.0.0": "2020-01-01T00:00:00.000Z", "2.0.0": "2021-01-01T00:00:00.000Z"}, "3.0.0")
+	versions := doc["versions"].(map[string]any)
+	versions["2.0.0"] = map[string]any{"dependencies": map[string]any{"deprecated": "1.0.0"}, "deprecated": "use 3"}
+	versions["1.0.0"] = map[string]any{"deprecated": "", "os": []string{"linux"}}
+	server := packumentServer(t, map[string]map[string]any{"pk": doc}, nil)
+	defer server.Close()
+	got, failure := readerFor(server, nil).Every(context.Background(), "pk", "h")
+	if failure != "" || len(got.Listed) != 3 || !got.Withdrawn["2.0.0"] || got.Withdrawn["1.0.0"] || got.Withdrawn["3.0.0"] || got.Times["1.0.0"] != "2020-01-01T00:00:00.000Z" {
+		t.Errorf("%+v %q", got, failure)
+	}
+	if _, failure := readerFor(server, nil).Every(context.Background(), "gone", "h"); failure == "" {
+		t.Error("a package the registry does not have")
+	}
+	if _, failure := (&Reader{Registry: Registry{Path: func(string, string) string { return "" }, Parse: parsePackument}}).Every(context.Background(), "pk", "h"); failure == "" {
+		t.Error("a registry without a list")
+	}
+}

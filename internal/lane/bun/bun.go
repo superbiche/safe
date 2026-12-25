@@ -18,6 +18,7 @@
 package bun
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path"
@@ -42,6 +43,7 @@ const (
 )
 
 type command struct {
+	args []string
 	line commandLine
 	rt   runtime
 
@@ -79,7 +81,7 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 		return gate.LaneResult{HandOver: true}
 	}
 	line := parse(args)
-	return lane.Do(g, &command{line: line}, line.verb)
+	return lane.Do(g, &command{args: args, line: line}, line.verb)
 }
 
 func (*command) Tool() string                { return "bun" }
@@ -97,6 +99,43 @@ func (*command) Covered() string {
 
 func (*command) CoveredProject() string {
 	return fmt.Sprintf("registry packages and workspaces, a text lockfile (bun.lock), no security scanner, Bun %d.%d or %d.%d", major, oldestMinor, major, newestMinor)
+}
+
+// Again keeps a command that adds packages. For another one it is a bun add,
+// which leaves a package in the group of dependencies it is in.
+func (c *command) Again(_ *lane.Run, picks []lane.Pick) []string {
+	var named, now []string
+	for _, pick := range picks {
+		if !pick.Direct {
+			// Only an override in package.json reaches it.
+			return nil
+		}
+		name := cmp.Or(pick.Alias, pick.Name)
+		for _, word := range c.line.specs {
+			if s, ok := argument(word); ok && s.name == name {
+				named = append(named, word)
+			}
+		}
+		if pick.Alias != "" {
+			name += "@npm:" + pick.Name
+		}
+		now = append(now, name+"@"+pick.Version)
+	}
+	if c.line.verb == "add" {
+		return append([]string{"bun"}, lane.Reworded(c.args, named, now)...)
+	}
+	words := []string{"bun", "add"}
+	if c.line.lockOnly {
+		words = append(words, "--lockfile-only")
+	}
+	if dir := picks[0].Dir; dir != c.within {
+		below, err := filepath.Rel("/"+c.within, "/"+dir)
+		if err != nil {
+			return nil
+		}
+		words = append(words, "--cwd="+below)
+	}
+	return append(words, now...)
 }
 
 // StartupInput: Bun would take options of the caller's choice before the lane

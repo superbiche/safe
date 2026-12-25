@@ -88,5 +88,7 @@ func (s *Stop) As(kind Kind) *Stop {
 
 // Unsupported stops on a form the lane does not cover.
 func (r *Run) Unsupported(what string) *Stop {
-	return Refuse(host.Policy, what+" is not covered by the project lane", r.Manager.Covered())
+	return Refuse(host.Policy, what+notCovered, r.Manager.Covered())
 }
+
+const notCovered = " is not covered by the project lane"

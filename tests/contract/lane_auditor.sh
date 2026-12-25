@@ -535,7 +535,9 @@ scan_variant() { # <label> <setup command words…>: a project, the real scan on
   ( cd "$CASE/project" && lane_env env PATH="$SCANBIN:$OSVBIN:$SOCKET_MOCKBIN:/usr/bin:/bin" "$SAFE_AUDIT" repo-audit . --deps-only --allow-missing-tools --result-out "$CASE/scan.json" </dev/null >/dev/null 2>"$CASE/scan.err" ) || rc=$?
   show "scan $label" "$CASE/scan.json"
   [[ -s "$CASE/scan.json" ]] || { cat "$CASE/scan.err" >&2; fail "scan ($label): the real scan (exit $rc) wrote no result"; return 1; }
-  collect scan_result "$label" "$CASE/scan.json"
+  # The Go names the directory it read, which no reader of this answer wants. The Bash is what a release has: the shape gets the member with the slice that deletes it.
+  jq 'del(.project)' "$CASE/scan.json" > "$CASE/scan.held.json"
+  collect scan_result "$label" "$CASE/scan.held.json"
   SCAN_CASE="$CASE"
 }
 project_ok() { printf '{"name":"demo","version":"1.0.0"}\n' > "$CASE/project/package.json"; lockfile_of "$CASE/project/package-lock.json" fixture@1.0.0; }

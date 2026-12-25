@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -32,6 +33,7 @@ func newCommand(t *testing.T, line string, environ ...string) (*command, *lane.R
 	t.Cleanup(func() { stderr.Close() })
 	c := &command{args: strings.Fields(line)}
 	c.word, c.at, _ = npmgate.Locate(c.args)
+	c.words = c.commandFirst()
 	c.snapshot, c.projection = dir+"/snapshot", dir+"/projection"
 	h := &host.Host{Name: "safe", Version: "1", Dir: dir, Caller: callerenv.Capture(environ), Roots: roots.Roots{Home: dir, Data: dir + "/data"}, Stdout: stderr, Stderr: stderr}
 	r := &lane.Run{Gate: gate.New(h), Manager: c, Verb: npmgate.Canonical(c.word), Project: dir + "/project", Scratch: dir}
@@ -63,10 +65,35 @@ func TestAnOptionReachesBothNpmRunsOrIsRefused(t *testing.T) {
 		{"install --package-lock-only", "install --package-lock-only", "", "", ""},
 		{"install --omit=scripts", "", "", "", "the option --omit, which cannot"},
 		{"install --ignore-scripts=false", "", "", "", "the option --ignore-scripts, which cannot"},
-		{"install --audit", "", "", "", "the option --audit, which cannot"},
+		{"install --audit --fund=true --no-fund", "install --no-fund", "", "", ""},
+		{"install --audit=x", "", "", "", "the option --audit, which cannot"},
 		{"install --no-audit=x", "", "", "", "the option --no-audit, which cannot"},
-		{"install --save-dev=true", "", "", "", "the option --save-dev, which cannot"},
-		{"install --force", "", "", "", "the option --force, which cannot"},
+		{"install --save-dev=true -E", "install --save-dev=true -E", "", "", ""},
+		{"install --save-dev=false", "", "", "", "the option --save-dev, which cannot"},
+		{"install a --no-save", "", "", "", "the option --no-save, which cannot"},
+		{"install --no-bin-links --engine-strict=false -y", "install --no-bin-links --engine-strict=false -y", "--no-bin-links --engine-strict=false -y", "", ""},
+		{"install --no-bin-links=true", "", "", "", "the option --no-bin-links, which cannot"},
+		{"install a --omit dev --tag next --fetch-retries=5", "install a --omit=dev --tag=next --fetch-retries=5", "--omit=dev --tag=next --fetch-retries=5", "", ""},
+		{"install a --tag --yes", "", "", "", "the option --tag, which cannot"},
+		{"install a --registry=https://r.example/", "install a --registry=https://r.example/", "--registry=https://r.example/", "", ""},
+		{"install a --registry=https://me:word@r.example/", "", "", "", "the option --registry, which cannot"},
+		{"ci --no-color --unicode", "ci", "", "", ""},
+		{"ci --json", "", "", "", "the option --json, which cannot"},
+		{"install --lockfile-version=1", "", "", "", "the option --lockfile-version, which cannot"},
+		{"install --install-strategy=nested", "", "", "", "the option --install-strategy, which cannot"},
+		{"--ignore-scripts --omit dev install a", "install --ignore-scripts --omit=dev a", "--omit=dev", "", ""},
+		{"install -D -- a b", "install -D a b", "", "", ""},
+		{"install -- -g", "", "", "", "the option terminator -- before -g"},
+		{"install --force=x", "", "", "", "the option --force, which cannot"},
+		{"install a --legacy-peer-deps -f --prefer-offline --no-progress", "install a --legacy-peer-deps -f --prefer-offline --no-progress",
+			"--legacy-peer-deps -f --prefer-offline --no-progress", "", ""},
+		{"install --production", "install --omit=dev", "--omit=dev", "", ""},
+		{"ci --only=prod --no-optional", "ci --omit=dev --omit=optional", "--omit=dev --omit=optional", "", ""},
+		{"install --only=dev", "", "", "", "the option --only, which cannot"},
+		{"install --production=false", "", "", "", "the option --production, which cannot"},
+		{"ci --loglevel error -s", "ci", "", "", ""},
+		{"ci --loglevel", "", "", "", "--loglevel without a value"},
+		{"ci --silent=x", "", "", "", "the option --silent, which cannot"},
 		{"install --allow-git=all", "", "", "", "the option --allow-git, which cannot"},
 		{"install --min-release-age=0", "", "", "", "the option --min-release-age, which cannot"},
 		{"install -w", "", "", "", "-w without a workspace member value"},
@@ -77,7 +104,8 @@ func TestAnOptionReachesBothNpmRunsOrIsRefused(t *testing.T) {
 		{"install --iwr=1", "", "", "", "--iwr with a value other than true or false"},
 		{"ci --package-lock-only", "", "", "", "npm ci with --package-lock-only"},
 		{"prune --package-lock-only", "", "", "", "npm prune with --package-lock-only"},
-		{"update a", "", "", "", "naming packages to update"},
+		{"update a @s/b", "update a @s/b", "", "", ""},
+		{"update a@2.0.0", "", "", "", "naming what is no package of the registry to npm update"},
 		{"dedupe a", "", "", "", "naming packages to npm dedupe"},
 	} {
 		cmd, r, _ := newCommand(t, c.line)
@@ -101,6 +129,43 @@ func TestAnOptionReachesBothNpmRunsOrIsRefused(t *testing.T) {
 		if got := strings.Join(cmd.choice.args, " "); got != c.selected {
 			t.Errorf("npm %s: the selection is %q", c.line, got)
 		}
+	}
+}
+
+// npm works on the directory of --prefix, or on the nearest one with a manifest
+// or an installed tree, and for a workspace on the root above it.
+func TestTheProjectIsTheOneNpmWorksOn(t *testing.T) {
+	for _, c := range []struct{ line, here, project, words string }{
+		{"install a", "", "", "install a"},
+		{"install a", "/src/deep", "", "install a"},
+		{"install a", "/installed/x", "/installed", "install a"},
+		{"install a --prefix sub", "", "/sub", "install a"},
+		{"-C ../sub install a", "/src", "/sub", "install a"},
+		{"install a --prefix=sub --prefix=src", "", "", "install a --prefix=sub --prefix=src"},
+		{"install a --prefi=sub", "", "", "install a --prefi=sub"},
+		{"install a -- --prefix=sub", "", "", "install a -- --prefix=sub"},
+	} {
+		cmd, r, _ := newCommand(t, c.line)
+		base := r.Project
+		write(t, base+"/package.json", "{}")
+		write(t, base+"/sub/package.json", "{}")
+		write(t, base+"/src/deep/x.js", "")
+		write(t, base+"/installed/node_modules/a/package.json", "{}")
+		write(t, base+"/installed/x/y", "")
+		r.Gate.Dir = base + c.here
+		if stop := cmd.locate(r); stop != nil {
+			t.Errorf("npm %s: %+v", c.line, stop)
+			continue
+		}
+		if r.Project != base+c.project || strings.Join(cmd.words, " ") != c.words || cmd.here != base+c.here {
+			t.Errorf("npm %s in %s: %s, %q", c.line, c.here, r.Project, cmd.words)
+		}
+	}
+	cmd, r, _ := newCommand(t, "install a --prefix gone")
+	write(t, r.Project+"/package.json", "{}")
+	r.Gate.Dir = r.Project
+	if stop := cmd.locate(r); stop == nil || !strings.Contains(stop.Stake, "the directory of --prefix") {
+		t.Errorf("a directory that is not there: %+v", stop)
 	}
 }
 
@@ -199,7 +264,7 @@ func TestAManifestThatChangesWhileItIsReadStopsTheCommand(t *testing.T) {
 			if err := c.change(manifest, target); err != nil {
 				t.Fatal(err)
 			}
-			_, stop := cmd.memberOf(r, listed[0], 0, root)
+			_, _, stop := cmd.memberOf(r, listed[0], 0, root)
 			if stop == nil || stop.Code != host.Policy || !strings.Contains(stop.Stake, "changed between the lane's listing and its reading ("+c.want+")") {
 				t.Errorf("%s, root %v: %+v", c.name, root, stop)
 			}
@@ -244,6 +309,7 @@ func TestAnInputOfNpmsStartUpIsNeverAnsweredAway(t *testing.T) {
 		{"install a", "NPM_CONFIG_SCRIPT-SHELL=/x", true},
 		{"install a", "npm_config_registry=https://x.invalid", false},
 		{"install a", "NODE_OPTIONS=--max-old-space-size=1", true},
+		{"install a", "npm_config_userconfig=", false},
 	} {
 		cmd, r, _ := newCommand(t, c.line, c.variable)
 		if cmd.StartupInput(r) != c.want {
@@ -456,6 +522,32 @@ func TestEveryCauseOfTheProbeHasWords(t *testing.T) {
 	cmd, r, _ := newCommand(t, "install")
 	if stop := cmd.refuse(r, finding{Cause: "invariant", Key: "workspaces"}); !strings.Contains(stop.Stake, "did not honour --no-workspaces") {
 		t.Errorf("%+v", stop)
+	}
+}
+
+// A setting of a file is the project's or the operator's: only there can it
+// leave the lane.
+func TestASettingLeavesTheLaneOnlyFromAFile(t *testing.T) {
+	for layer, leaves := range map[string]bool{"project": true, "user": true, "global": true, "builtin": true, "env": false, "cli": false, "default": false} {
+		for _, committed := range []bool{true, false} {
+			cmd, r, _ := newCommand(t, "install")
+			write(t, r.Project+"/package.json", "{}")
+			write(t, r.Project+"/.npmrc", "install-strategy=nested\n")
+			for _, args := range []string{"init -q", "add -A", "-c user.name=t -c user.email=t@example.invalid commit -qm base"} {
+				git := exec.Command("git", strings.Fields(args)...)
+				git.Dir, git.Env = r.Project, []string{"PATH=" + os.Getenv("PATH"), "HOME=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+				if out, err := git.CombinedOutput(); err != nil {
+					t.Fatalf("git %s: %v\n%s", args, err, out)
+				}
+			}
+			if !committed {
+				write(t, r.Project+"/package.json", "{ }")
+			}
+			stop := cmd.refuse(r, finding{Cause: "setting", Key: "install-strategy", Layer: layer})
+			if left := stop.Route == lane.HandOver; left != (leaves && committed) {
+				t.Errorf("%s, committed %v: %+v", layer, committed, stop)
+			}
+		}
 	}
 }
 

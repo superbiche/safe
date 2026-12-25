@@ -63,6 +63,10 @@ type Manager interface {
 	Releases() releases.Registry
 	// Exact reports whether a version of the lockfile is one exact version.
 	Exact(version string) bool
+	// Again is this command with other versions of packages it was refused for:
+	// its words, the manager's name first. It is nil when no command of the
+	// manager asks for exactly these. Reworded does most of it.
+	Again(r *Run, picks []Pick) []string
 	// TreeDir is the name of the directory the manager installs in, empty for
 	// one that installs nothing in the project.
 	TreeDir() string
@@ -157,7 +161,7 @@ type Run struct {
 	Policy projectlane.ReleasePolicy
 	Plan   Plan
 
-	routing  bool // nothing was read from a service yet
+	judging  bool // a service was asked something
 	causes   []cause
 	base     Baseline
 	private  *privtrust.View
@@ -171,6 +175,7 @@ type Run struct {
 	signals  chan os.Signal
 	deferred bool // a signal waits until what runs has ended
 	scanning chan scanned
+	until    time.Time // when what still runs is ended, if ever
 
 	concealed []string
 }
@@ -189,7 +194,7 @@ type facts struct {
 
 // Do runs one command of a manager. verb is the command by its full name.
 func Do(g *gate.Gate, m Manager, verb string) gate.LaneResult {
-	r := &Run{Gate: g, Manager: m, Verb: verb, routing: true}
+	r := &Run{Gate: g, Manager: m, Verb: verb}
 	r.watch()
 	defer r.unwatch()
 	stop, ended := r.guard(r.steps)
@@ -224,7 +229,19 @@ func (r *Run) Prepare() *Stop {
 	if r.Plan.Unchanged {
 		return nil
 	}
-	if Inside(storage.Root, r.Project) || Inside(r.Project, storage.Root+"/project-lane") || Inside(scratch, r.Project) || Inside(r.Project, scratch) {
+	return r.apart()
+}
+
+// Move takes another project than the one Prepare was called for: a manager
+// can find only later which directory the command works on.
+func (r *Run) Move(project string) *Stop {
+	r.Project = project
+	return r.apart()
+}
+
+func (r *Run) apart() *Stop {
+	root, scratch := r.Storage.Root, r.Gate.Host.Scratch()
+	if Inside(root, r.Project) || Inside(r.Project, root+"/project-lane") || Inside(scratch, r.Project) || Inside(r.Project, scratch) {
 		return Refuse(host.Policy, "safe's data directory or the temporary directory overlaps the project, where the lane writes nothing before publication", "run it from a project that is outside safe's data and cache directories, then retry")
 	}
 	return nil
@@ -396,7 +413,7 @@ func (r *Run) bounded(cmd *exec.Cmd, limit time.Duration) int {
 	if r.deferred {
 		halt = nil
 	}
-	code := runLimited(cmd, limit, halt)
+	code := runLimited(cmd, r.left(limit), halt)
 	r.checkpoint()
 	return code
 }
@@ -404,6 +421,19 @@ func (r *Run) bounded(cmd *exec.Cmd, limit time.Duration) int {
 // Child runs a command of the manager to its end and returns its status. Its
 // input and its output are the command's own.
 func (r *Run) Child(cmd *exec.Cmd, limit time.Duration) int { return r.bounded(cmd, limit) }
+
+// Beside is Child for commands that run at the same time, each in a goroutine
+// of the caller. A signal ends them, and the lane once they are all back.
+func (r *Run) Beside(cmd *exec.Cmd, limit time.Duration) int {
+	return runLimited(cmd, r.left(limit), r.ctx.Done())
+}
+
+func (r *Run) left(limit time.Duration) time.Duration {
+	if r.until.IsZero() {
+		return limit
+	}
+	return min(limit, time.Until(r.until))
+}
 
 // Converse runs a command of the manager that asks at the terminal. It stays
 // in the lane's process group, or it could not read there, and has no limit: a
