@@ -206,8 +206,15 @@ case_frozen() {
   same "the lockfile is still unchanged" "$(sha256sum "${PROJ}/pnpm-lock.yaml")" "${before}"
   cp -a "${PROJ}/node_modules" "${CASE}/before"
   lane install
-  expect "a second install has nothing to put down" 0 "nothing was installed"
+  expect "a second install keeps the lane tree" 0 "it was kept"
   holds "the tree was not touched" diff -r --no-dereference "${CASE}/before" "${PROJ}/node_modules"
+  rm -rf "${PROJ}/node_modules"
+  plain install --frozen-lockfile >/dev/null || fail "an outside install"
+  lane install
+  expect "a tree not written by the lane is replaced silently" 0
+  fails "it is not kept" grep -q "was kept" <<<"${OUT}"
+  lane install
+  expect "the next install keeps the replaced tree" 0 "it was kept"
   local kept; kept="$(cat "${PROJ}/package.json")"
   jq '.dependencies |= del(.stays)' <<<"${kept}" > "${PROJ}/package.json"
   lane install --frozen-lockfile
@@ -219,16 +226,16 @@ case_frozen() {
   same "with the package" "$(version_of node_modules/stays)" 2.0.0
   lane install --prod --force
   expect "--force installs" 0
-  fails "it is not skipped" grep -q "nothing was installed" <<<"${OUT}"
+  fails "it is not skipped" grep -q "was kept" <<<"${OUT}"
   printf 'publicHoistPattern:\n  - "*"\n' > "${PROJ}/pnpm-workspace.yaml"
   lane install
   expect "another setting installs again" 0
-  fails "it is not skipped either" grep -q "nothing was installed" <<<"${OUT}"
+  fails "it is not skipped either" grep -q "was kept" <<<"${OUT}"
   printf 'minimumReleaseAge: 60\n' > "${PROJ}/pnpm-workspace.yaml"
   lane install
   expect "a project with a release-age window" 0
   lane install
-  expect "its tree is up to date for pnpm as well" 0 "nothing was installed"
+  expect "its tree is up to date for pnpm as well" 0 "it was kept"
   audit '.advisories["stays@2.0.0"] = '"${MALWARE}"
   lane install
   expect "malice blocks where there is nothing to install too" 104 "stays"

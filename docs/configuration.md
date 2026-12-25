@@ -1566,10 +1566,11 @@ installed. An `add`, `update` or `remove` of a selection installs the whole work
 **Options and settings.** An option that changes what is resolved or from where is given to pnpm in the lane, and what comes out is judged: `--registry`,
 `--config.<setting>=<value>` for the settings the lane follows, `--allow-build`, `--interactive`. One that says only where or how packages are put
 down, or which part of the lockfile, does not take the command out of the judgement either: the lane judges and publishes the
-lockfile, and then **pnpm itself installs that lockfile** (`--frozen-lockfile`, scripts off unless the command has `--ignore-scripts=false`), and
-the output says so. No check of the tree follows on that route. `--ignore-workspace` in a workspace takes it without `--frozen-lockfile`, which pnpm refuses there. It is the one for `--store-dir`, `--virtual-store-dir`, `--modules-dir`, `--offline`, `--cpu`, `--os`,
+lockfile, and then **pnpm itself installs that lockfile** (`--frozen-lockfile`, with scripts and hooks off), and
+the output says so. No check of the tree follows on that route. It is the one for `--store-dir`, `--virtual-store-dir`, `--modules-dir`, `--offline`, `--cpu`, `--os`,
 `--libc`, `--filter` on an install, the settings of the same names, `enableGlobalVirtualStore`, `nodeLinker: pnp`, `symlink: false`, and a
 `node_modules` that is a symbolic link. `pnpm remove` is never refused for its form: what the lane cannot carry goes to the ordinary gate.
+`--ignore-workspace` in a committed workspace takes the one-shot route.
 
 The lane refuses these, and says why: `--lockfile-dir`, `--no-lockfile`, `--env-file`, `--pnpr-server`, `--workspace-packages`,
 `--merge-git-branch-lockfiles`, `--changeset`, `--include-github-actions`, `add --config`, an `add` of a crate or a Python package, and an option or a variable for a setting it does not know. Each can
@@ -1577,8 +1578,9 @@ change what is installed with nothing to judge it by. At their terminal the oper
 
 **How.** pnpm resolves in a copy of the manifests with `--lockfile-only`, with scripts and hooks off and an environment built from nothing.
 The judged lockfile is then installed with `--frozen-lockfile` in a staging directory. A lockfile that fits the manifests keeps its bytes.
-An `install` whose tree is already in place installs nothing: the lockfile is judged as always, pnpm's own check says that the tree is up to
-date with the manifests, the lockfile and the settings, and the lane looks every package up. The report's `end` is then `unchanged`.
+An `install` keeps the tree that the lane installed for the same lockfile, manifests, settings and pnpm: the lockfile is judged as always, the
+lane looks every package up, and the output says that the tree was kept. `--force` installs anew. A tree that pnpm or anything else made is
+replaced once.
 
 **What the installed tree is held to.** pnpm takes a file of its store by its date, not by its content, so the lane has a store that only it writes to
 and copies out of it; an archive enters it against the hash of the judged lockfile. Before the tree is published, every package is looked up
@@ -1586,13 +1588,14 @@ as Node would, and its name and version compared with the lockfile. Not proved: 
 `.bin`, and the packages that another one bundles in its archive (their number is said). The version of pnpm that a lockfile records for itself is
 not judged either: the lane never fetches a pnpm, and runs the one at hand, or the pinned one when pnpm fetched it before.
 
-**Scripts** never run. The report names the packages that have some, and the command that runs them (`pnpm rebuild <name>`; pnpm runs only the ones
-`allowBuilds` has as true).
+**Scripts** do not run while packages are installed. The report names the packages that have some, and the command that runs them
+(`pnpm rebuild <name>`; pnpm runs only the ones `allowBuilds` has as true). With `--ignore-scripts=false` the lane runs that rebuild itself, on the
+tree it has checked, unless the user's own pnpm configuration has `ignoreScripts: true`.
 
 **What leaves the lane.** These take the one-shot route from a committed state, and are refused from an uncommitted one: a `.pnpmfile.cjs` or
 `.pnpmfile.mjs`, `configDependencies`, injected workspaces, a dependency installed as a tool, a runtime that pnpm installs, approved agent skills,
 Python or Cargo projects, a source that is no registry package, a lockfile that is not of version 9, another package manager or major
-version, a workspace with an `.npmrc` of its own, a directory of a workspace that is no member of it, and any setting of `pnpm-workspace.yaml` or of the
+version, a setting of the project's `.npmrc` that npm's lane does not allow either (one that pnpm no longer takes from that file is ignored), a workspace with an `.npmrc` of its own, a directory of a workspace that is no member of it, and any setting of `pnpm-workspace.yaml` or of the
 user's own pnpm configuration that the lane does not know. The first two are code that pnpm loads to resolve: with one of them, no pnpm of the lane runs.
 
 **Release age.** The project's own `minimumReleaseAge` is pnpm's to enforce and stays in force. `install.cooldown_days` is judged by safe on what
@@ -1613,7 +1616,7 @@ of the machine.
 - **What is judged.** Yarn resolves in a private copy of the project's manifests, lockfile, patches and settings, with
   `--mode=update-lockfile`. The lane judges the difference between the two lockfiles, and then installs with the judged lockfile
   and `--immutable` in a staged tree, which it checks package by package before it replaces `node_modules`.
-- **Code of the project.** A `yarnPath` runs only when its file is the one in the head commit; another one is refused.
+- **Code of the project.** A `yarnPath` runs only when its file and the setting are the ones in the head commit; another one is refused.
   Constraints, scripts and build steps do not run in the lane, and of the plugins only Yarn 3's `workspace-tools`, committed, for the
   install of `workspaces focus`. A plugin that can change what is resolved puts the project
   on the one-shot route when it is committed, and is refused when it is not. The report names the commands for the scripts
@@ -1633,7 +1636,8 @@ of the machine.
   without touching the lines that were there; the output names the formats and the settings. `--immutable` refuses, as in Yarn.
 - **Registries and tokens.** `npmScopes` and `npmRegistryServer` follow [private registries](private-registries.md). A `${NAME}` is
   read in the operator's own `~/.yarnrc.yml` only; a committed project file that takes a value from the environment is on the
-  one-shot route.
+  one-shot route. A `YARN_*` variable that the lane does not know, or that weakens TLS or carries a credential, puts the command on
+  that route too, and is named.
 - **Cooldown.** The longer of `install.cooldown_days` and the project's `npmMinimalAgeGate` applies.
 - **The one-shot route.** From a committed shape: `nodeLinker` `pnp` or `pnpm`, `portal:`, `link:`, `file:`, git and
   tarball sources, a lockfile of a newer Yarn than the one that runs, a committed `.yarn/cache` when the plan changes.

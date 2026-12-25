@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -116,6 +117,11 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 	if stop := c.workspaces(r); stop != nil {
 		return stop
 	}
+	for _, dir := range c.members {
+		if info, err := os.Lstat(at(dir + "/node_modules")); !c.line.lockOnly && err == nil && !info.IsDir() {
+			return r.Unsupported("a " + laneredact.Text(dir+"/node_modules") + " that is a symbolic link or not a directory")
+		}
+	}
 	for _, file := range c.workspace.patches {
 		if stop := c.copyFile(r, file); stop != nil {
 			return stop
@@ -125,10 +131,11 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 }
 
 func (c *command) copyFile(r *lane.Run, name string) *lane.Stop {
-	if !lane.Regular(r.Project + "/" + name) {
+	file := filepath.Clean(r.Project + "/" + name)
+	if !lane.Regular(file) || lane.Physical(file) != file {
 		return r.Unsupported("a " + laneredact.Text(name) + " that is missing, a link or a special file")
 	}
-	raw, err := lane.ReadFile(r.Project + "/" + name)
+	raw, err := lane.ReadFile(file)
 	if err == nil {
 		err = lane.WriteFile(c.snapshot+"/"+name, raw)
 	}
@@ -147,26 +154,42 @@ func (c *command) read(name string) []byte {
 	return raw
 }
 
-// npmrc reads the project's own .npmrc for what pnpm takes from it: registries
-// and how to reach them. The other settings of that file have no effect since
-// pnpm 11.
+// settingWord is a name that every reader of an .npmrc reads the same way.
+var settingWord = regexp.MustCompile(`\A[a-z][a-z0-9-]*\z`)
+
+// npmrc holds the project's own .npmrc to the same allow-list as npm's lane
+// before any pnpm reads it. A credential helper refuses outright; any other
+// setting outside the allow-list takes the one-shot route when committed, and
+// refuses by setting name when introduced.
 func (c *command) npmrc(r *lane.Run) *lane.Stop {
-	for line := range strings.Lines(string(c.read(".npmrc"))) {
+	if c.live[".npmrc"] == "absent" {
+		return nil
+	}
+	lines := strings.Split(string(c.read(".npmrc")), "\n")
+	for i, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
 		}
-		key, value, _ := strings.Cut(line, "=")
-		key, value = strings.TrimSpace(key), strings.Trim(strings.TrimSpace(value), `"'`)
-		lower := strings.ToLower(key)
+		key, _, given := strings.Cut(line, "=")
+		key = strings.TrimSpace(key)
 		switch {
-		case strings.Contains(lower, "tokenhelper"):
+		case isTokenHelper(key):
 			return r.Unsupported("a tokenHelper, a program pnpm starts, in the project's .npmrc")
-		case strings.Contains(key, "$"):
-			r.Collect("a setting of the project's .npmrc whose name expands a variable", ".npmrc")
-		case lower == "registry" && strings.TrimSuffix(value, "/") != strings.TrimSuffix(projectlane.CanonicalRegistry, "/"):
-			r.Collect("a default registry of its own in the project's .npmrc", ".npmrc")
+		case given && settingWord.MatchString(key) && !takes(key):
+			lines[i] = "" // left from before pnpm 11, which takes no such setting from this file
 		}
+	}
+	view, stop := r.Private()
+	if stop != nil {
+		return stop
+	}
+	for _, refusal := range projectlane.AdmitNpmrcWithPrivate([]byte(strings.Join(lines, "\n")), view) {
+		text := refusal.Where + ": " + refusal.Reason
+		if refusal.Text != "" {
+			text += " (" + refusal.Text + ")"
+		}
+		r.Collect(laneredact.Text(text), ".npmrc")
 	}
 	return nil
 }
@@ -189,7 +212,7 @@ func (c *command) workspaces(r *lane.Run) *lane.Stop {
 	}
 	c.require(r, "pnpm-workspace.yaml", workspace.specs)
 	if c.line.alone {
-		c.place("--ignore-workspace in a project that has workspaces")
+		r.Collect("--ignore-workspace in a project with pnpm-workspace.yaml", "pnpm-workspace.yaml")
 		return nil
 	}
 	list, bad := patterns(workspace.patterns)
@@ -507,6 +530,8 @@ func (c *command) settings(r *lane.Run) *lane.Stop {
 				c.place("the pnpm setting " + key + ": " + value)
 			}
 		case follows(key) && (!limited || slices.Contains(allowed, value)):
+		case strings.HasPrefix(key, "//") && isTokenHelper(key) && !c.asked(key):
+			// The operator's own user configuration keeps its credential helper.
 		case c.asked(key):
 			return r.Unsupported("the pnpm setting " + key + ": " + laneredact.Text(value) + ", from the command or the environment,").As(lane.ManagerSetting)
 		default:
@@ -526,7 +551,8 @@ func (c *command) settings(r *lane.Run) *lane.Stop {
 		}
 	}
 	c.age = effective
-	c.noBuilds = c.userKeepsScriptsOff(r)
+	c.userScriptsOff = c.operatorKeepsScriptsOff(r)
+	c.noBuilds = c.userScriptsOff || c.workspace.scriptsOff
 	c.from = registries{normal: text("registry"), scopes: map[string]string{}}
 	document := projectlane.RegistriesConfig{SchemaVersion: projectlane.RegistriesSchema, Registry: c.from.normal, Scoped: map[string]string{}}
 	for key := range effective {
@@ -541,13 +567,14 @@ func (c *command) settings(r *lane.Run) *lane.Stop {
 	return nil
 }
 
-// userKeepsScriptsOff: the command that runs the scripts afterwards then has
-// to say so.
-func (c *command) userKeepsScriptsOff(r *lane.Run) bool {
-	config := r.Gate.Host.Caller.Get("XDG_CONFIG_HOME")
-	if config == "" {
-		config = r.Gate.Host.Caller.Get("HOME") + "/.config"
+// operatorKeepsScriptsOff reports whether the operator's own pnpm
+// configuration keeps scripts off. That configuration wins over a command flag.
+func (c *command) operatorKeepsScriptsOff(r *lane.Run) bool {
+	home := r.Gate.Host.Roots.Home
+	config := home + "/.config"
+	if xdg := r.Gate.Host.Caller.Get("XDG_CONFIG_HOME"); underHome(xdg, home) {
+		config = xdg
 	}
-	raw, _ := os.ReadFile(config + "/pnpm/config.yaml")
-	return strings.Contains(string(raw), "ignoreScripts: true") || strings.Contains(string(c.read("pnpm-workspace.yaml")), "ignoreScripts: true")
+	raw, err := os.ReadFile(config + "/pnpm/config.yaml")
+	return err == nil && configKeepsScriptsOff(raw)
 }

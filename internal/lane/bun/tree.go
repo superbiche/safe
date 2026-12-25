@@ -66,8 +66,11 @@ func (c *command) Publication(r *lane.Run) (request projectlane.BindRequest, sto
 	layout := request.Layout
 	layout.Members, layout.Assumptions = r.Plan.Members, assumptions
 	layout.Check = func(ctx context.Context, trees map[string]string) (projectlane.TreeReport, error) {
-		packages.harvest(cache, c.plan)
-		return c.verify(ctx, trees)
+		report, err := c.verify(ctx, trees)
+		if err == nil && len(report.Problems) == 0 {
+			packages.harvest(cache, c.plan)
+		}
+		return report, err
 	}
 	layout.Repair = func() bool {
 		// Whatever of the store stood in the way, Bun downloads it.

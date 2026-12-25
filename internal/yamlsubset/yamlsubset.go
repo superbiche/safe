@@ -170,7 +170,7 @@ func (p *parser) more() bool {
 		case strings.TrimSpace(text) == "", text[0] == '#':
 		case text[0] == '\t':
 			p.fail("a tab in the indentation")
-		case p.lines[p.at][0] == '%', p.lines[p.at] == "..." || strings.HasPrefix(p.lines[p.at], "... "):
+		case p.lines[p.at][0] == '%', p.lines[p.at] == "..." || strings.HasPrefix(p.lines[p.at], "... ") || strings.HasPrefix(p.lines[p.at], "...\t"):
 			p.fail("a directive or an end mark")
 		default:
 			return true
@@ -225,6 +225,9 @@ func (p *parser) list(indent int) *Node {
 			break
 		}
 		rest := strings.TrimLeft(text[1:], " ")
+		if strings.HasPrefix(rest, "\t") {
+			p.fail("a tab in the indentation")
+		}
 		if rest == "" || rest[0] == '#' {
 			node.Items = append(node.Items, p.below(indent, false))
 			continue
@@ -293,15 +296,20 @@ func (p *parser) longKey(text string, indent int) (key, rest string) {
 	if text == "" {
 		p.fail("a key that is not on its line")
 	}
-	node, after := p.scalar(text, false)
-	if after != "" && after[0] != '#' {
-		p.fail("text after a key")
+	if text[0] == '\t' {
+		p.fail("a tab in the indentation")
 	}
+	node, after := p.scalar(text, false)
+	p.ends(after)
 	p.at++
 	if !p.more() || p.indent() != indent || !strings.HasPrefix(p.lines[p.at][indent:]+" ", ": ") {
 		p.fail("a key without a value")
 	}
-	return node.Text, strings.TrimLeft(p.lines[p.at][indent+1:], " ")
+	rest = strings.TrimLeft(p.lines[p.at][indent+1:], " ")
+	if strings.HasPrefix(rest, "\t") {
+		p.fail("a tab in the indentation")
+	}
+	return node.Text, rest
 }
 
 // below reads the value under a line that has none. A list may start at the
@@ -323,25 +331,25 @@ func (p *parser) below(indent int, inMap bool) *Node {
 func (p *parser) key(text string) (key, rest string, ok bool) {
 	if text[0] == '"' || text[0] == '\'' {
 		node, after := p.scalar(text, false)
-		if after = strings.TrimLeft(after, " "); after != ":" && !strings.HasPrefix(after, ": ") {
+		if after = strings.TrimLeft(after, " \t"); after != ":" && !strings.HasPrefix(after, ": ") && !strings.HasPrefix(after, ":\t") {
 			return "", "", false
 		}
-		return node.Text, strings.TrimLeft(after[1:], " "), true
+		return node.Text, strings.TrimLeft(after[1:], " \t"), true
 	}
 	if text[0] == '[' || text[0] == '{' {
 		return "", "", false
 	}
 	for i := 0; i < len(text); i++ {
 		switch {
-		case text[i] == '#' && i > 0 && text[i-1] == ' ':
+		case text[i] == '#' && i > 0 && (text[i-1] == ' ' || text[i-1] == '\t'):
 			return "", "", false
-		case text[i] == ':' && (i+1 == len(text) || text[i+1] == ' '):
-			key = strings.TrimRight(text[:i], " ")
+		case text[i] == ':' && (i+1 == len(text) || text[i+1] == ' ' || text[i+1] == '\t'):
+			key = strings.TrimRight(text[:i], " \t")
 			if key == "" {
 				p.fail("a key without a name")
 			}
 			p.plainStart(key)
-			return key, strings.TrimLeft(text[i+1:], " "), true
+			return key, strings.TrimLeft(text[i+1:], " \t"), true
 		}
 	}
 	return "", "", false
@@ -352,7 +360,7 @@ func (p *parser) plainStart(text string) {
 	if strings.ContainsRune("&*!|>%@`,]}", rune(text[0])) {
 		p.fail("a value that starts with %q", text[:1])
 	}
-	if (text[0] == '?' || text[0] == '-' || text[0] == ':') && (len(text) == 1 || text[1] == ' ') {
+	if (text[0] == '?' || text[0] == '-' || text[0] == ':') && (len(text) == 1 || text[1] == ' ' || text[1] == '\t') {
 		p.fail("a value that starts with %q", text[:1])
 	}
 }
@@ -430,7 +438,7 @@ func (p *parser) scalar(text string, inFlow bool) (*Node, string) {
 			end = i
 			break
 		}
-		if c == ':' && (i+1 == len(text) || text[i+1] == ' ' || inFlow && strings.IndexByte(",[]{}", text[i+1]) >= 0) {
+		if c == ':' && (i+1 == len(text) || text[i+1] == ' ' || text[i+1] == '\t' || inFlow && strings.IndexByte(",[]{}", text[i+1]) >= 0) {
 			if !inFlow {
 				p.fail("a second key on one line")
 			}
@@ -567,7 +575,10 @@ func (p *parser) next(text string) string {
 func (p *parser) literal(text string, indent int) *Node {
 	node := &Node{Kind: Scalar, Quoted: true, Line: p.at + 1}
 	style, chomp := text[0], byte(0)
-	head, _, _ := strings.Cut(text[1:], " #")
+	head := text[1:]
+	if at := strings.IndexByte(head, '#'); at > 0 && (head[at-1] == ' ' || head[at-1] == '\t') {
+		head = head[:at]
+	}
 	switch head = strings.TrimSpace(head); head {
 	case "":
 	case "-", "+":
