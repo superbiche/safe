@@ -52,8 +52,7 @@ if safe_test_ported safe && ! safe_test_ported safe-audit; then export SAFE_TEST
 . "$ROOT/tests/lib/hex.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
 # The components are COPIES laid out with the built core beside them (ticket 1682: each finds its siblings from its own resolved location and from
-# nothing else): the real auditor and runner of every case, the library the gate functions are sourced from, and SAFE_DIR for the functions that
-# read their siblings from it (the dispatcher assigns it from its own location; a case that sources the library plays the dispatcher).
+# nothing else): the real auditor and runner of every case.
 SOCKET_MOCKBIN="$ROOT/tests/lib/socket-mockbin"
 OSVBIN="$TEST_ROOT/osvbin"
 SCANBIN="$TEST_ROOT/scanbin"

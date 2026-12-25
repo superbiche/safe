@@ -957,36 +957,34 @@ STUB
   # --- Check 1b: a workspace root that appears above the project after the lane has looked there, and selects the binder's staging directory ---
   # A project without workspaces is pinned and never sees it. A workspace root cannot take the pin: the configuration read in the
   # process that becomes npm refuses it.
-  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then
-    local late late_rc late_above
-    cp "${live_layout}/safe-test-seams" "${WORK}/seams.keep" 2>/dev/null || : > "${WORK}/seams.keep"
-    for late in solo root; do
-      local d_late="${WORK}/t2134-${version}-${late}"
-      rm -rf "${d_late}"; mkdir -p "${d_late}"
-      cp -a "${inv_base}" "${d_late}/app"
-      if [[ "${late}" == root ]]; then
-        mkdir -p "${d_late}/app/packages/alpha"
-        printf '{"name":"alpha","version":"1.0.0"}\n' > "${d_late}/app/packages/alpha/package.json"
-        jq '. + {workspaces: ["packages/*"]}' "${inv_base}/package.json" > "${d_late}/app/package.json"
-      fi
-      printf '#!/bin/bash\nprintf "%%s" %q > %q\n' '{"name":"outer","version":"1.0.0","workspaces":["app/.safe-bind-*"]}' "${d_late}/package.json" > "${WORK}/late-root-${version}-${late}"
-      chmod +x "${WORK}/late-root-${version}-${late}"
-      { cat "${WORK}/seams.keep"; printf 'lane_at.bind=run:%s\n' "${WORK}/late-root-${version}-${late}"; } > "${live_layout}/safe-test-seams"
-      late_rc=0
-      run_live_gate "${d_late}/app" install dep-bin@1.0.0 >"${WORK}/late.out" 2>"${WORK}/late.err" || late_rc=$?
-      late_above="$(find "${d_late}" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')"
-      if [[ "${late_above}" != "app package.json " ]]; then
-        fail "${version}: a workspace root that appears late (${late}): npm wrote above the project: ${late_above}rc=${late_rc} $(tail -n 3 "${WORK}/late.err")"
-      elif [[ "${late}" == solo ]] && (( late_rc == 0 )) && [[ -d "${d_late}/app/node_modules/dep-bin" ]]; then
-        pass "${version}: a workspace root that appears above a project without workspaces after the reading changes nothing"
-      elif [[ "${late}" == root ]] && (( late_rc == 100 )) && [[ ! -e "${d_late}/app/node_modules/dep-bin" ]] && ! grep -q dep-bin "${d_late}/app/package.json"; then
-        pass "${version}: a workspace root that appears above a workspace root after the reading is refused before npm runs, and nothing is written above ($(tail -n1 "${WORK}/late.err" | cut -c1-160))"
-      else
-        fail "${version}: a workspace root that appears late (${late}): rc=${late_rc} $(tail -n 5 "${WORK}/late.err")"
-      fi
-    done
-    cp "${WORK}/seams.keep" "${live_layout}/safe-test-seams"
-  fi
+  local late late_rc late_above
+  cp "${live_layout}/safe-test-seams" "${WORK}/seams.keep" 2>/dev/null || : > "${WORK}/seams.keep"
+  for late in solo root; do
+    local d_late="${WORK}/t2134-${version}-${late}"
+    rm -rf "${d_late}"; mkdir -p "${d_late}"
+    cp -a "${inv_base}" "${d_late}/app"
+    if [[ "${late}" == root ]]; then
+      mkdir -p "${d_late}/app/packages/alpha"
+      printf '{"name":"alpha","version":"1.0.0"}\n' > "${d_late}/app/packages/alpha/package.json"
+      jq '. + {workspaces: ["packages/*"]}' "${inv_base}/package.json" > "${d_late}/app/package.json"
+    fi
+    printf '#!/bin/bash\nprintf "%%s" %q > %q\n' '{"name":"outer","version":"1.0.0","workspaces":["app/.safe-bind-*"]}' "${d_late}/package.json" > "${WORK}/late-root-${version}-${late}"
+    chmod +x "${WORK}/late-root-${version}-${late}"
+    { cat "${WORK}/seams.keep"; printf 'lane_at.bind=run:%s\n' "${WORK}/late-root-${version}-${late}"; } > "${live_layout}/safe-test-seams"
+    late_rc=0
+    run_live_gate "${d_late}/app" install dep-bin@1.0.0 >"${WORK}/late.out" 2>"${WORK}/late.err" || late_rc=$?
+    late_above="$(find "${d_late}" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')"
+    if [[ "${late_above}" != "app package.json " ]]; then
+      fail "${version}: a workspace root that appears late (${late}): npm wrote above the project: ${late_above}rc=${late_rc} $(tail -n 3 "${WORK}/late.err")"
+    elif [[ "${late}" == solo ]] && (( late_rc == 0 )) && [[ -d "${d_late}/app/node_modules/dep-bin" ]]; then
+      pass "${version}: a workspace root that appears above a project without workspaces after the reading changes nothing"
+    elif [[ "${late}" == root ]] && (( late_rc == 100 )) && [[ ! -e "${d_late}/app/node_modules/dep-bin" ]] && ! grep -q dep-bin "${d_late}/app/package.json"; then
+      pass "${version}: a workspace root that appears above a workspace root after the reading is refused before npm runs, and nothing is written above ($(tail -n1 "${WORK}/late.err" | cut -c1-160))"
+    else
+      fail "${version}: a workspace root that appears late (${late}): rc=${late_rc} $(tail -n 5 "${WORK}/late.err")"
+    fi
+  done
+  cp "${WORK}/seams.keep" "${live_layout}/safe-test-seams"
 
   # --- Check 2 (Per-invocation): every pinned invocation with vs without --no-workspaces in its lane directory kind (no node_modules) ---
   # 2a) frozen config probe (`config list --ignore-scripts ... --json`): differs ONLY in `workspaces` (null vs false)

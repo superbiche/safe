@@ -537,34 +537,23 @@ NPMRC
   printf '{"name":"cred-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
   commit_live
   : > "${MARKS}"; : > "${REQ_LOG}"
-  # Verify the registries probe output directly on real Node + @npmcli/config first (a mode of the Bash lane's probe; the compiled
-  # lane reads the registries with the rest of the configuration, and the search below covers what it wrote)
   l2_probe_js="${CASE}/probe.cjs"
   lane_step write_probe_script "${l2_probe_js}"
   l2_npm_dir="$(realpath -- "${node_dir}/lib/node_modules/npm")"
-  l2_probe_out="$(cd "${PROJ}" && env -i HOME="${STUB_HOME}" PATH="${node_dir}/bin:/usr/bin:/bin" \
-    "${node_dir}/bin/node" "${l2_probe_js}" "${l2_npm_dir}" registries <<<'{"argv":["install","--package-lock-only"]}' 2>/dev/null)" || l2_probe_out=""
-  probe_ok=0
-  l2_cache=(--exclude-dir='npm-cache')
-  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then probe_ok=1 l2_cache=()
-  elif jq -e --arg o "${ORIGIN1}/" '.schema_version == 1 and .scoped["@corp:registry"] == $o' <<<"${l2_probe_out}" >/dev/null 2>&1 \
-    && ! grep -qE "${SECRET_PW}|${SECRET_TOK}" <<<"${l2_probe_out}"; then
-    probe_ok=1
-  fi
   run_live_gate "${l_bin}" install @corp/lib@1.0.0
   # Check every safe-owned file (state, reports, logs, scratch, streams, project, fixture log);
-  # exclude input home/.npmrc. The Bash lane keeps npm's own index (npm keys its HTTP cache by raw URL); the compiled lane keeps none here.
+  # exclude input home/.npmrc.
   leaked=0
   leaked_files=""
-  if leaked_files="$(grep -rnl --exclude-dir='home' ${l2_cache[@]+"${l2_cache[@]}"} -E "${SECRET_PW}|${SECRET_TOK}" "${CASE}" "${REQ_LOG}" 2>/dev/null)"; then
+  if leaked_files="$(grep -rnl --exclude-dir='home' -E "${SECRET_PW}|${SECRET_TOK}" "${CASE}" "${REQ_LOG}" 2>/dev/null)"; then
     leaked=1
   fi
-  if (( LAST_RC == 0 && probe_ok == 1 && leaked == 0 )) \
+  if (( LAST_RC == 0 && leaked == 0 )) \
     && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" ]] \
     && grep -q '"auth_present": true' "${REQ_LOG}"; then
     pass "${ver}: L2 inline password + user _authToken authenticates to private registry with zero secret leakage in probe/state/reports/logs/streams"
   else
-    fail "${ver}: L2 rc=${LAST_RC} probe_ok=${probe_ok} leaked=${leaked} leaked_files=${leaked_files} stderr=$(cat "${CASE}/stderr")"
+    fail "${ver}: L2 rc=${LAST_RC} leaked=${leaked} leaked_files=${leaked_files} stderr=$(cat "${CASE}/stderr")"
   fi
 
   # L2r (ticket 2757): a registered origin that redirects an authenticated request to another port of its own host. npm keeps the
@@ -904,21 +893,9 @@ CONFIG
     printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${STUB_HOME}/.npmrc"
     printf '{"name":"stage-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
     cp -- "${PROJ}/package.json" "${CASE}/original-manifest"
-    if [[ -n "${SAFE_TEST_PORT:-}" ]]; then
-      printf '#!/bin/bash\nprintf "fetch-retries=7\\n" >> "${0%%/*}/home/.npmrc"\n' > "${CASE}/edit-npmrc"
-      chmod +x "${CASE}/edit-npmrc"
-      printf 'lane_at.bind=run:%s\n' "${CASE}/edit-npmrc" >> "${LAYOUT}/safe-test-seams"
-    else
-      mv -- "${LAYOUT}/safe-core" "${LAYOUT}/safe-core.real"
-      cat > "${LAYOUT}/safe-core" <<'STUB'
-#!/bin/bash
-if [[ "$1" == project-bind ]]; then
-  printf 'fetch-retries=7\n' >> "${0%/*}/../home/.npmrc" || exit 98
-fi
-exec "${0}.real" "$@"
-STUB
-      chmod +x "${LAYOUT}/safe-core"
-    fi
+    printf '#!/bin/bash\nprintf "fetch-retries=7\\n" >> "${0%%/*}/home/.npmrc"\n' > "${CASE}/edit-npmrc"
+    chmod +x "${CASE}/edit-npmrc"
+    printf 'lane_at.bind=run:%s\n' "${CASE}/edit-npmrc" >> "${LAYOUT}/safe-test-seams"
     if [[ "${stage_trial}" == unchecked ]]; then
       mutate_audit --disable-stage || exit 1
     fi
@@ -1028,21 +1005,19 @@ JSON
     fail "${ver}: L7b rc=$(cat "${CASE}/rc-control")/$(cat "${CASE}/rc-filtered") control=$(cat "${CASE}/reqs-control.jsonl") filtered=$(cat "${CASE}/reqs-filtered.jsonl") doc=$(jq -c '.private_npm_filter' "${CASE}/scan-filtered.json" 2>/dev/null) osv=$(grep -E '^OSV_LOCK' "${CASE}/log-filtered" | cut -c1-600)"
   fi
 
-  # L6: Condition 5 negative check — broken @npmcli/config exits non-zero (3), never empty scoped map
+  # L6: Condition 5 negative check — broken @npmcli/config exits non-zero, never empty scoped map
   broken_dir="${WORK}/${tag}_broken_npm"
   mkdir -p "${broken_dir}/node_modules/@npmcli/config/lib"
   printf 'throw new Error("boom")\n' > "${broken_dir}/node_modules/@npmcli/config/index.js"
   printf 'throw new Error("boom")\n' > "${broken_dir}/node_modules/@npmcli/config/lib/definitions.js"
   probe_js="${WORK}/${tag}_probe.cjs"
-  # the compiled lane reads the scopes with the rest of the configuration, and takes any status but 0 for a reading that failed
-  broken_mode=registries broken_rc=3
-  ! lane_compiled || broken_mode=config-discover broken_rc=1
+  # the lane reads the scopes with the rest of the configuration, and takes any status but 0 for a reading that failed
   lane_step write_probe_script "${probe_js}"
   probe_out=""
   probe_rc=0
-  probe_out="$(printf '{"argv":["ci"]}' | "${node_dir}/bin/node" "${probe_js}" "${broken_dir}" "${broken_mode}" 2>/dev/null)" || probe_rc=$?
-  if (( probe_rc == broken_rc )) && [[ -z "${probe_out}" ]]; then
-    pass "${ver}: L6 broken @npmcli/config exits ${broken_rc} with empty stdout (never 'no scope mapped')"
+  probe_out="$(printf '{"argv":["ci"]}' | "${node_dir}/bin/node" "${probe_js}" "${broken_dir}" config-discover 2>/dev/null)" || probe_rc=$?
+  if (( probe_rc != 0 )) && [[ -z "${probe_out}" ]]; then
+    pass "${ver}: L6 broken @npmcli/config exits ${probe_rc} with empty stdout (never 'no scope mapped')"
   else
     fail "${ver}: L6 probe_rc=${probe_rc} probe_out=${probe_out}"
   fi
