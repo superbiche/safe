@@ -703,3 +703,77 @@ func TestAuthCredentialsAreConcealedAndValidated(t *testing.T) {
 		t.Errorf("malformed COMPOSER_AUTH: %+v", stop)
 	}
 }
+
+func TestAuthJsonSettingsAreReadAndRestricted(t *testing.T) {
+	setupConfigure := func(homeAuth, projAuth, envAuth, composerHome string) (*command, *lane.Run, *lane.Stop) {
+		project := t.TempDir()
+		home := t.TempDir()
+		var envs []string
+		if envAuth != "" {
+			envs = append(envs, "COMPOSER_AUTH="+envAuth)
+		}
+		if composerHome != "" {
+			envs = append(envs, "COMPOSER_HOME="+home)
+		}
+		g := laneGate(t)
+		g.Host.Caller = callerenv.Capture(envs)
+		c, r := commandOf(t, project)
+		r.Gate = g
+		c.settings.allow = nil
+		c.rt.home = home
+		if homeAuth != "" {
+			write(t, home+"/auth.json", homeAuth)
+		}
+		if projAuth != "" {
+			c.auth = true
+			write(t, c.snapshot+"/auth.json", projAuth)
+		}
+		stop := c.configure(r, manifest{object{}})
+		return c, r, stop
+	}
+
+	// Global auth.json with disable-tls / secure-http / vendor-dir is collected
+	// as operator config (and refused immediately when COMPOSER_HOME is caller-set).
+	c, r, stop := setupConfigure(`{"disable-tls":true,"secure-http":false}`, "", "", "")
+	if stop != nil {
+		t.Fatalf("unexpected direct stop: %+v", stop)
+	}
+	if decided := r.Decide(c.snapshot); decided == nil || decided.Route != lane.HandOver {
+		t.Errorf("global auth.json disable-tls should hand over via Decide, got %+v", decided)
+	}
+	_, _, stop = setupConfigure(`{"vendor-dir":"lib"}`, "", "", "1")
+	if stop == nil || stop.Code != host.Policy || !strings.Contains(stop.Stake, "vendor-dir") {
+		t.Errorf("COMPOSER_HOME auth.json vendor-dir should refuse, got %+v", stop)
+	}
+
+	// Global auth.json with allow-plugins is seen by settings.active.
+	c, _, stop = setupConfigure(`{"allow-plugins":{"acme/plugin":true}}`, "", "", "")
+	if stop != nil {
+		t.Fatalf("unexpected stop: %+v", stop)
+	}
+	active := c.settings.active(lockOf(t, pluginEntry("acme/plugin", "1.0.0"), ""))
+	if len(active) != 1 || active[0] != "acme/plugin" {
+		t.Errorf("global auth.json allow-plugins unseen: active=%v", active)
+	}
+
+	// Project auth.json with non-auth keys collects a cause naming the keys.
+	c, r, stop = setupConfigure("", `{"client-certificate":{"x":{}},"disable-tls":true}`, "", "")
+	if stop != nil {
+		t.Fatalf("unexpected direct stop: %+v", stop)
+	}
+	if decided := r.Decide(c.snapshot); decided == nil || decided.Code != host.Policy || !strings.Contains(decided.Stake, "client-certificate") || !strings.Contains(decided.Stake, "disable-tls") {
+		t.Errorf("uncommitted project auth.json non-auth keys should refuse naming keys, got %+v", decided)
+	}
+
+	// Project auth.json with only credential keys is accepted cleanly.
+	c, r, stop = setupConfigure("", `{"bearer":{"x":"tok"},"github-domains":["git.example.invalid"]}`, "", "")
+	if stop != nil || r.Decide(c.snapshot) != nil {
+		t.Errorf("valid project auth.json rejected: stop=%+v decide=%+v", stop, r.Decide(c.snapshot))
+	}
+
+	// COMPOSER_AUTH with non-auth keys is refused naming the key.
+	_, _, stop = setupConfigure("", "", `{"client-certificate":{"x":{}}}`, "")
+	if stop == nil || stop.Code != host.Policy || !strings.Contains(stop.Stake, "client-certificate") {
+		t.Errorf("COMPOSER_AUTH non-auth key should refuse, got %+v", stop)
+	}
+}

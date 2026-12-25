@@ -313,6 +313,24 @@ case_what_the_lane_does_not_judge() {
   commit_all
   lane update
   expect "another vendor directory leaves the lane" "${LEFT}" "vendor-dir"
+  # Non-auth settings in global auth.json are read as operator configuration.
+  printf '%s' '{"require": {"acme/dev": "3.0.0"}}' > "${PROJ}/composer.json"
+  commit_all
+  mkdir -p "${USER_HOME}/.composer"
+  printf '{"disable-tls": true, "secure-http": false}' > "${USER_HOME}/.composer/auth.json"
+  lane update
+  expect "global auth.json with disable-tls leaves the lane" "${LEFT}" "disable-tls"
+  printf '{"vendor-dir": "lib"}' > "${USER_HOME}/.composer/auth.json"
+  lane update
+  expect "global auth.json with vendor-dir leaves the lane" "${LEFT}" "vendor-dir"
+  rm -f "${USER_HOME}/.composer/auth.json"
+  # Non-auth settings in project auth.json refuse when uncommitted and leave when committed.
+  printf '{"disable-tls": true}' > "${PROJ}/auth.json"
+  lane update
+  expect "uncommitted project auth.json with non-auth key is refused naming the key" 100 "disable-tls"
+  commit_all
+  lane update
+  expect "committed project auth.json with non-auth key leaves the lane" "${LEFT}" "disable-tls"
 }
 
 case_plugins() {
@@ -335,6 +353,13 @@ case_plugins() {
   commit_all
   lane require acme/plugin:1.0.0
   expect "a word that brings an active plugin is refused" 100 "acme/plugin"
+  # Global auth.json allow-plugins activates the plugin too.
+  printf '%s' '{"require": {"acme/plugin": "1.0.0"}}' > "${PROJ}/composer.json"
+  commit_all
+  mkdir -p "${USER_HOME}/.composer"
+  printf '{"allow-plugins": {"acme/plugin": true}}' > "${USER_HOME}/.composer/auth.json"
+  lane update
+  expect "a plugin enabled by global auth.json leaves the lane" "${LEFT}" "acme/plugin"
 }
 
 # never_asked <name>: no request for public evidence and no scanner had it. The blocklist, which has it, is a file of this machine.

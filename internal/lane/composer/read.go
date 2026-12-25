@@ -219,9 +219,19 @@ func extractSecrets(doc object) (values []string) {
 // configure reads the settings of the operator and of the project. Composer
 // joins the two, and the project's win.
 func (c *command) configure(r *lane.Run, own manifest) *lane.Stop {
-	_, _, _, stop := c.readAuth(r)
+	homeAuth, projectAuth, envAuth, stop := c.readAuth(r)
 	if stop != nil {
 		return stop
+	}
+	if envAuth != nil {
+		if names := nonAuthKeys(envAuth); len(names) > 0 {
+			return r.Unsupported("COMPOSER_AUTH with the non-authentication setting " + strings.Join(names, ", ")).As(lane.CommandForm)
+		}
+	}
+	if projectAuth != nil {
+		if names := nonAuthKeys(projectAuth); len(names) > 0 {
+			r.Collect("auth.json with the non-authentication setting "+strings.Join(names, ", "), authFile)
+		}
 	}
 	home := manifest{object{}}
 	if raw, err := os.ReadFile(c.rt.home + "/config.json"); err == nil {
@@ -239,11 +249,17 @@ func (c *command) configure(r *lane.Run, own manifest) *lane.Stop {
 		c.rt.addSecrets(secrets...)
 		r.Conceal(secrets...)
 	}
-	for _, from := range []struct {
+	type configSource struct {
 		doc   manifest
 		where string
 		files []string
-	}{{home, "Composer's global configuration", nil}, {own, "composer.json", []string{"composer.json"}}} {
+	}
+	sources := []configSource{{home, "Composer's global configuration", nil}}
+	if homeAuth != nil {
+		sources = append(sources, configSource{manifest{object{"config": map[string]any(homeAuth)}}, "Composer's global auth.json", nil})
+	}
+	sources = append(sources, configSource{own, "composer.json", []string{"composer.json"}})
+	for _, from := range sources {
 		config := from.doc.object.object("config")
 		var found []string
 		if names := unknownSettings(config); len(names) > 0 {

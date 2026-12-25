@@ -26,6 +26,9 @@ type settings struct {
 // other one the lane knows no effect, so the project keeps today's gate.
 var free = map[string]bool{}
 
+// authKeys are the settings that an auth.json or COMPOSER_AUTH may carry.
+var authKeys = map[string]bool{}
+
 func init() {
 	for _, name := range strings.Fields(`process-timeout use-include-path allow-plugins use-parent-dir audit policy notify-on-install
 		github-protocols gitlab-protocol cache-dir data-dir cache-files-dir cache-repo-dir cache-vcs-dir cache-read-only bin-compat discard-changes
@@ -34,6 +37,10 @@ func init() {
 		htaccess-protect use-github-api platform-check bump-after-update allow-missing-requirements home
 		gitlab-domains github-domains forgejo-domains preferred-install bitbucket-oauth github-oauth gitlab-oauth gitlab-token http-basic bearer forgejo-token custom-headers`) {
 		free[name] = true
+	}
+	for _, name := range strings.Fields(`bitbucket-oauth github-oauth gitlab-oauth gitlab-token http-basic bearer forgejo-token custom-headers
+		github-domains gitlab-domains forgejo-domains`) {
+		authKeys[name] = true
 	}
 }
 
@@ -61,6 +68,17 @@ func positive(v any) bool {
 // Composer empties its cache down to that size at a start. The lane compares
 // the tree with the archives in there right after they were fetched.
 var largeSize = regexp.MustCompile(`(?i)\A\s*[1-9][0-9.]*\s*[mg](?:i?b)?\s*\z`)
+
+// nonAuthKeys are the keys of an auth object that are not credentials, in order.
+func nonAuthKeys(doc object) (names []string) {
+	for name := range doc {
+		if !authKeys[name] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
 
 // unknownSettings are the settings of a "config" object that the lane has no
 // reading for, in order.
