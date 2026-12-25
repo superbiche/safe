@@ -192,6 +192,11 @@ func stageFiles(base string, inv *discovery.Inventory, mode, own string) ([]stri
 				return nil // an unreadable subtree is not in the copy
 			case entry.IsDir() && (path == own || slices.Contains(inv.Nested, path)):
 				return filepath.SkipDir
+			case entry.Name() == npmrc && !entry.Type().IsRegular():
+				files = append(files, path)
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
 			case entry.Type().IsRegular():
 				files = append(files, path)
 			}
@@ -209,8 +214,11 @@ func stageFiles(base string, inv *discovery.Inventory, mode, own string) ([]stri
 		// local scanners must travel with the manifests.
 		dirs := append([]string{base}, inv.Roots...)
 		for _, dir := range dirs {
-			for _, name := range []string{".npmrc", "pnpm-workspace.yaml", "requirements.lock"} {
+			for _, name := range []string{"pnpm-workspace.yaml", "requirements.lock"} {
 				addRegular(filepath.Join(dir, name))
+			}
+			if path := filepath.Join(dir, npmrc); exists(path) && !slices.Contains(files, path) {
+				files = append(files, path)
 			}
 		}
 		if root, err := os.OpenRoot(base); err == nil {
@@ -301,8 +309,37 @@ func archive(ctx context.Context, base string, files []string, out io.Writer) er
 	return compressed.Close()
 }
 
+// npmrc says which registry the packages of a project come from. Where there
+// is one that the copy cannot hold, unreadNpmrc stands for it: without a file
+// the other side would ask the operator's registry about private names.
+const (
+	npmrc       = ".npmrc"
+	unreadNpmrc = "registry=not-read\n"
+)
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
 func add(root *os.Root, name string, writer *tar.Writer) error {
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	flags := os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	if filepath.Base(name) == npmrc {
+		if info, err := root.Lstat(name); err != nil {
+			return err
+		} else if !info.Mode().IsRegular() {
+			// npm follows a link. One that stays in the project is read.
+			if info, err = root.Stat(name); err != nil || !info.Mode().IsRegular() {
+				if err := writer.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "./" + name, Mode: 0o600, Size: int64(len(unreadNpmrc))}); err != nil {
+					return err
+				}
+				_, err = io.WriteString(writer, unreadNpmrc)
+				return err
+			}
+			flags &^= syscall.O_NOFOLLOW
+		}
+	}
+	file, err := root.OpenFile(name, flags, 0)
 	if err != nil {
 		return err
 	}

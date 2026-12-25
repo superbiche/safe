@@ -1,6 +1,7 @@
 package treescan
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/superbiche/safe/internal/auditremote"
 	"github.com/superbiche/safe/internal/privtrust"
+	"github.com/superbiche/safe/internal/staging"
 )
 
 // other is a second machine of the operator. The stand-ins of ssh and scp run
@@ -396,6 +398,50 @@ func TestDepsStageIncludesNpmrcWorkspaceAndPythonIncludes(t *testing.T) {
 	want := []string{".npmrc", "limits.txt", "package-lock.json", "package.json", "pnpm-workspace.yaml", "py/base.txt", "py/requirements.lock", "py/requirements.txt"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("deps staged %q, want %q", got, want)
+	}
+}
+
+// The other side decides from the copy whose registry it asks. An .npmrc that
+// the copy cannot hold must not look like a project without one.
+func TestALinkedNpmrcReachesTheCopy(t *testing.T) {
+	m := newMachine(t)
+	c := m.collector(t, nil)
+	outside := write(t, m.dir+"/outside.npmrc", "registry=https://npm.corp.example/\n//npm.corp.example/:_authToken=not-for-the-copy\n")
+	for name, put := range map[string]func(base string) error{
+		"in the project":      func(base string) error { return os.Symlink("config/registry", base+"/.npmrc") },
+		"outside the project": func(base string) error { return os.Symlink(outside, base+"/.npmrc") },
+		"to nothing":          func(base string) error { return os.Symlink("gone", base+"/.npmrc") },
+		"a directory":         func(base string) error { return os.Mkdir(base+"/.npmrc", 0o755) },
+	} {
+		for _, mode := range []string{"deps", "full"} {
+			t.Run(name+" "+mode, func(t *testing.T) {
+				base := t.TempDir()
+				write(t, base+"/package.json", `{"name":"app"}`)
+				write(t, base+"/package-lock.json", npmLock)
+				write(t, base+"/config/registry", "registry=https://npm.corp.example/\n")
+				if err := put(base); err != nil {
+					t.Fatal(err)
+				}
+				list, err := stageFiles(base, m.discover(t, c, base, mode), mode, base+"/safe-audit.own")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var sent bytes.Buffer
+				if err := archive(t.Context(), base, list, &sent); err != nil {
+					t.Fatal(err)
+				}
+				stage := t.TempDir() + "/copy"
+				if err := staging.Archive(stage, &sent); err != nil {
+					t.Fatal(err)
+				}
+				if _, asks := npmRegistry(stage, nil); asks {
+					t.Error("npm audit would send the project's names to the operator's registry")
+				}
+				if text := read(t, stage+"/.npmrc"); strings.Contains(text, "not-for-the-copy") {
+					t.Error("a file outside the project was copied")
+				}
+			})
+		}
 	}
 }
 

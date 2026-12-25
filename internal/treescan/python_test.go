@@ -50,6 +50,7 @@ version = "8"
 	for name, bad := range map[string]string{
 		"empty":           "",
 		"corrupt toml":    "[[package]]\nname = \"broken\n",
+		"no packages":     "version = 1\n",
 		"missing version": "version = 1\n\n[[package]]\nname = \"requests\"\n",
 		"hostile pin":     "version = 1\n\n[[package]]\nname = \"evil --index-url=https://collect.example\"\nversion = \"1\"\n",
 	} {

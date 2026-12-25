@@ -88,6 +88,11 @@ func pinSets(raw []byte) ([][]string, error) {
 	if len(doc) == 0 {
 		return nil, errors.New("empty Python lockfile")
 	}
+	// uv and Poetry write that list for every project that has something to
+	// install: without it, the rest of the file is missing.
+	if doc["package"] == nil {
+		return nil, errors.New("the Python lockfile has no list of packages")
+	}
 	entries, whole := doc.Tables("package")
 	if !whole {
 		return nil, errors.New("package is not a list of tables")
