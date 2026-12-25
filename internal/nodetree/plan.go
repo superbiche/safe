@@ -15,6 +15,10 @@ import (
 	"syscall"
 )
 
+// Caches are the directories that tools keep in node_modules and can always
+// make again: a copy of a tree leaves them out.
+var Caches = []string{".cache", ".vite", ".vite-temp"}
+
 // Plan is what a frozen install must put in the node_modules of a project,
 // whatever the manager and its layout: each package, and which one Node must
 // reach from each package under each name.
@@ -33,6 +37,10 @@ type Plan struct {
 	// State are the names, besides .bin, that the manager keeps in the
 	// project's own node_modules for itself.
 	State []string
+	// Hidden: a tool may have a directory of its own, whose name starts with a
+	// dot, in the node_modules of a project. No package has such a name. A tree
+	// that is being used has them.
+	Hidden bool
 	// Store is the name of the virtual store in that directory, empty without
 	// one.
 	Store string
@@ -426,6 +434,7 @@ func (w *planWalk) sweep(dir string, top bool) error {
 		case top && dir == "node_modules" && name == w.plan.Store && mode.IsDir():
 			err = w.sweepStore(at)
 		case top && slices.Contains(w.plan.State, name):
+		case top && w.plan.Hidden && strings.HasPrefix(name, ".") && mode.IsDir():
 		case strings.HasPrefix(name, "@") && mode.IsDir():
 			err = w.sweepScope(at)
 		default:
