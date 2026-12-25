@@ -174,6 +174,7 @@ type facts struct {
 	scripts   []byte
 	scan      []byte
 	expected  []string
+	carried   map[string]string
 }
 
 // Do runs one command of a manager. verb is the command by its full name.
