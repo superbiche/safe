@@ -10,6 +10,26 @@ import (
 	"github.com/superbiche/safe/internal/lane"
 )
 
+// unhashedDownload reports whether "go mod download" names a module whose
+// content hash is not in go.sum.
+func (c *command) unhashedDownload(read contents) bool {
+	if c.line.verb != "mod download" || len(c.line.named) == 0 {
+		return false
+	}
+	for _, word := range c.line.named {
+		if word == "all" {
+			return true
+		}
+		if slices.Contains(read.own, word) || slices.Contains(read.local, word) {
+			continue
+		}
+		if !slices.ContainsFunc(read.modules, func(f found) bool { return f.path == word || f.alias == word }) {
+			return true
+		}
+	}
+	return false
+}
+
 // nothing reports whether no module of others is part of the project.
 func (c *command) nothing() bool {
 	disk, err := c.Document(lane.FromDisk)
@@ -21,26 +41,10 @@ func (c *command) nothing() bool {
 		return false
 	}
 	read, err := d.read()
-	if err != nil || len(read.modules) > 0 {
+	if err != nil || len(read.modules) > 0 || len(read.unhashed) > 0 || c.unhashedDownload(read) {
 		return false
 	}
-	if c.workFile == "" || c.vendor != "" {
-		// go adds no hash to go.sum on its own.
-		return true
-	}
-	// It does add those a workspace lacks.
-	var own, wanted []string
-	for _, m := range d.Mods {
-		mod, err := readModfile([]byte(m.Mod))
-		if err != nil {
-			return false
-		}
-		own = append(own, mod.module)
-		for _, r := range mod.requires {
-			wanted = append(wanted, r.path)
-		}
-	}
-	return !slices.ContainsFunc(wanted, func(path string) bool { return !slices.Contains(own, path) && !slices.Contains(read.local, path) })
+	return true
 }
 
 // judged reports whether the project's module files were judged as they are
@@ -53,6 +57,14 @@ func (c *command) judged() bool {
 	}
 	disk, err := c.Document(lane.FromDisk)
 	if err != nil || !disk.Found {
+		return false
+	}
+	d, err := readDocument(disk.Raw)
+	if err != nil {
+		return false
+	}
+	read, err := d.read()
+	if err != nil || len(read.unhashed) > 0 || c.unhashedDownload(read) {
 		return false
 	}
 	contents := [][]byte{disk.Raw}

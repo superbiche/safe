@@ -52,6 +52,9 @@ replace a.test/w => b.test/w v1.2.0
 	if want := []string{"a.test/x@v1.0.0 direct", "a.test/y@v1.0.0", "b.test/w@v1.2.0 for a.test/w direct"}; !slices.Equal(names, want) {
 		t.Errorf("%q", names)
 	}
+	if len(read.unhashed) != 1 || read.unhashed[0].module != (module{"a.test/unhashed", "v1.0.0"}) {
+		t.Errorf("unhashed: %+v", read.unhashed)
+	}
 	if !slices.Equal(read.local, []string{"a.test/z"}) || !slices.Equal(read.unbuilt, []string{"a.test/old@v0.1.0"}) {
 		t.Errorf("%+v", read)
 	}
@@ -61,7 +64,7 @@ replace a.test/w => b.test/w v1.2.0
 	}
 	d.Whole, d.Vendor = false, "# a.test/x v1.0.0\n## explicit\na.test/x\n# a.test/new v1.0.0\na.test/new\n"
 	names, read = modulesOf(t, d)
-	if want := []string{"a.test/new@v1.0.0", "a.test/x@v1.0.0 direct"}; !slices.Equal(names, want) || read.modules[0].hash != "vendored" {
+	if want := []string{"a.test/new@v1.0.0", "a.test/x@v1.0.0 direct"}; !slices.Equal(names, want) || read.modules[0].hash != "vendored" || len(read.unhashed) != 0 {
 		t.Errorf("vendored: %q %+v", names, read)
 	}
 	d.Vendor, d.Work = "", "replace \"a.test/x\" => \"c.test/x\" v1.0.0\n"

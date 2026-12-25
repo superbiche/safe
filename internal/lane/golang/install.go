@@ -38,8 +38,8 @@ func (c *command) Install(r *lane.Run) (projectlane.TreeReport, *lane.Stop) {
 	report := projectlane.TreeReport{Limits: assumptions}
 	if r.Plan.Unchanged {
 		disk, err := c.Document(lane.FromDisk)
-		judged, readErr := lane.ReadFile(r.Plan.Lockfile)
-		if err != nil || readErr != nil || !disk.Found || string(disk.Raw) != string(judged) {
+		before, readErr := lane.ReadFile(r.Plan.Before)
+		if err != nil || readErr != nil || !disk.Found || string(disk.Raw) != string(before) {
 			return report, lane.Refuse(host.Policy, "go.mod or go.sum changed while the command was judged", "retry the command")
 		}
 	}

@@ -129,6 +129,10 @@ type found struct {
 // contents is what a document says.
 type contents struct {
 	modules []found
+	// unhashed are the required modules whose content hash go.sum does not hold.
+	unhashed []found
+	// own are the module paths of the document's own go.mod files.
+	own []string
 	// local are the replacements by a directory, unbuilt the modules that have
 	// a hash and that go.mod does not list.
 	local, unbuilt []string
@@ -167,19 +171,24 @@ func (d document) read() (out contents, err error) {
 		if err := readSums([]byte(m.Sum), sums); err != nil {
 			return out, fmt.Errorf("go.sum: %w", err)
 		}
+		if mod.module != "" && !slices.Contains(out.own, mod.module) {
+			out.own = append(out.own, mod.module)
+		}
 		replaces := append(slices.Clone(work.replaces), mod.replaces...)
 		for _, r := range mod.requires {
 			requires = append(requires, listed{r, replaces})
 		}
 	}
 	seen := map[module]*found{}
-	add := func(f found) {
-		if known := seen[f.module]; known != nil {
+	seenUnhashed := map[module]*found{}
+	addTo := func(dst map[module]*found, f found) {
+		if known := dst[f.module]; known != nil {
 			known.direct = known.direct || f.direct
 			return
 		}
-		seen[f.module] = &f
+		dst[f.module] = &f
 	}
+	add := func(f found) { addTo(seen, f) }
 	for _, r := range requires {
 		with, replaced, local := resolved(r.module, r.replaces)
 		if local {
@@ -188,12 +197,19 @@ func (d document) read() (out contents, err error) {
 			}
 			continue
 		}
-		if hash := sums[with]; hash != "" && d.Vendor == "" {
-			f := found{module: with, hash: hash, direct: !r.indirect}
+		if slices.Contains(out.own, with.path) {
+			continue
+		}
+		if d.Vendor == "" {
+			f := found{module: with, hash: sums[with], direct: !r.indirect}
 			if replaced && with.path != r.path {
 				f.alias = r.path
 			}
-			add(f)
+			if f.hash != "" {
+				add(f)
+			} else {
+				addTo(seenUnhashed, f)
+			}
 		}
 	}
 	if d.Vendor != "" {
@@ -222,7 +238,12 @@ func (d document) read() (out contents, err error) {
 	for _, f := range seen {
 		out.modules = append(out.modules, *f)
 	}
-	slices.SortFunc(out.modules, func(a, b found) int { return strings.Compare(a.path+"@"+a.version, b.path+"@"+b.version) })
+	for _, f := range seenUnhashed {
+		out.unhashed = append(out.unhashed, *f)
+	}
+	byModule := func(a, b found) int { return strings.Compare(a.path+"@"+a.version, b.path+"@"+b.version) }
+	slices.SortFunc(out.modules, byModule)
+	slices.SortFunc(out.unhashed, byModule)
 	slices.Sort(out.unbuilt)
 	return out, nil
 }

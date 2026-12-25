@@ -436,6 +436,52 @@ case_caller_config_cannot_spoof_operator() {
   holds "go.mod is unchanged after GOENV" test "${before}" == "$(files_hash)"
 }
 
+case_unhashed_require_is_judged() {
+  setup "${FUNCNAME[0]}" || return
+  printf 'module example.test/own\n\ngo 1.21\n\nrequire acme.test/base v1.0.0\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nimport _ "acme.test/base"\n\nfunc main() {}\n' > "${PROJ}/main.go"
+  advise acme.test/base@v1.0.0 MAL-2026-999 critical true
+  audit '.blocklist = ["acme.test/base"]'
+  printf '{"packages":{"acme.test/base":{"added":"2026-01-01"}}}' > "${CONFIG%/*}/blocked.json"
+  lane mod download
+  expect "mod download with no go.sum blocks malware instead of taking the fast path" 104 "acme.test/base" "[lane: project]"
+  holds "the module cache does not have the malware" test ! -e "${USER_HOME}/go/pkg/mod/acme.test/base@v1.0.0"
+  # Even when go.sum holds another clean module, an unhashed require is still judged.
+  printf 'module example.test/own\n\ngo 1.21\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nimport _ "acme.test/Upper"\n\nfunc main() {}\n' > "${PROJ}/main.go"
+  plain get acme.test/Upper@v0.1.0 >/dev/null
+  commit_all
+  printf '\nrequire acme.test/base v1.0.0\n' >> "${PROJ}/go.mod"
+  lane mod download
+  expect "mod download judges an unhashed require beside hashed ones" 104 "acme.test/base" "[lane: project]"
+  holds "the module cache still does not have the malware" test ! -e "${USER_HOME}/go/pkg/mod/acme.test/base@v1.0.0"
+  # Clean unhashed require: mod download succeeds, plain build keeps go's missing go.sum answer.
+  audit '.blocklist = [] | .advisories = {}'
+  rm -f "${CONFIG%/*}/blocked.json" "${PROJ}/go.sum"
+  printf 'module example.test/own\n\ngo 1.21\n\nrequire acme.test/base v1.0.0\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nimport _ "acme.test/base"\n\nfunc main() {}\n' > "${PROJ}/main.go"
+  lane build -o "${CASE}/out" .
+  holds "plain build keeps go's own missing go.sum entry error" bash -c "[[ '${RC}' != 0 && \$1 == *'missing go.sum entry'* ]]" _ "${OUT}"
+  holds "build did not write go.sum" test ! -e "${PROJ}/go.sum"
+  lane mod download
+  expect "clean mod download with missing go.sum passes after judgement" 0
+  holds "mod download populated the module cache" resident acme.test/base@v1.0.0
+  # Named mod download target not in go.sum must not take the fast path either.
+  rm -rf "${USER_HOME}/go"
+  printf 'module example.test/own\n\ngo 1.21\n' > "${PROJ}/go.mod"
+  printf 'package main\n\nimport _ "acme.test/app"\n\nfunc main() {}\n' > "${PROJ}/main.go"
+  plain get acme.test/app@v1.0.0 >/dev/null
+  sed -i '/acme\.test\/base /d' "${PROJ}/go.sum"
+  sed -i '/acme\.test\/base /d' "${PROJ}/go.mod"
+  commit_all
+  lane build -o "${CASE}/out" -mod=readonly . >/dev/null || true
+  advise acme.test/base@v1.0.0 MAL-2026-999 critical true
+  audit '.blocklist = ["acme.test/base"]'
+  printf '{"packages":{"acme.test/base":{"added":"2026-01-01"}}}' > "${CONFIG%/*}/blocked.json"
+  lane mod download acme.test/base
+  expect "named mod download target absent from go.sum is judged" 104 "acme.test/base" "[lane: project]"
+}
+
 ONLY=("$@")
 one() {
   LABEL="$1: " SERVERS=() PASS=0 FAIL=0
