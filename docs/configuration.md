@@ -481,10 +481,7 @@ pass and warnings under `environment.release_follow`.
   advisory override on the host-allow entry (advisory-only, through `safe-run host-allow add --accept-block`, which asks
   again). **Graph not bound:** no confirmation for one command (it is decided after the evidence is read, so it ends as it does unattended, with its line); its way out is the standing decision per project (`safe run one-shot-project add`, below). **Adverse advisory:** ONE prompt
   lists every artifact and advisory; `[y]` accepts the listed exact artifacts (each recorded as an acceptance), `[a]` also
-  records a host-allow grant (npm and python, as today), `[N]` declines. **Wait:** today's adverse override. **Socket on a named
-  root:** the rate-limit approval (for this command; the approval of each exact artifact is recorded), the consent ask (`Y`
-  reads Socket again with the consent, `n` proceeds without it and records the acceptance), the pending-score confirmation, an
-  adverse finding (the adverse override), and an outage (the deliberate confirmation, for this command, recorded nowhere).
+  records a host-allow grant (npm and python, as today), `[N]` declines. **Wait:** today's adverse override. **Socket:** no question; what it says is in the report.
   **Missing evidence:** the deliberate confirmation of the infrastructure ruling, for this command, recording nothing, never
   `[a]`; the lockfile is then not recorded as judged, so what could not be judged is judged again the next time and is never
   read as already present. A decline ends the command with the exit of the class left (104, 102 or 100). An acceptance is
@@ -494,18 +491,17 @@ pass and warnings under `environment.release_follow`.
   the `PATH`), so the standing acceptances clear the same command the next time without a prompt. **A read from the terminal
   that fails (end of input) authorises nothing**: it ends the command 102 before anything is written, apart from an explicit no.
   **Each class is shown within one command:** an answer clears its own class for this command and is recorded when given, so
-  the next command reuses it; the other classes at stake on the same artifact (an advisory, then a wait, then a pending Socket
-  score) are still asked. Each prompt lists only the unresolved items of its class (an advisory over two versions with one
-  accepted lists the other); a Socket BLOCK is malice and is asked there only, once per artifact with all its signals; a block
-  that is also malice is never recordable. A named root whose outcome the operator confirmed (an adverse override, a Socket
-  consent declined, a pending score confirmed) is recorded after a verified publication through the same `record-installed`
-  (`WARN_TTY_OVERRIDE`, `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`: exportable), as the FINAL decision leaves it eligible:
+  the next command reuses it; the other classes at stake on the same artifact (an advisory, then a wait)
+  are still asked. Each prompt lists only the unresolved items of its class (an advisory over two versions with one
+  accepted lists the other); known malware that Socket names is malice and is asked there only, once per artifact with all its signals; a block
+  that is also malice is never recordable. A named root whose outcome the operator confirmed (an adverse
+  override) is recorded after a verified publication through the same `record-installed`
+  (`WARN_TTY_OVERRIDE`: exportable), as the FINAL decision leaves it eligible:
   under the SAME eligibility as an ordinary record, over the root and every byte it carries: the root was introduced by the
   command, no advisory at high or above stands on its bytes (an inherited one, a bundled member's) except one the operator
-  accepted in this command, it relies on no followed authority for any of them, its own Socket reading was not let pass by a
-  rate-limit approval or an outage confirmation given for this command (a standing tolerance of that cause is the operator's
-  own rule and does not exclude it), and nothing excludes the command as a whole (confirmed missing evidence, a confirmed
-  Socket outage, a malice or block override record nothing). New adverse evidence revokes the receipts it supersedes at once,
+  accepted in this command, it relies on no followed authority for any of them, Socket gave it a clear
+  score (nobody was asked about another result), and nothing excludes the command as a whole (confirmed missing evidence,
+  a malice or block override record nothing). New adverse evidence revokes the receipts it supersedes at once,
   after every reading (which ones: **Revocation**, below). A routing refusal and a baseline from history that cannot be read have their one-command confirmation (see **The one-shot route, by the operator**); a graph the lane cannot bind has no confirmation for one command, and its way out is the operator's standing decision for the project (**The standing decision per project**, below). A cancellation (TERM, INT) at a prompt, or while the `[a]` grant is being reconfirmed, ends the prompt and the writer and frees the project lock; the acceptance already given stays, nothing is granted or published. A dry run, by argument or by npm's configuration, is never prompted. When
   the prompts end the evidence may not be older than 15 minutes counted from BEFORE the first evidence read
   (`install.lane_evidence_window_seconds` in the operator's configuration may shorten it), checked immediately before the
@@ -599,12 +595,12 @@ pass and warnings under `environment.release_follow`.
   switch (`safe_gate_trust_store_file`; a store root the caller names is never read), and the decision is made again with
   them. A reader that fails gives no acceptance: nothing is cleared. What clears what: a **local exact approval** (the
   source-bound gate consent, or an exact local host-allow pin that is not a followed copy) clears a blocking advisory, an
-  adverse advisory, a wait and a Socket outcome of that artifact; a **followed advisory override** (signer, generation,
+  adverse advisory and a wait of that artifact; a **followed advisory override** (signer, generation,
   ecosystem and source checks of the follow ledger) clears a blocking advisory only when it covers every blocking advisory
-  of the artifact; a **followed grant** and a **followed install allowance** clear an adverse advisory, a wait and a Socket
-  outcome, never a blocking advisory; a **followed closure confirmation** (below) clears only the listed adverse advisory identifiers and the cooldown wait of the exact version it names, never a Socket outcome, a blocking advisory, malice, missing evidence or an artifact the command names; the standing **tolerance** (`install.auto_allow_tolerate`) clears a wait or a Socket
-  result that is a WARN only when every cause of it is listed and the artifact has no affecting advisory at all, on the artifact or on a member its bytes carry (today's
-  predicate), never an advisory, never a consent ask or a pending score. Bundled bytes are judged under their covering
+  of the artifact; a **followed grant** and a **followed install allowance** clear an adverse advisory and a wait,
+  never a blocking advisory; a **followed closure confirmation** (below) clears only the listed adverse advisory identifiers and the cooldown wait of the exact version it names, never a blocking advisory, malice, missing evidence or an artifact the command names; the standing **tolerance** (`install.auto_allow_tolerate`) clears a wait
+  only when its cause is listed and the artifact has no affecting advisory at all, on the artifact or on a member its bytes carry (today's
+  predicate), never an advisory. Bundled bytes are judged under their covering
   artifact: an acceptance is for the artifact whose bytes carry the advisory, and a followed override must cover every
   blocking advisory the evidence shows under those bytes, inherited or new, once one is introduced (the trigger stays
   differential). The tolerance's veto covers the artifact and every member its bytes carry.
@@ -623,8 +619,8 @@ pass and warnings under `environment.release_follow`.
   WARN that records nothing; a tolerance applies with today's own predicate (`WARN_TOLERATED`); a root a followed authority
   clears is not audited, and a followed pass would carry a token the export never takes. The decision's eligibility
   (`records` in the report) is a filter, necessary and not sufficient: a named root, with its own complete advisory reading,
-  nothing at high or above in the bytes it carries (a bundled member's included, introduced or already present) and a clear or
-  tolerated Socket result. Never audited for a record: an introduced artifact nobody named (a bare install, update, ci, dedupe
+  nothing at high or above in the bytes it carries (a bundled member's included, introduced or already present) and a clear
+  Socket result. Never audited for a record: an introduced artifact nobody named (a bare install, update, ci, dedupe
   or prune names no root), a root cleared by a local approval, a followed grant or a followed install allowance, one that
   passed only because its advisories were already present, anything after missing evidence, a block override or the one-shot
   route. At most 16 roots are audited per command; the lane reads back what the store holds and says what was recorded.
@@ -633,7 +629,7 @@ pass and warnings under `environment.release_follow`.
   shared when given with configured [install peers](safe-run.md#install-peers). This covers only the listed advisories or that
   wait on an unnamed dependency, never installation by name. The separate GPG export uses the post-install record.
   After a verified, published tree (never for `--package-lock-only`,
-  a dry run, a refusal or a failed install; never after confirmed missing evidence, a confirmed Socket outage or a block or
+  a dry run, a refusal or a failed install; never after confirmed missing evidence or a block or
   malice override in the same command), each such dependency whose advisories at high or above were all shown at the prompt,
   and that relies on no followed authority, is recorded through `safe audit record-installed` (`CLOSURE_TTY_OVERRIDE`, the
   operator terminal only) as `closure_confirmed["npm:<name>@<version>"]` in `install-known.json`: the advisory identifiers
@@ -675,34 +671,21 @@ pass and warnings under `environment.release_follow`.
   takes the receipts as it takes today's. The signed export takes the receipts as it takes today's. A named root whose outcome the
   operator confirmed at a terminal is the third eligible kind and comes with the operator terminal.
 
-  **Socket on a named root.** The artifacts the command names are scored by Socket as today's per-root audit scores
-  them, and nothing else is: one call of the auditor beside safe's dispatcher in its evidence-only mode
-  (`package-audit --evidence-only`), whatever the number of roots, and never for an artifact from a private origin.
-  What is scored is the projected root: each named operand is tied to its direct occurrence in the projected lockfile
-  (npm resolves `pkg@1.0.0+build.1` to `1.0.0`) and that occurrence's public identity is asked; an operand that cannot
-  be tied is a coverage gap of the command (102: nothing is published, nothing is skipped; an established block still
-  decides 104 first). The cooldown keeps its own exact-argument rule. The reader runs with the core
-  installed beside the dispatcher (the one the lane verified, found by the auditor from its own location)
-  and takes the Socket tool from the operator's tool configuration (`tools.json`, then the standard install
-  directories), never from `PATH`. Its answer is validated before
-  it is used, on its original bytes: one document, no member repeated at any level (`safe-core repeated-members`), the
-  complete envelope, then exactly one consistent row per identity asked; anything else is missing evidence (102) and a
-  whole row or block beside it is kept. Each call gets a private temporary directory the lane made and removes whatever
-  ends the call, and the rows a batch completed before a deadline survive (the rest are unavailable). Without a deadline
-  utility the reader is not started (102). A failed advisory reading is missing coverage too: the cached blocks are
-  still judged and decide 104 first. Each call has a deadline (the gate's own leash for one audit, plus
-  the Socket part of one more audit per extra root; 120 seconds for the cache reading; `SAFE_INSTALL_TIMEOUT_SECONDS`
-  overrides both): expiry is missing evidence (102), and a block already established still decides (104).
-  The result is a class of the decision, after the cooldown's wait and before missing evidence, with today's exits and
-  diagnoses (the recovery text is the lane's own: it names an action that works without a prompt): an adverse finding
-  (low score, alerts, no record) stops 100; a rate limit, the consent ask of a fresh release, a pending score and an
-  unavailable audit infrastructure stop 102; a critical supply-chain-risk alert is malice, 104. Every public
-  identity of the target graph, bundled members included, is read from Socket's cache alone, with no call, each
-  requested entry on its own: a blocking result already cached for any of them is malice (104) whatever else fails; an
-  entry that is present and cannot be read, or is dated in the future, is a gap (102), never a clean cache. The
-  reading writes nothing, from a cold start (no registry, no log, no cache entry, no audit-log event). At the operator's terminal a named root's Socket outcome has its prompt, with today's wording (rate limit, consent ask, pending
-  score, adverse finding, unavailable infrastructure; `case_project_lane_acceptances_clear_an_adverse_advisory_a_wait_and_a_socket_outcome_where_the_table_says`); unattended each stops with the exit above unless an acceptance the operator recorded clears it, and the install gate's host-allow hint does not apply on the lane. A named root's own advisories gate only when
-  the command introduces them.
+  **Socket.** Socket scores, in one call for up to 1,024 of them, the public artifacts the command introduces or names and that
+  have no score in the cache. The call goes through the auditor beside safe's dispatcher
+  (`package-audit --evidence-only --batch`), and each score goes into the cache the other commands read. An artifact of a private
+  origin is never asked about. A named operand is tied to its direct occurrence in the projected lockfile (npm resolves
+  `pkg@1.0.0+build.1` to `1.0.0`); one that cannot be tied is a coverage gap of the command, not a Socket state (102: nothing is
+  published; an established block still decides 104 first).
+  What Socket says informs. The report counts the scores and names up to five findings, the worst first, each with its page on
+  socket.dev. A score that is missing (Socket has not read the version, a rate limit, an outage, an answer that is not whole, a
+  deadline that passed) is one line and holds nothing back. **Known malware is the exception:** an artifact with Socket's `malware` alert is
+  malice (104), whether this call found it or the cache already held it for any public artifact of the target graph, bundled members included. Socket's
+  other critical alerts are findings: a suspicion of a model or of a heuristic is not proof.
+  The auditor takes the Socket tool from the operator's tool configuration (`tools.json`, then the standard install directories),
+  never from `PATH`. Its answer is one document with no member repeated at any level, and exactly one consistent row for each
+  artifact asked about; a row that is not counts as a missing score, and never as a clear one. A call may take 90 seconds, and
+  120 for the cache reading; `SAFE_INSTALL_TIMEOUT_SECONDS` can lengthen both, never shorten them. A named root's own advisories gate only when the command introduces them.
   **Bundled entries are held to the tarball (ticket 2601).** A lockfile entry with `inBundle: true` and no location of its own
   says what a package carries in its tarball. npm unpacks the tarball without comparing the two, while the advisories, the
   blocklist, the Socket cache and the scan all go by the entry, so an entry that names another version than the tarball's would
@@ -877,7 +860,7 @@ pass and warnings under `environment.release_follow`.
   for `ci`, the advisories fixed, already present with whether the exposure changed and the count by severity,
   and introduced, the malice facts, the missing evidence per cause with a count and the first identities, the cooldown with each wait
   and waiver, their dates and the advisories they remediate, and the number of versions whose publish time was not asked for (`skipped`:
-  an established block ended the command first; not judged, not missing), the Socket outcome of each named root, the artifacts the evidence is on, and the counts of what a grammar
+  an established block ended the command first; not judged, not missing), the Socket outcome of each named root and each finding on another introduced artifact, how many introduced artifacts have no Socket result, the artifacts the evidence is on, and the counts of what a grammar
   left out), `prompts` (one entry per class the operator was asked about, the typed malice override and the missing-evidence
   confirmation included, and how it ended: accepted, declined or unread), `binder`, `scripts` (one reading, the whole list: the packages
   with install-time scripts by identity and closed event; no path), `scan` (the summary, whether the lockfile it read is the one this
@@ -1611,12 +1594,11 @@ which serves plain project commands, not a workspace selection, a global command
 | the lane's own safety: its lock held by another command, its storage, its programs (`safe-core` missing or of another version), an evidence read older than its window | 100, 102 | never | fix the cause and run again (`safe doctor`, `install.sh` for a missing or mismatched `safe-core`, wait for the other command); pin, but not while `safe-core` is missing or of another version (the standing decision is read through it) | `case_project_lane_oneshot_a_refusal_that_is_never_confirmable_is_never_asked` |
 | a private-origin finding (a scope not mapped to its registered origin, a name that differs by case, a registry the stores cannot read) | 100, 102, 104 | per [private registries](private-registries.md) | fix the mapping or the store | `tests/install/project_lane_private_origins.sh` |
 | **missing evidence** about what the command introduces (the advisory reading, the baseline, a publish time), or the tarball of a package that bundles others | 102 | confirm for this command: nothing is recorded, the lockfile is not recorded as judged | fix the audit infrastructure and run again (breakage, not a package finding) | `case_project_lane_tty_missing_evidence_is_confirmed_for_this_command_only_and_unjudged_advisories_stay_unjudged` |
-| a **malice signal** in the graph (blocklist, malware advisory, a blocking Socket result) | 104 | typed override per artifact, per install, never recorded | none for an agent; choose another package | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
+| a **malice signal** in the graph (blocklist, malware advisory, known malware that Socket names) | 104 | typed override per artifact, per install, never recorded | none for an agent; choose another package | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
 | an introduced **blocking advisory** (critical, or `install.block_severities`) | 104 | typed `name@version`, may be recorded as an advisory override | choose a version without it; a local exact approval or a followed advisory override clears it | same |
 | an introduced **adverse advisory** (high or unreadable severity) | 100 | one prompt lists every artifact and advisory: `[y]`, `[a]` (npm and python), `[N]` | choose a version without it | `case_project_lane_tty_a_declined_adverse_prompt_ends_with_the_adverse_exit_and_records_nothing` |
 | a **wait**: an introduced version inside the cooldown | 100 | today's adverse override | retry on or after the date the refusal names, or name an older exact version | `case_project_lane_tty_a_wait_is_answered_with_todays_adverse_override` |
 | a **graph the lane cannot bind** (an entry without integrity, another host, an in-project link outside the project, a bundled entry its tarball does not hold as stated) | 102 | none for one command | pin (the standing decision for the project) | `case_project_lane_tty_an_unbound_graph_ends_at_the_terminal_as_it_does_unattended` |
-| a **Socket outcome on a named root** (rate limit, consent, pending, unavailable) | 102 | today's prompts | retry later; take the one-shot route | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
 | a **signal** (INT, TERM, HUP) before publication | 130 | not asked | rerun the command: the project is as it was | `case_project_lane_report_an_interruption_is_its_own_end_and_a_command_before_the_decision_leaves_none` |
 
 An agent session gets the same exits and the same line and is never asked. **Refusals of today's gate** (the one-shot route, the lane
