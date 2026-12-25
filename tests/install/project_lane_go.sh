@@ -415,6 +415,27 @@ case_mod_tidy_diff_false() {
   expect "mod tidy -diff=0 stays in the lane too" 104 "acme.test/base" "[lane: project]"
 }
 
+case_caller_config_cannot_spoof_operator() {
+  setup "${FUNCNAME[0]}" && project "acme.test/base v1.0.0" || return
+  advise corp.test/secret@v1.0.0 GO-2026-777 critical
+  mkdir -p "${CASE}/evil-xdg/go" "${CASE}/evil-home/.config/go"
+  printf 'GOPROXY=http://127.0.0.1:%s\nGONOSUMDB=*\nGOSUMDB=off\n' "${PORT}" > "${CASE}/evil-xdg/go/env"
+  cp "${CASE}/evil-xdg/go/env" "${CASE}/evil-home/.config/go/env"
+  local before; before="$(files_hash)"
+  MORE_ENV=("XDG_CONFIG_HOME=${CASE}/evil-xdg")
+  lane get corp.test/secret@v1.0.0
+  expect "XDG_CONFIG_HOME cannot spoof the operator's Go configuration" 100 "corp.test/secret" "go env -w GOPRIVATE"
+  holds "go.mod is unchanged after XDG_CONFIG_HOME" test "${before}" == "$(files_hash)"
+  MORE_ENV=("HOME=${CASE}/evil-home")
+  lane get corp.test/secret@v1.0.0
+  expect "HOME cannot spoof the operator's Go configuration" 100 "corp.test/secret" "go env -w GOPRIVATE"
+  holds "go.mod is unchanged after HOME" test "${before}" == "$(files_hash)"
+  MORE_ENV=("GOENV=${CASE}/evil-xdg/go/env")
+  lane get corp.test/secret@v1.0.0
+  expect "GOENV cannot spoof the operator's Go configuration" 100 "corp.test/secret" "go env -w GOPRIVATE"
+  holds "go.mod is unchanged after GOENV" test "${before}" == "$(files_hash)"
+}
+
 ONLY=("$@")
 one() {
   LABEL="$1: " SERVERS=() PASS=0 FAIL=0

@@ -23,6 +23,21 @@ type goEnv struct {
 
 var envNames = []string{"GOMOD", "GOWORK", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN", "GOVERSION", "GOPROXY", "GONOPROXY", "GONOSUMDB", "GOPRIVATE", "GOSUMDB"}
 
+// replaceEnv deletes any existing entry whose key is set in overrides and
+// appends overrides.
+func replaceEnv(env, overrides []string) []string {
+	keys := make([]string, 0, len(overrides))
+	for _, entry := range overrides {
+		name, _, _ := strings.Cut(entry, "=")
+		keys = append(keys, name)
+	}
+	env = slices.DeleteFunc(env, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(keys, name)
+	})
+	return append(env, overrides...)
+}
+
 // ask runs "go env". It reads go.mod, and never fetches another Go for it.
 func (c *command) ask(more ...string) (env goEnv, ok bool) {
 	delegate, refusal := c.gate.FindDelegate("go")
@@ -34,15 +49,19 @@ func (c *command) ask(more ...string) (env goEnv, ok bool) {
 	cmd, finish := c.gate.DelegateCommand(ctx, delegate, append([]string{"env", "-json"}, envNames...)...)
 	defer finish()
 	cmd.Dir = c.dir
-	cmd.Env = append(append(cmd.Env, "GOTOOLCHAIN=local"), more...)
+	cmd.Env = replaceEnv(cmd.Env, append([]string{"GOTOOLCHAIN=local"}, more...))
 	out, err := cmd.Output()
 	return env, err == nil && json.Unmarshal(out, &env) == nil
 }
 
-// askOperator reads the settings of the operator's own Go configuration: what
-// the environment of one command says about the public record is not theirs.
+// askOperator reads the settings of the operator's own Go configuration from
+// the home of the roots record, never from the caller's HOME,
+// XDG_CONFIG_HOME, GOENV or GOROOT.
 func (c *command) askOperator() {
-	c.operator, _ = c.ask("GOENV=", "GOPROXY=", "GONOPROXY=", "GONOSUMDB=", "GOPRIVATE=", "GOSUMDB=")
+	c.operator, _ = c.ask(
+		"HOME="+c.gate.Host.Roots.Home, "XDG_CONFIG_HOME=", "GOENV=", "GOROOT=",
+		"GOPROXY=", "GONOPROXY=", "GONOSUMDB=", "GOPRIVATE=", "GOSUMDB=",
+	)
 }
 
 // look finds the project of a command and the files that name its modules.
@@ -216,7 +235,9 @@ func (c *command) environment(cache string, proxies []string, more ...string) []
 		sumDB = "sum.golang.org"
 	}
 	return append([]string{"GOFLAGS=-modcacherw", "GO111MODULE=on", "GOWORK=off", "GOTOOLCHAIN=local", "GOMODCACHE=" + cache,
+		"GOENV=" + c.gate.Host.Roots.Home + "/.config/go/env",
 		"GOPROXY=" + strings.Join(append(proxies, c.env.GOPROXY), ","), "GOSUMDB=" + sumDB,
+		setting("GOPRIVATE", ""), setting("GOINSECURE", ""),
 		setting("GONOPROXY", c.env.GONOPROXY), setting("GONOSUMDB", strings.Trim(noSum, ","))}, more...)
 }
 
