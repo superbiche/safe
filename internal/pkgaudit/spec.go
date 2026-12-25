@@ -1,6 +1,9 @@
 package pkgaudit
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // guessEcosystem reads the ecosystem from the form of a package's name.
 func guessEcosystem(spec string) string {
@@ -29,17 +32,53 @@ func splitSpec(spec string) (name, version string) {
 }
 
 // addressed separates what a spec with an address calls the package ("left @
-// https://...") from the address, which can hold a credential. The name is
-// empty when the address stands alone.
-func addressed(spec string) (name string, ok bool) {
-	scheme := strings.Index(spec, "://")
-	if scheme < 0 {
+// https://...") from the address, which can hold a credential. It reads the
+// whole spec: the address can stand where a version does. The name is empty
+// when the address stands alone.
+func addressed(ecosystem, spec string) (name string, ok bool) {
+	if scpAddress.MatchString(spec) {
+		return "", true
+	}
+	name, beside := strings.TrimSpace(spec), ""
+	if name == "" {
 		return "", false
 	}
-	if at := strings.IndexByte(spec[1:scheme], '@') + 1; at > 0 {
-		name = strings.TrimSpace(spec[:at])
+	if at := strings.IndexByte(name[1:], '@') + 1; at > 0 {
+		name, beside = strings.TrimSpace(name[:at]), strings.TrimSpace(name[at+1:])
 	}
-	return name, true
+	switch {
+	case isAddress(ecosystem, name), !strings.HasPrefix(name, "@") && ecosystem == "npm" && strings.Contains(name, "/"):
+		return "", true
+	case isAddress(ecosystem, beside), ecosystem == "npm" && strings.Contains(beside, "/") && !strings.HasPrefix(beside, "npm:"):
+		return name, true
+	}
+	return "", false
+}
+
+var (
+	// git@host.example:owner/repository
+	scpAddress = regexp.MustCompile(`^[^@/:\s]+@[^@/:\s]+\.[^@/:\s]+:`)
+	scheme     = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*):`)
+	archive    = regexp.MustCompile(`(?i)\.(tgz|tar|tar\.(gz|bz2|xz)|whl|zip)$`)
+)
+
+// isAddress reports whether a word of a spec is a place, not a name or a
+// version: a URL, a path, an archive, a protocol of the package manager. npm:
+// and catalog: name what the registry has.
+func isAddress(ecosystem, word string) bool {
+	if strings.Contains(word, "://") || scpAddress.MatchString(word) || word == "." || word == ".." || strings.HasPrefix(word, "file:") {
+		return true
+	}
+	for _, lead := range []string{"/", "./", "../", "~/"} {
+		if strings.HasPrefix(word, lead) {
+			return true
+		}
+	}
+	if ecosystem != "npm" && ecosystem != "python" {
+		return false // a ":" is a part of the name or of the version
+	}
+	found := scheme.FindStringSubmatch(word)
+	return archive.MatchString(word) || found != nil && found[1] != "npm" && found[1] != "catalog" && !strings.HasPrefix(word, found[1]+"::")
 }
 
 // ecosystemName is the one name of an ecosystem, whatever tool the caller

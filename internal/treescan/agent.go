@@ -323,38 +323,46 @@ func exists(path string) bool {
 }
 
 func add(root *os.Root, name string, writer *tar.Writer) error {
-	flags := os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
-	if filepath.Base(name) == npmrc {
-		if info, err := root.Lstat(name); err != nil {
-			return err
-		} else if !info.Mode().IsRegular() {
-			// npm follows a link. One that stays in the project is read.
-			if info, err = root.Stat(name); err != nil || !info.Mode().IsRegular() {
-				if err := writer.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "./" + name, Mode: 0o600, Size: int64(len(unreadNpmrc))}); err != nil {
-					return err
-				}
-				_, err = io.WriteString(writer, unreadNpmrc)
-				return err
-			}
-			flags &^= syscall.O_NOFOLLOW
-		}
-	}
-	file, err := root.OpenFile(name, flags, 0)
+	config := filepath.Base(name) == npmrc
+	file, info, err := open(root, name, config)
 	if err != nil {
+		if _, gone := root.Lstat(name); gone != nil || !config {
+			return err
+		}
+		if err := writer.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "./" + name, Mode: 0o600, Size: int64(len(unreadNpmrc))}); err != nil {
+			return err
+		}
+		_, err = io.WriteString(writer, unreadNpmrc)
 		return err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is no longer a regular file", name)
-	}
 	header := &tar.Header{Typeflag: tar.TypeReg, Name: "./" + name, Mode: int64(info.Mode().Perm()), Size: info.Size(), ModTime: info.ModTime()}
 	if err := writer.WriteHeader(header); err != nil {
 		return err
 	}
 	_, err = io.CopyN(writer, file, info.Size())
 	return err
+}
+
+// open opens a regular file of the project. With links it follows one that
+// stays in the project, as npm does for its configuration: root opens nothing
+// outside it.
+func open(root *os.Root, name string, links bool) (*os.File, fs.FileInfo, error) {
+	flags := os.O_RDONLY | syscall.O_NONBLOCK
+	if !links {
+		flags |= syscall.O_NOFOLLOW
+	}
+	file, err := root.OpenFile(name, flags, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s is no longer a regular file", name)
+	}
+	if err != nil {
+		file.Close()
+		return nil, nil, err
+	}
+	return file, info, nil
 }

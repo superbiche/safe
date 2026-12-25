@@ -966,10 +966,11 @@ that exact version's affected ranges.
   latest release. A go spec does so only where `GOPROXY` starts with the public
   proxy, as it does by default: with `direct`, `off` or another proxy first, the
   public one is not asked and the version stays unresolved.
-- A spec that is an address (`https://host/pkg.tgz`, `git+https://…`,
-  `name @ https://…`) is asked of nobody, neither a registry nor OSV nor Socket:
-  it is no package they know, and it can hold a credential. The name written
-  beside it is held against the blocklist, and the verdict is a WARN.
+- A spec that is or holds an address (`https://host/pkg.tgz`, `git+https://…`,
+  `name @ https://…`, a path, an archive, npm's `owner/repository`) is asked of
+  nobody, neither a registry nor OSV nor Socket: it is no package they know, and
+  it can hold a credential. The name written beside it is held against the
+  blocklist and the private registrations, and the verdict is a WARN.
 - When resolution fails (network, private registry, `||` ranges, git/workspace
   specs), the check degrades to a package-level audit with a WARN floor and
   reason `version_unresolved` — never a silent GO.

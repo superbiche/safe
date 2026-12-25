@@ -2,6 +2,7 @@ package treescan
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -412,8 +413,17 @@ func TestALinkedNpmrcReachesTheCopy(t *testing.T) {
 		"outside the project": func(base string) error { return os.Symlink(outside, base+"/.npmrc") },
 		"to nothing":          func(base string) error { return os.Symlink("gone", base+"/.npmrc") },
 		"a directory":         func(base string) error { return os.Mkdir(base+"/.npmrc", 0o755) },
+		"unreadable": func(base string) error {
+			return os.WriteFile(base+"/.npmrc", []byte("registry=https://npm.corp.example/\n"), 0)
+		},
+		"to an unreadable file": func(base string) error {
+			return errors.Join(os.Chmod(base+"/config/registry", 0), os.Symlink("config/registry", base+"/.npmrc"))
+		},
 	} {
 		for _, mode := range []string{"deps", "full"} {
+			if name == "to an unreadable file" && mode == "full" {
+				continue // that file is itself one of the tree, which ends the copy
+			}
 			t.Run(name+" "+mode, func(t *testing.T) {
 				base := t.TempDir()
 				write(t, base+"/package.json", `{"name":"app"}`)

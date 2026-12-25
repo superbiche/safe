@@ -53,6 +53,7 @@ func TestAPrivatePackageComesFromItsRegistryOrIsRefused(t *testing.T) {
 		{"npm does not answer", "exit 1", "@own/x@1.0.0", "", exitPrivateAsk, "audit-infrastructure breakage"},
 		{"a range", "echo https://npm.example/r/", "@own/x@^1.0.0", "", exitPrivateAsk, "exact version"},
 		{"no version", "echo https://npm.example/r/", "@own/x", "", exitPrivateAsk, "exact version"},
+		{"an address", "echo https://npm.example/r/", "@own/x@https://user:" + madeUp + "@npm.example/r/x.tgz?token=" + madeUp, "", exitPrivateAsk, "exact version"},
 		{"blocked here", "echo https://npm.example/r/", "@own/x@1.0.0", `{"packages":{"@own/x":{"reason":"no"}}}`, exitBlock, "blocklist names it (no)"},
 		{"a blocklist nobody can read", "echo https://npm.example/r/", "@own/x@1.0.0", `{`, exitPrivateAsk, "could not be read"},
 	} {

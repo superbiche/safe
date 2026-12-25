@@ -103,7 +103,7 @@ sig = "0f0d30b32ace2169"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "internal/pkgaudit/private.go"
-sig = "aec98c7dcc32f983"
+sig = "be64918c27988d6d"
 
 [[bindings]]
 doc = "docs/private-registries.md"

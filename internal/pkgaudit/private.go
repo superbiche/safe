@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -220,15 +221,17 @@ func (a *Auditor) privateLane(q *question) (code int, private bool) {
 	if view == nil {
 		return 0, false
 	}
-	m := view.Match(registeredAs(q.ecosystem), q.name)
+	m := view.Match(registeredAs(q.ecosystem), cmp.Or(q.called, q.name))
 	if !isPrivate(m) {
 		return 0, false
 	}
 	p := a.privatePackage(view, q, m)
-	if p.name == "" {
+	if q.addressed {
+		p.about(q.called, redactCredentials(strings.TrimLeft(strings.TrimPrefix(q.spec, q.called), " @")))
+	} else if p.name == "" {
 		p.about(q.name, q.version)
 	}
-	if m.Lane == "private" && p.name == q.name {
+	if m.Lane == "private" && p.name == cmp.Or(q.called, q.name) {
 		p.match = &m
 	}
 	return a.finish(q.ecosystem, q.gate, q.json, *p), true

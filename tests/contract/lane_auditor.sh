@@ -304,29 +304,20 @@ case_acceptances() {
   prepare_case acceptances
   lockfile_of "$CASE/lock.json" other@2.0.0
   printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[]}],"blocklist":[]}\n' > "$CASE/ev.json"
-  # a Socket finding that stands: the real reader found a low score on the named root
+  printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[{"id":"GHSA-high-0002","severity":"high","malware":false}]}],"blocklist":[]}\n' > "$CASE/ev-high.json"
+  # a low score that the real reader found on the named root informs: it holds nothing back and needs no acceptance
   printf '{"roots":[{"name":"other","version":"2.0.0"}],"cached":[]}' > "$CASE/request.json"
   MOCK_SOCKET_MODE=low lane_call socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/request.json" "$CASE/answer.json" 40 "$CASE_SCRATCH" || true
   lane_call socket_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/socket.json" "" || true
-  local without with
-  without="$(decide "$CASE/lock.json" "$CASE/ev.json" "$CASE/socket.json")"
-  [[ "$without" != 0 && "$without" != 2 && "$without" != 3 ]] && pass "acceptances: the Socket finding stands with no acceptance (exit $without)" || fail "acceptances: the finding does not stand without an acceptance (exit $without)"
-  # the gate's judging function: the first decision names what it wants, the real door answers, the decision is made again
+  expect "acceptances: a low Socket score holds nothing back (0)" "$(decide "$CASE/lock.json" "$CASE/ev.json" "$CASE/socket.json")" 0
+  jq -e '.socket.roots | length == 1 and .[0].outcome == "adverse"' "$CASE/decision.json" >/dev/null 2>&1 \
+    && pass "acceptances: the decision reports the low score" || fail "acceptances: the decision does not report the low score: $(cat "$CASE/decision.json" 2>/dev/null)"
+  # the standing tolerance covers the causes it lists and never an advisory: the real door answers it, and the finding stands
   printf '{}' > "$CASE/graph.json"
-  lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-none.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || true
-  local rc_none=0
-  lane_call decide --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" >/dev/null 2>&1 || rc_none=$?
-  # with the operator's standing tolerance of the cause, the real door answers an acceptance and the gate's judging clears the finding
   write_config '{"install":{"cooldown_days":0,"auto_allow":true,"auto_allow_tolerate":["socket_low_score"],"socket":{"mode":"always","cache_ttl_days":7}}}'
   local rc_with=0
-  lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-with.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_with=$?
-  expect "acceptances: the gate's judging, with the real door's acceptance of the standing tolerance, clears the finding (0)" "$rc_with" 0
-  jq -e '(.wanted | length) == 0 or true' "$CASE/report-with.json" >/dev/null 2>&1 || true
-  # the same judging without the tolerance does not clear it
-  write_config '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
-  local rc_off=0
-  lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-off.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_off=$?
-  [[ "$rc_off" != 0 && "$rc_off" == "$rc_none" ]] && pass "acceptances: the same judging without the tolerance leaves the finding standing (exit $rc_off)" || fail "acceptances: without the tolerance the judging gave $rc_off (the decision alone gave $rc_none)"
+  lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-with.json" --no-baseline --evidence "$CASE/ev-high.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_with=$?
+  expect "acceptances: a standing tolerance does not clear an advisory the command introduces (100)" "$rc_with" 100
   # the real door's own answer (kept for the shape)
   printf '{"candidates":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","blocking_advisories":[]}]}' > "$CASE/door-request.json"
   write_config '{"install":{"cooldown_days":0,"auto_allow":true,"auto_allow_tolerate":["socket_low_score"],"socket":{"mode":"always","cache_ttl_days":7}}}'
@@ -788,7 +779,8 @@ case_requests_the_lane_sends() {
   chmod 700 "$CASE_CACHE"
   jq -e '.cache_gap | type == "string" and length > 0' "$CASE/socket.json" >/dev/null 2>&1 \
     && pass "requests: a cache directory that cannot be read is a gap the cache-alone document carries" || fail "requests: the unreadable cache's document (status $rc): $(cat "$CASE/socket.json" 2>/dev/null)"
-  [[ "$(requests_decide "$CASE/socket.json")" != 0 ]] && pass "requests: the decision does not pass a cache that could not be read" || fail "requests: the decision passed an unreadable cache"
+  expect "requests: a cache that could not be read holds nothing back (0)" "$(requests_decide "$CASE/socket.json")" 0
+  jq -e '.socket.cache_gap | length > 0' "$CASE/decision.json" >/dev/null 2>&1 && pass "requests: the decision reports the cache that could not be read" || fail "requests: the decision does not report the unreadable cache"
   # -- the named roots: the ties, the request, the real reader, the roots' document, the decision
   requests_project roots-block fixture@1.0.0 || return
   seed_cache_block
@@ -992,22 +984,20 @@ door_answer() { # <candidates json> <out>: the real door's answer in the case's 
   lane_call store_call "$SAFE_AUDIT" lane-acceptances "$CASE/door-request.json" "$2" 30 || true
 }
 case_acceptance_kinds() {
-  once case_socket
   local kind rc_off rc_on
-  # a finding that stands without an acceptance: a low Socket score on other@2.0.0 (a root the real reader found adverse)
+  # a finding that stands without an acceptance: a high advisory that the command introduces
   for kind in local_exact_approval followed_grant followed_install_allowance; do
     prepare_case "acc-$kind"
     lockfile_of "$CASE/lock.json" other@2.0.0
-    printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[]}],"blocklist":[]}\n' > "$CASE/ev.json"
-    jq -c '.cached_blocks = []' "$TEST_ROOT/socket-adverse/socket.json" > "$CASE/socket.json"
+    printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[{"id":"GHSA-high-0002","severity":"high","malware":false}]}],"blocklist":[]}\n' > "$CASE/ev-high.json"
     printf '{}' > "$CASE/graph.json"
-    rc_off=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-off.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_off=$?
+    rc_off=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-off.json" --no-baseline --evidence "$CASE/ev-high.json" "$CASE/lock.json" || rc_off=$?
     seed_acceptance "$kind" other 2.0.0
     door_answer '{"candidates":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","blocking_advisories":[]}]}' "$CASE/door.json"
     collect lane_acceptances "$kind" "$CASE/door.json"
     jq -e --arg k "$kind" '.acceptances | any(.[]; .kind == $k and .name == "other" and .version == "2.0.0")' "$CASE/door.json" >/dev/null 2>&1 \
       && pass "acceptances ($kind): the real door answers this kind for the seeded store" || fail "acceptances ($kind): the real door's answer: $(cat "$CASE/door.json" 2>/dev/null)"
-    rc_on=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-on.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_on=$?
+    rc_on=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-on.json" --no-baseline --evidence "$CASE/ev-high.json" "$CASE/lock.json" || rc_on=$?
     [[ "$rc_off" != 0 && "$rc_on" == 0 ]] && pass "acceptances ($kind): the gate's judging clears the finding that stands without it (exit $rc_off, then $rc_on)" \
       || fail "acceptances ($kind): the judging without it gave $rc_off and with it $rc_on"
   done
@@ -1308,24 +1298,24 @@ si_audit_wrapper() { # <file> <VAR=val ...>: an auditor that is the live stand-i
 case_stand_in_doors() {
   once case_socket
   local rc_real rc_stand
-  # the acceptance: a standing tolerance of the cause the finding carries
+  # the acceptance: a standing tolerance, asked for because an advisory the command introduces stands
   prepare_case equiv-acceptance
   lockfile_of "$CASE/lock.json" other@2.0.0
-  printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[]}],"blocklist":[]}\n' > "$CASE/ev.json"
+  printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[{"id":"GHSA-high-0002","severity":"high","malware":false}]}],"blocklist":[]}\n' > "$CASE/ev-high.json"
   jq -c '.cached_blocks = []' "$TEST_ROOT/socket-adverse/socket.json" > "$CASE/socket.json"
   printf '{}' > "$CASE/graph.json"
   write_config '{"install":{"cooldown_days":0,"auto_allow":true,"auto_allow_tolerate":["socket_low_score"],"socket":{"mode":"always","cache_ttl_days":7}}}'
-  rc_real=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-real.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_real=$?
+  rc_real=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-real.json" --no-baseline --evidence "$CASE/ev-high.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_real=$?
   si_audit_wrapper "$CASE/standin-accept" LIVE_ACCEPTED=other
-  rc_stand=0; lane_call judge "$SAFE_TEST_CORE" "$CASE/standin-accept" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-stand.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_stand=$?
+  rc_stand=0; lane_call judge "$SAFE_TEST_CORE" "$CASE/standin-accept" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-stand.json" --no-baseline --evidence "$CASE/ev-high.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_stand=$?
   jq -S . "$CASE/report-real.json" > "$CASE/r1" 2>/dev/null || : > "$CASE/r1"; jq -S . "$CASE/report-stand.json" > "$CASE/r2" 2>/dev/null || : > "$CASE/r2"
-  [[ "$rc_real" == 0 ]] && pass "equivalence (live stand-in, acceptance): the real door's tolerance clears the finding (0)" || fail "equivalence (live stand-in, acceptance): the real door's tolerance gave $rc_real"
+  expect "equivalence (live stand-in, acceptance): the real door's tolerance leaves the advisory standing (100)" "$rc_real" 100
   expect "equivalence (live stand-in, acceptance): the stand-in's tolerance gives the judging the same exit" "$rc_stand" "$rc_real"
   same "equivalence (live stand-in, acceptance): the judging's document for the stand-in's acceptance is the one for the real door's" "$CASE/r1" "$CASE/r2"
   si_audit_wrapper "$CASE/standin-none" LIVE_ACCEPTED=
-  rc_stand=0; lane_call judge "$SAFE_TEST_CORE" "$CASE/standin-none" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-stand.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_stand=$?
+  rc_stand=0; lane_call judge "$SAFE_TEST_CORE" "$CASE/standin-none" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-stand.json" --no-baseline --evidence "$CASE/ev-high.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_stand=$?
   write_config '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
-  rc_real=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-real.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_real=$?
+  rc_real=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-real.json" --no-baseline --evidence "$CASE/ev-high.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_real=$?
   expect "equivalence (live stand-in, no acceptance): the stand-in with nothing accepted gives the judging the exit of the real door with nothing" "$rc_stand" "$rc_real"
   # the revocation: the line the gate says for a receipt the door removed, and for one it left
   local line_real line_stand

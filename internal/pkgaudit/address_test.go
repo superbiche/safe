@@ -1,7 +1,9 @@
 package pkgaudit
 
 import (
-	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,35 +13,63 @@ import (
 // A package can be named by the address it is fetched from. That address can
 // hold a credential, and no public service scores or knows an address.
 func TestAnAddressIsAskedOfNobody(t *testing.T) {
+	const word = "synthetic-word"
 	for _, spec := range []string{
-		"https://alice:synthetic-word@npm.corp.example/left.tgz",
-		"https://npm.corp.example/left.tgz?token=synthetic-word",
-		"left@https://alice:synthetic-word@npm.corp.example/left.tgz",
-		"git+https://synthetic-word@git.corp.example/left.git",
+		"https://alice:" + word + "@npm.corp.example/left.tgz",
+		"https://npm.corp.example/left.tgz?token=" + word,
+		"left@https://alice:" + word + "@npm.corp.example/left.tgz",
+		"left@https://npm.corp.example/left.tgz?token=" + word,
+		"@own/left@https://npm.corp.example/left.tgz?token=" + word,
+		"left @ https://npm.corp.example/left.whl#token=" + word,
+		"git+https://" + word + "@git.corp.example/left.git",
+		"left@git+ssh://git.corp.example/left.git",
+		"git@git.corp.example:own/left.git", "left@git@git.corp.example:own/left.git",
+		"./corp.example", "left@file:../corp.example", "file:../corp.example", "corp.example-1.0.0.tgz",
 	} {
 		for ecosystem, lead := range map[string]bool{"npm": false, "python": true} {
 			d := newDesk(t)
+			mode := map[bool]string{false: "always", true: "auto"}[lead]
+			d.configure(`{"install":{"cooldown_days":0,"socket":{"mode":"` + mode + `","ecosystems":["npm","python"]}}}`)
 			d.lead.SocketConsent = lead
-			ask := d.request
-			d.request = func(stderr io.Writer, args ...string) ([]byte, error) {
-				if strings.Contains(strings.Join(args, " "), "synthetic-word") {
-					t.Errorf("%s: an argument of curl holds the credential", spec)
-				}
-				return ask(stderr, args...)
-			}
 			code, out, errOut := d.run(d.Package, spec, "--ecosystem", ecosystem, "--gate", "install")
 			if code != exitWarn {
 				t.Errorf("%s: %d\n%s%s", spec, code, out, errOut)
 			}
-			if asked := strings.Join(d.asked, "\n"); strings.Contains(asked, "corp.example") {
-				t.Errorf("%s: asked %s", spec, asked)
+			if len(d.asked) > 0 || d.socketQuestions() != 0 {
+				t.Errorf("%s: asked %q, and Socket %d times", spec, d.asked, d.socketQuestions())
 			}
-			if d.socketQuestions() != 0 {
-				t.Errorf("%s: Socket was asked", spec)
+			if strings.Contains(out+errOut, word) {
+				t.Errorf("%s: the credential is shown\n%s%s", spec, out, errOut)
 			}
-			if strings.Contains(out+errOut, "synthetic-word") {
-				t.Errorf("%s: the credential is shown", spec)
-			}
+			filepath.WalkDir(d.path(""), func(path string, entry fs.DirEntry, err error) error {
+				if raw, err := os.ReadFile(path); err == nil && strings.Contains(string(raw), word) {
+					t.Errorf("%s: %s keeps the credential", spec, path)
+				}
+				return nil
+			})
+		}
+	}
+}
+
+func TestWhatIsAnAddress(t *testing.T) {
+	for spec, want := range map[string]string{
+		"npm left@owner/repository": "left", "npm owner/repository": "", "npm left@github:owner/repository": "left", "npm left@workspace:*": "left",
+		"npm @own/x@link:../x": "@own/x", "npm @own/x@1.2.3-x.tgz": "@own/x", "npm ~/left": "", "python left[extra] @ file:///srv/left": "left[extra]",
+		"python .": "", "go ./tool": "", "php ../own": "", "rust left@https://git.corp.example/left": "left",
+	} {
+		ecosystem, word, _ := strings.Cut(spec, " ")
+		if name, ok := addressed(ecosystem, word); !ok || name != want {
+			t.Errorf("%s: %v %q", spec, ok, name)
+		}
+	}
+	for _, spec := range []string{
+		"npm ", "npm left", "npm @own/x", "npm @own/x@^1.0.0", "npm left@~1.2 || >=3 <4", "npm left@1.x - 2", "npm left@npm:@own/x@1.0.0", "npm left@catalog:", "npm left@latest",
+		"python left==1.0", "python left[extra]>=1,<2", "python left; python_version < '3.9'", "python left@1.0", "go corp.example/own/mod@v1.0.0", "go corp.example/mod/v2@feature/x",
+		"php own/left:^1.0", "php own/left@dev-feature/x", "php ext-json:*", "java org.own:left:1.0", "java org.own:left@1.0", "rust left@1.0.0",
+	} {
+		ecosystem, word, _ := strings.Cut(spec, " ")
+		if name, ok := addressed(ecosystem, word); ok {
+			t.Errorf("%s is an address of %q", spec, name)
 		}
 	}
 }

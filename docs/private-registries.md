@@ -142,7 +142,7 @@ Every allowed install writes one gate line to
 
 The format of that line depends on the operation:
 
-- **Explicit specs** name their exact version.
+- **Explicit specs** name their exact version. A private name written beside an address (`@own/x@https://…`) names none: the operator decides (19).
 - **npm project operations** log one line per private lockfile entry.
 - **npm project operations** also log a line for a private name the operation
   names that has no lockfile entry yet (a first install, a new dependency):

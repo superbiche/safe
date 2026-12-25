@@ -19,8 +19,9 @@ type question struct {
 	gate      bool // an install gate asks: the answer is its exit status
 	json      bool
 	selection selection
-	// addressed: name holds an address, which no public service is asked
-	// about. called is the package's name beside it, when there is one.
+	// addressed: the spec holds an address, which no public service is asked
+	// about. name is then the whole spec, and called the package's name beside
+	// the address, when there is one.
 	addressed bool
 	called    string
 	// sources are the places the package can come from, empty for the public
@@ -48,8 +49,9 @@ func (a *Auditor) ask(p auditcli.PackageArgs) (*question, error) {
 		// neither the private one nor the blocked one.
 		q.name, q.version = name, version
 	}
-	if name, ok := addressed(q.name); ok {
+	if name, ok := addressed(q.ecosystem, p.Spec); ok {
 		q.addressed, q.called = true, name
+		q.name, q.version = p.Spec, "latest"
 	}
 	if p.Installer == "" {
 		p.Installer = defaultInstaller(q.ecosystem)
