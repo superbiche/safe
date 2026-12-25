@@ -129,7 +129,8 @@ the end by `safe-core project-report` and never read by the gate (see [configura
 The same lane runs in front of the pnpm gate for pnpm 11 and 12 (`internal/lane/pnpm`). What it judges, and what it leaves to that gate, is in
 [configuration](configuration.md#the-pnpm-project-lane).
 
-The same lane runs in front of the yarn gate for Yarn 3.3 to 4 (`internal/lane/yarn`). See [configuration](configuration.md#the-yarn-berry-project-lane).
+The same lane runs in front of the yarn gate for Yarn 3.3 to 4 (`internal/lane/yarn`). See
+[configuration](configuration.md#the-yarn-berry-project-lane), also for what it does with a `node_modules` that is already there.
 
 ## Release Binaries
 
