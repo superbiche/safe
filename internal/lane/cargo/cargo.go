@@ -51,6 +51,7 @@ const (
 var assumptions = []string{
 	"cargo_trusted: the cargo command is the operator's; it holds each crate to the digest in Cargo.lock before it compiles it",
 	"git_rests_on_the_commit: a crate of a git repository is held to its commit, which has no public record",
+	"a_replaced_source_is_the_projects: where the committed configuration puts a directory or a mirror in the place of a registry, cargo compiles what that source has",
 	"other_registries_rest_on_cargo_lock: a crate of another registry than crates.io is held to the digest that its first download had",
 	"the_plan_is_every_platform: Cargo.lock lists the crates of every platform and feature, and a build compiles some of them",
 }
@@ -74,6 +75,13 @@ type command struct {
 	known *lockfile
 	// changed are the manifests that the command writes, by directory.
 	changed map[string][]byte
+	// aside is what of the command line or the environment the lane cannot
+	// follow, given are the settings of --config that a resolution needs, and
+	// secrets are the tokens that no output may show.
+	aside     string
+	asideKind lane.Kind
+	given     []string
+	secrets   []string
 }
 
 // Covers gives the full name of a command the lane judges.
@@ -85,7 +93,7 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 	if !c.look() {
 		return gate.LaneResult{HandOver: true}
 	}
-	if c.odd == nil && !c.line.changes() && c.judged() {
+	if c.odd == nil && c.aside == "" && !c.line.changes() && c.judged() {
 		return gate.LaneResult{Code: g.Exec("cargo", c.line.start()...)}
 	}
 	result := lane.Do(g, c, c.line.verb)
@@ -105,7 +113,7 @@ func (c *command) look() bool {
 		dir = c.gate.Path(c.line.dir)
 	}
 	c.home = homeOf(c.gate, dir)
-	found, err := findProject(dir, c.line.manifest, c.home)
+	found, err := findProject(dir, c.line.manifest, ownConfig(c.gate))
 	if errors.Is(err, errNone) {
 		return false
 	}
@@ -120,6 +128,11 @@ func (c *command) look() bool {
 		return true
 	}
 	c.project = found
+	if c.line.lockfile != "" || c.gate.Host.Caller.Get("CARGO_RESOLVER_LOCKFILE_PATH") != "" {
+		c.aside, c.asideKind = "another place for Cargo.lock (--lockfile-path or CARGO_RESOLVER_LOCKFILE_PATH)", lane.CommandForm
+	}
+	c.readCommandLine()
+	c.readEnvironment()
 	if c.line.path != "" {
 		// add --path names a package that nothing leads to yet. cargo says it
 		// when there is none.
@@ -202,8 +215,8 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	if stop := r.Prepare(); stop != nil {
 		return stop
 	}
-	if c.line.lockfile != "" || r.Gate.Host.Caller.Get("CARGO_RESOLVER_LOCKFILE_PATH") != "" {
-		return r.Unsupported("another place for Cargo.lock (--lockfile-path or CARGO_RESOLVER_LOCKFILE_PATH)").As(lane.CommandForm)
+	if c.aside != "" {
+		return r.Unsupported(laneredact.Text(c.aside)).As(c.asideKind)
 	}
 	if r.Storage.Prepare("state") != nil {
 		return lane.Broken("safe's lane storage cannot be established as private", "fix the safe data directory and retry — safe doctor")
@@ -272,38 +285,6 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 		}
 	}
 	return r.Decide(r.Scratch + "/snapshot")
-}
-
-// configure gives the copy of the project the project's own configuration of
-// where crates come from. What else could change the crates is a shape the
-// lane does not cover.
-func (c *command) configure(r *lane.Run) *lane.Stop {
-	for _, file := range c.configs {
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			return lane.Broken("the cargo configuration "+file+" cannot be read", "verify the file and retry")
-		}
-		text, odd, err := settings(file, raw)
-		if err != nil {
-			odd = []string{err.Error()}
-		}
-		if lane.WriteFile(c.base+filepath.Dir(file)+"/config.toml", []byte(text)) != nil {
-			return lane.Broken("cannot prepare the copy of the project", "fix temporary storage and retry")
-		}
-		if len(odd) == 0 {
-			continue
-		}
-		what := "a cargo configuration that can change the crates of the project (" + laneredact.Text(strings.Join(odd, ", ")) + ")"
-		rel, err := filepath.Rel(c.root, file)
-		if err != nil || !filepath.IsLocal(rel) {
-			return r.Unsupported(what + " in " + laneredact.Text(file)).As(lane.ManagerSetting)
-		}
-		if lane.WriteFile(r.Scratch+"/snapshot/"+rel, raw) != nil {
-			return lane.Broken("cannot snapshot "+rel, "fix temporary storage and retry")
-		}
-		r.Collect(what, rel)
-	}
-	return nil
 }
 
 // Graph implements lane.Manager.
@@ -381,25 +362,23 @@ func (c *command) Publication(r *lane.Run) (projectlane.BindRequest, *lane.Stop)
 // operatorRegistries are the indexes of the registries the operator's own
 // configuration of cargo names.
 func (c *command) operatorRegistries() (list []string) {
-	for _, name := range []string{"config", "config.toml"} {
-		raw, err := os.ReadFile(c.home + "/" + name)
-		if err != nil {
-			continue
-		}
-		doc, err := tomlread.Parse(raw)
-		if err != nil {
-			continue
-		}
-		for _, value := range doc.Table("registries") {
-			if registry, ok := value.(tomlread.Table); ok && registry.Text("index") != "" {
-				list = append(list, registry.Text("index"))
-			}
+	raw, err := os.ReadFile(configIn(ownConfig(c.gate)))
+	if err != nil {
+		return nil
+	}
+	doc, err := tomlread.Parse(raw)
+	if err != nil {
+		return nil
+	}
+	for _, value := range doc.Table("registries") {
+		if registry, ok := value.(tomlread.Table); ok && registry.Text("index") != "" {
+			list = append(list, registry.Text("index"))
 		}
 	}
 	return list
 }
 
-// start runs cargo in the copy of the project.
+// run starts cargo in the copy of the project.
 func (c *command) run(r *lane.Run, env []string, args ...string) (said []byte, code int) {
 	delegate, refusal := c.gate.FindDelegate("cargo")
 	if refusal != nil {
@@ -410,17 +389,18 @@ func (c *command) run(r *lane.Run, env []string, args ...string) (said []byte, c
 		words = append(words, c.line.before[0])
 	}
 	for i := 0; i < len(c.line.shared); i += 2 {
-		name, value := c.line.shared[i], c.line.shared[i+1]
-		if name == "--config" && !strings.Contains(value, "=") {
-			value = join(c.dir, value)
+		if c.line.shared[i] != "--config" {
+			words = append(words, c.line.shared[i], c.line.shared[i+1])
 		}
-		words = append(words, name, value)
+	}
+	for _, line := range c.given {
+		words = append(words, "--config", line)
 	}
 	words = append(append(words, args...), "--manifest-path", c.base+c.at+"/"+manifestName)
 	cmd, finish := c.gate.DelegateCommand(context.Background(), delegate, words...)
 	defer finish()
 	cmd.Dir = c.base + c.dir
-	cmd.Env = append(append(cmd.Env, "CARGO_TERM_COLOR=never", "CARGO_TERM_PROGRESS_WHEN=never"), env...)
+	cmd.Env = append(append(cmd.Env, "CARGO_TERM_COLOR=never", "CARGO_TERM_PROGRESS_WHEN=never"), slices.Concat(quietCompiler, env)...)
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
 	code = r.Child(cmd, cargoLimit)

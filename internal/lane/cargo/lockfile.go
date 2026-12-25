@@ -94,14 +94,16 @@ func readLock(raw []byte) (*lockfile, error) {
 	}
 	for i := range lock.crates {
 		c := &lock.crates[i]
-		// "name", "name version" or "name version (source)", as few words as
-		// tell it from the others.
-		c.direct = slices.ContainsFunc(named, func(text string) bool {
-			fields := strings.Fields(text)
-			return len(fields) > 0 && fields[0] == c.name && (len(fields) == 1 || fields[1] == c.version)
-		})
+		c.direct = slices.ContainsFunc(named, c.namedBy)
 	}
 	return lock, nil
+}
+
+// namedBy reads a crate that another one depends on: "name", "name version" or
+// "name version (source)", as few words as tell it from the others.
+func (c crate) namedBy(text string) bool {
+	fields := strings.Fields(text)
+	return len(fields) > 0 && fields[0] == c.name && (len(fields) == 1 || fields[1] == c.version)
 }
 
 // key is a crate's own place in the plan.

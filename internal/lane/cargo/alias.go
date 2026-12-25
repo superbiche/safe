@@ -4,12 +4,10 @@ package cargo
 
 import (
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/superbiche/safe/internal/gate"
-	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/tomlread"
 )
 
@@ -84,40 +82,4 @@ func aliasIn(raw []byte, name string) []string {
 	}
 	list, _ := aliases.Strings(name)
 	return list
-}
-
-// homeOf is cargo's own directory.
-func homeOf(g *gate.Gate, dir string) string {
-	home := g.Host.Caller.Get("CARGO_HOME")
-	if home == "" {
-		home = g.Host.Caller.Get("HOME") + "/.cargo"
-	}
-	return join(dir, home)
-}
-
-// configsOf are cargo's configuration files for a directory, the nearest
-// first, without the operator's own in home.
-func configsOf(dir, home string) (files []string) {
-	for {
-		if at := dir + "/.cargo"; at != home {
-			if file := configIn(at); file != "" {
-				files = append(files, file)
-			}
-		}
-		if dir == "/" {
-			return files
-		}
-		dir = filepath.Dir(dir)
-	}
-}
-
-// configIn is the configuration file in a directory, "" without one. cargo
-// reads the older name when it finds both.
-func configIn(dir string) string {
-	for _, name := range []string{"config", "config.toml"} {
-		if file := dir + "/" + name; lane.Exists(file) {
-			return file
-		}
-	}
-	return ""
 }

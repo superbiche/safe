@@ -44,7 +44,7 @@ func TestAnAliasIsTheCommandItStandsFor(t *testing.T) {
 		"nextest run":                         "nextest run",
 		"self":                                "self",
 		"--config " + top + "/more.toml near": "--config " + top + "/more.toml build --file",
-		"--config alias.new='run' new":        "--config alias.new='run' run",
+		"--config alias.mine='run' mine":      "--config alias.mine='run' run",
 		"--version":                           "--version",
 		"":                                    "",
 	} {
