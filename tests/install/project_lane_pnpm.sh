@@ -94,6 +94,8 @@ safe_gate_npm_like() {
 LANE
   printf '{}' > "${CASE}/packages.json"
   printf '{"advisories":{},"blocklist":[],"socket":{},"gaps":[]}' > "${AUDIT}"
+  # The writer of the operator's stores is the real one.
+  mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
   {
     printf '#!/usr/bin/bash\nknown=%q\nlog=%q\ngiven=("$@")\n' "${AUDIT}" "${CASE}/audit.log"
     cat <<'STUB'
@@ -120,8 +122,7 @@ case "$1" in
     /usr/bin/jq -c --slurpfile known "${known}" '$known[0].socket as $s | {schema_version: 1,
       roots: [.roots[] | {name, version, outcome: "clear", gate_exit: 0, line: "PASS (score=95)", causes: [], cached: false}],
       cached_blocks: [.cached[]? | select($s[.name + "@" + .version]) | {name, version, line: "BLOCK (critical supply-chain-risk alert)"}], cache_gap: ""}' ;;
-  lane-acceptances) printf '{"schema_version":1,"acceptances":[]}\n' ;;
-  lane-revoke) printf '{"revoked":[]}\n' ;;
+  record-installed | lane-acceptances | lane-revoke) exec "${0%/*}/safe-audit.real" "$@" ;;
 esac
 STUB
   } > "${LAYOUT}/safe-audit"
@@ -149,6 +150,13 @@ caller() {
 }
 # lane <pnpm words>: through the wrapper, in the project. Sets RC and OUT.
 lane() { OUT="$(cd "${PROJ}/${IN:-}" && caller "${LAYOUT}/safe" gate pnpm -- "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- pnpm $*: ${RC}" "${OUT}"; }
+# at_terminal <answers> <pnpm words>: the same at an operator's terminal, a pty that is fed the answers. Its output is in OUT too.
+at_terminal() {
+  printf '%s' "$1" > "${CASE}/answers"
+  shift
+  OUT="$(cd "${PROJ}" && caller bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${CASE}/answers"'"' bash "${LAYOUT}/safe" gate pnpm -- "$@" 2>&1)"
+  RC=$?
+}
 # plain <pnpm words>: pnpm itself, to make a state a case starts from, or to see how it finds the tree afterwards.
 plain() { (cd "${PROJ}/${IN:-}" && caller "${PNPM}" "$@" 2>&1 </dev/null); }
 
@@ -384,6 +392,30 @@ case_words() {
   expect "the operator's switch turns the lane off, and the command says so" "${LEFT}" "install.project_lane is false"
 }
 
+# What the operator accepted at their terminal stands for that artifact in the next command, an agent's too, and for nothing else.
+case_answers() {
+  setup answers && repair_project
+  local before; before="$(state)"
+  audit '.advisories["right@3.0.0"] = '"${HIGH}"' | .advisories["left@1.0.0"] = '"${HIGH}"
+  at_terminal $'no\n' add right@3.0.0
+  expect "an introduced high is asked about, and refused" 100 "the command introduces high-severity advisories"
+  same "the project is as it was" "$(state)" "${before}"
+  at_terminal $'y\n' add right@3.0.0
+  expect "and accepted" 0 "the command introduces high-severity advisories"
+  same "it is installed" "$(version_of node_modules/right)" 3.0.0
+  git -C "${PROJ}" checkout -q . && rm -rf "${PROJ:?}/node_modules"
+  MORE_ENV=(CLAUDECODE=1)
+  lane add right@3.0.0
+  expect "the recorded answer is reused, for an agent" 0 "1 introduced at high or above"
+  git -C "${PROJ}" checkout -q . && rm -rf "${PROJ:?}/node_modules"
+  lane add left@1.0.0
+  expect "another artifact has no answer" 100 "left" "GHSA-high"
+  audit '.advisories["right@3.0.0"] = '"${MALWARE}"
+  lane add right@3.0.0
+  expect "and none stands for malware" 104 "right"
+  same "the project is as it was then" "$(state)" "${before}"
+}
+
 # The updates are chosen at pnpm's own prompt, in the lane's copy of the project.
 case_interactive() {
   setup interactive
@@ -485,6 +517,8 @@ install --update-checksums
 install --resolution-only
 install --dry-run
 install --lockfile-dir .
+install -h
+add --help
 install --no-lockfile
 install --reporter append-only --loglevel warn
 install --network-concurrency 4 --child-concurrency 2 --fetch-timeout 60000
@@ -517,6 +551,7 @@ add --save-exact b@2.0.0 -w
 add --save-types b@2.0.0 -w
 add --no-save-types b@2.0.0 -w
 add crate:b@2.0.0 -w
+add --config.tag=latest b -w
 add --save-catalog b@2.0.0 -w
 add --workspace two --filter one
 add --allow-build=b b@2.0.0 -w

@@ -1627,7 +1627,7 @@ the compiled pnpm gate, under the same `install.project_lane` switch, and `safe 
 **What it judges.** `install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci`, with their aliases, in a project or a workspace, with
 `--filter` (by what changed in git too), `-r`, `-w` and `-C`. A range or a tag is accepted: the version it resolves to is judged, and that one is
 installed. An `add`, `update` or `remove` of a selection installs the whole workspace, a selection of an `install` that selection.
-`pnpm import`, `fetch`, `deploy` and a global command are not the lane's, and `pnpm install-test` takes the one-shot route.
+`pnpm import`, `fetch`, `deploy`, a global command and one that asks for help are not the lane's, and `pnpm install-test` takes the one-shot route.
 
 **Options and settings.** An option that changes what is resolved or from where is given to pnpm in the lane, and what comes out is judged: `--registry`,
 `--config.<setting>=<value>` for the settings the lane follows, `--allow-build`, `--interactive`. One that says only where or how packages are put

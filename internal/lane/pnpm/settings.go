@@ -61,9 +61,8 @@ func placing(key string) bool {
 var layouts = map[string]string{"nodeLinker": "pnp", "enableGlobalVirtualStore": "true", "symlink": "false"}
 
 // follows reports whether the lane knows a setting in effect, from wherever.
-// tag is harmless in a file, where only pnpm publish reads it.
 func follows(key string) bool {
-	return key != "tag" && (slices.Contains(known, key) || slices.Contains(personal, key)) ||
+	return slices.Contains(known, key) || slices.Contains(personal, key) ||
 		strings.HasPrefix(key, "//") || strings.HasPrefix(key, "@") && strings.HasSuffix(key, ":registry")
 }
 

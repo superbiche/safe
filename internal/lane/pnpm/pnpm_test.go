@@ -12,6 +12,15 @@ import (
 
 func TestParse(t *testing.T) {
 	words := func(line string) commandLine { return parse(strings.Fields(line)) }
+	// A word that is not pnpm's own help keeps the command in the lane.
+	for _, line := range []string{"add x -- --help", "add x --unknown -h"} {
+		if c := words(line); c.verb != "add" || c.refused == "" {
+			t.Errorf("%q is %q, refused: %q", line, c.verb, c.refused)
+		}
+	}
+	if c := words("add x --config.tag=next"); c.refused != "" {
+		t.Error("another tag than latest is refused:", c.refused)
+	}
 	for line, verb := range map[string]string{
 		"install": "install", "i": "install", "add x@1.0.0": "add", "install x@1.0.0": "add", "i -D x": "add", "up": "update", "upgrade x": "update", "un x": "remove", "rm x": "remove",
 		"uni x": "remove", "dedupe": "dedupe", "prune --prod": "prune", "ci": "ci", "clean-install": "ci", "it": "install-test", "-C packages/a add x": "add", "add -- x": "add", "--filter w... install": "install",
@@ -22,6 +31,7 @@ func TestParse(t *testing.T) {
 		"add x --userconfig f --no-proxy z": "add",
 		// Not the lane's: the gate has them as before.
 		"import": "", "run build": "", "exec x": "", "dlx x": "", "audit --fix": "", "": "", "--version": "",
+		"add --help": "", "install -h": "", "add -h x": "", "-r update --help": "", "install --version": "", "update --tag -h x": "update",
 	} {
 		c := words(line)
 		if c.verb != verb {
@@ -137,7 +147,7 @@ func TestGroupedSettings(t *testing.T) {
 }
 
 func TestFollows(t *testing.T) {
-	for name, want := range map[string]bool{"python_enabled": false, "node_linker": true, "minimum_release_age": true, "offline": false, "tag": false, "global_pnpmfile": false, "https_proxy": true, "modules_dir": false, "of_tomorrow": false} {
+	for name, want := range map[string]bool{"python_enabled": false, "node_linker": true, "minimum_release_age": true, "offline": false, "tag": true, "global_pnpmfile": false, "https_proxy": true, "modules_dir": false, "of_tomorrow": false} {
 		if follows(camel(name)) != want {
 			t.Errorf("%s (%s) is followed: %v", name, camel(name), !want)
 		}

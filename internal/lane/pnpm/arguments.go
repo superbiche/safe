@@ -186,11 +186,14 @@ func parse(args []string) (c commandLine) {
 	if c.verb == "install" && len(c.specs) > 0 {
 		c.verb = "add"
 	}
+	shows := false
 	for _, o := range options {
 		on := o.value == "" || o.value == "true"
 		boolean := on || o.value == "false"
 		selecting := selecting(c.verb)
 		switch name := o.name; {
+		case o.written == "-h" || o.written == "--help" || o.written == "-v" || o.written == "--version":
+			shows = true
 		case name == "-g" || name == "--global":
 			c.global = c.global || on
 		case name == "-C" || name == "--dir" || name == "--prefix":
@@ -291,6 +294,11 @@ func parse(args []string) (c commandLine) {
 	}
 	if c.inGit && c.interactive {
 		refuse("choosing among the updates of what changed in git")
+	}
+	if shows && c.refused == "" {
+		// pnpm shows its help or its version and installs nothing. After an
+		// option the lane does not know, the word could be its value.
+		return commandLine{}
 	}
 	return c
 }
