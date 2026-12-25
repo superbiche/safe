@@ -79,6 +79,10 @@ type command struct {
 	before, moved []byte
 	added         []string
 
+	// asked is what Yarn is given, and told its recorded answer to that.
+	asked string
+	told  []byte
+
 	plan    *plan
 	changed []string
 	// at is where each package of the plan is in the installed tree.

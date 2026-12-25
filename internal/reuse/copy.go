@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/projectlane"
 )
 
 type receipt struct {
@@ -61,6 +62,13 @@ func (p *project) copy(c contents) (err error) {
 	defer lock.Close()
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		return refuse("REFUSED_REUSE_BUSY", "another reuse into %s is running; wait for it, then retry", p.target)
+	}
+
+	// A tree the project lane installed is one it recognises in the copy too.
+	var known *projectlane.KnownTree
+	state := p.g.Host.Roots.Data + "/project-lane/state"
+	if len(p.overrides) == 0 {
+		known = projectlane.FindTree(state, p.source, p.tree)
 	}
 
 	staging, err := os.MkdirTemp(p.target, ".safe-reuse.")
@@ -150,6 +158,10 @@ func (p *project) copy(c contents) (err error) {
 		if os.Rename(path, pending[path]) != nil {
 			return refuse("REFUSED_REUSE_RECEIPT", "%s/ is installed in %s, but its receipt or baseline could not be finalized in %s; remove %s/%s and retry after fixing the store", p.tree, p.target, store, p.target, p.tree)
 		}
+	}
+
+	if len(p.overrides) == 0 && known.Is(projectlane.FindTree(state, p.source, p.tree)) {
+		_ = known.Copied(state, p.target) // without a record the next install puts the tree down again
 	}
 
 	decision := "REUSED_EXISTING"
