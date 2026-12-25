@@ -513,8 +513,8 @@ if [[ -n "$LW" ]]; then
     D="$(mt_row_dir "wrapper_no_${tool}")"; mkdir -p "$D/wrap"; cp "$MT/wrapper-mise" "$D/wrap/mise"; mt_doctor "$LW" "$D" "$D/wrap:$D/bin"
     mt_check "safe's wrapper first on PATH and ${tool} missing: wrapper skipped and the manager behind it is asked" \
       '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
-    if [[ ! -e "$D/wrap/wrapper.log" ]] && { if [[ "$tool" == head ]]; then mt_started_ok "$D" 0; else mt_started_ok "$D" 8; fi; }; then
-      pass "doctor, version manager trust: ${tool} missing: safe's wrapper was never started$([[ "$tool" != head ]] || printf ', and the manager was not asked')"
+    if [[ ! -e "$D/wrap/wrapper.log" ]] && mt_started_ok "$D" 8; then
+      pass "doctor, version manager trust: ${tool} missing: safe's wrapper was never started, and the manager was asked as with it"
     else
       fail "doctor, version manager trust: ${tool} missing: wrapper=[$(cat "$D/wrap/wrapper.log" 2>/dev/null)] starts=[$(head -c 300 "$D/bin/started.log" 2>/dev/null)]"
     fi
@@ -638,12 +638,12 @@ BADMISE
         fail "ticket 2938: tools-report with ${tool} missing (CLAUDECODE=${cc_tag}): rc=${trc_j}/${trc_h} npm=$(jq -r '[.tools[]|select(.name=="npm")][0].path' <<<"$trj" 2>/dev/null) shim=$(jq -r '[.tools[]|select(.name=="npm")][0].path' <<<"$tr_shim" 2>/dev/null)"
       fi
 
-      # 20d. A gated command with a plain start tool missing refuses 100 before any lookup (neither wrapper nor real tool runs)
+      # 20d. A gated command needs none of these tools: it ends as it does with all of them, and the wrapper is not started
       rm -f "$LC/wrapper-ran.log" "$WC/real/real-npm.log"
       grc=0
       gerr="$(cd "$MT_PROJ" && env -i HOME="$RH" PATH="$WC_PATH" LANG=C ${cc:+CLAUDECODE=1} "$LC/safe" gate npm -- install -g somepkg@1.0.0 </dev/null 2>&1 >/dev/null)" || grc=$?
-      if [[ "$grc" == 100 && "$gerr" == "safe: BLOCKED — ${tool} is missing:"* && ! -e "$LC/wrapper-ran.log" && ! -e "$WC/real/real-npm.log" ]]; then
-        pass "ticket 2938: gated command with ${tool} missing (CLAUDECODE=${cc_tag}) refuses 100 before any lookup (neither wrapper nor real tool ran)"
+      if [[ "$grc" == 102 && "$gerr" == *"safe: BLOCKED npm install of somepkg@1.0.0"* && "$gerr" != *"is missing"* && ! -e "$LC/wrapper-ran.log" && ! -e "$WC/real/real-npm.log" ]]; then
+        pass "ticket 2938: gated command with ${tool} missing (CLAUDECODE=${cc_tag}): the same refusal as with it, neither the wrapper nor the real tool ran"
       else
         fail "ticket 2938: gated command with ${tool} missing (CLAUDECODE=${cc_tag}): rc=${grc} err=[${gerr}] wrap=[$(cat "$LC/wrapper-ran.log" 2>/dev/null)] real=[$(cat "$WC/real/real-npm.log" 2>/dev/null)]"
       fi

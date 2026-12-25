@@ -14,7 +14,7 @@ export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) a
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 . "$ROOT/tests/lib/safe-core.sh"
-LAYOUT_OF_THE_SUITE="$(safe_test_default_layout "$ROOT")"   # the programs this suite runs: a layout of its own (never bin/ of the checkout: that would use the checkout's shared dev roots)
+LAYOUT_OF_THE_SUITE="$(safe_test_default_layout "$ROOT")" || { echo "FAIL - the programs of the suite could not be laid out"; exit 1; }   # the programs this suite runs: a layout of its own (never bin/ of the checkout: that would use the checkout's shared dev roots)
 SAFE_RUN="$(safe_test_front "$LAYOUT_OF_THE_SUITE")/safe-run"
 PASS=0
 FAIL=0
@@ -22,11 +22,22 @@ FAIL=0
 pass() { printf 'ok - %s\n' "$1"; PASS=$((PASS + 1)); }
 fail() { printf 'FAIL - %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
-# The first program of a name on PATH, copied into <dir> with its own first two
-# lines (the interpreter and the marker) and a body that prints a mark.
+# The machine's wrapper of a tool: the first program of that name on PATH whose
+# second line is the tool's own marker. A session may put the real tool, or a
+# version manager's shim, before it: that order must not change the answer.
+wrapper_of() { # <tool>
+  local candidate second
+  while IFS= read -r candidate; do
+    second="$(head -n 2 -- "$candidate" 2>/dev/null | tr -d '\0' | tail -n 1)"
+    [[ "$second" != "# safe-gate-wrapper v1 tool=$1" ]] || { printf '%s\n' "$candidate"; return 0; }
+  done < <(type -aP "$1")
+  return 1
+}
+# That wrapper, copied into <dir> with its own first two lines (the interpreter
+# and the marker) and a body that prints a mark.
 stand_in() { # <dir> <tool>
   local found
-  found="$(command -v "$2")" || return 1
+  found="$(wrapper_of "$2")" || return 1
   mkdir -p "$1" || return 1
   { head -n 2 -- "$found" | tr -d '\0'; printf '\nprintf "STARTED %%s\\n" "$*"\n'; } > "$1/$2" 2>/dev/null
   chmod +x "$1/$2"

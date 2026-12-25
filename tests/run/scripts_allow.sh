@@ -1044,7 +1044,7 @@ cat > "$tmp/f3-tools/mise" <<'SH'
 state="${F3_STATE_DIR:-}"
 case "${1:-}" in
   ls|env) printf '{}\n'; exit 0 ;;
-  config) printf '[]\n'; exit 0 ;;
+  config) [[ "$2" != ls ]] || printf '[]\n'; exit 0 ;;
   settings|which|plugins) exit 0 ;;
 esac
 # The compiled gate has mise start npm's own gate, which starts npm.

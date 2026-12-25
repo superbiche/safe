@@ -341,12 +341,12 @@ ended_by_the_deadline && pass 'a stalled reader is ended by its deadline' || fai
 [[ -z "$(ls -A "$CALL_DIR" | grep -v '^progress$')" && -z "$(ls -A "$CALL_TMP")" ]] && pass 'the call'"'"'s private directory and the temporary directory hold nothing afterwards' || fail "scratch left behind: $(ls -A "$CALL_DIR" "$CALL_TMP")"
 lane_call reflect-then-stall "$two_roots" 4 SOCKET_SECURITY_API_TOKEN="$MARKER" MOCK_SOCKET_STALL_NAME=fixture
 if ended_by_the_deadline && ! grep -rqF "$MARKER" "$CASE" "$CALL_TMP" 2>/dev/null && [[ -z "$(ls -A "$CALL_TMP")" ]]; then pass 'the reflected marker is on no file after a deadline'; else fail "marker after a deadline (rc=$CALL_RC)"; fi
-# completed results survive a later root's stall: the block read first is kept, the unfinished root is unavailable
+# one call reads every root: when it stalls, no root has an answer and none is clear
 lane_call malware "$two_roots" 12 MOCK_SOCKET_STALL_NAME=other
 if ended_by_the_deadline; then
   printf '[]' > "$CASE/untied.json"
   "$LANE_CALL" socket_roots_doc "$CASE/req.json" "$CASE/out.json" "$CASE/doc.json" "the Socket evidence reader ran out of time" "$CALL_DIR/progress" "$CASE/untied.json" "$SAFE_TEST_CORE"
-  [[ "$(jq -r '[.roots[] | "\(.name)=\(.outcome)"] | join(",")' "$CASE/doc.json")" == "fixture=blocked,other=unavailable" ]] && pass 'a block classified before a later root stalls survives; only the unfinished root is unavailable' || fail "progress: $(cat "$CASE/doc.json") / $(cat "$CALL_DIR/progress")"
+  [[ "$(jq -r '[.roots[] | "\(.name)=\(.outcome)"] | join(",")' "$CASE/doc.json")" == "fixture=unavailable,other=unavailable" ]] && pass 'a call that stalls leaves every root unavailable, never clear' || fail "a stalled call: $(cat "$CASE/doc.json")"
 else
   fail "stall after a block: rc=$CALL_RC $(cat "$CASE/call.err")"
 fi

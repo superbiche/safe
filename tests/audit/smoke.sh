@@ -29,8 +29,8 @@ require jq
 require curl
 require tar
 
-bash -n "$INSTALL"
-pass "the installer is valid Bash"
+bash -n "$ROOT/install.sh" && bash -n "$ROOT/uninstall.sh"
+pass "the installer and the uninstaller are valid Bash"
 
 help_output="$("$SAFE_AUDIT" --help)"
 grep -q 'safe audit capabilities \[--json\]' <<<"$help_output" || fail "help omits capabilities"

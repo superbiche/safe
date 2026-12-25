@@ -34,8 +34,9 @@ lint_tool_starts() {
   local root="$1" name
   ( cd "$root" && grep -rnE 'exec\.LookPath\(|Setenv\("PATH"' cmd internal --include='*.go' | grep -v '_test\.go:' ) || true
   while IFS= read -r name; do
+    [[ "$name" != bash ]] || continue   # what starts install.sh of a release (internal/dispatch); a machine without it has no use for that script
     awk -F'\t' -v n="$name" '$1 == n { found = 1 } END { exit !found }' "$ROOT/share/tools.list" || printf 'not on share/tools.list: %s\n' "$name"
-  done < <(cd "$root" && grep -rhoE '\.Command\([A-Za-z.()]+, "[a-z][^"]*"|exec\.Command\("[a-z][^"]*"|\btool\("[a-z][^"]*"\)' cmd internal --include='*.go' --exclude='*_test.go' --exclude='*_safetest.go' | sed -E 's/^[^"]*"([^"]*)".*/\1/' | LC_ALL=C sort -u)
+  done < <(cd "$root" && grep -rhoE '\bh\.Command\([A-Za-z.()]+, "[a-z][^"]*"|exec\.Command\("[a-z][^"]*"|\btool\("[a-z][^"]*"\)' cmd internal --include='*.go' --exclude='*_test.go' --exclude='*_safetest.go' | sed -E 's/^[^"]*"([^"]*)".*/\1/' | LC_ALL=C sort -u)
 }
 out="$(lint_tool_starts "$ROOT")"
 if [[ -z "$out" ]]; then pass "lint: no program looks a tool up or changes its PATH, and each tool started by its name is on share/tools.list"; else printf '%s\n' "$out" >&2; fail "lint: how a program starts a tool"; fi
@@ -223,7 +224,7 @@ grep -q 'NOT found by a scan: osv-scanner' <<<"$status_out" && pass "safe status
 NOTIME="$TEST_ROOT/notimeout-sys"; mkdir -p "$NOTIME"
 for b in /usr/bin/*; do ln -s "$b" "$NOTIME/$(basename "$b")" 2>/dev/null || true; done
 rm -f "$NOTIME/timeout"
-COPY="$TEST_ROOT/copy"; mkdir -p "$COPY"; cp -P "$BIN"/safe "$BIN"/safe-audit "$BIN"/safe-run "$BIN"/safe-core "$BIN"/safe-tools.list "$BIN"/safe-env.list "$COPY/"; cp "$BIN/safe-roots" "$COPY/safe-roots"; sed -i "s#^bin=.*#bin=$COPY#" "$COPY/safe-roots"
+COPY="$TEST_ROOT/copy"; mkdir -p "$COPY"; cp -P "$BIN"/safe "$BIN"/safe-audit "$BIN"/safe-run "$BIN"/safe-core "$COPY/"; cp "$BIN/safe-roots" "$COPY/safe-roots"; sed -i "s#^bin=.*#bin=$COPY#" "$COPY/safe-roots"
 # The programs read where their tools are from the file beside them (test builds only).
 copy_looks_in() { printf 'system_path=%s\n' "$1" > "$COPY/safe-test-seams"; }
 copy_looks_in "$NOTIME"

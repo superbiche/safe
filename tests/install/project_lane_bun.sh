@@ -2,9 +2,9 @@
 # Hermetic suite: the project lane for Bun, with the real Bun of this machine.
 #
 # Bun runs for real, against the registry of tests/lib/js_registry.py behind the HTTPS proxy of tests/lib/https_front.py: it keeps its public
-# registry, and no request leaves the machine. The auditor is a stand-in that answers what a case gives it. A command starts at the real
-# wrapper (`safe gate bun`); the Bash gate of the layout hands it to the compiled lane (cmd/safe-core/bun_lane_safetest.go), and what the lane
-# hands over ends in a status of the suite's own (LEFT). Only the case of the operator's terminal has one.
+# registry, and no request leaves the machine. The auditor is a stand-in that answers what a case gives it. A command starts at the lane
+# alone (cmd/safe-core/bun_lane_safetest.go), where what the lane hands over ends in a status of the suite's own (LEFT); the case `gate` starts
+# at the gate. Only the case of the operator's terminal has one.
 #
 # Nothing is installed: a version that is not on the machine is not tested, and the suite says so. The newest Bun runs every case, the oldest
 # one the lane follows the cases of SHORT.
@@ -67,22 +67,6 @@ fi
 
 await() { local tries; for (( tries = 0; tries < 400; tries++ )); do [[ -s "$1" ]] && return 0; sleep 0.05; done; return 1; }
 
-# lane_alone: the Bash gate of the layout hands bun to the lane, and nothing takes what the lane leaves.
-lane_alone() {
-  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-bun-lane"
-  : > "${LAYOUT}/safe-bun-lane.bash"
-  rm -f "${LAYOUT}/safe-gate-lib.sh"
-  install -m 0644 "${ROOT}/lib/gate-lib.sh" "${LAYOUT}/safe-gate-lib.sh"
-  cat >> "${LAYOUT}/safe-gate-lib.sh" <<'LANE'
-safe_gate_npm_like() {
-  local status=0
-  shift
-  safe_exec_delegate "${SAFE_DIR}/safe-bun-lane" "$@" || status=$?
-  exit "${status}"
-}
-LANE
-}
-
 # setup <case>: a layout, a registry and an empty project. Sets CASE, LAYOUT, PROJ, USER_HOME, CONFIG and AUDIT.
 setup() {
   CASE="${WORK}/$1" PROJ="${WORK}/$1/project" USER_HOME="${WORK}/$1/home" CONFIG="${WORK}/$1/roots/config/run/config.json" AUDIT="${WORK}/$1/audit.json"
@@ -90,8 +74,10 @@ setup() {
   mkdir -p "${PROJ}" "${USER_HOME}" "${CONFIG%/*}"
   printf '{"install":{"cooldown_days":3}}\n' > "${CONFIG}"
   mkdir -p "${CASE}/bin" && cp "${BUN}" "${CASE}/bin/bun"
-  LAYOUT="$(SAFE_TEST_PORT="${PORT:-}" safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
-  if [[ -z "${PORT:-}" ]]; then lane_alone; fi
+  LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
+  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-bun-lane"
+  : > "${LAYOUT}/safe-bun-lane.bash"
+  START=("${LAYOUT}/safe-bun-lane")
   printf '{}' > "${CASE}/packages.json"
   printf '{"advisories":{},"blocklist":[],"socket":{},"gaps":[]}' > "${AUDIT}"
   # The writer of the operator's stores is the real one.
@@ -138,12 +124,12 @@ caller() {
     HTTPS_PROXY="http://127.0.0.1:$(cat "${CASE}/front.port")" NODE_EXTRA_CA_CERTS="${TLS}/ca.pem" ${MORE_ENV[@]+"${MORE_ENV[@]}"} "$@"
 }
 # lane <bun words>: through the wrapper, in the project. Sets RC and OUT.
-lane() { OUT="$(cd "${PROJ}/${IN:-}" && caller "${LAYOUT}/safe" gate bun -- "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- bun $*: ${RC}" "${OUT}"; }
+lane() { OUT="$(cd "${PROJ}/${IN:-}" && caller "${START[@]}" "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- bun $*: ${RC}" "${OUT}"; }
 # at_terminal <answers> <bun words>: the same at an operator's terminal, a pty that is fed the answers. Its output is in OUT too.
 at_terminal() {
   printf '%s' "$1" > "${CASE}/answers"
   shift
-  OUT="$(cd "${PROJ}" && caller bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${CASE}/answers"'"' bash "${LAYOUT}/safe" gate bun -- "$@" 2>&1)"
+  OUT="$(cd "${PROJ}" && caller bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${CASE}/answers"'"' bash "${START[@]}" "$@" 2>&1)"
   RC=$?
   [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- at a terminal: bun $*: ${RC}" "${OUT}"
 }
@@ -602,9 +588,10 @@ case_terminal() {
   expect "a form the lane does not cover, on the one-shot route" "${LEFT}" "run this command on the one-shot route?"
 }
 
-# The compiled gate, with the lane in front of its ordinary gate for bun.
+# The gate, with the lane in front of the ordinary gate for bun.
 case_gate() {
-  PORT=safe setup gate && repair_project
+  setup gate && repair_project
+  START=("${LAYOUT}/safe" gate bun --)
   lane add fixme@1.0.1 left@1.0.0
   expect "the gate judges an update by what it introduces" 0 "safe: project lane: advisories: 1 fixed, 1 already present (highest: critical), 0 introduced"
   same "and installs it" "$(version_of node_modules/fixme)" 1.0.1
