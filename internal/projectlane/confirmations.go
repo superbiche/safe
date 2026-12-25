@@ -11,7 +11,6 @@ import (
 //   - a typed override of a malice signal on an exact artifact (never recorded, whatever happens next);
 //   - the deliberate confirmation of missing evidence (the advisory reading, the baseline or a publish time could not be
 //     read), for this command, recording nothing;
-//   - a named root's Socket result accepted for this command (an audit infrastructure outage on its Socket reading).
 //
 // Everything else the operator accepts at the terminal is RECORDED when it is given, by today's writers, and reaches the
 // decision as a standing acceptance on the next reading of the stores.
@@ -24,7 +23,6 @@ type Confirmations struct {
 	SchemaVersion int        `json:"schema_version"`
 	Malice        []Identity `json:"malice"`
 	EvidenceGap   bool       `json:"evidence_gap"`
-	Socket        []Identity `json:"socket"`
 	// PrivateReview holds per-command confirmations for private_origin_review
 	// items (conflicting origins, bundled private package). Never recorded.
 	PrivateReview []Identity `json:"private_review,omitempty"`
@@ -209,18 +207,6 @@ func outstandingClasses(report Report, in Input) []OutstandingClass {
 						Detail: "published " + wait.Published + ", installable " + wait.Installable})
 				}
 			}
-		case ClassSocketRoot:
-			if report.Socket != nil {
-				for _, root := range report.Socket.Roots {
-					// a Socket BLOCK is malice and nothing else: it never belongs to this class
-					if root.Cleared || root.Outcome == SocketBlocked {
-						continue
-					}
-					causes := rootCausesOf(in, root.Name, root.Version)
-					entry.Items = append(entry.Items, OutstandingItem{Name: root.Name, Version: root.Version, Host: hostOf(root.Name, root.Version),
-						Advisories: causes, Carried: []string{}, Outcome: root.Outcome, Detail: root.Line, Root: true, Class: class.Class})
-				}
-			}
 		case ClassPrivateReview:
 			for _, item := range report.PrivateReview {
 				if item.Confirmed {
@@ -250,17 +236,6 @@ func outstandingClasses(report Report, in Input) []OutstandingClass {
 		out = append(out, entry)
 	}
 	return out
-}
-
-func rootCausesOf(in Input, name, version string) []string {
-	if in.Socket != nil {
-		for _, root := range in.Socket.Roots {
-			if root.Name == name && root.Version == version && root.Causes != nil {
-				return root.Causes
-			}
-		}
-	}
-	return []string{}
 }
 
 func firstNonEmpty(values ...string) string {

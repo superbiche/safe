@@ -81,7 +81,7 @@ func (r *Run) readSocketCache(target projectlane.Graph) projectlane.SocketEviden
 }
 
 func noSocketEvidence() projectlane.SocketEvidence {
-	return projectlane.SocketEvidence{SchemaVersion: projectlane.SocketSchema, Informs: true, Roots: []projectlane.SocketRoot{}, CachedBlocks: []projectlane.SocketBlock{}, Untied: []projectlane.SocketUntied{}}
+	return projectlane.SocketEvidence{SchemaVersion: projectlane.SocketSchema, Roots: []projectlane.SocketRoot{}, CachedBlocks: []projectlane.SocketBlock{}, Untied: []projectlane.SocketUntied{}}
 }
 
 // cachedBlocks reads the cache reader's answer about the asked artifacts (none

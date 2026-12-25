@@ -551,27 +551,15 @@ func TestFollowedClosureAllowanceClearingRules(t *testing.T) {
 		t.Fatalf("(d) named root (Releases.Root) wait cleared by closure allowance: %+v", r.Outcome)
 	}
 
-	// (e) NEVER clears any Socket outcome (adverse, consent_required, pending).
-	for _, out := range []string{SocketAdverse, SocketConsentRequired, SocketPending} {
-		r = Decide(Input{
-			Target:   graphOf(t, pkgs("dep", "1.0.0")),
-			Evidence: evidenceOf(read("dep", "1.0.0")).accepting(Acceptance{Kind: AcceptFollowedClosure, Name: "dep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-1"}, Causes: []string{"release_too_new"}}),
-			Socket:   socketOf(sroot("dep", "1.0.0", out)),
-		})
-		if r.Outcome.Status != "stopped" || r.Outcome.Class != ClassSocketRoot {
-			t.Fatalf("(e) socket %s cleared by closure allowance: %+v", out, r.Outcome)
-		}
-	}
-
-	// (f) NEVER clears blocking advisory, malice, missing evidence, or non-default host.
+	// (e) NEVER clears blocking advisory, malice, missing evidence, or non-default host.
 	if r = Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: evidenceOf(read("dep", "1.0.0", hit("GHSA-c", SeverityCritical))).accepting(closureAdv("dep", "1.0.0", "GHSA-c")), Socket: socketOf()}); r.Outcome.Class != ClassBlockingAdvisory {
-		t.Fatalf("(f) blocking advisory cleared: %+v", r.Outcome)
+		t.Fatalf("(e) blocking advisory cleared: %+v", r.Outcome)
 	}
 	if r = Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: evidenceOf(read("dep", "1.0.0", mal("MAL-1"))).accepting(closureAdv("dep", "1.0.0", "GHSA-1")), Socket: socketOf()}); r.Outcome.Class != ClassMalice {
-		t.Fatalf("(f) malice cleared: %+v", r.Outcome)
+		t.Fatalf("(e) malice cleared: %+v", r.Outcome)
 	}
 	if r = Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: evidenceOf(gap("dep", "1.0.0")).accepting(closureAdv("dep", "1.0.0", "GHSA-1")), Socket: socketOf()}); r.Outcome.Class != ClassMissingEvidence {
-		t.Fatalf("(f) missing evidence cleared: %+v", r.Outcome)
+		t.Fatalf("(e) missing evidence cleared: %+v", r.Outcome)
 	}
 	mirrorTarget := map[string]map[string]any{"node_modules/dep": with(entry("dep", "1.0.0"), map[string]any{"resolved": "https://mirror.example/dep/-/dep-1.0.0.tgz"})}
 	if r = Decide(Input{
@@ -580,17 +568,17 @@ func TestFollowedClosureAllowanceClearingRules(t *testing.T) {
 		Evidence:      evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh))).accepting(Acceptance{Kind: AcceptFollowedClosure, Name: "dep", Version: "1.0.0", Host: "mirror.example", Advisories: []string{"GHSA-1"}, Causes: []string{}}),
 		Socket:        socketOf(),
 	}); r.Outcome.Class != ClassAdverseAdvisory {
-		t.Fatalf("(f) non-default host cleared: %+v", r.Outcome)
+		t.Fatalf("(e) non-default host cleared: %+v", r.Outcome)
 	}
 
-	// (g) Bundled member: cleared ONLY by closure allowance on covering artifact, never on bundled member name.
+	// (f) Bundled member: cleared ONLY by closure allowance on covering artifact, never on bundled member name.
 	bundled := bundledGraph("cover", "inner")
 	bundEv := evidenceOf(read("cover", "2.0.0"), read("inner", "2.0.0", hit("GHSA-b", SeverityHigh)))
 	if r = Decide(Input{Target: graphOf(t, bundled), Evidence: bundEv.accepting(closureAdv("inner", "2.0.0", "GHSA-b")), Socket: socketOf()}); r.Outcome.Status == "clear" {
-		t.Fatalf("(g) closure allowance on bundled member cleared covering bytes: %+v", r.Outcome)
+		t.Fatalf("(f) closure allowance on bundled member cleared covering bytes: %+v", r.Outcome)
 	}
 	if r = Decide(Input{Target: graphOf(t, bundled), Evidence: bundEv.accepting(closureAdv("cover", "2.0.0", "GHSA-b")), Socket: socketOf()}); r.Outcome.Status != "clear" {
-		t.Fatalf("(g) closure allowance on covering artifact did not clear: %+v", r.Outcome)
+		t.Fatalf("(f) closure allowance on covering artifact did not clear: %+v", r.Outcome)
 	}
 }
 
@@ -662,7 +650,7 @@ func TestFollowedClosureConfirmationClearsNothingWithoutTheSocketDocument(t *tes
 		ev := evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh))).accepting(accept(AcceptLocalExact, "dep", "1.0.0"))
 		ev.Answered = ans
 		return Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: ev, Socket: socket,
-			Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: ans}})
+			Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Answered: ans}})
 	}
 	if r := origin(socketOf()); r.Outcome.Status != "clear" || len(r.ConfirmedClosureRecords) != 1 {
 		t.Fatalf("with a Socket document that names nothing: outcome=%+v records=%+v", r.Outcome, r.ConfirmedClosureRecords)

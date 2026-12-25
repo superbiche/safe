@@ -586,7 +586,7 @@ if (( LAST_RC == 0 )) \
   && ! grep -E '^NPM_AUDIT_FILE' "${LOG}" | grep -qE '@corp/lib|@corp/app|bundled-priv-helper|\.npmrc' \
   && grep -E '^SYFT_FILE' "${LOG}" | grep -q 'composer\.lock' \
   && ! grep -E '^SYFT_FILE' "${LOG}" | grep -qE "${names_for_syft}" \
-  && grep -q "^COMPOSER_AUDIT	${PROJ}	" "${LOG}"; then
+  && grep -q '^COMPOSER_AUDIT	' "${LOG}" && ! grep -q "^COMPOSER_AUDIT	${PROJ}	" "${LOG}"; then
   pass "c1_trusted: install binds trusted private artifact, logs ALLOWED_VIA_PRIVATE_REGISTRY + JSONL, filters npm scanners while reporting composer critical"
 else
   fail "c1_trusted: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr") log=$(cat "${LOG}")"

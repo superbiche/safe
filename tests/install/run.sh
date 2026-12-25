@@ -8664,7 +8664,7 @@ case_project_lane_report_says_what_was_judged() {
   [[ "$(jq -r .lockfiles.baseline_sha256 "${file}")" == "${old}" && "$(jq -r .lockfiles.target_sha256 "${file}")" != "${old}" ]] || { fail "$FUNCNAME: the digests of a dry run: $(jq -c .lockfiles "${file}")"; return; }
   [[ "$(jq -r '[.decision.difference.listed, (.decision.difference.added | map(.name + "@" + (.versions | join(","))) | join(",")), (.decision.difference.introduced | map(.name + "@" + .version + "@" + .host + ":" + .reason) | join(","))] | join(" ")' "${file}")" \
      == "true clean@2.0.0 clean@2.0.0@registry.npmjs.org:new" ]] || { fail "$FUNCNAME: the differential: $(jq -c .decision.difference "${file}")"; return; }
-  [[ "$(jq -r '.decision.classes | map(.class) | join(",")' "${file}")" == malice,blocking_advisory,adverse_advisory,wait,socket_root,missing_evidence ]] || { fail "$FUNCNAME: the classes: $(jq -c .decision.classes "${file}")"; return; }
+  [[ "$(jq -r '.decision.classes | map(.class) | join(",")' "${file}")" == malice,blocking_advisory,adverse_advisory,wait,missing_evidence ]] || { fail "$FUNCNAME: the classes: $(jq -c .decision.classes "${file}")"; return; }
   # a Socket block on a named root is in the document as one
   scan_prepare "lane-report-socket"
   SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"blocked"}' scan_run

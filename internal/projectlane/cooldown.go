@@ -408,9 +408,9 @@ func waitClass(report CooldownReport) ClassOutcome {
 	return outcome
 }
 
-// tolerates finds the operator's standing tolerance for one artifact: it clears a wait or a Socket result only when
-// EVERY cause of the item is one it lists (today's install.auto_allow_tolerate rule). An item with no cause (a consent
-// ask, a pending score) is not a WARN, so a tolerance never covers it.
+// tolerates finds the operator's standing tolerance for one artifact: it clears an item only when EVERY cause of
+// the item is one it lists (the ordinary gate's install.auto_allow_tolerate rule). An item with no cause is not a WARN, so
+// a tolerance never covers it.
 func tolerates(occurrence Occurrence, doc Evidence, target Graph, causes []string) (string, bool) {
 	if len(causes) == 0 {
 		return "", false

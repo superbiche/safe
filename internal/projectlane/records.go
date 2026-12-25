@@ -113,8 +113,6 @@ func recordsFor(report Report, in Input, evidence evidenceIndex) []RecordItem {
 		}
 		switch {
 		case root.Outcome == SocketClear:
-		case onlyTolerance(root.ClearedBy):
-			tolerated = true
 		default:
 			continue // cleared by another authority, or confirmed at a terminal (1684): not this ticket's record
 		}
@@ -181,7 +179,7 @@ func ownEvidence(doc Evidence) Evidence {
 
 // adverseSignal is one adverse signal on an exact identity, as the operator's own authority may clear it: never (malice, a
 // blocking advisory, a Socket block), or as the decision clears its class: by an approval given for that class and, where
-// the signal has causes (an adverse Socket outcome, a wait), by a standing tolerance that lists them.
+// the signal has causes (an adverse Socket result, a wait), by a standing tolerance that lists them.
 type adverseSignal struct {
 	never      bool
 	clearClass string
@@ -240,7 +238,7 @@ func adverseIdentities(report Report, in Input) []AdverseItem {
 		}
 	}
 	if report.Socket != nil {
-		// the causes a tolerance has to list are the reading's own (judgeSocket clears an adverse root with them)
+		// the causes a tolerance has to list are the reading's own
 		rootCauses := map[Identity][]string{}
 		if in.Socket != nil {
 			for _, root := range in.Socket.Roots {
@@ -252,7 +250,7 @@ func adverseIdentities(report Report, in Input) []AdverseItem {
 			case SocketBlocked:
 				add(root.Name, root.Version, adverseSignal{never: true})
 			case SocketAdverse:
-				add(root.Name, root.Version, adverseSignal{clearClass: ClassSocketRoot, causes: rootCauses[Identity{Name: root.Name, Version: root.Version}]})
+				add(root.Name, root.Version, adverseSignal{causes: rootCauses[Identity{Name: root.Name, Version: root.Version}]})
 			}
 		}
 	}
@@ -339,13 +337,6 @@ func wantedAcceptances(report Report, in Input) []WantedAcceptance {
 			}
 		}
 	}
-	if report.Socket != nil {
-		for _, root := range report.Socket.Roots {
-			if !root.Cleared {
-				add(root.Name, root.Version)
-			}
-		}
-	}
 	out := make([]WantedAcceptance, 0, len(wanted))
 	for k, ids := range wanted {
 		out = append(out, WantedAcceptance{Name: k.name, Version: k.version, Host: k.host, BlockingAdvisories: sortedIDs(ids)})
@@ -369,7 +360,7 @@ func commandExcluded(report Report, in Input) bool {
 	if in.Confirmations.EvidenceGap && len(report.Coverage) > 0 {
 		return true
 	}
-	if len(in.Confirmations.Socket) > 0 || len(in.Confirmations.PrivateReview) > 0 {
+	if len(in.Confirmations.PrivateReview) > 0 {
 		return true
 	}
 	for _, item := range report.Malice {
@@ -394,8 +385,11 @@ type ConfirmedRecord struct {
 	GateExit int    `json:"gate_exit"`
 }
 
-var confirmedTokenRank = map[string]int{"WARN_TTY_OVERRIDE": 3, "GO_PENDING_CONFIRMED": 2, "GO_SOCKET_DECLINED": 1}
-var confirmedTokenExit = map[string]int{"WARN_TTY_OVERRIDE": 10, "GO_PENDING_CONFIRMED": 14, "GO_SOCKET_DECLINED": 13}
+// The one token of a confirmed record, and the exit of the ordinary gate it stands for.
+const (
+	confirmedToken = "WARN_TTY_OVERRIDE"
+	confirmedExit  = 10
+)
 
 // confirmedRecordsFor lists, from the FINAL decision, the named roots the operator confirmed that may be recorded after a
 // verified publication: introduced by this command, a public registry artifact, named (it has a Socket row), not rested on a
@@ -444,11 +438,6 @@ func confirmedRecordsFor(report Report, in Input, evidence evidenceIndex) []Conf
 				}
 			}
 		}
-		for _, root := range report.Socket.Roots {
-			if _, carried := bytes[Identity{Name: root.Name, Version: root.Version}]; carried && followed(root.ClearedBy) {
-				return true
-			}
-		}
 		return false
 	}
 	blockSet := map[string]struct{}{}
@@ -478,9 +467,9 @@ func confirmedRecordsFor(report Report, in Input, evidence evidenceIndex) []Conf
 			answeredAdverse[Identity{Name: answer.Name, Version: answer.Version}] = struct{}{}
 		}
 	}
-	best := map[Identity]string{}
+	confirmed := map[Identity]struct{}{}
 	for _, answer := range in.Evidence.Answered {
-		if answer.Token == "" {
+		if answer.Token != confirmedToken {
 			continue
 		}
 		identity := Identity{Name: answer.Name, Version: answer.Version}
@@ -488,11 +477,9 @@ func confirmedRecordsFor(report Report, in Input, evidence evidenceIndex) []Conf
 		if !named {
 			continue
 		}
-		// A named root whose Socket reading was rate-limited or unavailable and passed on a command override (not a
-		// standing tolerance) never produces a confirmed record (2026-10-13 ruling: never infra-outage or rate-limit
-		// command overrides). Where Socket only informs, nobody was asked about any other result either: a record rests on a
-		// clear one.
-		if (root.Outcome == SocketRateLimited || root.Outcome == SocketUnavailable || in.Socket.Informs && root.Outcome != SocketClear) && !onlyTolerance(root.ClearedBy) {
+		// Nobody was asked about a Socket result that is not clear: a record rests on a clear one (2026-10-13 ruling: never
+		// on an infrastructure outage or a rate limit).
+		if root.Outcome != SocketClear {
 			continue
 		}
 		if _, isNew := introduced[identity]; !isNew {
@@ -521,12 +508,10 @@ func confirmedRecordsFor(report Report, in Input, evidence evidenceIndex) []Conf
 		if !rootBytesEligible(in, evidence, blockSet, identity, host, needsPublishTime, published, accepted) {
 			continue
 		}
-		if confirmedTokenRank[answer.Token] > confirmedTokenRank[best[identity]] {
-			best[identity] = answer.Token
-		}
+		confirmed[identity] = struct{}{}
 	}
-	for identity, token := range best {
-		out = append(out, ConfirmedRecord{Name: identity.Name, Version: identity.Version, Token: token, GateExit: confirmedTokenExit[token]})
+	for identity := range confirmed {
+		out = append(out, ConfirmedRecord{Name: identity.Name, Version: identity.Version, Token: confirmedToken, GateExit: confirmedExit})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Name != out[j].Name {

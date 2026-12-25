@@ -441,7 +441,7 @@ func TestAClearDecisionLeavesNothingAtStake(t *testing.T) {
 		report := projectlane.Report{Baseline: projectlane.BaselineStatus{Source: "graph"}, Bindability: projectlane.Bindability{Bound: true},
 			Cooldown: &projectlane.CooldownReport{}, Socket: &projectlane.SocketReport{}, Bundles: &projectlane.BundleReport{},
 			Outcome: projectlane.Outcome{Status: "clear"}}
-		for _, class := range []string{"adverse_advisory", "blocking_advisory", "malice", "missing_evidence", "socket_root", "wait"} {
+		for _, class := range []string{"adverse_advisory", "blocking_advisory", "malice", "missing_evidence", "wait"} {
 			report.Classes = append(report.Classes, projectlane.ClassOutcome{Class: class})
 		}
 		return report

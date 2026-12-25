@@ -73,7 +73,7 @@ type Input struct {
 	// is not judged and the report has no wait class).
 	Releases *Releases
 	// Socket is the Socket evidence of the named roots and the cached blocks (nil:
-	// Socket is not judged and the report has no socket_root class).
+	// Socket is not judged).
 	Socket *SocketEvidence
 	// Bundles is the reading of the bundled entries in the tarballs that carry them (nil: they are not judged and the report has
 	// no bundles member, which the gate refuses).
@@ -272,7 +272,6 @@ const (
 	GapAdvisoryReading    = "advisory_reading"
 	GapPublishTime        = "publish_time"
 	GapSocketUntied       = "socket_untied"
-	GapSocketCache        = "socket_cache"
 	GapBaselineUnreadable = "baseline_unreadable"
 	GapBlocklist          = "blocklist"
 	GapBundle             = "bundle"
@@ -366,18 +365,14 @@ func Decide(in Input) Report {
 	for i := range report.Malice {
 		report.Malice[i].Overridden = in.Confirmations.maliceOverridden(report.Malice[i])
 	}
-	var socketClass *ClassOutcome
 	if in.Socket != nil {
-		blocks, socketReport, class := judgeSocket(in)
+		blocks, socketReport := judgeSocket(in)
 		report.Malice = append(report.Malice, blocks...)
 		sortMalice(report.Malice)
-		report.Socket, socketClass = &socketReport, &class
+		report.Socket = &socketReport
 		for _, untied := range in.Socket.Untied {
 			report.Coverage = append(report.Coverage, CoverageGap{Name: "", Version: "", Sides: []string{"target"},
 				Gap: "socket root not tied: " + untied.Name + "@" + untied.Version + " names no package the projected lockfile holds", Cause: GapSocketUntied})
-		}
-		if in.Socket.CacheGap != "" && !in.Socket.Informs {
-			report.Coverage = append(report.Coverage, CoverageGap{Name: "", Version: "", Sides: []string{"target"}, Gap: "socket cache not read: " + in.Socket.CacheGap, Cause: GapSocketCache})
 		}
 	}
 
@@ -427,9 +422,6 @@ func Decide(in Input) Report {
 		report.Cooldown = &cooldown
 		report.Classes = append(report.Classes, waitClass(cooldown))
 	}
-	if socketClass != nil {
-		report.Classes = append(report.Classes, *socketClass)
-	}
 	if len(report.PrivateReview) > 0 {
 		report.Classes = append(report.Classes, ClassOutcome{
 			Class: ClassPrivateReview, Exit: ExitOperator, AtStake: len(report.PrivateReview), Outstanding: unconfirmedPrivateReviews(report.PrivateReview),
@@ -456,7 +448,7 @@ func Decide(in Input) Report {
 	if !report.Bindability.Bound {
 		report.Outcome = Outcome{Status: "unbound", Exit: ExitOperator}
 	}
-	report.Unjudged = report.GapConfirmed || ((len(in.Confirmations.Socket) > 0 || len(in.Confirmations.PrivateReview) > 0) && report.Outcome.Status == "clear")
+	report.Unjudged = report.GapConfirmed || (len(in.Confirmations.PrivateReview) > 0 && report.Outcome.Status == "clear")
 	report.Records = recordsFor(report, in, evidence)
 	report.ConfirmedRecords = confirmedRecordsFor(report, in, evidence)
 	report.ConfirmedClosureRecords, report.SkippedClosureRecords = confirmedClosureRecordsFor(report, in, evidence)

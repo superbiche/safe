@@ -137,7 +137,7 @@ through() {
   [[ -z "${doc}" ]] || class="$(jq -r 'if .end == "refused" then .decision.outcome.class else "" end' "${doc}")"
   case "${class}" in
     malice|blocking_advisory|adverse_advisory|wait) row "${name}" "${step}" ruled "${class}: ${last}" ;;
-    missing_evidence|socket_root) row "${name}" "${step}" evidence "exit ${rc}: ${last}" ;;
+    missing_evidence) row "${name}" "${step}" evidence "exit ${rc}: ${last}" ;;
     *) row "${name}" "${step}" FAIL "exit ${rc}: ${last}"
        grep -vE '^safe: project lane: (advisories|evidence|cooldown|socket|baseline|project scan)' "${err}" | tail -n 25 | cut -c1-300 | sed 's/^/    /' ;;
   esac
