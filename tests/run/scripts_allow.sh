@@ -1047,8 +1047,13 @@ state="${F3_STATE_DIR:-}"
 case "${1:-}" in
   ls|env) printf '{}\n'; exit 0 ;;
   config) [[ "$2" != ls ]] || printf '[]\n'; exit 0 ;;
-  settings|which) exit 0 ;;
+  settings|which|plugins) exit 0 ;;
 esac
+# The compiled gate has mise start npm's own gate, which starts npm.
+if [[ "$1" == exec && "$*" == *"/safe gate npm -- "* ]]; then
+  while [[ "$1" != -- ]]; do shift; done
+  exec "${@:2}"
+fi
 {
   printf 'mise_args=%s\n' "$*"
   printf 'mise_ignore_scripts=%s\n' "${npm_config_ignore_scripts-unset}"
@@ -1502,7 +1507,8 @@ pass "F3 full wrapper: missing cli layer, failing second call, project layer, un
 printf 'globalconfig=${POLICY_FILE}\n' > "$tmp/f3-op-home/.npmrc"
 f3_reset_state
 out_both="$(run_f3_gate mise "POLICY_FILE=$tmp/f3-global/false.npmrc" -- exec -- npm rebuild ./node_modules/dep 2>&1)" || fail "F3.6 mise failed: $out_both"
-grep -q '^mise_ignore_scripts=true$' "$F3_STATE/mise-delegate.log" || fail "F3.6 mise exec must hold ignore_scripts=true: $(cat "$F3_STATE/mise-delegate.log")"
+if [[ -f "$F3_STATE/mise-delegate.log" ]]; then f3_held="$(cat "$F3_STATE/mise-delegate.log")"; else f3_held="$(cat "$F3_STATE/delegate.log")"; fi
+grep -Eq '^(mise|delegate)_ignore_scripts=true$' <<<"$f3_held" || fail "F3.6 mise exec must hold ignore_scripts=true: $f3_held"
 grep -Fq "$tmp/f3-op-home/.npmrc" <<<"$out_both" || fail "F3.6 mise exec notice must name user file: $out_both"
 pass "F3 full wrapper: mise exec -- npm rebuild applies interpolation hold and notice"
 

@@ -127,6 +127,10 @@ The same lane runs in front of the yarn gate for Yarn 3.3 to 4 (`internal/lane/y
 The same lane runs in front of the bun gate for Bun 1.4 and 1.5 with a text lockfile (`internal/lane/bun`). See
 [configuration](configuration.md#the-bun-project-lane).
 
+Go and Cargo have it too (`internal/lane/golang`, `internal/lane/cargo`), in front of their gates. A build whose lockfile was
+judged before starts at once, with no scan and no network; one that brings new modules or crates is judged before anything compiles. See
+[configuration](configuration.md#the-go-project-lane).
+
 ## Release Binaries
 
 Release binaries (GitHub, GitLab and similar release assets) are installed
