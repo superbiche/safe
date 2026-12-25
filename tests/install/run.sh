@@ -14654,7 +14654,7 @@ case_project_lane_competing_lockfile_appearing_meanwhile_refuses() {
   printf '{}\n' > "${WORK_DIR}/npm-shrinkwrap.json"
   lane_commit
   lane_run 'npm install clean@2.0.0'
-  assert_status 100 "$FUNCNAME" || return
+  lane_stands_case "$FUNCNAME" install 'npm install clean@2.0.0' || return
   assert_err_contains_fragment 'npm-shrinkwrap.json' "$FUNCNAME" || return
   assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
   pass "$FUNCNAME"
@@ -16323,8 +16323,8 @@ case_project_lane_frozen_invocation_is_probed_apart() {
     else
       value=true
     fi
-    # an npm configuration the lane cannot carry: refused, naming it
-    lane_refusal_case "$FUNCNAME: ${key}" install '' 'npm install clean@2.0.0' \
+    # an npm configuration the lane cannot carry, from the environment: refused, naming it
+    lane_refusal_case "$FUNCNAME: ${key}" install '' 'npm install clean@2.0.0' "npm_config_${key//-/_}=${value//\"/}" \
       "NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON={\"package-lock\":true,\"ignore-scripts\":true,\"${key}\":${value}}" "NPM_LOCK_MUTATION_JSON=$(lane_lock kept@1.0.0 clean@2.0.0)" || return
   done
   pass "$FUNCNAME"
@@ -16938,7 +16938,7 @@ case_project_lane_frozen_diagnostics_are_cleaned_and_npms_status_kept() {
   ! grep -qP '[\x00-\x08\x0b-\x1f\x7f]' "${ERR_FILE}" || { fail "$FUNCNAME: a control character reached stderr"; return; }
   # Diagnostic metadata from the configuration probe is cleaned too.
   lane_prepare "lane-config-clean" kept@1.0.0
-  printf '%s\n' '{"cause":"setting_expansion","layer":"user","key":"\u001b[31mevil","variable":"FOO"}' \
+  printf '%s\n' '{"cause":"setting_expansion","layer":"env","key":"\u001b[31mevil","variable":"FOO"}' \
     > "${HOME_DIR}/.stub-discovery.json"
   lane_run 'npm install clean@2.0.0'
   assert_status 100 "$FUNCNAME" || return
@@ -19057,7 +19057,7 @@ case_project_lane_routing_capability_metadata_that_is_malformed_is_a_failed_prob
 case_project_lane_routing_an_npm_configuration_the_lane_cannot_carry_refuses_naming_it() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-config-refuses" kept@1.0.0
-  lane_refusal_case "$FUNCNAME: an install strategy" install 'the npm setting (install-strategy)' 'npm install clean@2.0.0' \
+  lane_refusal_case "$FUNCNAME: an install strategy" install 'the npm setting (install-strategy)' 'npm install clean@2.0.0' npm_config_install_strategy=nested \
     'NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON={"package-lock":true,"ignore-scripts":true,"install-strategy":"nested"}' || return
   lane_prepare "lane-config-refuses-env" kept@1.0.0
   lane_refusal_case "$FUNCNAME: a registry" install 'a registry other than the canonical public one' 'npm install clean@2.0.0' \
@@ -23918,11 +23918,11 @@ case_project_lane_tty3_an_unreadable_reader_result_is_missing_evidence_and_a_con
   lane_prepare "lane-tty3-raw-block" kept@1.0.0
   LANE_PTY=1 LANE_PTY_ANSWERS=$'\n' SAFE_AUDIT_EVIDENCE_RAW='not json' SAFE_AUDIT_SOCKET_CACHED_BLOCKS='["clean@2.0.0"]' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   assert_status 104 "$FUNCNAME: a known block first" || return
-  # a dry run set by npm's effective configuration, once the probe has read it, is never prompted
+  # a dry run set by npm's effective configuration is asked nothing about the finding, as nothing would be installed: at most which route it takes
   lane_prepare "lane-tty3-dry-config" kept@1.0.0
-  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON='{"package-lock":true,"ignore-scripts":true,"dry-run":true}' SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'n\n' npm_config_dry_run=true NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON='{"package-lock":true,"ignore-scripts":true,"dry-run":true}' SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   assert_status 100 "$FUNCNAME: a dry run set by configuration, known to the probe, refuses" || return
-  assert_no_prompt "$FUNCNAME: dry run by configuration" || return
+  ! lane_tty_out | grep -qE 'CVE|override deliberately|anything else cancels' || { fail "$FUNCNAME: dry run by configuration: asked about the finding"; return; }
   pass "$FUNCNAME"
 }
 
@@ -24318,7 +24318,7 @@ case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over() {
   oneshot_confirmable_case "$FUNCNAME: baseline history" 'committed lockfile cannot be parsed' 'npm install clean@2.0.0' || return
   # an ordinary npm setting
   lane_prepare "lane-kind-setting" kept@1.0.0; lane_safe_run_stub
-  NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON='{"package-lock":true,"ignore-scripts":true,"force":true}' oneshot_confirmable_case "$FUNCNAME: ordinary setting" 'force' 'npm install clean@2.0.0' || return
+  npm_config_force=true NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON='{"package-lock":true,"ignore-scripts":true,"force":true}' oneshot_confirmable_case "$FUNCNAME: ordinary setting" 'force' 'npm install clean@2.0.0' || return
   pass "$FUNCNAME"
 }
 

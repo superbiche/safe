@@ -470,14 +470,19 @@ if [[ -d "${WORK}/h-surplus-ci/node_modules/ms" && ! -e "${WORK}/h-surplus-ci/no
 else
   fail "H3 (surplus entry): exit ${status}; $(tail -n 2 "${WORK}/h-surplus.err")"
 fi
-# no lockfile: dedupe and prune refuse 100 (npm would work from the installed tree, which the lane does not read)
+# no lockfile: npm works from the installed tree, which the lane does not read. The Bash lane refuses; the compiled one gives a committed project to
+# today's gate after its one line.
+no_lockfile() { # <verb> <stderr> <status>
+  if safe_test_ported safe; then (( $3 == 0 )) && grep -qE "npm $1 \[lane: one-shot, .*\] — the closure is not judged on this route" "$2"
+  else (( $3 == 100 )) && grep -q "npm $1 on a project with no lockfile" "$2" && grep -q 'run npm install first' "$2"; fi
+}
 for verb in dedupe prune; do
   rm -rf "${WORK}/h-nolock-${verb}"; mkdir -p "${WORK}/h-nolock-${verb}"; cp -r "${WORK}/h-nolock/." "${WORK}/h-nolock-${verb}/"
   gate_in "${WORK}/h-nolock-${verb}" "${WORK}/h-nolock-${verb}" "${verb}" --ignore-scripts
   status=$?
-  if (( status == 100 )) && grep -q "npm ${verb} on a project with no lockfile" "${WORK}/h-nolock-${verb}.err" && grep -q 'run npm install first' "${WORK}/h-nolock-${verb}.err" \
-      && [[ ! -e "${WORK}/h-nolock-${verb}/package-lock.json" && ! -e "${WORK}/h-nolock-${verb}/node_modules" ]]; then
-    pass "H4 (${verb}, no lockfile): refused 100 with the way out; nothing was resolved or written"
+  if no_lockfile "${verb}" "${WORK}/h-nolock-${verb}.err" "${status}" \
+      && { safe_test_ported safe || [[ ! -e "${WORK}/h-nolock-${verb}/package-lock.json" && ! -e "${WORK}/h-nolock-${verb}/node_modules" ]]; }; then
+    pass "H4 (${verb}, no lockfile): the lane does not judge it: refused with the way out (Bash), or given to today's gate after one line"
   else
     fail "H4 (${verb}, no lockfile): exit ${status}; $(tail -n 2 "${WORK}/h-nolock-${verb}.err")"
   fi
@@ -490,8 +495,8 @@ native_resident="$( cd "${WORK}/h-resident" && run_npm prune --dry-run --json --
 alone_resident="$(npm_alone "${WORK}/h-resident" prune)"
 gate_in "${WORK}/h-resident" "${WORK}/h-resident" prune --ignore-scripts
 status=$?
-if [[ "${native_resident}" == '[0,0,0]' && "${alone_resident}" == entries=1 ]] && (( status == 100 )) && [[ "$(jq -r .version "${WORK}/h-resident/node_modules/ms/package.json")" == 2.0.0 ]]; then
-  pass "H5: on a lockless project with a resident ms@2.0.0, the real npm's prune changes nothing while a lockfile-only run would resolve a newer ms: the lane refuses, the resident tree is untouched"
+if [[ "${native_resident}" == '[0,0,0]' && "${alone_resident}" == entries=1 ]] && no_lockfile prune "${WORK}/h-resident.err" "${status}" && [[ "$(jq -r .version "${WORK}/h-resident/node_modules/ms/package.json")" == 2.0.0 ]]; then
+  pass "H5: on a lockless project with a resident ms@2.0.0, the real npm's prune changes nothing while a lockfile-only run would resolve a newer ms: the lane plans nothing, the resident tree is untouched"
 else
   fail "H5: native=${native_resident} lockfile-only=${alone_resident} exit ${status}"
 fi
@@ -552,7 +557,9 @@ else
 fi
 gate_in "${WORK}/h-clean" "${WORK}/h-opt2" --loglevel=error de
 status=$?
-if (( status == 100 )) && grep -q 'an option before the verb' "${WORK}/h-opt2.err" && grep -q '\[lane: project\]' "${WORK}/h-opt2.err"; then
+if safe_test_ported safe && (( status == 1 )) && grep -q 'Unknown command: "de"' "${WORK}/h-opt2.out" "${WORK}/h-opt2.err" && ! grep -q 'project lane' "${WORK}/h-opt2.err"; then
+  pass "H9b (option before the verb, its value consumed): the compiled lane reads past the option, and npm itself says that it has no such command"
+elif (( status == 100 )) && grep -q 'an option before the verb' "${WORK}/h-opt2.err" && grep -q '\[lane: project\]' "${WORK}/h-opt2.err"; then
   pass "H9b (option before the verb, its value consumed): the lane refuses it in its own form, before npm is asked about the token"
 else
   fail "H9b: exit ${status}; $(tail -n 2 "${WORK}/h-opt2.err")"
@@ -974,7 +981,7 @@ r_case r3 "${R_LANE}" && {
 fixture_project "${WORK}/r3" "${R_DEPS}" "${R_ENTRIES}"
 # the compiled lane does not count a package Socket was not asked about as scored (ticket 2323)
 r3_said='semver@7\.5\.4: clear'
-! safe_test_ported safe || r3_said='socket: 0 named root\(s\) scored; 1 not scored, older than the fresh window \(semver@7\.5\.4\)'
+! safe_test_ported safe || r3_said='socket: 0 of the 3 package\(s\) the command introduces or names have a score .*holds nothing back: socket CLI not available'
 gate_real "${WORK}/r3" install semver@7.5.4 --ignore-scripts
 status=$?
 r_after r3; premise=$?
@@ -994,7 +1001,9 @@ gate_real "${WORK}/r4" install semver@7.5.4 --ignore-scripts
 status=$?
 r_after r4; premise=$?
 sed 's/^/# R4 gate: /' "${WORK}/r4.err" | tail -n 2
-if (( status == 102 )) && tail -n 1 "${WORK}/r4.err" | grep -qE '^safe: BLOCKED npm install \[lane: project\] — semver@7\.5\.4: audit infrastructure is unavailable \(not a package finding\); fix the infra \(socket login / wait / safe doctor\), or run the command at an operator terminal to proceed without it; details: safe explain$' \
+if safe_test_ported safe && (( status == 0 && premise == 0 )) && grep -qE "${r3_said}" "${WORK}/r4.err" && [[ -d "${WORK}/r4/node_modules/semver" ]]; then
+  pass "R4 (real auditor, a named root, no Socket tool anywhere): the compiled lane installs, and says that there is no score and why"
+elif (( status == 102 )) && tail -n 1 "${WORK}/r4.err" | grep -qE '^safe: BLOCKED npm install \[lane: project\] — semver@7\.5\.4: audit infrastructure is unavailable \(not a package finding\); fix the infra \(socket login / wait / safe doctor\), or run the command at an operator terminal to proceed without it; details: safe explain$' \
     && [[ ! -e "${WORK}/r4/node_modules" ]] \
     && [[ "$(sha256sum "${WORK}/r4/package.json" "${WORK}/r4/package-lock.json" | cut -d' ' -f1 | tr '\n' ' ')" == "${r4_before}" ]]; then
   (( premise == 0 )) && pass "R4 (real auditor, a named root, no Socket tool anywhere): refused 102 as audit-infrastructure breakage with its two ways out (fix the infra: socket login / wait / safe doctor; or the operator's terminal); nothing installed, nothing written"
