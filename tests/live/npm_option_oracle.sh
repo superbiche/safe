@@ -191,6 +191,13 @@ else
       fail "the Go reading differs from npm's parser"
     fi
   fi
+  # The whole gate over the corpus: it refuses a command line, or audits exactly what npm fetches and starts npm as typed.
+  if ( cd "$ROOT" && SAFE_TEST_NPM_CORPUS="$WORK/corpus" "$(real_tool go)" test -count=1 -v -run '^TestTheGateReadsACorpusAsNpmDoes$' ./internal/gate/npmgate ) > "$WORK/gate-go.out" 2>&1 \
+    && grep -q " ${corpus_size} lines: " "$WORK/gate-go.out"; then
+    pass "for every command line of the corpus the compiled gate refuses, or audits exactly what npm fetches and starts npm with the same arguments ($(sed -n 's/.* lines: //p' "$WORK/gate-go.out"))"
+  else
+    fail "the compiled gate differs from npm: $(grep -v '^=== ' "$WORK/gate-go.out" | head -n 15)"
+  fi
 fi
 
 # --- 2b. the global-mode controls (read-only: `npm prefix` installs, fetches and runs nothing) ------------------
