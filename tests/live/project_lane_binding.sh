@@ -263,9 +263,7 @@ else
 fi
 
 # --- scenario D: `mise exec -- npm install` through the REAL mise ---------------------------------
-# Behind the compiled gate mise starts the gate of npm, and the lane installs what it judged.
-# The Bash lane does not take `mise exec` over (mise would run the original command after an audit that binds
-# nothing): the lane's line names the way out, and nothing is installed or written.
+# mise starts the gate of npm, and the lane installs what it judged.
 if real_mise_bin="$(command -v mise 2>/dev/null)" && [[ -n "${real_mise_bin}" ]]; then
   while IFS= read -r candidate; do
     LC_ALL=C head -n 2 -- "${candidate}" 2>/dev/null | grep -q '^# safe-gate-wrapper' && continue
@@ -275,21 +273,12 @@ if real_mise_bin="$(command -v mise 2>/dev/null)" && [[ -n "${real_mise_bin}" ]]
 fi
 if [[ -n "${real_mise_bin:-}" ]] && ! LC_ALL=C head -n 2 -- "${real_mise_bin}" 2>/dev/null | grep -q '^# safe-gate-wrapper'; then
   new_project "${WORK}/d" || { fail "scenario D project"; exit 1; }
-  before_d="$(sha256sum "${WORK}/d/package.json" "${WORK}/d/package-lock.json" | cut -d' ' -f1 | tr '\n' ' ')"
   ( cd "${WORK}/d" && PATH="$(dirname -- "${real_mise_bin}"):${PATH}" \
       "${WORK}/safe/bin/safe" gate mise exec -- npm install express@5.1.0 --ignore-scripts >"${WORK}/d.out" 2>"${WORK}/d.err" )
   status=$?
   sed 's/^/# D gate: /' "${WORK}/d.err" | tail -n 3
-  if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
-    if (( status == 0 )) && [[ "$(jq -r .version "${WORK}/d/node_modules/express/package.json" 2>/dev/null)" == 5.1.0 ]]; then
-      pass "D (mise exec): mise starts the gate of npm, and the lane installs what it judged"
-    else
-      fail "D (mise exec): exit ${status}; $(tail -n 3 "${WORK}/d.err")"
-    fi
-  elif (( status == 100 )) && grep -q 'mise would run the original command after an audit that binds nothing' "${WORK}/d.err" \
-      && grep -q 'run npm in the project directory instead' "${WORK}/d.err" && [[ ! -e "${WORK}/d/node_modules" ]] \
-      && [[ "$(sha256sum "${WORK}/d/package.json" "${WORK}/d/package-lock.json" | cut -d' ' -f1 | tr '\n' ' ')" == "${before_d}" ]]; then
-    pass "D (mise exec): the lane refuses with its line and the way out, and nothing is installed or written"
+  if (( status == 0 )) && [[ "$(jq -r .version "${WORK}/d/node_modules/express/package.json" 2>/dev/null)" == 5.1.0 ]]; then
+    pass "D (mise exec): mise starts the gate of npm, and the lane installs what it judged"
   else
     fail "D (mise exec): exit ${status}; $(tail -n 3 "${WORK}/d.err")"
   fi

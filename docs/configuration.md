@@ -1550,9 +1550,8 @@ of the machine.
 
 ### The Bun project lane
 
-`internal/lane/bun` is the project lane for Bun 1.4 and 1.5, on the same engine, rules and exits as npm's. **No installed command reaches it
-yet**: `safe gate bun` keeps today's gate until a release runs the compiled gate, where the lane is on under the same
-`install.project_lane` switch. It covers `install`, `ci`, `add`, `update` and `remove` with a text `bun.lock`: workspaces, catalogs,
+`internal/lane/bun` is the project lane for Bun 1.4 and 1.5, on the same engine, rules and exits as npm's. It is on by default, in front of
+the bun gate, under the same `install.project_lane` switch. It covers `install`, `ci`, `add`, `update` and `remove` with a text `bun.lock`: workspaces, catalogs,
 overrides, patches, both linkers. The suite is `tests/install/project_lane_bun.sh`, with the real Bun of the machine.
 
 - **What is judged.** Bun resolves in a private copy of the manifests, lockfile and patches, with `--lockfile-only` and scripts off. The lane
@@ -1578,9 +1577,8 @@ overrides, patches, both linkers. The suite is `tests/install/project_lane_bun.s
 
 ### The Go project lane
 
-`internal/lane/golang` is the project lane for Go, on the same engine, rules and exits as npm's. **No installed command reaches it yet**:
-`safe gate go` keeps today's gate until a release runs the compiled gate, where the lane is on under the same `install.project_lane` switch.
-It covers `go build`, `test`, `run`, `vet`, `install` and `tool` in a module or a workspace, `go get`, and `go mod tidy`, `download` and
+`internal/lane/golang` is the project lane for Go, on the same engine, rules and exits as npm's. It is on by default, in front
+of the go gate, under the same `install.project_lane` switch. It covers `go build`, `test`, `run`, `vet`, `install` and `tool` in a module or a workspace, `go get`, and `go mod tidy`, `download` and
 `vendor`. A package given as `path@version` to `go install` or `go run` keeps the ordinary gate. The suite is
 `tests/install/project_lane_go.sh`, with the real go of the machine.
 
@@ -1600,7 +1598,7 @@ It covers `go build`, `test`, `run`, `vet`, `install` and `tool` in a module or 
 
 ### The Cargo project lane
 
-`internal/lane/cargo` is the project lane for Cargo, with the same switch, and **no installed command reaches it yet** either. It covers
+`internal/lane/cargo` is the project lane for Cargo, in front of the cargo gate with the same switch. It covers
 `cargo build`, `check`, `test`, `run`, `bench`, `doc`, `clippy`, `fix`, `rustc`, `rustdoc`, `fetch` and `vendor`, and `cargo add`, `update`,
 `remove` and `generate-lockfile`. `cargo install` keeps the ordinary gate. The suite is `tests/install/project_lane_cargo.sh`, with the real
 cargo of the machine.

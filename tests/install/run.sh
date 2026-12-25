@@ -6654,8 +6654,8 @@ assert_log_has() {
   return 0
 }
 
-# assert_mise_ran <words after mise> <label>: the gate let `mise exec ... -- <command>` through. After the Bash gate, mise starts the command as it was typed;
-# after the compiled one, mise starts the tool's gate, which starts the tool.
+# assert_mise_ran <words after mise> <label>: the gate let `mise exec ... -- <command>` through, and mise started the tool's gate, which
+# started the tool.
 assert_mise_ran() {
   local words
   words="$(tr ' ' '\t' <<<"$1")"
@@ -13787,13 +13787,12 @@ case_project_lane_routing_a_lockfile_with_a_link_and_a_path_outside_the_tree_ref
   pass "$FUNCNAME"
 }
 
-# mise exec -- npm <lane command>: the Bash gate refuses it, with the way out. Behind the compiled one the lane takes it as it takes the command typed in the
-# project, under the npm and the variables of mise.
-case_project_lane_routing_mise_exec_with_a_lane_command_refuses() {
+# mise exec -- npm <lane command>: the lane takes it as it takes the command typed in the project, under the npm and the variables of mise.
+case_project_lane_routing_mise_exec_with_a_lane_command_takes_the_lane() {
   skip_lockdiff_case "$FUNCNAME" || return
   local script
   for script in 'mise exec -- npm install clean@2.0.0' 'mise x -- npm install clean@2.0.0' 'mise -C . exec -- npm update' 'mise exec node@20 -- npm install clean@2.0.0'; do
-    lane_prepare "lane-mise-refuses-$(( ++SCRATCH_SEQ ))" kept@1.0.0
+    lane_prepare "lane-mise-takes-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     : > "${LOG_FILE}"
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run "${script}"
     assert_status 0 "$FUNCNAME: ${script}" || return
@@ -18264,7 +18263,7 @@ case_project_lane_oneshot_mise_exec_carries_the_confirmation() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-oneshot-mise" kept@1.0.0
   lane_safe_run_stub
-  # The lane takes the command mise starts, and asks about an option it does not carry.
+  # the lane takes a command under mise exec, and asks about an option it does not carry
   local command='exec -- npm install clean@2.0.0 --save-peer-x'
   : > "${LOG_FILE}"
   LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run "mise ${command}"
@@ -20308,7 +20307,6 @@ main() {
     case_project_lane_reaches_one_npm_through_a_version_manager_shim \
     case_project_lane_a_managers_launcher_on_path_is_followed_when_the_manager_names_it \
     case_gate_exec_hop_reads_no_rc_file_or_profile \
-    case_project_lane_audit_only_mode_refuses \
     case_project_lane_controls_the_npm_startup_environment \
     case_project_lane_unsupported_commands_refuse_without_a_fallback \
     case_project_lane_unsupported_project_shapes_refuse \
@@ -20367,7 +20365,7 @@ main() {
     case_project_lane_routing_an_npm_configuration_the_lane_cannot_carry_refuses_naming_it \
     case_project_lane_routing_a_committed_cause_never_masks_a_refusal_found_later \
     case_project_lane_routing_a_lockfile_with_a_link_and_a_path_outside_the_tree_refuses \
-    case_project_lane_routing_mise_exec_with_a_lane_command_refuses \
+    case_project_lane_routing_mise_exec_with_a_lane_command_takes_the_lane \
     case_project_lane_routing_with_the_switch_off_the_delegate_environment_is_untouched \
     case_project_lane_routing_global_mode_is_read_from_the_arguments_in_the_plain_form_only \
     case_project_lane_routing_the_decision_comes_after_the_frozen_probe \
