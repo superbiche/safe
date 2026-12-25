@@ -77,6 +77,10 @@ type command struct {
 	before, moved []byte
 	added         []string
 
+	// asked is what Yarn is given, and told its recorded answer to that.
+	asked string
+	told  []byte
+
 	plan    *plan
 	changed []string
 	// at is where each package of the plan is in the installed tree.
@@ -338,8 +342,7 @@ func (c *command) start(r *lane.Run) *lane.Stop {
 		return c.wrong
 	}
 	if r.Gate.AuditOnly {
-		return lane.Refuse(host.Policy, "mise exec -- yarn "+r.Verb+" is not covered by the project lane: mise would run the original command after an audit that binds nothing",
-			"run yarn in the project directory instead (the mise shims select the same tools), then retry").As(lane.CommandForm)
+		return r.StartedElsewhere()
 	}
 	major, minor := numbers(c.rt.version)
 	if major < oldest || major == oldest && minor < oldestMinor || major > newest {

@@ -27,17 +27,16 @@ import (
 
 // answers are what the operator said during this command.
 type answers struct {
-	malice, socket, private []identity
-	gap                     bool
-	recorded                []projectlane.Answered
-	// asked is set by the first question, rateLimit by a yes to go on without
-	// Socket scores, which covers the command.
-	asked, rateLimit bool
+	malice, private []identity
+	gap             bool
+	recorded        []projectlane.Answered
+	// asked is set by the first question.
+	asked bool
 }
 
 func (a answers) confirmations() projectlane.Confirmations {
 	return projectlane.Confirmations{SchemaVersion: projectlane.ConfirmationsSchema, Malice: nonNil(a.malice), EvidenceGap: a.gap,
-		Socket: nonNil(a.socket), PrivateReview: a.private, Answered: nonNil(a.recorded)}
+		Socket: []identity{}, PrivateReview: a.private, Answered: nonNil(a.recorded)}
 }
 
 type reply = gate.Reply
@@ -108,13 +107,12 @@ func (r *Run) settle(d *decision) (clear bool, stop *Stop) {
 		if d.report.Outcome.Status == "unbound" || question == nil {
 			return false, nil
 		}
-		declinedScore := false
-		accepted := question(d, &declinedScore)
+		accepted := question(d)
 		ended := "accepted"
 		switch {
 		case d.unread:
 			ended = "unread"
-		case !accepted || declinedScore:
+		case !accepted:
 			ended = "declined"
 		}
 		fmt.Fprintf(&r.facts.prompts, "%s\t%s\n", class, ended)
@@ -137,23 +135,18 @@ func (r *Run) settle(d *decision) (clear bool, stop *Stop) {
 	}
 }
 
-func (r *Run) question(class string) func(*decision, *bool) bool {
-	plain := func(ask func(*decision) bool) func(*decision, *bool) bool {
-		return func(d *decision, _ *bool) bool { return ask(d) }
-	}
+func (r *Run) question(class string) func(*decision) bool {
 	switch class {
 	case "malice":
-		return plain(r.askMalice)
+		return r.askMalice
 	case "blocking_advisory":
-		return plain(r.askBlocking)
+		return r.askBlocking
 	case "adverse_advisory", "wait":
-		return plain(func(d *decision) bool { return r.askAdverse(d, class) })
-	case "socket_root":
-		return r.askSocket
+		return func(d *decision) bool { return r.askAdverse(d, class) }
 	case "private_origin_review":
-		return plain(r.askPrivate)
+		return r.askPrivate
 	case "missing_evidence":
-		return plain(r.askGap)
+		return r.askGap
 	}
 	return nil
 }
@@ -198,6 +191,9 @@ func (r *Run) askMalice(d *decision) bool {
 			h.Printf("safe: %s carries: %s\n", label, detail)
 			if pages := malwarePages(item.Signals); pages != "" {
 				h.Printf("safe: %s: advisory %s\n", label, laneredact.Text(pages))
+			}
+			if page := socketPage(r.Manager.Ecosystem(), item.Name, item.Version); page != "" && slices.ContainsFunc(item.Signals, func(s string) bool { return strings.HasPrefix(s, "socket_block") }) {
+				h.Printf("safe: %s: Socket's page %s\n", label, page)
 			}
 		}
 		r.sayExtraneous(d, item)
@@ -283,79 +279,6 @@ func (r *Run) askAdverse(d *decision, class string) bool {
 		if got == grant {
 			r.grant(idOf(item), "host-allow grant")
 		}
-	}
-	return true
-}
-
-// askSocket asks about one named package. Its answer, or the reading it
-// caused, can change the evidence, so the lane decides again before the next.
-func (r *Run) askSocket(d *decision, declinedScore *bool) bool {
-	items := d.items("socket_root")
-	if len(items) == 0 {
-		return d.decline(gate.No, "the Socket outcome has no answer at the terminal", "details: safe explain")
-	}
-	h, item := r.Gate.Host, items[0]
-	id, spec := idOf(item), named(item.Name, item.Version)
-	recorded := func(verdict string, exit int, token string) {
-		r.approve(approval{item: id, verdict: verdict, exit: exit})
-		d.answers.recorded = append(d.answers.recorded, projectlane.Answered{Name: id.Name, Version: id.Version, Class: "socket_root", Token: token})
-	}
-	switch item.Outcome {
-	case projectlane.SocketRateLimited:
-		if !d.answers.rateLimit {
-			if got := r.asking(r.Gate.ConfirmRateLimit); got != yes {
-				return d.decline(got, "Socket is rate-limited and you declined this command's override", "wait and retry")
-			}
-			d.answers.rateLimit = true
-		}
-		recorded("SOCKET_RATE_LIMIT_COMMAND_OVERRIDE", gate.RateLimited, "")
-	case projectlane.SocketConsentRequired:
-		switch got := r.asking(func() reply { return r.Gate.ConfirmSocket(spec) }); got {
-		case unanswered:
-			return d.decline(got, "", "")
-		case yes:
-			roots, err := r.readSocketRoots([]identity{id}, true)
-			if err != nil {
-				return d.decline(gate.No, "the Socket check could not be read again (audit-infrastructure breakage)", "details: safe explain")
-			}
-			for i, root := range d.socket.Roots {
-				if root.Name == id.Name && root.Version == id.Version {
-					d.socket.Roots[i] = roots[0]
-				}
-			}
-			if roots[0].Outcome == projectlane.SocketClear {
-				recorded("GO_SOCKET_CONFIRMED", gate.AskSocket, "")
-			}
-		default:
-			*declinedScore = true
-			h.Errorf("safe: %s — Socket check declined for this install; proceeding on advisories, blocklist and release age.", spec)
-			recorded("GO_SOCKET_CONFIRMED", gate.AskSocket, "GO_SOCKET_DECLINED")
-		}
-	case projectlane.SocketPending:
-		if got := r.asking(func() reply { return r.Gate.ConfirmPending(spec) }); got != yes {
-			return d.decline(got, "Socket score pending and you declined", "retry once the scan completes")
-		}
-		recorded("GO_SOCKET_CONFIRMED", gate.AskSocket, "GO_PENDING_CONFIRMED")
-	case projectlane.SocketAdverse:
-		h.Printf("safe: %s — Socket: %s\n", spec, laneredact.Text(item.Detail))
-		got := r.asking(func() reply { return r.Gate.ConfirmWarn(spec, r.Manager.Ecosystem()) })
-		if got != yes && got != grant {
-			return d.decline(got, "you declined the override of "+spec, "details: safe explain")
-		}
-		recorded("TOLERATED_WARN_TTY_OVERRIDE", gate.Tolerated, "WARN_TTY_OVERRIDE")
-		if got == grant {
-			r.grant(id, "host-allow grant")
-		}
-	case projectlane.SocketUnavailable:
-		got := r.ask("safe: the Socket reading of %s is unavailable — audit-infrastructure breakage, NOT a package finding.\n"+
-			"safe: proceeding installs %s WITHOUT the behavioral (Socket) signal, for this command only; nothing is recorded, and the lockfile is not recorded as judged.\n"+
-			"safe: proceed without the behavioral signal? [y/N] ", spec, spec)
-		if got != yes {
-			return d.decline(got, "audit infrastructure is unavailable (not a package finding) and you declined to proceed without it", "fix it (socket login / wait / safe doctor) and retry")
-		}
-		d.answers.socket = append(d.answers.socket, id)
-	default:
-		return d.decline(gate.No, "the Socket outcome "+item.Outcome+" of "+spec+" has no answer at the terminal", "details: safe explain")
 	}
 	return true
 }

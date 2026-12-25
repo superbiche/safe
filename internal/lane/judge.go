@@ -79,6 +79,9 @@ func (r *Run) judge() *Stop {
 	}
 	r.facts.decided = true
 	r.revoke(d)
+	if gap := r.onlyGaps(d); gap != "" {
+		return r.OneShot("nothing is new over the committed lockfile, and evidence about it could not be read (" + gap + ")")
+	}
 	r.sayReport(d)
 	if stop := r.sayDisk(d); stop != nil {
 		return stop
@@ -110,6 +113,18 @@ func (r *Run) judge() *Stop {
 	return nil
 }
 
+// onlyGaps is the first missing piece of evidence when nothing else stops a
+// command that introduces nothing and that the ordinary gate may keep. Missing
+// evidence is the last class of a decision: no finding is behind it.
+func (r *Run) onlyGaps(d *decision) string {
+	report := d.report
+	nothingNew := r.base.Kind == "committed" && len(d.difference.Introduced) == 0
+	if !r.Plan.Fallback || !r.Plan.Unchanged || !nothingNew || report.Outcome.Class != projectlane.ClassMissingEvidence || len(report.Coverage) == 0 {
+		return ""
+	}
+	return report.Coverage[0].Gap
+}
+
 // compare reads the two graphs and what must be asked about them.
 func (r *Run) compare(d *decision) *Stop {
 	hosts, stop := r.Hosts()
@@ -129,7 +144,7 @@ func (r *Run) compare(d *decision) *Stop {
 	d.difference = projectlane.Diff(d.baseline, d.target)
 	d.candidates = projectlane.CooldownCandidates(d.difference, d.target)
 	d.asked = append(d.baseline.Identities(), d.target.Identities()...)
-	slices.SortFunc(d.asked, func(a, b identity) int { return strings.Compare(a.Name+"\x00"+a.Version, b.Name+"\x00"+b.Version) })
+	slices.SortFunc(d.asked, byIdentity)
 	d.asked = slices.Compact(d.asked)
 	for _, id := range d.asked {
 		if !r.Manager.Exact(id.Version) {
@@ -219,7 +234,7 @@ func (r *Run) readAdvisories(d *decision) {
 const advisoryLimit = 30 * time.Minute
 
 // readLate reads what a block would have made useless: the publish times, the
-// Socket results of the named packages and the archives of the bundles.
+// Socket results and the archives of the bundles.
 func (r *Run) readLate(d *decision) *Stop {
 	if r.Policy.CooldownDays != 0 && len(d.candidates) > 0 {
 		r.step("releases")
@@ -228,13 +243,19 @@ func (r *Run) readLate(d *decision) *Stop {
 	published := make(chan projectlane.Releases, 1)
 	go func() { published <- r.readReleases(d) }()
 	tied, untied := Tie(d.target, r.Plan.Roots, r.Plan.Targets)
-	roots, err := r.readSocketRoots(tied, false)
+	asked := append(introducedIdentities(d), tied...)
+	slices.SortFunc(asked, byIdentity)
+	d.socket.Roots, d.socket.Introduced, d.socket.Untied = []projectlane.SocketRoot{}, nil, untied
+	for _, row := range r.readScores(slices.Compact(asked)) {
+		if slices.Contains(tied, identity{Name: row.Name, Version: row.Version}) {
+			d.socket.Roots = append(d.socket.Roots, row)
+		} else {
+			d.socket.Introduced = append(d.socket.Introduced, row)
+		}
+	}
 	d.releases = <-published
 	r.checkpoint()
-	if err != nil {
-		return Broken("the Socket evidence cannot be assembled", "rerun install.sh and retry")
-	}
-	d.socket.Roots, d.socket.Untied = roots, untied
+	var err error
 	if d.bundles, err = r.readBundles(d.target); err != nil {
 		return Broken("what the lockfile says is bundled cannot be compared with the tarballs", "rerun install.sh and retry")
 	}

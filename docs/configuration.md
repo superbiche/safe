@@ -1671,6 +1671,12 @@ of the machine.
   from a cache that only it writes to, with `checksumBehavior: throw`, so the installed archive is the one of the judged
   lockfile. That the first archive of a version is the one the registry published rests on TLS. A package for one platform
   can have no checksum.
+- **A tree that is already there.** Advisories, the blocklist and private origins are read for every install. The installation itself
+  is skipped when the lane installed this `node_modules` for the same lockfile, manifests and settings, and every package is
+  still in its place: the output says that the tree was kept, and the project scan is waited for 5 seconds instead of 60. Another change starts from a copy of that tree. Like
+  Yarn, the lane does not read the files of a kept tree again, so one that was edited in place stays as it is; remove `node_modules`
+  to have everything installed anew. A tree that `safe install --reuse` copied from such a checkout counts as installed by the lane. One
+  that Yarn or anything else made does not, and is replaced.
 - **A lockfile of an older Yarn.** Yarn 4 moves the lockfile of Yarn 3 to its own format, and `yarn install` then adds settings to
   `.yarnrc.yml` that keep the old behaviour (`enableScripts: true` among them). The lane judges that new lockfile and publishes both files,
   without touching the lines that were there; the output names the formats and the settings. `--immutable` refuses, as in Yarn.

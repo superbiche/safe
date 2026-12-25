@@ -33,10 +33,14 @@ func (c *command) Resolve(r *lane.Run) *lane.Stop {
 	if stop := c.present(r); stop != nil {
 		return stop
 	}
-	if stop := c.resolution(r); stop != nil {
-		return stop
+	c.recall(r)
+	var lock *lockfile
+	var stop *lane.Stop
+	if c.told != nil {
+		lock, stop = c.written(r)
+	} else if stop = c.resolution(r); stop == nil {
+		lock, stop = c.move(r)
 	}
-	lock, stop := c.move(r)
 	if stop != nil {
 		return stop
 	}

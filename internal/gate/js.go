@@ -18,6 +18,8 @@ type jsTool struct {
 	// option missing here has its value audited as a package, which stops the
 	// command; one listed by mistake would hide a package.
 	value []string
+	// valueAfter are those that take one after a single command.
+	valueAfter map[string][]string
 	// dir are the options that name the project.
 	dir []string
 	// runs are the commands that fetch a package and run it.
@@ -28,8 +30,6 @@ type jsTool struct {
 	project []string
 }
 
-var pnpmRun = ExecGate{From: words("--package"), Value: words("--allow-build --reporter"), Switch: words("-c --shell-mode --silent -s")}
-
 var yarnRun = ExecGate{From: words("--package -p"), Switch: words("-q --quiet")}
 
 var bunCreate = ExecGate{Switch: words("--force --no-install --no-git --verbose --no-package-json --open")}
@@ -38,13 +38,9 @@ var jsTools = map[string]*jsTool{
 	"pnpm": {
 		name:     "pnpm",
 		installs: words("install i add update up upgrade ci clean-install ic install-clean install-test it dedupe ddp prune fetch deploy u udpate"),
-		value: words(`--filter -F --filter-prod --dir -C --prefix --registry --tag --save-prefix --save-catalog-name --reporter --loglevel
-			--cpu --os --libc --allow-build --store-dir --virtual-store-dir --state-dir --cache-dir --global-dir --global-bin-dir --lockfile-dir
-			--modules-dir --userconfig --npmrc-auth-file --env-file --proxy --https-proxy --http-proxy --workspace-packages --node-linker
-			--network-concurrency --child-concurrency --workspace-concurrency --fetch-timeout --user-agent --package-import-method
-			--resolution-mode --test-pattern --changed-files-ignore-pattern --depth`),
-		dir:  words("--dir -C --prefix"),
-		runs: map[string]ExecGate{"dlx": pnpmRun, "create": pnpmRun},
+		value:    pnpmValue,
+		dir:      words("--dir -C --prefix"),
+		runs:     map[string]ExecGate{"dlx": pnpmRun, "create": pnpmRun},
 		creates: func(_ *Gate, word string) string {
 			if name := word[strings.IndexByte(word, '/')+1:]; strings.HasPrefix(name, "create-") {
 				return word
@@ -57,31 +53,34 @@ var jsTools = map[string]*jsTool{
 		name:     "yarn",
 		installs: words("install add up upgrade upgrade-interactive"),
 		value: words(`--cwd --registry --modules-folder --cache-folder --preferred-cache-folder --global-folder --link-folder --mutex
-			--proxy --https-proxy --network-concurrency --network-timeout --otp --use-yarnrc --mode --scope -S --pattern`),
-		dir:     words("--cwd"),
-		runs:    map[string]ExecGate{"dlx": yarnRun, "create": yarnRun},
-		creates: func(_ *Gate, word string) string { return Initializer(word) },
-		project: words("yarn.lock package.json"),
+			--proxy --https-proxy --network-concurrency --network-timeout --otp --use-yarnrc --mode --prefix`),
+		// Yarn 1 has these letters as switches of its other commands.
+		valueAfter: map[string][]string{"upgrade": words("--scope -S --pattern -P")},
+		dir:        words("--cwd"),
+		runs:       map[string]ExecGate{"dlx": yarnRun, "create": yarnRun},
+		creates:    func(_ *Gate, word string) string { return Initializer(word) },
+		project:    words("yarn.lock package.json"),
 	},
 	"bun": {
 		name:     "bun",
 		installs: words("install i add a ci update up u upgrade udpate it install-test"),
 		value: words(`--registry --cwd --filter -F --omit --backend --linker --cache-dir --ca --cafile --cpu --os --concurrent-scripts
-			--network-concurrency --minimum-release-age`),
+			--network-concurrency --minimum-release-age --minimum-release-age-excludes --env-file --libc`),
 		dir: words("--cwd"),
 		runs: map[string]ExecGate{
-			"x":      {LocalBin: true, From: words("--package -p"), Switch: words("--bun --silent --no-install --verbose")},
+			"x": {LocalBin: true, From: words("--package -p"),
+				Value:  words("--registry --cwd --env-file --minimum-release-age --ca --cafile"),
+				Switch: words("--bun --silent --no-install --verbose --ignore-scripts --trust --use-bundled-ca --use-openssl-ca --use-system-ca")},
 			"create": bunCreate, "c": bunCreate,
 		},
 		creates: bunTemplate,
 		project: words("bun.lock bun.lockb package.json"),
 	},
-	// vp (Vite+) starts the package manager of the project from a copy of its
-	// own, which no wrapper stands in front of.
 	"vp": {
 		name:     "vp",
-		installs: words("install i add update up dedupe"),
-		value:    words("--filter --node --concurrency"),
+		installs: words("install i add update up dedupe migrate"),
+		value:    words("--filter --node --concurrency -C"),
+		dir:      words("-C"),
 		runs:     map[string]ExecGate{"dlx": {From: words("--package -p"), Switch: words("-s --silent -c --shell-mode")}},
 		project:  words("package.json pnpm-lock.yaml yarn.lock bun.lock bun.lockb package-lock.json npm-shrinkwrap.json"),
 	},
@@ -120,7 +119,7 @@ func (t *jsTool) check(g *Gate, args []string) int {
 				return code
 			}
 			if g.Subcommand == "add" || g.Subcommand == "upgrade" {
-				return g.CheckMany("npm", t.packages(g, after, false)...)
+				return t.checkPackages(g, after, false)
 			}
 			return 0
 		case "yarn workspaces":
@@ -136,13 +135,39 @@ func (t *jsTool) check(g *Gate, args []string) int {
 		case "pnpm recursive", "pnpm multi", "pnpm m":
 			before, after, code = g.Route(t.name, after)
 			holds = true
-		case "pnpm with", "yarn workspace":
+		case "yarn workspace":
 			if len(after) > 0 {
 				before, after, code = g.Route(t.name, after[1:])
 				holds = true
 			}
+		case "pnpm with":
+			// It fetches that release of pnpm and gives it the command.
+			if before, after, code = g.Route(t.name, after); code == 0 && g.Subcommand != "" {
+				if version := g.Subcommand; version != "current" {
+					code = g.CheckMany("npm", managerRelease("pnpm", version))
+				}
+				if code == 0 {
+					before, after, code = g.Route(t.name, after)
+					holds = true
+				}
+			}
+		case "pnpm self-update":
+			version := append(operands(after, t.value), "*")[0]
+			return g.CheckMany("npm", managerRelease("pnpm", strings.TrimPrefix(version, "pnpm@")))
+		case "yarn set", "yarn policies":
+			return g.yarnRelease(after)
+		case "vp pm":
+			if len(after) == 0 || after[0] != "ci" {
+				return 0
+			}
+			return t.projectGate(g, "ci", args)
 		}
 		if code != 0 {
+			return code
+		}
+	}
+	if t.name == "vp" {
+		if code, own := g.vpOwn(after); own {
 			return code
 		}
 	}
@@ -151,6 +176,9 @@ func (t *jsTool) check(g *Gate, args []string) int {
 	if t.name == "bun" && (runs || installs) {
 		if code := g.bunSource(args); code != 0 {
 			return code
+		}
+		if installs && (slices.Contains(after, "--analyze") || slices.Contains(after, "-a")) {
+			return g.refuse(host.Policy, "safe: BLOCKED bun %s — --analyze installs the packages that a file imports, which safe cannot tell beforehand; to allow: name the packages (bun add <package>@<version>), then retry; details: safe explain", g.Subcommand)
 		}
 	}
 	if runs {
@@ -170,6 +198,31 @@ func (t *jsTool) check(g *Gate, args []string) int {
 		return t.projectGate(g, g.Subcommand, args)
 	}
 	return 0
+}
+
+// yarnRelease audits the Yarn that "yarn set version" and "yarn policies
+// set-version" download for the project.
+func (g *Gate) yarnRelease(after []string) int {
+	named := operands(after, nil)
+	if len(named) == 0 || named[0] != "version" && named[0] != "set-version" {
+		return 0
+	}
+	version := ""
+	if len(named) > 1 {
+		version = named[1]
+	}
+	switch {
+	case version == "self", version != "" && strings.ContainsRune("./~", rune(version[0])):
+		// The running one, or a file of this machine.
+		return 0
+	case version == "from", strings.Contains(version, "://"):
+		return g.unnamedRelease("yarn " + g.Subcommand + " " + named[0])
+	}
+	if named[0] == "set-version" {
+		// This one stays on Yarn 1.
+		return g.CheckMany("npm", joinSpec("yarn", version))
+	}
+	return g.CheckMany("npm", managerRelease("yarn", or(version, "*")))
 }
 
 // bunSource tells the auditor that bun installs: it reads its registry from
@@ -226,9 +279,9 @@ func (t *jsTool) install(g *Gate, command string, args, after []string) int {
 	if t.name != "yarn" && globalFlags[t.name].with(t.value).has(args, "-g", "--global") {
 		// A global install has no project, and no workspace that could hold a
 		// catalog.
-		return g.CheckMany("npm", t.packages(g, after, false)...)
+		return t.checkPackages(g, after, false)
 	}
-	if code := t.projectGate(g, command, args); code != 0 {
+	if code := t.projectGate(g, command, args); code != 0 || command == "migrate" {
 		return code
 	}
 	if command == "upgrade-interactive" {
@@ -238,7 +291,7 @@ func (t *jsTool) install(g *Gate, command string, args, after []string) int {
 		// pnpm links these from the workspace or fails. It fetches none.
 		return 0
 	}
-	return g.CheckMany("npm", t.packages(g, after, true)...)
+	return t.checkPackages(g, after, true)
 }
 
 // projectGate checks what the project itself installs.
@@ -251,16 +304,28 @@ func (t *jsTool) projectGate(g *Gate, class string, args []string) int {
 	return g.PrivateNpm(t.name, class, args)
 }
 
-// packages are the specs that the words after an install command name.
-func (t *jsTool) packages(g *Gate, after []string, catalogs bool) []string {
-	var specs []string
-	for _, word := range operands(after, t.value) {
-		if catalogs {
-			word = g.catalogSpec(t.name, word)
+// checkPackages audits the packages that the words after an install command
+// name. catalogs: the project can hold the version of one.
+func (t *jsTool) checkPackages(g *Gate, after []string, catalogs bool) int {
+	named := operands(after, slices.Concat(t.valueAfter[g.Subcommand], t.value))
+	if catalogs {
+		for i, word := range named {
+			named[i] = g.catalogSpec(t.name, word)
 		}
-		specs = append(specs, NpmSpec(word))
 	}
-	return specs
+	if t.name == "pnpm" {
+		if code := g.holdPnpmTypes(after); code != 0 {
+			return code
+		}
+		if !catalogs {
+			named = pnpmWords(named)
+		}
+		return g.checkPnpm(named)
+	}
+	for i, word := range named {
+		named[i] = NpmSpec(word)
+	}
+	return g.CheckMany("npm", named...)
 }
 
 // operands are the words that are neither an option nor the value of one.
@@ -329,62 +394,4 @@ func (f Flags) has(args []string, options ...string) bool {
 		}
 	}
 	return false
-}
-
-// holdPnpmChecks keeps pnpm from installing on its own. Before it runs a
-// script or a program, pnpm checks the project's dependencies and by default
-// installs what is out of date, with no audit. The environment outranks the
-// project's setting, so the command gets a value there that installs nothing.
-// The result is "install" when the caller asked for that install.
-func (g *Gate) holdPnpmChecks(args []string) string {
-	const setting = "verify-deps-before-run"
-	line, environment := "", ""
-	note := func(into *string, value string) {
-		if value != "false" && value != "warn" && value != "error" {
-			*into = "install"
-		} else if *into == "" {
-			*into = "no"
-		}
-	}
-	for _, word := range args {
-		if word == "--" {
-			break
-		}
-		option, value, _ := strings.Cut(word, "=")
-		switch option {
-		case "--" + setting, "--config." + setting, "--config.verifyDepsBeforeRun":
-			// Without a value it means yes.
-			note(&line, value)
-		case "--no-" + setting, "--config.no-" + setting:
-			note(&line, "")
-		}
-	}
-	names := []string{"pnpm_config_verify_deps_before_run", "PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN"}
-	for _, name := range names {
-		if value := g.Host.Caller.Get(name); value != "" {
-			note(&environment, value)
-		}
-	}
-	// The command line outranks the environment.
-	asked := or(line, environment)
-	// "no" on the command line proves nothing here: after "exec <program>" the
-	// option belongs to the program, and pnpm never reads it.
-	if asked != "install" && environment != "no" {
-		for _, name := range names {
-			g.Host.Caller.Set(name, "warn")
-		}
-	}
-	return asked
-}
-
-// pnpx is "pnpm dlx".
-func pnpx(g *Gate, args []string) int {
-	g.Subcommand = "dlx"
-	g.Selectors = jsTools["pnpm"].selectors(args)
-	run := pnpmRun
-	run.Label, run.Ecosystem = "pnpx", "npm"
-	if code := g.ExecGate(run, args); code != 0 {
-		return code
-	}
-	return g.Exec("pnpx", args...)
 }

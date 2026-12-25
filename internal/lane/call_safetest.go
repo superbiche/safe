@@ -107,13 +107,13 @@ var calls = map[string]struct {
 	args, auditor int
 	run           func(r *Run, a []string) (int, error)
 }{
-	// <auditor> <core> <request> <answer> <deadline> <scratch> [<progress>]
+	// <auditor> <core> <request> <answer> <deadline> <scratch>
 	"socket_call": {6, 0, func(r *Run, a []string) (int, error) {
 		request, err := read[socketRequest](a[2])
 		if err != nil {
 			return 1, err
 		}
-		raw, why := r.readSocket(request, false, a[6])
+		raw, why := r.readSocket(request)
 		if why != "" {
 			r.Say("%s", why)
 			return 1, os.WriteFile(a[3], nil, 0o600)
@@ -129,7 +129,7 @@ var calls = map[string]struct {
 		raw, _ := os.ReadFile(a[1])
 		return 0, leave(a[2], cachedBlocks(request.Cached, raw, a[3]))
 	}},
-	// <request> <answer> <out> <why> <progress> <untied>
+	// <request> <answer> <out> <why> <rows written on the way: none here> <untied>
 	"socket_roots_doc": {6, -1, func(r *Run, a []string) (int, error) {
 		request, err := read[socketRequest](a[0])
 		if err != nil {
@@ -140,8 +140,7 @@ var calls = map[string]struct {
 			return 1, err
 		}
 		raw, _ := os.ReadFile(a[1])
-		written, _ := os.ReadFile(a[4])
-		return 0, leave(a[2], map[string]any{"roots": socketResults(request.Roots, raw, written, a[3]), "untied": nonNil(untied)})
+		return 0, leave(a[2], map[string]any{"roots": socketResults(request.Roots, raw, a[3]), "untied": nonNil(untied)})
 	}},
 	// <graph> <roots> <out> [<targets>]
 	"socket_ties": {3, -1, func(r *Run, a []string) (int, error) {
@@ -170,32 +169,8 @@ var calls = map[string]struct {
 			return 1, err
 		}
 		doc.Untied = tied.Untied
-		if doc.Roots, err = r.readSocketRoots(tied.Roots, false); err != nil {
-			return 1, err
-		}
+		doc.Roots = r.readScores(tied.Roots)
 		return 0, leave(a[5], doc)
-	}},
-	// <auditor> <core> <scratch, with socket.json> <name> <version>
-	"socket_reread": {5, 0, func(r *Run, a []string) (int, error) {
-		doc, err := read[projectlane.SocketEvidence](a[2] + "/socket.json")
-		if err != nil {
-			return 1, err
-		}
-		id := identity{Name: a[3], Version: a[4]}
-		again, err := r.readSocketRoots([]identity{id}, true)
-		if err != nil {
-			return 1, err
-		}
-		for i, root := range doc.Roots {
-			if root.Name == id.Name && root.Version == id.Version {
-				doc.Roots[i] = again[0]
-			}
-		}
-		return 0, leave(a[2]+"/socket.json", doc)
-	}},
-	// <name> <version> <out>
-	"socket_reread_request": {3, -1, func(r *Run, a []string) (int, error) {
-		return 0, leave(a[2], socketRequest{Roots: []identity{{Name: a[0], Version: a[1]}}, Cached: []identity{}})
 	}},
 	// <core> <auditor> <scratch> <graph> <out> --no-baseline --evidence <file> [--socket <file>] <lockfile>
 	"judge": {8, 1, func(r *Run, a []string) (int, error) {
@@ -305,7 +280,7 @@ var calls = map[string]struct {
 	"scan_report": {2, 0, func(r *Run, a []string) (int, error) {
 		r.Project = a[1]
 		r.Plan.Lockfile = filepath.Join(r.Project, r.Manager.Lockfile())
-		r.startScan()
+		r.startScan(scanLimit)
 		r.scan()
 		return 0, nil
 	}},

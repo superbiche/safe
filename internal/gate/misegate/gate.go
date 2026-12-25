@@ -104,7 +104,7 @@ func (r *run) audit(targets []target) int {
 	return 0
 }
 
-var innerGated = words("npm pnpm pnpx bun yarn pip pip3 uv cargo go composer")
+var innerGated = words("npm pnpm pn pnpx pnx bun yarn yarnpkg corepack vp vpx pip pip3 uv cargo go composer")
 
 // gateExec gates the tools exec installs on demand (its targets, and the
 // missing configured tools unless a setting turns that off) and the
@@ -140,7 +140,7 @@ func (r *run) gateExec(args []string) int {
 	// mise applies its [env] after the gate scrubbed the script policy: a
 	// policy variable there would bring back what the scrub removed.
 	switch inner[0] {
-	case "npm", "pnpm", "bun":
+	case "npm", "pnpm", "pn", "bun":
 		if name := r.overlay.scriptPolicy(); name != "" {
 			return r.refuse("safe: BLOCKED mise exec %s — the mise [env] overlay sets %s, which overrides the operator's script policy; remove it from the mise config (operator) and retry; details: safe explain", inner[0], name)
 		}

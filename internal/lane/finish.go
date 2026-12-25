@@ -74,20 +74,25 @@ func (r *Run) finish(stop *Stop, ended syscall.Signal) gate.LaneResult {
 
 // --- the project scan ---------------------------------------------------------
 
-const scanLimit = 60 // seconds
+// scanLimit bounds the scan, in seconds. A command that kept the installed tree
+// changed nothing, and the one that installed it had its own scan: it waits long
+// enough for the cached result of that one, and no longer.
+const (
+	scanLimit = 60
+	keptLimit = 5
+)
 
 // startScan starts the whole-project scan as soon as the project is what the
 // command makes of it, beside the audits that record what was installed: both
 // take seconds.
-func (r *Run) startScan() {
+func (r *Run) startScan(limit int) {
 	r.facts.expected = append(r.facts.expected, "scan")
 	r.scanning = make(chan scanned, 1)
 	go func(done chan<- scanned) {
 		defer close(done)
-		lockfile := filepath.Join(r.Project, r.Manager.Lockfile())
-		before := digestOf(lockfile)
-		reason := r.runScan(r.scanResult())
-		done <- scanned{reason, before, digestOf(lockfile)}
+		before := r.diskLock()
+		reason := r.runScan(r.scanResult(), limit)
+		done <- scanned{reason, before, r.diskLock()}
 	}(r.scanning)
 }
 
@@ -116,7 +121,7 @@ func (r *Run) scan() {
 	}
 }
 
-func (r *Run) runScan(result string) (reason string) {
+func (r *Run) runScan(result string, limit int) (reason string) {
 	if r.signalled() != 0 {
 		return "interrupted"
 	}
@@ -125,7 +130,7 @@ func (r *Run) runScan(result string) (reason string) {
 	}
 	cmd := r.Gate.Auditor(context.Background(), "repo-audit", ".", "--deps-only", "--allow-missing-tools", "--filter-private-npm", "--grype-local-db", "--result-out", result)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = r.Project, io.Discard, io.Discard
-	code := runLimited(cmd, r.Gate.AtLeast(scanLimit), r.ctx.Done())
+	code := runLimited(cmd, r.Gate.AtLeast(limit), r.ctx.Done())
 	switch {
 	case r.signalled() != 0:
 		return "interrupted"
@@ -160,7 +165,8 @@ func (r *Run) judgedDigests() []byte {
 // writeReport keeps one document of the command in safe's data, for every end
 // at or after the decision. It never changes the status.
 func (r *Run) writeReport(status int, interrupted bool) {
-	if !r.facts.decided {
+	// A command that changed nothing and passed is a build like any other.
+	if !r.facts.decided || r.Plan.Unchanged && status == 0 {
 		return
 	}
 	limit := 30 * time.Second
