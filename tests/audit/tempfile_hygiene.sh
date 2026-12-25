@@ -208,7 +208,7 @@ run_sandbox_sbom_case
 # Lint (ticket 2106): no program of safe names a file directly in a directory every user and process shares (/tmp, /var/tmp, /dev/shm); its scratch goes through mktemp under
 # safe's own scratch. A comment may name such a path; code may not. The rule has a fixture that fails it.
 lint_shared_tmp_names() { grep -nE '(/tmp|/var/tmp|/dev/shm)/[^[:space:]"'"'"')]' "$@" | grep -vE '^([^:]+:)?[0-9]+:[[:space:]]*#' || true; }
-shell_programs=(); for f in "$ROOT/install.sh" "$ROOT/uninstall.sh" "$ROOT/bin/safe-audit" "$ROOT/bin/safe-run" "$ROOT/lib/gate-lib.sh"; do [[ ! -f "$f" ]] || shell_programs+=("$f"); done
+shell_programs=(); for f in "$ROOT/install.sh" "$ROOT/uninstall.sh" "$ROOT/bin/safe-audit" "$ROOT/bin/safe-run"; do [[ ! -f "$f" ]] || shell_programs+=("$f"); done
 shared_hits="$(lint_shared_tmp_names "${shell_programs[@]}")"
 if [[ -z "$shared_hits" ]]; then pass "lint: no program names a fixed file in a shared temporary directory"
 else printf '%s\n' "$shared_hits" >&2; fail "lint: a program names a fixed file in a shared temporary directory"; fi

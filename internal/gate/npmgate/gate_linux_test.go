@@ -524,3 +524,77 @@ func TestAGlobalInstallRunsTheScriptsTheOperatorReviewed(t *testing.T) {
 		t.Errorf("another registry: %+v", r)
 	}
 }
+
+// Lines of ordinary work. Reading npm's options closely must cost them
+// nothing.
+func TestEverydayCommandsGoThrough(t *testing.T) {
+	m := newMachine(t)
+	m.file("project/dir/package.json", "{}")
+	for audited, lines := range map[string]string{
+		"scan ok": `install ok
+install -D ok
+i --save-dev ok
+add --save-exact ok
+install --legacy-peer-deps ok
+install --no-audit --no-fund ok
+install --prefer-offline ok
+install --omit=dev ok
+install --omit dev ok
+install --include=dev ok
+install --include dev ok
+install --registry=https://registry.npmjs.org/ ok
+--loglevel=error install ok
+install --loglevel=error ok
+install --loglevel error ok
+install ok --loglevel=error
+install --prefix=dir ok
+install --cache=dir ok
+install --tag=next ok
+install --tag next ok
+install --before=2026-01-01 ok
+install --before 2026-01-01 ok
+install --install-strategy=nested ok
+install --cpu=x64 ok
+install --os=linux ok
+install --save-exact=true ok
+install -S ok
+install --color=always ok
+--color=always install ok
+install --min-release-age=7 ok
+update ok`,
+		"scan": `install
+ci
+ci --omit=dev
+update`,
+		// npm reads -gD as --global --save-dev.
+		"ok": `install -g ok
+install -gD ok
+exec --yes ok
+x ok
+exec --package=ok -- ok hi
+exec --yes --package=ok -- ok`,
+		"": `exec -c ok
+run build --silent
+run test -- --watch=false
+run build --mode=production
+run build --if-present
+view ok --json
+view ok version
+publish --access=public
+version patch --message=chore:%s
+--help
+ls --depth=0
+outdated --json
+audit --audit-level=high
+config set fund=false
+uninstall ok`,
+	} {
+		for _, args := range strings.Split(lines, "\n") {
+			m.expect(args, 0, audited, "")
+		}
+	}
+	// An older npm takes the word after these as a package.
+	for _, args := range []string{"install --install-strategy nested ok", "install --cpu x64 ok", "install --os linux ok"} {
+		m.expect(args, 100, "", "write the value attached")
+	}
+}

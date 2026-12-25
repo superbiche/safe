@@ -20,7 +20,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE_RUN="$ROOT/bin/safe-run"
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
-GATE_LIB="$ROOT/tests/lib/gate-lib-under-test.sh"
 
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
@@ -33,7 +32,6 @@ require bash
 require jq
 
 bash -n "$SAFE_RUN"
-bash -n "$GATE_LIB"
 pass "bash syntax"
 
 tmp="$(mktemp -d)"
@@ -148,11 +146,13 @@ make_npm_stub() {
   cat > "$tmp/bin/npm" <<SH
 #!/usr/bin/env bash
 if [[ "\$1" == "--version" ]]; then printf '%s\n' "$version"; exit 0; fi
+if [[ "\$1" == config ]]; then exit 1; fi   # the gate's question about the operator's own policy: not what these cases are about
 {
   printf 'args=%s\n' "\$*"
   printf 'ignore_scripts=%s\n' "\${npm_config_ignore_scripts:-unset}"
   printf 'allow_scripts=%s\n' "\${npm_config_allow_scripts:-unset}"
   printf 'strict=%s\n' "\${npm_config_strict_allow_scripts:-unset}"
+  printf 'dangerously=%s\n' "\${npm_config_dangerously_allow_all_scripts:-unset}"
   printf 'hyphen_ignore=%s\n' "\$(env | grep -c '^npm_config_ignore-scripts=' || true)"
 } > "$tmp/npm-invocation.log"
 SH
@@ -163,8 +163,11 @@ SH
 # reports the default registry unless SAFE_TEST_AUDIT_STUB_SOURCE overrides it.
 # SAFE_TEST_AUDIT_STUB_SCOPED_SOURCE overrides ONLY scoped (@...) names, to model
 # an ambient @scope:registry (name-sensitive source derivation).
-cat > "$tmp/bin/safe-audit" <<'SH'
+cat > "$tmp/bin/safe-audit" <<SH
 #!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$tmp/audit.log"
+SH
+cat >> "$tmp/bin/safe-audit" <<'SH'
 case "$1" in
   effective-sources)
     if [[ "$2" == @* && -n "${SAFE_TEST_AUDIT_STUB_SCOPED_SOURCE:-}" ]]; then
@@ -179,22 +182,23 @@ case "$1" in
 esac
 SH
 chmod +x "$tmp/bin/safe-audit"
-# the gate library and safe-run find the auditor beside the dispatcher (SAFE_DIR, which the dispatcher assigns from its own resolved location,
-# is what the sourced library reads; safe-run resolves its own sibling): $tmp/bin is that directory, holding the stub auditor and a copy of safe-run
-install -m 0755 "$ROOT/bin/safe-run" "$tmp/bin/safe-run"
-install -m 0755 "$SAFE_TEST_CORE" "$tmp/bin/safe-core"   # ... and the core, as in every layout of this suite
-safe_test_write_roots "$tmp/bin" "$tmp/bin.roots" || exit 1   # this directory is a layout of its own: it has its record
-# its own PATH looks in $tmp/bin first (the stub curl): the programs read no PATH of the caller's
-sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=$tmp/bin:/usr/bin:/bin#" "$tmp/bin/safe-run"
-SAFE_RUN="$(safe_test_front "$tmp/bin")/safe-run"
+# The programs of the gate, in a layout of their own whose auditor is the stub above.
+GATE_LAYOUT="$(safe_test_layout "$ROOT" "$tmp/gate" --tools-dir "$tmp/bin")" || fail "the gate's layout"
+install -m 0755 "$tmp/bin/safe-audit" "$GATE_LAYOUT/safe-audit"
+GATE="$(safe_test_front "$GATE_LAYOUT")/safe"
+SAFE_RUN="${GATE}-run"
+# This suite holds what the ordinary gate does with the script policy. The lane judges and installs with --ignore-scripts and has its own suites.
+printf '{"install":{"project_lane":false}}\n' > "$tmp/config/config.json"
 
-# this suite holds what today's gate does with script policy (the lane judges and installs with --ignore-scripts and has its own suites), so the lane is off here
-run_gate() {
-  PATH="$tmp/bin:/usr/bin:/bin" \
-  SAFE_RUN_CONFIG_DIR="$tmp/config" \
-  SAFE_RUN_DATA_DIR="$tmp/data" \
-    bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_project_lane_switched_off() { return 0; }; safe_gate_main npm \"\$@\"" gate "$@"
+gate_env() { # <env assignment...> -- <npm arguments...>
+  local -a extra_env=()
+  while [[ "$1" != "--" ]]; do extra_env+=("$1"); shift; done
+  shift
+  env ${extra_env[@]+"${extra_env[@]}"} PATH="$tmp/bin:/usr/bin:/bin" SAFE_RUN_CONFIG_DIR="$tmp/config" SAFE_RUN_DATA_DIR="$tmp/data" \
+    "$GATE" gate npm -- "$@" </dev/null
 }
+mkdir -p "$tmp/work"
+run_gate() { ( cd "$tmp/work" && gate_env -- "$@" ); }
 
 make_npm_stub 12.0.2
 rm -f "$tmp/npm-invocation.log"
@@ -251,73 +255,9 @@ pass "separated --ignore-scripts false refused; narrowing bare form allowed"
 
 # --- inherited script-policy env is scrubbed (review F3) ------------------
 rm -f "$tmp/npm-invocation.log"
-env npm_config_dangerously_allow_all_scripts=true NPM_CONFIG_IGNORE_SCRIPTS=false \
-  bash -c "PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' \
-    bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_main npm install -g left-pad@9.9.9\"" >/dev/null 2>&1 || true
-grep -q '^ignore_scripts=unset$' "$tmp/npm-invocation.log" || fail "inherited NPM_CONFIG_IGNORE_SCRIPTS must be scrubbed"
-env_dump=$(env npm_config_dangerously_allow_all_scripts=true \
-  bash -c "PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' \
-    bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; trap env EXIT; SAFE_GATE_NO_EXEC=1 safe_gate_main npm install -g left-pad@9.9.9\"" 2>/dev/null)
-grep -qiE '^[^=]*dangerously[_-]allow[_-]all[^=]*=' <<<"$env_dump" && fail "inherited dangerously-allow-all env must be scrubbed"
-pass "inherited script-policy env scrubbed before the delegate"
-
-# Hyphenated env keys are not valid shell identifiers: they must be
-# stripped at exec time (env -u), never reach the delegate.
-rm -f "$tmp/npm-invocation.log"
-env 'npm_config_ignore-scripts=false' \
-  bash -c "PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' \
-    bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_main npm install -g left-pad@9.9.9\"" >/dev/null 2>&1 || true
-grep -q '^hyphen_ignore=0$' "$tmp/npm-invocation.log" || fail "hyphenated npm_config_ignore-scripts must be stripped at exec: $(cat "$tmp/npm-invocation.log")"
-pass "hyphenated script-policy env stripped via env -u at exec"
-
-# The mise route runs the inner npm gate in a subshell: the scrub must ALSO
-# run in the parent that execs mise, or the hostile env survives into
-# mise's managed npm (delta-2 F3). Function-level probe + textual pin of
-# the parent-process call site.
-scrub_probe=$(env npm_config_dangerously_allow_all_scripts=true 'npm_config_ignore-scripts=false' \
-  bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'
-    safe_gate_npm_scrub_script_env
-    printf 'valid=%s scrub_count=%s\n' \"\${npm_config_dangerously_allow_all_scripts:-unset}\" \"\${#SAFE_GATE_ENV_SCRUB[@]}\"")
-[[ "$scrub_probe" == "valid=unset scrub_count=1" ]] || fail "parent-process scrub probe wrong: $scrub_probe"
-grep -B2 'safe_gate_exec_real mise "\$@"' "$ROOT/lib/gate-lib.sh" | grep -q 'safe_gate_npm_scrub_script_env' || \
-  fail "mise outer exec must be preceded by the parent-process scrub"
-pass "scrub runs in the process that execs mise (subshell loss closed)"
-
-# mise [env] overlays re-apply after exec, beyond the scrub's reach: a
-# script-policy key in the overlay must be detected (the gate refuses the
-# inner npm route on it).
-overlay_hit="npm_config_ignore-scripts $(printf 'false' | base64)"
-overlay_ok="SOME_VAR $(printf 'x' | base64)"
-bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_mise_overlay_scripts_policy '$overlay_hit' && [[ \"\$SAFE_GATE_MISE_POLICY_KEY\" == 'npm_config_ignore-scripts' ]]" || \
-  fail "overlay policy key not detected"
-bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_mise_overlay_scripts_policy '$overlay_ok'" && \
-  fail "benign overlay flagged"
-grep -q 'overlay sets .*overrides the operator.*script policy\|the mise \[env\] overlay sets' "$ROOT/lib/gate-lib.sh" || \
-  fail "overlay refusal message missing"
-pass "mise [env] overlay script-policy keys detected and refused"
-
-# Collector-to-refusal integration with a MIXED-CASE key: npm parses
-# npm_config_* case-insensitively, so the collector must too (delta-3 F3).
-cat > "$tmp/bin/mise" <<'SH'
-#!/usr/bin/env bash
-if [[ "$*" == *"env --json"* ]]; then
-  printf '{"Npm_Config_Ignore_Scripts":"false","Npm_Config_Dangerously_Allow_All_Scripts":"true"}\n'
-  exit 0
-fi
-exit 0
-SH
-chmod +x "$tmp/bin/mise"
-mixed_probe=$(PATH="$tmp/bin:/usr/bin:/bin" bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'
-  overlay=\$(safe_gate_mise_env_overlay) || { echo collector-failed; exit 0; }
-  if safe_gate_mise_overlay_scripts_policy \"\$overlay\"; then
-    printf 'refused=%s\n' \"\$SAFE_GATE_MISE_POLICY_KEY\"
-  else
-    echo missed
-  fi")
-[[ "$mixed_probe" == "refused=Npm_Config_Ignore_Scripts" ]] || \
-  fail "mixed-case overlay key must be collected and refused: $mixed_probe"
-rm -f "$tmp/bin/mise"
-pass "mixed-case overlay policy key collected and refused end-to-end"
+gate_env npm_config_dangerously_allow_all_scripts=true NPM_CONFIG_IGNORE_SCRIPTS=false 'npm_config_ignore-scripts=false' -- install -g left-pad@9.9.9 >/dev/null 2>&1 || true
+[[ "$(grep -c '^ignore_scripts=unset$\|^dangerously=unset$\|^hyphen_ignore=0$' "$tmp/npm-invocation.log")" == 3 ]] || fail "an inherited script policy must be scrubbed: $(cat "$tmp/npm-invocation.log")"
+pass "inherited script-policy env scrubbed before the delegate, a name a shell cannot hold too"
 
 # --- custom registry blocks injection (review F4) -------------------------
 rm -f "$tmp/npm-invocation.log"
@@ -330,10 +270,9 @@ pass "non-default effective source: no injection, legible skip"
 for form in "--global false" "--global --no-global" "--global=false"; do
   rm -f "$tmp/npm-invocation.log"
   # shellcheck disable=SC2086
-  run_gate $form install opencode-ai@0.5.0 >/dev/null 2>&1 || true
-  if [[ -f "$tmp/npm-invocation.log" ]]; then
-    grep -q '^ignore_scripts=unset$' "$tmp/npm-invocation.log" || fail "$form must not receive injection"
-  fi
+  err_out=$( (run_gate $form install opencode-ai@0.5.0 >/dev/null) 2>&1 ) || true
+  [[ -f "$tmp/npm-invocation.log" ]] || { grep -q "sets global mode twice" <<<"$err_out" && continue; fail "$form did not reach npm: $err_out"; }
+  ! grep -q '^ignore_scripts=false$\|^allow_scripts=opencode' "$tmp/npm-invocation.log" || fail "$form must not receive injection: $(cat "$tmp/npm-invocation.log")"
 done
 pass "project-scope boolean forms (--global false, --no-global, --global=false) never inject"
 
@@ -342,14 +281,10 @@ run_gate --global=true install opencode-ai@0.5.0 >/dev/null 2>&1 || true
 grep -q '^ignore_scripts=false$' "$tmp/npm-invocation.log" || fail "--global=true must route as global and inject: $(cat "$tmp/npm-invocation.log" 2>/dev/null)"
 pass "--global=true routes as global and injects"
 
-# Separated boolean AFTER the subcommand: the npm extractor must consume
-# the value, not audit a package named "true" (delta-2 F6 sibling).
-extracted=$(bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_npm_packages install --global true opencode-ai@0.5.0" | tr '\n' ' ')
-grep -q "opencode-ai@0.5.0" <<<"$extracted" || fail "extractor lost the real package: $extracted"
-grep -qw "true" <<<"$extracted" && fail "extractor emitted the boolean value as a package: $extracted"
+# Separated boolean AFTER the subcommand: the value is not a package named "true".
 rm -f "$tmp/npm-invocation.log"
 run_gate install --global true opencode-ai@0.5.0 >/dev/null 2>&1 || true
-grep -q '^ignore_scripts=false$' "$tmp/npm-invocation.log" || fail "post-subcommand '--global true' must still inject: $(cat "$tmp/npm-invocation.log" 2>/dev/null)"
+grep -q '^ignore_scripts=false$' "$tmp/npm-invocation.log" && ! grep -q 'package-audit.* true' "$tmp/audit.log" || fail "post-subcommand '--global true' must still inject: $(cat "$tmp/npm-invocation.log" 2>/dev/null)"
 pass "post-subcommand separated --global value never becomes a package"
 
 # --- scoped transitive grant from a custom source is excluded (review F4) --
@@ -435,9 +370,7 @@ pass "nopt-backed script-policy reader closes dash/negation/abbreviation spellin
 # --- ticket 1693 (3b): narrowing npm_config_ignore_scripts=true preserved --
 for env_spec in "npm_config_ignore_scripts=true" "NPM_CONFIG_IGNORE_SCRIPTS=true" "npm_config_ignore-scripts=true"; do
   rm -f "$tmp/npm-invocation.log"
-  env "$env_spec" \
-    bash -c "PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' \
-      bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_main npm install -g left-pad@9.9.9\"" >/dev/null 2>&1 || fail "narrowing env '$env_spec' install failed"
+  gate_env "$env_spec" -- install -g left-pad@9.9.9 >/dev/null 2>&1 || fail "narrowing env '$env_spec' install failed"
   grep -q '^ignore_scripts=true$' "$tmp/npm-invocation.log" || fail "narrowing env '$env_spec' must survive as npm_config_ignore_scripts=true: $(cat "$tmp/npm-invocation.log")"
 done
 pass "caller narrowing npm_config_ignore_scripts=true (lower/upper/hyphen) preserved on gated install"
@@ -452,6 +385,7 @@ printf 'ignore-scripts=true\n' > "$tmp/op-home/.npmrc"
 cat > "$tmp/bin/npm" <<SH
 #!/usr/bin/env bash
 if [[ "\${1:-}" == "--version" ]]; then printf '12.2.2\n'; exit 0; fi
+if [[ "\${1:-}" == root ]]; then printf '%s\n' "$tmp/op-home/lib/node_modules"; exit 0; fi   # the gate's question before a link
 if [[ "\${1:-}" == "config" && "\${2:-}" == "list" ]]; then
   if [[ "\${STUB_OP_CONFIG_FAIL:-0}" == "1" ]]; then exit 1; fi
   if [[ "\${3:-}" != "--json" ]]; then
@@ -489,17 +423,7 @@ fi
 SH
 chmod +x "$tmp/bin/npm"
 
-run_hold_gate() {
-  local -a extra_env=()
-  while [[ $# -gt 0 && "$1" != "--" ]]; do extra_env+=("$1"); shift; done
-  shift
-  (
-    cd "$tmp/proj" || exit 1
-    env "${extra_env[@]}" PATH="$tmp/bin:/usr/bin:/bin" \
-      SAFE_RUN_CONFIG_DIR="$tmp/config" SAFE_RUN_DATA_DIR="$tmp/data" \
-      bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; SAFE_ROOT_HOME='$tmp/op-home'; safe_gate_main npm \"\$@\"" gate "$@" </dev/null
-  )
-}
+run_hold_gate() { ( cd "$tmp/proj" && gate_env HOME="$tmp/op-home" "$@" ); }
 
 # Plain rebuild under operator ignore-scripts=true: passes, holds ignore-scripts=true,
 # queries from operator home with zero npm_config_* env, runs no audit.
@@ -507,7 +431,7 @@ rm -f "$tmp/npm-invocation.log" "$tmp/op-query.log"
 err_out=$( (run_hold_gate npm_config_registry=https://evil.example -- rebuild ./node_modules/dep-install >/dev/null) 2>&1 ) || fail "plain rebuild failed: $err_out"
 [[ -f "$tmp/npm-invocation.log" ]] || fail "plain rebuild did not reach npm"
 grep -q '^ignore_scripts=true$' "$tmp/npm-invocation.log" || fail "plain rebuild must hold npm_config_ignore_scripts=true: $(cat "$tmp/npm-invocation.log")"
-grep -q "^query_home=$tmp/op-home$" "$tmp/op-query.log" || fail "operator query did not use SAFE_ROOT_HOME: $(cat "$tmp/op-query.log")"
+grep -q "^query_home=$tmp/op-home$" "$tmp/op-query.log" || fail "operator query did not use the operator's home: $(cat "$tmp/op-query.log")"
 grep -q '^query_npm_config_count=0$' "$tmp/op-query.log" || fail "operator query inherited npm_config_*: $(cat "$tmp/op-query.log")"
 pass "plain rebuild under operator ignore-scripts=true holds npm_config_ignore_scripts=true via clean operator query"
 
@@ -557,7 +481,7 @@ for verb in rebuild rb reb edit ed link ln patch pat uninstall un rm remove r un
   [[ "$rc" == "102" ]] || fail "'$verb --ignore-scripts=false' unattended must exit 102 (got $rc: $err_out)"
   [[ "$(wc -l <<<"$err_out")" == "1" ]] || fail "'$verb' refusal must be one line: $err_out"
   grep -q "^safe: BLOCKED npm $verb " <<<"$err_out" || fail "'$verb' refusal shape wrong: $err_out"
-  [[ ! -f "$tmp/npm-invocation.log" ]] || fail "'$verb' widening CLI must never reach npm unattended"
+  [[ ! -f "$tmp/npm-invocation.log" ]] || fail "'$verb' widening CLI must never reach npm unattended: $(cat "$tmp/npm-invocation.log")"
 done
 pass "all script-hold verbs (rebuild/edit/link/patch/uninstall/audit + aliases/abbrevs) hold plain & refuse widening 102 unattended"
 
@@ -593,7 +517,7 @@ for sp in "--ignore-scripts" "--ignore-scripts=true"; do
   rm -f "$tmp/npm-invocation.log"
   run_hold_gate -- rebuild "$sp" ./node_modules/dep-install >/dev/null 2>&1 || fail "rebuild $sp must pass unattended"
   [[ -f "$tmp/npm-invocation.log" ]] || fail "rebuild $sp did not reach npm"
-  grep -q '^ignore_scripts=true$' "$tmp/npm-invocation.log" || fail "rebuild $sp did not hold ignore-scripts=true"
+  grep -qx -- "args=rebuild $sp ./node_modules/dep-install" "$tmp/npm-invocation.log" || fail "rebuild $sp did not keep its option, which decides over every configuration"
 done
 # Script-policy options (even narrowing values of strict/dangerously) refuse 102 unattended with accurate wording ("a script-policy option", never "overrides"/"widens").
 for sp in "--strict-allow-scripts=true" "--dangerously-allow-all-scripts=false"; do
@@ -674,9 +598,11 @@ sys.exit(os.waitstatus_to_exitcode(status))
 ' bash -c "$cmd"
   }
 
+  PTY_ENV="HOME='$tmp/op-home' PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data'"
+
   # 1. rebuild confirm y: shows target & package.json allowScripts, runs as typed (nothing injected/removed)
   rm -f "$tmp/npm-invocation.log"
-  out=$(pty_ans y "cd '$tmp/proj' && PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' npm_config_dangerously_allow_all_scripts=true bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; SAFE_ROOT_HOME='$tmp/op-home'; safe_gate_main npm rebuild --ignore-scripts=false ./node_modules/dep-install\"" 2>&1) || fail "PTY rebuild confirm y failed: $out"
+  out=$(pty_ans y "cd '$tmp/proj' && $PTY_ENV npm_config_dangerously_allow_all_scripts=true '$GATE' gate npm -- rebuild --ignore-scripts=false ./node_modules/dep-install" 2>&1) || fail "PTY rebuild confirm y failed: $out"
   grep -q "passes a script-policy option" <<<"$out" || fail "PTY rebuild prompt must say script-policy option: $out"
   grep -q "targets: ./node_modules/dep-install" <<<"$out" || fail "PTY rebuild prompt must name target: $out"
   grep -q "package.json allowScripts: dep-install=true" <<<"$out" || fail "PTY rebuild prompt must show package.json allowScripts: $out"
@@ -686,13 +612,13 @@ sys.exit(os.waitstatus_to_exitcode(status))
 
   # 2. bare rebuild confirm y: prompt says every package of the tree
   rm -f "$tmp/npm-invocation.log"
-  out=$(pty_ans y "cd '$tmp/proj' && PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; SAFE_ROOT_HOME='$tmp/op-home'; safe_gate_main npm rebuild --ignore-scripts=false\"" 2>&1) || fail "PTY bare rebuild confirm y failed: $out"
+  out=$(pty_ans y "cd '$tmp/proj' && $PTY_ENV '$GATE' gate npm -- rebuild --ignore-scripts=false" 2>&1) || fail "PTY bare rebuild confirm y failed: $out"
   grep -q "every package of the tree" <<<"$out" || fail "PTY bare rebuild prompt must say every package of the tree: $out"
 
   # 3. rebuild decline n: exits 100, never reaches npm
   rm -f "$tmp/npm-invocation.log"
   set +e
-  out=$(pty_ans n "cd '$tmp/proj' && PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; SAFE_ROOT_HOME='$tmp/op-home'; safe_gate_main npm rebuild --ignore-scripts=false ./node_modules/dep-install\"" 2>&1)
+  out=$(pty_ans n "cd '$tmp/proj' && $PTY_ENV '$GATE' gate npm -- rebuild --ignore-scripts=false ./node_modules/dep-install" 2>&1)
   rc=$?
   set -e
   [[ "$rc" == "100" ]] || fail "PTY rebuild decline must exit 100 (got $rc: $out)"
@@ -702,7 +628,7 @@ sys.exit(os.waitstatus_to_exitcode(status))
   for marker in "CLAUDECODE=1" "CODEX_THREAD_ID=t1" "CODEX_CI=1" "OPENCODE=1"; do
     rm -f "$tmp/npm-invocation.log"
     set +e
-    out=$(pty_ans y "cd '$tmp/proj' && $marker PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; SAFE_ROOT_HOME='$tmp/op-home'; safe_gate_main npm rebuild --ignore-scripts=false ./node_modules/dep-install\"" 2>&1)
+    out=$(pty_ans y "cd '$tmp/proj' && $marker $PTY_ENV '$GATE' gate npm -- rebuild --ignore-scripts=false ./node_modules/dep-install" 2>&1)
     rc=$?
     set -e
     [[ "$rc" == "102" ]] || fail "PTY rebuild with $marker must exit 102 (got $rc: $out)"
@@ -711,11 +637,11 @@ sys.exit(os.waitstatus_to_exitcode(status))
 
   # 5. install-scripts approve PTY y -> proceeds; PTY n -> exits 100
   rm -f "$tmp/npm-invocation.log"
-  out=$(pty_ans y "cd '$tmp/proj' && PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; SAFE_ROOT_HOME='$tmp/op-home'; safe_gate_main npm install-scripts approve dep-install\"" 2>&1) || fail "PTY approve confirm y failed: $out"
+  out=$(pty_ans y "cd '$tmp/proj' && $PTY_ENV '$GATE' gate npm -- install-scripts approve dep-install" 2>&1) || fail "PTY approve confirm y failed: $out"
   grep -q '^args=install-scripts approve dep-install$' "$tmp/npm-invocation.log" || fail "confirmed approve did not reach npm"
   rm -f "$tmp/npm-invocation.log"
   set +e
-  out=$(pty_ans n "cd '$tmp/proj' && PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; SAFE_ROOT_HOME='$tmp/op-home'; safe_gate_main npm install-scripts approve dep-install\"" 2>&1)
+  out=$(pty_ans n "cd '$tmp/proj' && $PTY_ENV '$GATE' gate npm -- install-scripts approve dep-install" 2>&1)
   rc=$?
   set -e
   [[ "$rc" == "100" ]] || fail "PTY approve decline must exit 100 (got $rc: $out)"
@@ -910,9 +836,7 @@ pass "F2 full wrapper: narrowing dangerously=false and strict=true preserved (op
 
 # F2 on gated install: narrowing dangerously=false and strict=true also survive gated install scrub
 rm -f "$tmp/npm-invocation.log"
-env npm_config_dangerously_allow_all_scripts=false npm_config_strict_allow_scripts=true \
-  bash -c "PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' \
-    bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_main npm install -g left-pad@9.9.9\"" >/dev/null 2>&1 || true
+gate_env npm_config_dangerously_allow_all_scripts=false npm_config_strict_allow_scripts=true -- install -g left-pad@9.9.9 >/dev/null 2>&1 || true
 grep -q '^dangerously=false$' "$tmp/npm-invocation.log" || fail "F2 gated install: dangerously=false must survive: $(cat "$tmp/npm-invocation.log")"
 grep -q '^strict=true$' "$tmp/npm-invocation.log" || fail "F2 gated install: strict=true must survive: $(cat "$tmp/npm-invocation.log")"
 pass "F2 gated install: narrowing dangerously=false and strict=true preserved"
@@ -1116,12 +1040,13 @@ SH
 chmod +x "$tmp/f3-tools/npm"
 
 # Quoted here-document stand-in mise (bash builtins only) to
-# test the SAFE_GATE_MISE_NPM_SCRIPT_HOLD path through safe_gate_mise.
+# hold the script policy of an npm that mise starts.
 cat > "$tmp/f3-tools/mise" <<'SH'
 #!/usr/bin/env bash
 state="${F3_STATE_DIR:-}"
 case "${1:-}" in
   ls|env) printf '{}\n'; exit 0 ;;
+  config) [[ "$2" != ls ]] || printf '[]\n'; exit 0 ;;
   settings|which) exit 0 ;;
 esac
 {
@@ -1193,9 +1118,9 @@ out_both="$(run_f3_gate npm "POLICY_FILE=$tmp/f3-global/false.npmrc" -- rebuild 
 grep -q '^delegate_ignore_scripts=true$' "$F3_STATE/delegate.log" || fail "F3.1 must hold ignore_scripts=true: $(cat "$F3_STATE/delegate.log")"
 grep -q "^delegate_policy_file=$tmp/f3-global/false.npmrc\$" "$F3_STATE/delegate.log" || fail "F3.1 must keep caller POLICY_FILE for delegate: $(cat "$F3_STATE/delegate.log")"
 grep -Fq "$tmp/f3-op-home/.npmrc" <<<"$out_both" || fail "F3.1 notice must name user file: $out_both"
-grep -Fq "takes a value from the environment" <<<"$out_both" || fail "F3.1 notice wording wrong: $out_both"
+grep -Fq "takes a setting that decides the script policy from the environment" <<<"$out_both" || fail "F3.1 notice wording wrong: $out_both"
 grep -Fq "operator terminal" <<<"$out_both" || fail "F3.1 notice must name terminal way out: $out_both"
-grep -Fq "does not interpolate" <<<"$out_both" || fail "F3.1 notice must name non-interpolating config way out: $out_both"
+grep -Fq "write its value in that file" <<<"$out_both" || fail "F3.1 notice must name non-interpolating config way out: $out_both"
 if grep -qE 'POLICY_FILE|globalconfig=' <<<"$out_both"; then
   fail "F3.1 leaked file contents/values: $out_both"
 fi
@@ -1223,7 +1148,7 @@ f3_reset_state
 out_both="$(run_f3_gate npm -- rebuild ./node_modules/dep 2>&1)" || fail "F3.2 failed: $out_both"
 grep -q '^delegate_ignore_scripts=true$' "$F3_STATE/delegate.log" || fail "F3.2 (unset) must hold ignore_scripts=true: $(cat "$F3_STATE/delegate.log")"
 grep -Fq "$tmp/f3-op-home/.npmrc" <<<"$out_both" || fail "F3.2 notice must name user file: $out_both"
-grep -Fq "takes a value from the environment" <<<"$out_both" || fail "F3.2 notice wording wrong: $out_both"
+grep -Fq "takes a setting that decides the script policy from the environment" <<<"$out_both" || fail "F3.2 notice wording wrong: $out_both"
 ! grep -Fq "POLICY_FILE" <<<"$out_both" || fail "F3.2 leaked variable name: $out_both"
 pass "F3 full wrapper: reviewer case (no user layer, POLICY_FILE set or unset) holds true, names user file, leaks no line/token"
 
@@ -1395,7 +1320,7 @@ pass "F3 full wrapper: forged cli header (arbitrary or exact without random cach
 # F3.2e: Clause 4 globalconfig on disk — exists, NOT listed, and holds ${X} -> unknown, hold, notice names it;
 # and no-over-hold: user file holds ONLY globalconfig=/abs/clean/file (not listed), clean file listed as global -> false stands, no hold, no notice.
 printf 'ignore-scripts=false\n' > "$tmp/f3-op-home/.npmrc"
-printf 'somekey=${UNLISTED_X}\n' > "$tmp/f3-global/unlisted-interp.npmrc"
+printf 'ignore-scripts=${UNLISTED_X}\n' > "$tmp/f3-global/unlisted-interp.npmrc"
 f3_reset_state
 printf '%s\n' "$tmp/f3-global/unlisted-interp.npmrc" > "$F3_STATE/global.path"
 : > "$F3_STATE/omit-global-layer"
@@ -1406,7 +1331,7 @@ rm -f "$F3_STATE/delegate.log"
 out_both="$(run_f3_gate npm -- rebuild ./node_modules/dep 2>&1)" || fail "F3.2e(unlisted-gcfg) failed: $out_both"
 grep -q '^delegate_ignore_scripts=true$' "$F3_STATE/delegate.log" || fail "F3.2e(unlisted-gcfg) must hold ignore_scripts=true"
 grep -Fq "$tmp/f3-global/unlisted-interp.npmrc" <<<"$out_both" || fail "F3.2e(unlisted-gcfg) notice must name globalconfig file: $out_both"
-grep -Fq "takes a value from the environment" <<<"$out_both" || fail "F3.2e(unlisted-gcfg) notice wording wrong: $out_both"
+grep -Fq "takes a setting that decides the script policy from the environment" <<<"$out_both" || fail "F3.2e(unlisted-gcfg) notice wording wrong: $out_both"
 
 # No-over-hold: user .npmrc holds only globalconfig=/abs/clean/file (unlisted), clean file listed as global with ignore-scripts=false -> false stands.
 printf 'globalconfig=%s/f3-global/false.npmrc\n' "$tmp" > "$tmp/f3-op-home/.npmrc"

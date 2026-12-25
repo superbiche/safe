@@ -22,7 +22,7 @@
 # what it adds is one bash start-up (and the exec of the real node) per call, which the script MEASURES at the start (the same `npm --version` direct and through
 # the launcher, N times) and prints under the table, so the cost is a number in the output, not a claim.
 #
-# Where the lane reads npm from: `safe_gate_lane_resolve_npm` (lib/gate-lib.sh) takes the first non-wrapper `npm` of the PATH; a link to npm-cli.js with an
+# Where the lane reads npm from: `runtime.resolve` (internal/lane/npm/runtime.go) takes the first non-wrapper `npm` of the PATH; a link to npm-cli.js with an
 # executable `node` beside it is run as `node npm-cli.js` (the form (b)); a version manager's marked shim is asked `mise which npm` instead (scenarios A and B of the
 # binding suite). This script uses the form (b), the one scenario R already runs the REAL auditor through, so both gates reach the same recording Node.
 #
@@ -42,7 +42,7 @@
 # running is --ignore-scripts on the command and the gate (the loopback suite tests/live/project_lane_no_scripts.sh holds that scripts do run when they are on, and that the lane runs none).
 #
 # npm's own requests: every npm command carries --no-audit and --no-fund on BOTH sides, so that npm posts no audit request (the lane accepts both as command forms:
-# lib/gate-lib.sh, the lane's option loop; it already passes both to every npm it runs). The rows of the table are therefore comparable, and today's gate is
+# internal/lane/npm/arguments.go; it already passes both to every npm it runs). The rows of the table are therefore comparable, and today's gate is
 # measured with npm's audit off, not as an operator who did not pass the flag would see it.
 #
 # The script's own requests are the registry check (https://registry.npmjs.org/express) and nothing else: curl is started with -q (no curl configuration is read; CURL_HOME is

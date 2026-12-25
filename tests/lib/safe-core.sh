@@ -50,7 +50,7 @@ safe_core_test_prepare() {
 
 # safe_test_layout <repo-root> <dir> [--tools-dir <dir>] [--floor <N>] [--roots-under <dir>] [--root key=<dir>]...
 # Lays out an installed-shaped copy of safe in <dir>: the dispatcher, safe-run,
-# safe-audit, the gate library, the agent contract and the tools list beside them (as install.sh writes them) and the
+# safe-audit, the agent contract and the tools list beside them (as install.sh writes them) and the
 # core built by safe_core_test_prepare (when it was built). Copies, never
 # links: a component finds its siblings from its own RESOLVED location, so a
 # link would resolve back into the checkout. Prints <dir>.
@@ -148,7 +148,6 @@ safe_test_layout() {
     if [[ -f "$dir/$prog.bash" ]]; then shell_programs+=("$prog.bash")
     elif [[ -f "$root/bin/$prog" ]]; then shell_programs+=("$prog"); fi
   done
-  [[ ! -f "$root/lib/gate-lib.sh" ]] || install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
   install -m 0644 "$root/docs/contract/agent-contract.json" "$dir/safe-agent-contract.json" || return 1
   install -m 0644 "$root/share/tools.list" "$dir/safe-tools.list" || return 1
   install -m 0644 "$root/share/env.list" "$dir/safe-env.list" || return 1
@@ -315,31 +314,6 @@ CURL
     sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${deny}:/usr/bin:/bin#" "$bin/$prog" || return 1
     grep -q "^SAFE_SYSTEM_PATH=${deny}:" "$bin/$prog" || return 1
   done
-}
-
-# safe_test_as_dispatcher <dir> <audit stub> [<run stub>]
-# For a suite that SOURCES the dispatcher's definitions (`source <(sed '/^argv0=/,$d' bin/safe)`) and the gate library into its own shell: the
-# sourced code takes its siblings from the directory the dispatcher was run from. The dispatcher assigns that directory (SAFE_DIR) and the
-# components under it from its own resolved location; a sourced copy has no location of its own, so the suite assigns the same variables
-# here, over <dir>, where <audit stub> (and <run stub>) are linked as `safe-audit` and `safe-run`. White-box: nothing the environment holds
-# is read, and nothing an installed gate can reach.
-safe_test_as_dispatcher() {
-  local dir="$1"
-  mkdir -p "$dir" || return 1
-  [[ "$2" -ef "$dir/safe-audit" ]] || ln -sf "$2" "$dir/safe-audit" || return 1
-  [[ -z "${3:-}" || "$3" -ef "$dir/safe-run" ]] || ln -sf "$3" "$dir/safe-run" || return 1
-  SAFE_DIR="$dir"
-  AUDIT_EXE="$dir/safe-audit"
-  RUN_EXE="$dir/safe-run"
-  CORE_EXE="$dir/safe-core"
-  export SAFE_DIR
-  # the roots (ticket 1682, B2): the sourced dispatcher text reads no record at source time (the suites drop that one line: a sourced copy has no location of its own); this directory
-  # gets a record of its own, as a layout does, and the sourced reader reads it
-  [[ -f "$dir/safe-roots" ]] || safe_test_write_roots "$dir" "${dir%/}.roots" || return 1
-  # the case's own names for the stores (the test parameters a front translates) go into this record the same way; in a subshell: the suite keeps its own variables
-  local front; front="$(safe_test_front "$dir")" || return 1
-  ( FRONT_LAYOUT="$dir"; FRONT_TEST_ROOT="${SAFE_TEST_ROOT:?}"; . "$front/front-lib.sh"; front_bind ) || return 1
-  safe_roots_load "$dir"
 }
 
 # safe_test_installer <repo-root> <dest> [<passwd-home>]

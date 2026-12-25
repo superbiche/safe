@@ -5,8 +5,8 @@
 //   TAB <1 when --call is set> TAB <1 when the location setting is global>
 // where the command is what npm's own `deref` makes of the first positional argument. A list is its members
 // percent-encoded (every byte outside A-Za-z0-9_.:/@=+-, so a tab, a newline, a comma or a control character
-// survives), comma separated; the empty string is `%00` and the empty list is a lone `%` (see
-// tests/lib/npm-option-corpus.sh, which decodes).
+// survives), comma separated; the empty string is `%00` and the empty list is a lone `%`
+// (internal/gate/npmgate/corpus_linux_test.go decodes them).
 //
 //   node tests/lib/npm-option-corpus.cjs <npm dir> [--union=<dir>,<dir>...] [--quick | --sample=N]
 //
