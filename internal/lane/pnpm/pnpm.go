@@ -100,7 +100,8 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 	c := &command{line: line}
 	result := lane.Do(g, c, line.verb)
 	if c.hands && !result.HandOver && result.Code == 0 {
-		caller := g.Host.Caller.Clone()
+		h := *g.Host
+		caller := h.Caller.Clone()
 		if options, dropped := gate.NodeOptions(caller.Get("NODE_OPTIONS")); dropped {
 			if options == "" {
 				caller.Unset("NODE_OPTIONS")
@@ -109,7 +110,10 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 			}
 		}
 		caller.Set("pnpm_config_ignore_pnpmfile", "true")
-		result.Code = g.In(g.Dir, caller).Exec("pnpm", line.install()...)
+		h.Caller = caller
+		next := *g
+		next.Host = &h
+		result.Code = next.Exec("pnpm", line.install()...)
 	}
 	return result
 }
