@@ -102,8 +102,10 @@ type cachedBlock struct {
 
 // facts answers for all the packages a project command names, in one process.
 // progress is a file that gets each answer as soon as it is known: the lane
-// ends the command at its deadline, and keeps what was read.
-func (a *Auditor) facts(ecosystem, progress string) int {
+// ends the command at its deadline, and keeps what was read. batch is the
+// reading of the compiled lane: one call for all the packages, and only known
+// malware is a block.
+func (a *Auditor) facts(ecosystem, progress string, batch bool) int {
 	const shape = `package-audit --evidence-only: expected {"roots":[{"name":..,"version":..}],"cached":[...]} on stdin`
 	if host.IsTerminal(a.host.Stdin) {
 		return audittool.Fail(a.host, "package-audit --evidence-only: the request is read from stdin; refusing to wait on a terminal")
@@ -124,6 +126,11 @@ func (a *Auditor) facts(ecosystem, progress string) int {
 		CachedBlocks  []cachedBlock `json:"cached_blocks"`
 		CacheGap      string        `json:"cache_gap"`
 	}{SchemaVersion: 1, Roots: []socketFact{}}
+	if batch {
+		answer.Roots = a.batchFacts(ecosystem, roots)
+		answer.CachedBlocks, answer.CacheGap = a.cachedBlocks(ecosystem, cached, (*envelope).knownMalware, "BLOCK (known malware)")
+		return a.give(answer)
+	}
 	for _, root := range roots {
 		fact := socketFact{}
 		q, err := a.ask(auditcli.PackageArgs{Spec: root.Name + "@" + root.Version, Ecosystem: ecosystem, Op: "install"})
@@ -138,7 +145,8 @@ func (a *Auditor) facts(ecosystem, progress string) int {
 			appendLine(progress, fact)
 		}
 	}
-	answer.CachedBlocks, answer.CacheGap = a.cachedBlocks(ecosystem, cached)
+	critical := func(e *envelope) bool { return e.class() == "malware" }
+	answer.CachedBlocks, answer.CacheGap = a.cachedBlocks(ecosystem, cached, critical, "BLOCK (critical supply-chain-risk alert)")
 	return a.give(answer)
 }
 
@@ -158,7 +166,7 @@ func appendLine(path string, value any) {
 // cachedBlocks are the packages that a stored Socket score blocks. Nothing is
 // asked of Socket. An entry that is not there says nothing; one that is there
 // and cannot be read could be a block, so it is a gap.
-func (a *Auditor) cachedBlocks(ecosystem string, wanted []exactPackage) (blocks []cachedBlock, gap string) {
+func (a *Auditor) cachedBlocks(ecosystem string, wanted []exactPackage, blocked func(*envelope) bool, line string) (blocks []cachedBlock, gap string) {
 	blocks = []cachedBlock{}
 	cache := a.scores()
 	if len(wanted) == 0 || cache.life <= 0 {
@@ -181,8 +189,8 @@ func (a *Auditor) cachedBlocks(ecosystem string, wanted []exactPackage) (blocks 
 			gap = "a Socket cache entry is not valid"
 		case err != nil:
 			gap = "a Socket cache entry cannot be read"
-		case age <= cache.life && result.class() == "malware":
-			blocks = append(blocks, cachedBlock{id.Name, id.Version, "BLOCK (critical supply-chain-risk alert)"})
+		case age <= cache.life && blocked(result):
+			blocks = append(blocks, cachedBlock{id.Name, id.Version, line})
 		}
 	}
 	return blocks, gap

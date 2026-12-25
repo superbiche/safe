@@ -4,7 +4,7 @@
 # Yarn runs for real, against the registry of tests/lib/js_registry.py behind the HTTPS proxy of tests/lib/https_front.py: it keeps its public
 # registry, and no request leaves the machine. The auditor is a stand-in that answers what a case gives it. A command starts at the real
 # wrapper (`safe gate yarn`); the Bash gate of the layout hands it to the compiled lane (cmd/safe-core/yarn_lane_safetest.go), and what the lane
-# hands over ends in a status of the suite's own (LEFT). No case has an operator's terminal.
+# hands over ends in a status of the suite's own (LEFT). Only the case of the operator's terminal has one.
 #
 # Nothing is installed: a version that is not on the machine is not tested, and the suite says so. The newest Yarn 3 and the newest Yarn 4 run
 # every case, the oldest of each the cases of SHORT.
@@ -116,6 +116,8 @@ setup() {
   if [[ -z "${PORT:-}" ]]; then lane_alone; fi
   printf '{}' > "${CASE}/packages.json"
   printf '{"advisories":{},"blocklist":[],"socket":{},"gaps":[]}' > "${AUDIT}"
+  # The writer of the operator's stores is the real one.
+  mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
   {
     printf '#!/usr/bin/bash\nknown=%q\nlog=%q\n' "${AUDIT}" "${CASE}/audit.log"
     cat <<'STUB'
@@ -126,13 +128,12 @@ case "$1" in
     /usr/bin/tee -a "${log}" | /usr/bin/jq -c --slurpfile known "${known}" '$known[0] as $k | {schema_version: 1, policy: {block_severities: ["critical"]},
       blocklist: [.blocklist_names[]? as $n | $k.blocklist[] | select(. == $n) | {name: ., reason: "blocked by the operator"}],
       identities: [.packages[] | (.name + "@" + .version) as $id | {name, version, advisories: ($k.advisories[$id] // []),
-        coverage: (if ($k.gaps | index($id)) then "incomplete" else "complete" end), gap: (if ($k.gaps | index($id)) then "the advisory database did not answer" else "" end)}]}' ;;
+        coverage: (if ($k.gaps | index($id)) then "missing" else "complete" end), gap: (if ($k.gaps | index($id)) then "the advisory database did not answer" else "" end)}]}' ;;
   package-audit)
     /usr/bin/jq -c --slurpfile known "${known}" '$known[0].socket as $s | {schema_version: 1,
-      roots: [.roots[] | {name, version, outcome: "clear", gate_exit: 0, line: "PASS (score=95)", causes: [], cached: false}],
+      roots: [.roots[] | ($known[0].scores[.name] // ["clear", 0, "PASS (score=95)"]) as $o | {name, version, outcome: $o[0], gate_exit: $o[1], line: $o[2], causes: ($o[3] // []), cached: false}],
       cached_blocks: [.cached[]? | select($s[.name + "@" + .version]) | {name, version, line: "BLOCK (critical supply-chain-risk alert)"}], cache_gap: ""}' ;;
-  lane-acceptances) printf '{"schema_version":1,"acceptances":[]}\n' ;;
-  lane-revoke) printf '{"revoked":[]}\n' ;;
+  record-installed | lane-acceptances | lane-revoke) exec "${0%/*}/safe-audit.real" "$@" ;;
 esac
 STUB
   } > "${LAYOUT}/safe-audit"
@@ -161,6 +162,14 @@ caller() {
 }
 # lane <yarn words>: through the wrapper, in the project. Sets RC and OUT.
 lane() { OUT="$(cd "${PROJ}/${IN:-}" && caller "${LAYOUT}/safe" gate yarn -- "$@" 2>&1 </dev/null)"; RC=$?; [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- yarn $*: ${RC}" "${OUT}"; }
+# at_terminal <answers> <yarn words>: the same at an operator's terminal, a pty that is fed the answers. Its output is in OUT too.
+at_terminal() {
+  printf '%s' "$1" > "${CASE}/answers"
+  shift
+  OUT="$(cd "${PROJ}" && caller bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${CASE}/answers"'"' bash "${LAYOUT}/safe" gate yarn -- "$@" 2>&1)"
+  RC=$?
+  [[ -z "${SHOW:-}" ]] || printf '%s\n' "--- at a terminal: yarn $*: ${RC}" "${OUT}"
+}
 # plain <yarn words>: Yarn itself, to make a state a case starts from, or to see how it finds the tree afterwards.
 plain() { (cd "${PROJ}/${IN:-}" && caller "${CASE}/bin/yarn" "$@" 2>&1 </dev/null); }
 lockfile() { plain install --mode=update-lockfile >/dev/null || fail "the first lockfile"; commit_all; }
@@ -587,6 +596,132 @@ case_moved() {
   cp "${OLDER}" "${CASE}/bin/yarn.js"
   lane install
   expect "an older Yarn does not take it back without a word" "${LEFT}" "take back to format"
+}
+
+# An install of a project that is installed already, and a change of one package of it.
+case_unchanged() {
+  setup unchanged
+  packages '{"built":{"1.0.0":{"manifest":{"scripts":{"install":"node run.js"}}}},"left":{"1.0.0":{"files":{"index.js":"first"}}},"right":{"3.0.0":{}},"other":{"1.0.0":{"manifest":{"scripts":{"install":"node run.js"}}}}}'
+  manifest '{"name":"app","dependencies":{"built":"1.0.0","left":"1.0.0"}}'
+  lockfile
+  lane install
+  expect "the first install" 0 "yarn rebuild built"
+  printf built > "${PROJ}/node_modules/built/made.txt"
+  mkdir -p "${PROJ}/node_modules/.cache/tool" "${PROJ}/node_modules/.tool"
+  printf x > "${PROJ}/node_modules/.tool/made"
+  : > "${CASE}/front.log"
+  local before; before="$(installed)"
+  lane install
+  expect "the second one keeps the tree" 0 "it was kept" "2 of 2 identities read completely"
+  same "to the last file" "$(installed)" "${before}"
+  same "asks no registry" "$(cat "${CASE}/front.log")" ""
+  same "and says nothing of scripts it reported before" "$(grep -c 'yarn rebuild' <<<"${OUT}")" 0
+  lane install --immutable
+  expect "so does an immutable one" 0 "it was kept"
+  # Yarn writes a manifest with this indentation.
+  manifest "$(jq . <<<'{"name":"app","scripts":{"start":"true"},"dependencies":{"built":"1.0.0","left":"1.0.0"}}')"
+  lane install
+  expect "and one after a change that asks for no package" 0 "it was kept"
+  audit '.blocklist = ["left"]'
+  lane install
+  expect "what is installed is judged each time" 104 "left"
+  audit '.blocklist = []'
+  lane add right@3.0.0 other@1.0.0
+  expect "another package is added" 0 "yarn rebuild other"
+  same "to the tree that was there" "$(cat "${PROJ}/node_modules/built/made.txt" "${PROJ}/node_modules/.tool/made")" builtx
+  same "with only the scripts that are new" "$(grep -c 'yarn rebuild[^;]* built' <<<"${OUT}")" 0
+  rm "${PROJ}/node_modules/built/made.txt" && rm -r "${PROJ}/node_modules/.tool"
+  before="$(installed)"
+  rm -r "${PROJ}/node_modules"
+  lane install
+  expect "a tree that was removed is installed" 0
+  fails "and not kept" grep -q 'was kept' <<<"${OUT}"
+  same "a whole installation gives the same tree" "$(installed)" "${before}"
+  rm -r "${PROJ}/node_modules/left"
+  lane install
+  expect "a package that was removed" 0
+  same "comes back" "$(cat "${PROJ}/node_modules/left/index.js")" first
+  mkdir "${PROJ}/node_modules/foreign"
+  lane install
+  expect "a folder nobody asked for" 0
+  same "goes away" "$(installed)" "${before}"
+  cp "${PROJ}/yarn.lock" "${CASE}/kept.lock"
+  packages '{"built":{"1.0.0":{"manifest":{"scripts":{"install":"node run.js"}}}},"left":{"1.0.0":{"files":{"index.js":"second"}}},"right":{"3.0.0":{}},"other":{"1.0.0":{"manifest":{"scripts":{"install":"node run.js"}}}}}'
+  rm -r "${USER_HOME}/.yarn" "${PROJ}/yarn.lock" && plain install --mode=update-lockfile >/dev/null
+  fails "the lockfile names another artifact of a version" cmp -s "${PROJ}/yarn.lock" "${CASE}/kept.lock"
+  lane install
+  expect "which is judged as a change" 0 "1 changed"
+  same "and takes the place of the first" "$(cat "${PROJ}/node_modules/left/index.js")" second
+}
+
+# A second checkout, whose tree safe install --reuse copied.
+case_reuse() {
+  PORT=safe setup reuse && repair_project
+  printf '{"install":{"cooldown_days":3,"reuse":{"enabled":true}}}\n' > "${CONFIG}"
+  lane install
+  expect "the first checkout" 0
+  local first="${PROJ}"
+  git -C "${first}" worktree add -q "${CASE}/second" -b second 2>/dev/null
+  PROJ="${CASE}/second"
+  OUT="$(cd "${PROJ}" && caller "${LAYOUT}/safe" install --reuse 2>&1 </dev/null)"; RC=$?
+  expect "its tree is copied" 0 "reused-existing-node-modules"
+  : > "${CASE}/front.log"
+  lane install
+  expect "and kept by an install" 0 "it was kept"
+  same "that asks no registry" "$(cat "${CASE}/front.log")" ""
+  lane add right@3.0.0
+  expect "a change in the second checkout" 0
+  fails "leaves the first alone" test -e "${first}/node_modules/right"
+  git -C "${first}" worktree add -q "${CASE}/third" -b third 2>/dev/null
+  printf x > "${first}/node_modules/.yarn-state.yml"
+  PROJ="${CASE}/third"
+  (cd "${PROJ}" && caller "${LAYOUT}/safe" install --reuse >/dev/null 2>&1 </dev/null)
+  lane install
+  expect "a copy of a tree the lane does not know" 0
+  fails "is not taken for it" grep -q 'was kept' <<<"${OUT}"
+}
+
+# Each question of the lane, at an operator's terminal: refused first, then answered. Each has a package of its own, for an answer about an
+# artifact stands for the next command.
+case_terminal() {
+  setup terminal && repair_project
+  packages "$(jq -c '. + ([range(1; 9)] | map({"q\(.)": {"1.0.0": {}}}) | add) + {"fresh":{"1.0.0":{"published":"'"${NOW}"'"}}}' "${CASE}/packages.json")"
+  local before; before="$(state)"
+  # asks <what> <status> <answer> <words of the question> <yarn words ...>
+  asks() {
+    local what="$1" status="$2" answer="$3" words="$4"
+    shift 4
+    at_terminal $'no\n' "$@"
+    expect "${what}: refused" "${status}" "${words}"
+    same "${what}: the project is as it was" "$(state)" "${before}"
+    at_terminal "${answer}" "$@"
+    expect "${what}: accepted" "${OK:-0}" "${words}"
+    git -C "${PROJ}" checkout -q -- . && rm -rf "${PROJ}/node_modules"
+  }
+  audit '.advisories["q1@1.0.0"] = '"${HIGH}"
+  asks "a high advisory" 100 $'y\n' "the command introduces high-severity advisories" add q1@1.0.0
+  lane add q1@1.0.0
+  expect "the same artifact is not asked about again, and an agent gets it" 0 "1 introduced at high or above"
+  git -C "${PROJ}" checkout -q -- . && rm -rf "${PROJ}/node_modules"
+  audit '.advisories["q1@1.0.0"] = '"${MALWARE}"
+  lane add q1@1.0.0
+  expect "until it is malware" 104 "MAL-1"
+  same "until it is malware: the project is as it was" "$(state)" "${before}"
+  audit '.advisories["q2@1.0.0"] = '"${CRITICAL}"
+  asks "a critical one" 104 $'q2@1.0.0\n' "type q2@1.0.0" add q2@1.0.0
+  audit '.advisories["q3@1.0.0"] = '"${MALWARE}"
+  asks "malware" 104 $'q3@1.0.0\n' "MAL-1" add q3@1.0.0
+  audit '.gaps = ["q4@1.0.0"]'
+  asks "missing evidence" 102 $'y\n' "proceed with missing evidence?" add q4@1.0.0
+  asks "a version inside the cooldown" 100 $'y\n' "a version inside the cooldown" add fresh@1.0.0
+  audit '.scores = {"q5":["pending",14,"pending"],"q6":["rate_limited",12,"rate limited",["socket_rate_limited"]],"q7":["unavailable",11,"unreachable"],"q8":["adverse",10,"WARN (score=20)",["socket_low_score"]]}'
+  lane add q5@1.0.0 q6@1.0.0 q7@1.0.0 q8@1.0.0
+  expect "what Socket says or leaves out is no question" 0 "1 of the 4 package(s)" "which holds nothing back" "for information: q8@1.0.0: WARN (score=20)"
+  git -C "${PROJ}" checkout -q -- . && rm -rf "${PROJ}/node_modules"
+  jq -c '.dependencies.sub = "portal:./sub"' "${PROJ}/package.json" > "${CASE}/x" && mv "${CASE}/x" "${PROJ}/package.json"
+  mkdir -p "${PROJ}/sub" && printf '{"name":"sub","version":"1.0.0"}\n' > "${PROJ}/sub/package.json"
+  before="$(state)"
+  OK="${LEFT}" asks "a project the lane cannot judge" 100 $'y\n' "run this command on the one-shot route?" install
 }
 
 # The compiled gate, with the lane in front of its ordinary gate for yarn.

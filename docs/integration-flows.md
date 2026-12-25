@@ -136,7 +136,8 @@ The same lane exists for pnpm 11 and 12 (`internal/lane/pnpm`), in front of the 
 [configuration](configuration.md#the-pnpm-project-lane).
 
 The same lane exists for Yarn 3.3 to 4 (`internal/lane/yarn`), in front of the compiled gate only, which no release runs yet:
-`safe gate yarn` keeps the gate above. See [configuration](configuration.md#the-yarn-berry-project-lane).
+`safe gate yarn` keeps the gate above. See [configuration](configuration.md#the-yarn-berry-project-lane), also for what it does
+with a `node_modules` that is already there.
 
 Go and Cargo have it too (`internal/lane/golang`, `internal/lane/cargo`), also in front of the compiled gate only. A build whose lockfile was
 judged before starts at once, with no scan and no network; one that brings new modules or crates is judged before anything compiles. See
