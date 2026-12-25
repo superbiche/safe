@@ -297,6 +297,9 @@ type Document struct {
 	// Withdrawn are the versions of a list that their author took back:
 	// deprecated, yanked. Nothing should move to one.
 	Withdrawn map[string]bool
+	// DistTags maps registry distribution tags (such as "latest") to the
+	// version they name, when the registry provides them.
+	DistTags map[string]string
 	// Modified is when the record last changed, "" when it does not say. No
 	// version in it was published later.
 	Modified string
@@ -349,7 +352,7 @@ func parsePackument(r io.Reader, wanted []string) (Document, error) {
 	for _, v := range wanted {
 		want[v] = true
 	}
-	doc := Document{Times: map[string]string{}, Listed: map[string]bool{}, Withdrawn: map[string]bool{}}
+	doc := Document{Times: map[string]string{}, Listed: map[string]bool{}, Withdrawn: map[string]bool{}, DistTags: map[string]string{}}
 	dec := json.NewDecoder(r)
 	if err := expectDelim(dec, '{'); err != nil {
 		return doc, err
@@ -362,7 +365,7 @@ func parsePackument(r io.Reader, wanted []string) (Document, error) {
 		}
 		key, _ := keyToken.(string)
 		switch key {
-		case "name", "time", "versions":
+		case "name", "time", "versions", "dist-tags":
 			if seen[key] {
 				return doc, fmt.Errorf("member %q is given twice", key)
 			}
@@ -371,6 +374,36 @@ func parsePackument(r io.Reader, wanted []string) (Document, error) {
 		switch key {
 		case "name":
 			if err := dec.Decode(&doc.Name); err != nil {
+				return doc, err
+			}
+		case "dist-tags":
+			if err := expectDelim(dec, '{'); err != nil {
+				return doc, err
+			}
+			tags := map[string]bool{}
+			for dec.More() {
+				k, err := dec.Token()
+				if err != nil {
+					return doc, err
+				}
+				tag, _ := k.(string)
+				if tags[tag] {
+					return doc, fmt.Errorf("dist-tag %q is given twice", tag)
+				}
+				tags[tag] = true
+				value, err := dec.Token()
+				if err != nil {
+					return doc, err
+				}
+				if text, ok := value.(string); ok {
+					doc.DistTags[tag] = text
+				} else if d, isDelim := value.(json.Delim); isDelim {
+					if err := skipRest(dec, d); err != nil {
+						return doc, err
+					}
+				}
+			}
+			if err := expectDelim(dec, '}'); err != nil {
 				return doc, err
 			}
 		case "time":
