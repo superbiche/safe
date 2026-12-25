@@ -214,6 +214,13 @@ func TestCredentialsInRegistryURLsNeverLeakToOutputFilesOrCurlArgv(t *testing.T)
 			t.Errorf("curl argv leaked secret: %q", argv)
 		}
 	}
+	// A scoped package URL with no credentials in its authority stays a plain curl argument.
+	if urlMayCarryCredential("https://foo.example/@foo%2Fpkg") {
+		t.Error("scoped package path treated as credentialed URL")
+	}
+	if !urlMayCarryCredential("https://alice@corp.example:pw@foo.example/@foo%2Fpkg") || !urlMayCarryCredential("https://foo.example/left?token=x") {
+		t.Error("credentialed URL not detected")
+	}
 	// Check saved files, audit log, and result document.
 	for _, file := range []string{"result.json", "data/audit/audit-log.jsonl", "config/run/install-known.json"} {
 		if strings.Contains(d.read(file), secret) {

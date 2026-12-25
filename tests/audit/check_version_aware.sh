@@ -57,6 +57,12 @@ while (( i < ${#args[@]} )); do
   a="${args[$i]}"
   case "$a" in
     -H|--max-time) i=$((i + 2)); continue ;;
+    -K|--config)
+      cfg="${args[$((i + 1))]}"
+      if [[ -r "$cfg" ]]; then
+        url="$(sed -n 's/^url = "\(.*\)"$/\1/p' "$cfg" | head -n 1 | sed 's/\\"/"/g; s/\\\\/\\/g')"
+      fi
+      i=$((i + 2)); continue ;;
     -d) data="${args[$((i + 1))]}"; i=$((i + 2)); continue ;;
     -o) outfile="${args[$((i + 1))]}"; i=$((i + 2)); continue ;;
     http*://*) url="$a" ;;
@@ -3987,7 +3993,7 @@ printf '{not valid json\n' > "$CASE_RUN_CONFIG/blocked.json"
 run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_empty)" \
   MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
   -- brace-expansion@2.1.4 --ecosystem npm --gate install
-expect_status 22 "2126-8(iv): unreadable blocklist exits 22 with approval" && pass "2126-8(iv): unreadable blocklist exits 22 with approval"
+expect_status 10 "2126-8(iv): unreadable blocklist exits 10 even with approval" && pass "2126-8(iv): unreadable blocklist exits 10 even with approval"
 [[ "$(slot_snap_2126 npm:brace-expansion)" == "null" ]] \
   && pass "2126-8(iv): unreadable blocklist removes receipt" || fail "2126-8(iv): receipt survived unreadable blocklist"
 

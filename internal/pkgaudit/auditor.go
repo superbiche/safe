@@ -164,11 +164,25 @@ func (a *Auditor) getSaying(stderr io.Writer, url string, seconds int, more ...s
 // missing one means.
 func (a *Auditor) download(args ...string) ([]byte, error) { return a.request(nil, args...) }
 
+// urlMayCarryCredential reports whether address has userinfo in its authority
+// or carries a query string or fragment. An "@" in the path (such as an npm
+// scoped package) is not userinfo.
+func urlMayCarryCredential(address string) bool {
+	if strings.ContainsAny(address, "?#") {
+		return true
+	}
+	if _, rest, ok := strings.Cut(address, "://"); ok {
+		authority, _, _ := strings.Cut(rest, "/")
+		return strings.Contains(authority, "@")
+	}
+	return strings.Contains(address, "@")
+}
+
 // downloadURL fetches address in silence. When address may carry a credential
 // (userinfo, query, or fragment), it passes the URL via a private 0600 curl
 // config file so credentials never appear in process arguments.
 func (a *Auditor) downloadURL(address string, args ...string) ([]byte, error) {
-	if !strings.ContainsAny(address, "@?#") {
+	if !urlMayCarryCredential(address) {
 		return a.download(append(args, address)...)
 	}
 	if strings.ContainsAny(address, "\r\n\x00") {
