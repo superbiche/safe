@@ -1713,6 +1713,48 @@ overrides, patches, both linkers. The suite is `tests/install/project_lane_bun.s
 - **A binary lockfile** (`bun.lockb`) keeps today's gate. To have a text one: `bun install --save-text-lockfile --frozen-lockfile --lockfile-only`,
   then commit `bun.lock` and remove `bun.lockb`. A project with no `bun.lock` and the lockfile of another manager keeps that gate too.
 
+### The Go project lane
+
+`internal/lane/golang` is the project lane for Go, on the same engine, rules and exits as npm's. **No installed command reaches it yet**:
+`safe gate go` keeps today's gate until a release runs the compiled gate, where the lane is on under the same `install.project_lane` switch.
+It covers `go build`, `test`, `run`, `vet`, `install` and `tool` in a module or a workspace, `go get`, and `go mod tidy`, `download` and
+`vendor`. A package given as `path@version` to `go install` or `go run` keeps the ordinary gate. The suite is
+`tests/install/project_lane_go.sh`, with the real go of the machine.
+
+- **A build that has nothing new starts at once.** safe keeps one small file for each `go.mod` and `go.sum` it judged, named by their content.
+  When it finds that file, go starts with no scan, no question and no network. Another checkout of the repository can use it once it has the
+  same files committed. A change of the blocklist or of the private registries, or a module that is gone from the module cache, has the
+  files judged again.
+- **What is judged.** The modules of the build that are new over the committed files, before go compiles any of them. A `go get` or
+  `go mod tidy` works on copies of `go.mod` and `go.sum` with a module cache of safe's own; the project gets the two files after the
+  judgement.
+- **What a build is held to.** go holds each module to `go.sum`, and the lane holds each new hash of `go.sum` to the public checksum database,
+  whatever `GONOSUMDB`, `GOFLAGS` or `GOPROXY` the project or the caller sets. Not proved: a module that the operator's own Go configuration
+  calls private (`GOPRIVATE`) rests on the hash of its first download, the publish time is the one the author wrote in the commit, and go
+  compares the files of `vendor/` with nothing.
+- **The ordinary gate** keeps a build when evidence about the committed files cannot be read and nothing in them is new, so an outage stops no
+  build that it did not stop before.
+
+### The Cargo project lane
+
+`internal/lane/cargo` is the project lane for Cargo, with the same switch, and **no installed command reaches it yet** either. It covers
+`cargo build`, `check`, `test`, `run`, `bench`, `doc`, `clippy`, `fix`, `rustc`, `rustdoc`, `fetch` and `vendor`, and `cargo add`, `update`,
+`remove` and `generate-lockfile`. `cargo install` keeps the ordinary gate. The suite is `tests/install/project_lane_cargo.sh`, with the real
+cargo of the machine.
+
+- **Nothing is compiled before the judgement**, because build scripts and procedural macros run in a build. A `Cargo.lock` that was judged with
+  these manifests starts at once, as for Go. Otherwise cargo works out the crates in a copy of the manifests, where it fetches the index and
+  no crate. The build then runs with `--locked`: cargo compiles the judged `Cargo.lock` or stops. What a build runs after that is the
+  user's own command.
+- **What a build is held to.** cargo holds each crate to the digest in `Cargo.lock`, and the lane holds the digest of each new crate to the index
+  of crates.io. Not proved: a crate of a git repository rests on its commit, and one of another registry on the digest of its first download.
+  Neither has a public advisory; the lane names them.
+- **What leaves the lane.** A source of crates that neither the baseline nor the operator's own cargo configuration has, and a project
+  `.cargo/config.toml` with `[patch]`, `paths`, `include`, `[unstable]` or a credential provider: the one-shot route from a committed state,
+  refused from an uncommitted one.
+- **Release age.** cargo 1.100 and later gets `install.cooldown_days` as its own `min-publish-age` and takes an older version by itself. safe
+  judges the result with any cargo.
+
 ### The npm project lane: machine readiness (`safe doctor`)
 
 When `install.project_lane` is on (the default), `safe doctor` runs an offline readiness reading (`safe_gate_lane_readiness` in `lib/gate-lib.sh`, bounded by a 15-second `timeout --kill-after=2s` deadline) against this machine and this session. The directory `safe doctor` is run in only tells the version manager which npm to name; it is never judged as a project, so what the lane refuses about where a project is (inside safe's own roots, holding a destination the environment names, a path with a newline) is not part of the reading, and `safe doctor` gives the same answer from a home directory as from anywhere else:
