@@ -100,8 +100,9 @@ type configuration struct {
 	// replaced: another source stands in the place of the one that Cargo.lock
 	// names. cargo then compiles what that source has, a directory with any
 	// files in it for instance.
-	replaced bool
-	tokens   []string
+	replaced      bool
+	customDefault bool
+	tokens        []string
 }
 
 // settings reads one place. A path in it is relative to dir.
@@ -122,6 +123,10 @@ func settings(dir string, raw []byte) (found configuration, err error) {
 			written = join(dir, written)
 		case "replace-with":
 			found.replaced = true
+		case "default":
+			if table == "registry" && written != "crates-io" {
+				found.customDefault = true
+			}
 		case "token":
 			found.tokens = append(found.tokens, written)
 		}
@@ -183,6 +188,7 @@ func (c *command) readCommandLine() {
 		}
 		c.given = append(c.given, found.lines...)
 		c.secrets = append(c.secrets, found.tokens...)
+		c.customDefault = c.customDefault || found.customDefault
 	}
 }
 
@@ -300,9 +306,13 @@ func (c *command) configure(r *lane.Run) *lane.Stop {
 			}
 			continue
 		}
+		if found.customDefault {
+			c.customDefault = true
+		}
 		if !found.replaced {
 			continue
 		}
+		c.replacedSource = true
 		if !c.isCommitted(file, raw) {
 			return lane.Refuse(host.Policy, "the cargo configuration "+file+" puts another source in the place of a registry, and that is not committed: nothing says whose code it is",
 				"commit it, or put the setting in the cargo configuration of your home directory, then retry").As(lane.ProjectShape)

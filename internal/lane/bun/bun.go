@@ -67,6 +67,9 @@ type command struct {
 	at map[string][]string
 	// waiting are the scripts of the packages the report lists, by their place.
 	waiting map[string]unrun
+	// origSpecs keeps caller specs before @latest translation so Again rewrites
+	// the original command line cleanly.
+	origSpecs []string
 }
 
 type unrun struct {
@@ -111,9 +114,11 @@ func (c *command) Again(_ *lane.Run, picks []lane.Pick) []string {
 			return nil
 		}
 		name := cmp.Or(pick.Alias, pick.Name)
-		for _, word := range c.line.specs {
+		for _, word := range slices.Concat(c.line.specs, c.origSpecs) {
 			if s, ok := argument(word); ok && s.name == name {
-				named = append(named, word)
+				if !slices.Contains(named, word) {
+					named = append(named, word)
+				}
 			}
 		}
 		if pick.Alias != "" {

@@ -755,6 +755,39 @@ case_age() {
   same "the lane chooses what pnpm chooses then" "${name}" "lane ^1.0.0 ^1.0.0;plain ^1.0.0 ^1.0.0;"
 }
 
+case_latest() {
+  setup latest
+  local young; young="$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+  packages '{"young":{"1.0.0":{},"1.1.0":{"published":"'"${young}"'"}},"fresh":{"1.0.0":{"published":"'"${young}"'"}},"@acme/ui":{"auth":"t0ken-1","1.0.0":{"published":"'"${young}"'"}}}'
+  manifest '{"name":"app","version":"1.0.0"}'
+  commit_all
+  lane add young@latest
+  expect "@latest translates past young version outside cooldown" 0 "translated young@latest -> young@1.0.0"
+  same "installed version is 1.0.0" "$(version_of node_modules/young)" 1.0.0
+  same "manifest pins 1.0.0" "$(jq -r .dependencies.young "${PROJ}/package.json")" 1.0.0
+  local before; before="$(state)"
+  lane add fresh@latest
+  expect "@latest waits when no version is outside cooldown" 100 "no version of fresh passes the 3-day cooldown" "fresh@1.0.0" "pnpm add fresh@1.0.0"
+  same "project stays unchanged on refusal" "$(state)" "${before}"
+  # No silent downgrade when baseline already holds a newer version.
+  manifest '{"name":"app","version":"1.0.0","dependencies":{"young":"1.1.0"}}'
+  plain install --lockfile-only >/dev/null || fail "baseline lockfile with 1.1.0"
+  commit_all
+  lane add young@latest
+  expect "@latest refuses silent downgrade" 100 "older than the project's current young@1.1.0"
+  # Private registry @latest must never leak the package name to public registry.
+  manifest '{"name":"app","version":"1.0.0"}'
+  rm -f "${PROJ}/pnpm-lock.yaml"
+  commit_all
+  printf '@acme:registry=https://npm.acme.test/\n//npm.acme.test/:_authToken=${ACME_TOKEN}\n' > "${USER_HOME}/.npmrc"
+  MORE_ENV=(ACME_TOKEN=t0ken-1)
+  safe_test_private_registry "${LAYOUT}/safe-run" acme npm https://npm.acme.test '@acme/*' || fail "private registry"
+  : > "${CASE}/front.log"
+  lane add @acme/ui@latest
+  expect "private @latest installs from private registry" 0
+  fails "private @latest never hits public registry" grep -q 'registry.npmjs.org /@acme' "${CASE}/front.log"
+}
+
 # No command of the lane loads project code, and what brings some leaves the lane.
 case_hooks() {
   local name text what

@@ -241,6 +241,24 @@ case_young_versions_wait() {
   expect "a version of today waits" 100 "acme.test/base"
 }
 
+case_latest_translates_outside_cooldown() {
+  setup "${FUNCNAME[0]}" && project "acme.test/Upper v0.1.0" || return
+  local now; now="$(date -u +%FT%TZ)"
+  modules "map(if .path == \"acme.test/base\" and .version == \"v1.1.0\" then .time = \"${now}\" else . end) + [{\"path\":\"acme.test/fresh\",\"version\":\"v1.0.0\",\"time\":\"${now}\",\"files\":{\"fresh.go\":\"package fresh\\nconst V = \\\"1.0.0\\\"\\n\"}}]"
+  lane get acme.test/base@latest
+  expect "go get @latest translates past young version outside cooldown" 0 "translated acme.test/base@latest -> acme.test/base@v1.0.0"
+  holds "go.mod records v1.0.0" requires acme.test/base v1.0.0
+  local before; before="$(files_hash)"
+  lane get acme.test/fresh@latest
+  expect "go get @latest refuses when all versions are inside cooldown" 100 "no version of acme.test/fresh passes the 3-day cooldown" "acme.test/fresh@v1.0.0" "go get acme.test/fresh@v1.0.0"
+  holds "project stays unchanged on refusal" test "${before}" == "$(files_hash)"
+  # No silent downgrade when go.mod already holds v1.1.0.
+  plain get acme.test/base@v1.1.0 >/dev/null || fail "baseline v1.1.0"
+  commit_all
+  lane get acme.test/base@latest
+  expect "go get @latest refuses silent downgrade" 100 "older than the project's current acme.test/base@v1.1.0"
+}
+
 case_missing_evidence() {
   setup "${FUNCNAME[0]}" && project "acme.test/app v1.0.0" forget || return
   audit '.gaps = ["acme.test/base@v1.0.0"]'

@@ -87,6 +87,9 @@ type command struct {
 	changed []string
 	// at is where each package of the plan is in the installed tree.
 	at map[string][]string
+	// origOperands keeps caller operands before @latest translation so Again
+	// rewrites the original command line cleanly.
+	origOperands []string
 }
 
 type member struct{ dir, name string }
@@ -139,9 +142,11 @@ func (c *command) Again(_ *lane.Run, picks []lane.Pick) []string {
 			return nil
 		}
 		name := cmp.Or(pick.Alias, pick.Name)
-		for _, word := range c.line.operands {
+		for _, word := range slices.Concat(c.line.operands, c.origOperands) {
 			if d, ok := splitIdent(word); ok && d.name == name || word == name {
-				named = append(named, word)
+				if !slices.Contains(named, word) {
+					named = append(named, word)
+				}
 			}
 		}
 		if pick.Alias != "" {

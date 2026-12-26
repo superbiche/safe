@@ -237,6 +237,31 @@ case_the_cooldown_takes_an_older_version() {
   [[ "${RC}" != 0 && "${OUT}" == *"acme/base@1.1.0"* ]] && pass "the young version alone does not pass unattended" || fail "the young version alone: ${RC} ${OUT}"
 }
 
+case_latest_translates_outside_cooldown() {
+  setup "${FUNCNAME[0]}"
+  local now; now="$(date -u -d '1 hour ago' +%FT%T+00:00)"
+  packages "[{name: \"acme/base\", version: \"1.0.0\", files: {\"a\": \"1\"}}, {name: \"acme/base\", version: \"1.1.0\", published: \"${now}\", files: {\"a\": \"2\"}}, {name: \"acme/fresh\", version: \"1.0.0\", published: \"${now}\", files: {\"b\": \"1\"}}]"
+  lane require acme/base
+  expect "bare composer require translates past young version outside cooldown" 0 "translated acme/base -> acme/base:1.0.0"
+  holds "the tree has 1.0.0" installed acme/base 1.0.0
+  rm -rf -- "${PROJ}/composer.json" "${PROJ}/composer.lock" "${PROJ}/vendor"
+  lane require acme/base@latest
+  expect "explicit @latest translates past young version outside cooldown" 0 "translated acme/base@latest -> acme/base:1.0.0"
+  holds "the tree has 1.0.0 for @latest" installed acme/base 1.0.0
+  rm -rf -- "${PROJ}/composer.json" "${PROJ}/composer.lock" "${PROJ}/vendor"
+  lane require acme/base:latest
+  expect "explicit :latest translates past young version outside cooldown" 0 "translated acme/base:latest -> acme/base:1.0.0"
+  holds "the tree has 1.0.0 for :latest" installed acme/base 1.0.0
+  lane require acme/fresh
+  expect "bare composer require refuses when all versions are inside cooldown" 100 "no version of acme/fresh passes the 3-day cooldown" "acme/fresh@1.0.0" "composer require acme/fresh:1.0.0"
+  # No silent downgrade when baseline composer.lock already holds 1.1.0.
+  rm -rf -- "${PROJ}/composer.json" "${PROJ}/composer.lock" "${PROJ}/vendor"
+  plain require 'acme/base:1.1.0' >/dev/null || fail "baseline 1.1.0"
+  commit_all
+  lane require acme/base@latest
+  expect "composer require @latest refuses silent downgrade" 100 "older than the project's current acme/base@1.1.0"
+}
+
 # Composer stops at a record without a publish time while its cooldown is on.
 case_a_record_without_a_publish_time() {
   setup "${FUNCNAME[0]}"

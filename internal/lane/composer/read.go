@@ -59,7 +59,10 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 		return stop
 	}
 	c.autoload(r, own)
-	return r.Decide(c.snapshot)
+	if stop := r.Decide(c.snapshot); stop != nil {
+		return stop
+	}
+	return c.translateLatest(r)
 }
 
 // copyProject takes the one copy every later step reads. composer require
@@ -266,6 +269,12 @@ func (c *command) configure(r *lane.Run, own manifest) *lane.Stop {
 			found = append(found, from.where+" with the setting "+strings.Join(names, ", "))
 		}
 		followed, others := repositories(from.doc.object)
+		if len(followed) > 0 {
+			c.hasOtherRepos = true
+		}
+		if packagistDisabled(from.doc.object) {
+			c.packagistDisabled = true
+		}
 		if len(others) > 0 {
 			found = append(found, from.where+" with "+strings.Join(others, ", "))
 		}

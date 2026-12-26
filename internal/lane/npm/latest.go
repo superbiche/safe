@@ -4,7 +4,6 @@ package npm
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -13,11 +12,9 @@ import (
 	"github.com/superbiche/safe/internal/lane"
 	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/projectlane"
-	"github.com/superbiche/safe/internal/seam"
 )
 
-// latestLimit bounds the packument lookups that translate @latest arguments.
-const latestLimit = 45 * time.Second
+var npmLatestFormat = lane.LatestFormat{Command: "npm install", Sep: "@"}
 
 func (c *command) hasLatest() bool {
 	if r := c.specs; len(r) == 0 {
@@ -90,10 +87,8 @@ func (c *command) translateLatest(r *lane.Run) *lane.Stop {
 	if err != nil {
 		return lane.Broken("npm's registry mapping cannot be decoded", "fix temporary storage and retry")
 	}
-	if _, oldSeam := seam.Value("releases_old"); oldSeam {
-		if _, hasBase := seam.Value("releases_base"); !hasBase {
-			return lane.Missing("cannot translate @latest: no publish-time registry is configured", "name an exact version (npm install <name>@<version>), then retry")
-		}
+	if stop := lane.LatestSeamMissing(npmLatestFormat); stop != nil {
+		return stop
 	}
 
 	eco, _ := projectlane.EcosystemOf("npm")
@@ -103,14 +98,13 @@ func (c *command) translateLatest(r *lane.Run) *lane.Stop {
 	}
 
 	type resolved struct {
-		index   int
-		orig    string
-		name    string
-		result  projectlane.LatestResult
-		hasTime bool
+		index  int
+		orig   string
+		name   string
+		result projectlane.LatestResult
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), latestLimit)
+	ctx, cancel := context.WithTimeout(r.Context(), lane.LatestLimit)
 	defer cancel()
 	reader := r.RegistryReader()
 	now := time.Now().UTC()
@@ -131,66 +125,36 @@ func (c *command) translateLatest(r *lane.Run) *lane.Stop {
 			doc, failure := reader.Every(ctx, name, projectlane.DefaultRegistryHost)
 			r.Checkpoint()
 			if failure != "" {
-				return lane.Missing("cannot translate "+laneredact.Text(spec)+": "+laneredact.Text(failure),
-					"retry when the registry is reachable, or name an exact version (npm install "+laneredact.Text(name)+"@<version>)")
+				return lane.LatestMissingStop(npmLatestFormat, spec, name, failure)
 			}
 			has := baselineGraph.BaselineVersion(eco, c.targets, name)
 			res = projectlane.TranslateLatest(doc, eco, now, r.Policy.CooldownDays, has)
 			fetched[name] = res
 		}
 		if res.Missing != "" {
-			return lane.Missing("cannot translate "+laneredact.Text(spec)+": "+laneredact.Text(res.Missing),
-				"retry when the registry answers completely, or name an exact version (npm install "+laneredact.Text(name)+"@<version>)")
+			return lane.LatestMissingStop(npmLatestFormat, spec, name, res.Missing)
 		}
 		if res.Downgrade {
-			return lane.Refuse(host.Policy,
-				fmt.Sprintf("%s points to %s@%s (inside the %d-day cooldown, installable on %s); the newest version outside the cooldown is %s@%s, which is older than the project's current %s@%s",
-					laneredact.Text(spec), laneredact.Text(name), laneredact.Text(res.TagVersion), r.Policy.CooldownDays, res.TagInstallable,
-					laneredact.Text(name), laneredact.Text(res.Version), laneredact.Text(name), laneredact.Text(res.Has)),
-				fmt.Sprintf("keep %s@%s, retry on or after %s, or run `npm install %s@%s` at an operator terminal",
-					laneredact.Text(name), laneredact.Text(res.Has), res.TagInstallable, laneredact.Text(name), laneredact.Text(res.TagVersion)))
+			return lane.LatestDowngradeStop(npmLatestFormat, spec, name, res, r.Policy.CooldownDays, 0)
 		}
 		if res.Version == "" {
-			next := fmt.Sprintf("%s@%s is the first that will, on %s", laneredact.Text(name), laneredact.Text(res.NextVersion), res.NextInstallable)
-			return lane.Refuse(host.Policy,
-				fmt.Sprintf("no version of %s passes the %d-day cooldown (%s@latest is %s@%s, published %s; %s)",
-					laneredact.Text(name), r.Policy.CooldownDays, laneredact.Text(name), laneredact.Text(name), laneredact.Text(res.TagVersion),
-					res.TagPublished.UTC().Format(time.RFC3339Nano), next),
-				fmt.Sprintf("retry on or after %s, or run `npm install %s@%s` at an operator terminal",
-					res.NextInstallable, laneredact.Text(name), laneredact.Text(res.TagVersion)))
+			return lane.LatestNonePassStop(npmLatestFormat, spec, name, res, r.Policy.CooldownDays, 0)
 		}
-		items = append(items, resolved{index: i, orig: spec, name: name, result: res, hasTime: !res.Published.IsZero()})
+		items = append(items, resolved{index: i, orig: spec, name: name, result: res})
 	}
 
-	source := reader.Source(projectlane.DefaultRegistryHost)
 	for _, item := range items {
-		pinned := item.name + "@" + item.result.Version
+		pinned := npmLatestFormat.Pin(item.name, item.result.Version)
 		c.origSpecs = append(c.origSpecs, item.orig)
 		c.specs[item.index] = pinned
 		if item.index < len(c.specPos) {
 			c.projected[c.specPos[item.index]] = pinned
 		}
 		r.Plan.Roots = append(r.Plan.Roots, projectlane.NamedRoot{Name: item.name, Version: item.result.Version})
-		if reader.Cache != nil && item.hasTime && !item.result.Bounded {
-			reader.Cache.Put(source, item.name, item.result.Version, item.result.Published)
-		}
-		c.sayLatest(r, item.name, item.result)
+		lane.CacheLatest(reader, projectlane.DefaultRegistryHost, item.name, item.result)
+		lane.SayLatest(r, npmLatestFormat, item.orig, item.name, item.result, 0)
 	}
 	return nil
-}
-
-func (c *command) sayLatest(r *lane.Run, name string, res projectlane.LatestResult) {
-	safeName, ver, tag := laneredact.Text(name), laneredact.Text(res.Version), laneredact.Text(res.TagVersion)
-	switch {
-	case res.Translated:
-		r.Say("translated %s@latest -> %s@%s (latest %s published %s is inside the %d-day cooldown, installable on %s; chosen %s published %s, %d days old)",
-			safeName, safeName, ver, tag, res.TagPublished.UTC().Format("2006-01-02"), r.Policy.CooldownDays, res.TagInstallable,
-			ver, res.Published.UTC().Format("2006-01-02"), res.AgeDays)
-	case r.Policy.CooldownDays == 0:
-		r.Say("resolved %s@latest -> %s@%s (cooldown: off)", safeName, safeName, ver)
-	default:
-		r.Say("resolved %s@latest -> %s@%s (published %s, %d days old)", safeName, safeName, ver, res.Published.UTC().Format("2006-01-02"), res.AgeDays)
-	}
 }
 
 // baselineGraph loads the baseline lockfile graph when one exists.

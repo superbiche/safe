@@ -49,6 +49,9 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 	if stop := c.decide(r); stop != nil {
 		return stop
 	}
+	if stop := c.translateLatest(r); stop != nil {
+		return stop
+	}
 	if len(c.line.widened) > 0 {
 		r.Say("the whole workspace is installed: the lane does not install a selection of it (%s)", laneredact.Text(strings.Join(c.line.widened, " ")))
 	}

@@ -82,6 +82,13 @@ type command struct {
 	asideKind lane.Kind
 	given     []string
 	secrets   []string
+	// replacedSource / customDefault note whether project or --config settings
+	// replace crates.io or set registry.default away from crates-io.
+	replacedSource bool
+	customDefault  bool
+	// origNamed keeps caller specs before @latest/cooldown translation so Again
+	// rewrites the original command line cleanly.
+	origNamed []string
 }
 
 // Covers gives the full name of a command the lane judges.
@@ -113,9 +120,11 @@ func (c *command) Again(_ *lane.Run, picks []lane.Pick) []string {
 	var named, now []string
 	for _, pick := range picks {
 		now = append(now, pick.Name+"@="+pick.Version)
-		for _, word := range c.line.named {
+		for _, word := range slices.Concat(c.line.named, c.origNamed) {
 			if name, _, _ := strings.Cut(word, "@"); name == pick.Name {
-				named = append(named, word)
+				if !slices.Contains(named, word) {
+					named = append(named, word)
+				}
 			}
 		}
 	}
@@ -332,7 +341,10 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 			}
 		}
 	}
-	return r.Decide(r.Scratch + "/snapshot")
+	if stop := r.Decide(r.Scratch + "/snapshot"); stop != nil {
+		return stop
+	}
+	return c.translateLatest(r)
 }
 
 // Graph implements lane.Manager.
