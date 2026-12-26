@@ -461,7 +461,18 @@ pass and warnings under `environment.release_follow`.
   record carries a withdrawal date is removed before it can count as present, introduced or fixed. A version already
   in the baseline is not judged for its age, whoever locked it (the spec's open question 1; one predicate,
   `CooldownCandidates`, holds the choice); an entry the lockfile on disk carries that the baseline does not is
-  introduced, and is judged. The npm must define `min-release-age-exclude` (npm 11.17.0 or later, which the
+  introduced, and is judged. **Translating `@latest`** (ticket 4338): when `npm install` names a public registry
+  package as `<name>@latest`, the lane reads the full packument via `internal/releases` after npm's effective registry
+  configuration is verified (`registry.npmjs.org` only; registered private namespaces and non-canonical registries are
+  refused without contacting the public registry), picks the newest exact version `<= dist-tags.latest` by semver order
+  (excluding prereleases unless `dist-tags.latest` is a prerelease, and excluding deprecated versions when stepping back
+  from a young tag) whose publish time is outside `install.cooldown_days` (or `dist-tags.latest` directly when
+  `install.cooldown_days` is `0`), prints the resolved `name@version` on stderr, warms the publish-time cache, and
+  rewrites the argument to exact `name@version` before admission, agreement, projection, and frozen installation. It
+  refuses 100 without downgrading when the project already holds a newer version than the translated one, refuses 100
+  with the earliest installable date and exact operator override when every version is inside the window, refuses 102
+  when metadata or publish times cannot be read, and never silently skips past an advisory or malice refusal on the
+  translated version. The npm must define `min-release-age-exclude` (npm 11.17.0 or later, which the
   capability probe checks on top of the 11.12.1 floor).
   **The operator's terminal.** At the operator's terminal (stdin is a terminal and no recognized agent marker is set:
   today's predicate, never loosened; an answer is never read from stdin and `--yes` reaches no prompt), and only there, each

@@ -180,17 +180,17 @@ case_release_check_reads_the_versions_as_written() {
 }
 
 case_contract_never_suggests_latest() {
-  # The standing operator ruling: allow entries are pinned to resolved
-  # versions, and nothing safe prints may model `@latest` as acceptable.
+  # The standing operator ruling: allow entries and operator handoffs are pinned
+  # to resolved versions, and nothing safe prints may model a concrete `@latest`
+  # command or allow entry as acceptable.
   if grep -oE '[a-z>]+@latest' "$CONTRACT" | grep -qv 'pkg>@latest'; then
     fail "$FUNCNAME (a bare @latest suggestion is in the contract)"
     return
   fi
-  # The two mentions that ARE allowed are the prohibitions themselves.
-  if jq -e '(.version_resolution.never_latest | test("ALWAYS install exact pinned versions.*NEVER execute or hand the operator"))' >/dev/null 2>&1 < "$CONTRACT"; then
+  if jq -e '(.version_resolution.never_latest | test("ALWAYS hand the operator exact pinned versions.*NEVER hand the operator"))' >/dev/null 2>&1 < "$CONTRACT"; then
     pass "$FUNCNAME"
   else
-    fail "$FUNCNAME (the never-latest rule is missing)"
+    fail "$FUNCNAME (the never-latest operator-handoff rule is missing)"
   fi
 }
 
