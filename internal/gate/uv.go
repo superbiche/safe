@@ -40,23 +40,30 @@ func init() {
 }
 
 func uv(g *Gate, args []string) int {
-	if code := g.uvCheck(args); code != 0 {
+	rewritten, code := g.uvCheckRewrite(args)
+	if code != 0 {
 		return code
 	}
-	return g.Exec("uv", args...)
+	return g.Exec("uv", rewritten...)
 }
 
 func (g *Gate) uvCheck(args []string) int {
+	_, code := g.uvCheckRewrite(args)
+	return code
+}
+
+func (g *Gate) uvCheckRewrite(args []string) ([]string, int) {
+	args = slices.Clone(args)
 	before, after, code := g.Route("uv", args)
 	if code != 0 {
-		return code
+		return nil, code
 	}
 	command := g.Subcommand
 	if command == "pip" || command == "tool" {
 		// uv takes its global options between the two words as well.
 		between, rest, code := g.Route("uv", after)
 		if code != 0 {
-			return code
+			return nil, code
 		}
 		before, after = slices.Concat(before, between), rest
 		command += " " + g.Subcommand
@@ -69,12 +76,12 @@ func (g *Gate) uvCheck(args []string) int {
 		there := g.at(or(directory, env.Get("UV_WORKING_DIR")))
 		if script, ok := optionValue(args, "--script"); ok {
 			g.Selectors = ReadSelectors("python", args)
-			return g.auditScript(there, "uv sync", script, true, nil)
+			return args, g.auditScript(there, "uv sync", script, true, nil)
 		}
 		project, _ := optionValue(args, "--project")
 		there = there.at(or(project, env.Get("UV_PROJECT")))
 		if there.Exists(uvProject...) {
-			return there.ScanProject()
+			return args, there.ScanProject()
 		}
 	case "run":
 		g.Selectors = ReadSelectors("python", before)
@@ -82,20 +89,103 @@ func (g *Gate) uvCheck(args []string) int {
 		run.Own = func(options []string, program string) int {
 			return g.uvProgram(slices.Concat(before, options), program)
 		}
-		return g.ExecGate(run, after)
+		return args, g.ExecGate(run, after)
 	case "tool run":
 		g.Selectors = ReadSelectors("python", before)
-		return g.ExecGate(uvToolRun, after)
+		rewritten, code := g.ExecGateRewrite(uvToolRun, after)
+		if code != 0 {
+			return nil, code
+		}
+		copy(after, rewritten)
+		return args, 0
 	case "add":
-		return g.pythonGate(uvAdd, uvAdd, false, all)
+		return args, g.pythonGate(uvAdd, uvAdd, false, all)
 	case "tool install":
-		return g.pythonGate(uvToolInstall, uvToolInstall, false, all)
+		g.Selectors = ReadSelectors("python", all)
+		if code := g.translateUVToolInstallLatest(after); code != 0 {
+			return nil, code
+		}
+		return args, g.pythonGate(uvToolInstall, uvToolInstall, false, slices.Concat(before, after))
 	case "tool upgrade":
-		return g.uvToolUpgrade(all)
+		return args, g.uvToolUpgrade(all)
 	case "pip install":
-		return g.pythonGate(uvPipInstall, uvPipInstall, true, all)
+		return args, g.pythonGate(uvPipInstall, uvPipInstall, true, all)
 	case "pip sync":
-		return g.pythonGate(uvPipSync, uvPipSync, false, all)
+		return args, g.pythonGate(uvPipSync, uvPipSync, false, all)
+	}
+	return args, 0
+}
+
+// translateUVToolInstallLatest rewrites explicit public `<pkg>@latest` targets
+// (positional or `--from`) in `uv tool install` to `<pkg>==<version>` outside
+// install.cooldown_days so both audit and delegation bind to the exact version.
+func (g *Gate) translateUVToolInstallLatest(after []string) int {
+	valFlags := spellings(pythonOptions[uvEveryCommand].value + " " + pythonOptions[uvToolInstall].value)
+	translate := func(token string) (string, bool, int) {
+		name, ok := pythonLatestArg(token)
+		if !ok {
+			return token, false, 0
+		}
+		out := g.TranslateLatest(LatestRequest{
+			Ecosystem: "python", Name: name, OrigSpec: token, Command: "uv tool install", PinSep: "==",
+		})
+		if out.Code != 0 {
+			return "", false, out.Code
+		}
+		if out.Translated {
+			return name + "==" + out.Version, true, 0
+		}
+		return token, false, 0
+	}
+	for i := 0; i < len(after); i++ {
+		word := after[i]
+		if word == "--" {
+			for j := i + 1; j < len(after); j++ {
+				pinned, changed, code := translate(after[j])
+				if code != 0 {
+					return code
+				}
+				if changed {
+					after[j] = pinned
+				}
+			}
+			break
+		}
+		if strings.HasPrefix(word, "--from=") {
+			val := strings.TrimPrefix(word, "--from=")
+			pinned, changed, code := translate(val)
+			if code != 0 {
+				return code
+			}
+			if changed {
+				after[i] = "--from=" + pinned
+			}
+			continue
+		}
+		if word == "--from" && i+1 < len(after) {
+			pinned, changed, code := translate(after[i+1])
+			if code != 0 {
+				return code
+			}
+			if changed {
+				after[i+1] = pinned
+			}
+			i++
+			continue
+		}
+		if strings.HasPrefix(word, "-") {
+			if !strings.Contains(word, "=") && slices.Contains(valFlags, word) {
+				i++
+			}
+			continue
+		}
+		pinned, changed, code := translate(word)
+		if code != 0 {
+			return code
+		}
+		if changed {
+			after[i] = pinned
+		}
 	}
 	return 0
 }

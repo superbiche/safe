@@ -245,7 +245,8 @@ func (r *run) checkSpec(spec string, fromConfig bool, cliOpts string) int {
 		}
 	}
 	pkg := name
-	// latest is the unpinned marker: the audit resolves the real target.
+	// latest is the unpinned marker: on explicit CLI specs translate it to the
+	// newest version outside install.cooldown_days and rewrite mise's argv.
 	if version != "" && version != "latest" {
 		pkg = name + "@" + version
 	}
@@ -253,7 +254,63 @@ func (r *run) checkSpec(spec string, fromConfig bool, cliOpts string) int {
 	if !ok {
 		return r.infra("cannot determine which installer mise will use for '%s' (npm.package_manager unreadable or unrecognized)", spec)
 	}
+	if !fromConfig && version == "latest" {
+		if tr, ok := r.g.(latestTranslator); ok && !(installer == "cargo" && r.effective("CARGO_HOME") != "") {
+			dir, code := r.enter("to translate @latest from the same place mise installs")
+			if code != 0 {
+				return code
+			}
+			c := r.buildCheck(name, eco, installer, dir)
+			pinPrefix := ""
+			if strings.Contains(spec, ":") {
+				pinPrefix = backend + ":"
+			}
+			resolvedVer, code := tr.TranslateLatest(c, spec, r.verb, pinPrefix)
+			if code != 0 {
+				return code
+			}
+			if resolvedVer != "" {
+				pkg = name + "@" + resolvedVer
+				if r.rewrites == nil {
+					r.rewrites = map[string]string{}
+				}
+				r.rewrites[spec] = replaceLatestSpec(spec, resolvedVer)
+			}
+		}
+	}
 	return r.checkWithEnv(pkg, eco, installer)
+}
+
+type latestTranslator interface {
+	TranslateLatest(check Check, origSpec, verb, pinPrefix string) (string, int)
+}
+
+// replaceLatestSpec swaps the trailing `@latest` version in a mise tool spec
+// (including `backend:pkg[opts]@latest`) for the resolved exact version.
+func replaceLatestSpec(spec, version string) string {
+	if base, ok := strings.CutSuffix(spec, "@latest"); ok {
+		return base + "@" + version
+	}
+	return spec
+}
+
+func (r *run) buildCheck(pkg, eco, installer, dir string) Check {
+	c := Check{Package: pkg, Ecosystem: eco, Env: r.env(), Dir: dir}
+	// mise gives its own registry settings to cargo and pip as arguments
+	// the audit would not see: they become the audit's --registry.
+	switch installer {
+	case "bun":
+		c.Installer = installer
+	case "cargo":
+		c.Installer = installer
+		c.Registry = r.effective("MISE_CARGO_REGISTRY_NAME")
+	case "pipx":
+		c.Installer = installer
+		if url := r.effective("MISE_PIPX_REGISTRY_URL"); url != "" {
+			c.Registry = pipxIndexURL(url)
+		}
+	}
+	return c
 }
 
 // checkWithEnv has one package audited under mise's sources and from the
@@ -270,21 +327,7 @@ func (r *run) checkWithEnv(pkg, eco, installer string) int {
 	if code != 0 {
 		return code
 	}
-	c := Check{Package: pkg, Ecosystem: eco, Env: r.env(), Dir: dir}
-	// mise gives its own registry settings to cargo and pip as arguments
-	// the audit would not see: they become the audit's --registry.
-	switch installer {
-	case "bun":
-		c.Installer = installer
-	case "cargo":
-		c.Installer = installer
-		c.Registry = r.effective("MISE_CARGO_REGISTRY_NAME")
-	case "pipx":
-		c.Installer = installer
-		if url := r.effective("MISE_PIPX_REGISTRY_URL"); url != "" {
-			c.Registry = pipxIndexURL(url)
-		}
-	}
+	c := r.buildCheck(pkg, eco, installer, dir)
 	code = r.g.Check(c)
 	if code == 0 && eco == "npm" {
 		if installer == "npm" {

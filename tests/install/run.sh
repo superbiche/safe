@@ -15393,6 +15393,59 @@ JSON
   pass "$FUNCNAME"
 }
 
+case_ordinary_gates_translate_latest_outside_cooldown() {
+  local t10 t200
+  t10="$(date -u -d '10 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+  t200="$(date -u -d '200 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+
+  prepare_case "ordinary-gates-translate-latest"
+  lane_off '"cooldown_days":3'
+  cooldown_registry_start "${CASE_DIR}" "kept@1.0.0=2400"
+  cat > "${CASE_DIR}/reg/packuments/fresh.json" <<JSON
+{"name":"fresh","dist-tags":{"latest":"2.0.0"},"time":{"modified":"${t10}","1.7.0":"${t200}","2.0.0":"${t10}"},"versions":{"1.7.0":{},"2.0.0":{}}}
+JSON
+  cat > "${CASE_DIR}/reg/packuments/youngonly.json" <<JSON
+{"name":"youngonly","dist-tags":{"latest":"1.0.0"},"time":{"modified":"${t10}","1.0.0":"${t10}"},"versions":{"1.0.0":{}}}
+JSON
+
+  # (1) npm install -g fresh@latest translates to 1.7.0 and rewrites delegated argv.
+  : > "${LOG_FILE}"
+  SAFE_INSTALL_TEST_SCRIPT='npm install -g fresh@latest' run_zsh
+  assert_status 0 "$FUNCNAME: npm -g" || { cooldown_registry_stop; return; }
+  assert_err_contains_fragment 'translated fresh@latest -> fresh@1.7.0' "$FUNCNAME: npm -g line" || { cooldown_registry_stop; return; }
+  assert_log_contains $'AUDIT\tpackage-audit\tfresh@1.7.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME: npm -g audit" || { cooldown_registry_stop; return; }
+  assert_log_contains $'REAL\tnpm\tinstall\t-g\tfresh@1.7.0' "$FUNCNAME: npm -g real" || { cooldown_registry_stop; return; }
+  assert_log_not_contains_fragment 'fresh@latest' "$FUNCNAME: npm -g no @latest" || { cooldown_registry_stop; return; }
+
+  # (2) npm exec fresh@latest translates to 1.7.0 and rewrites delegated argv.
+  : > "${LOG_FILE}"
+  SAFE_INSTALL_TEST_SCRIPT='npm exec fresh@latest' run_zsh
+  assert_status 0 "$FUNCNAME: npm exec" || { cooldown_registry_stop; return; }
+  assert_err_contains_fragment 'translated fresh@latest -> fresh@1.7.0' "$FUNCNAME: npm exec line" || { cooldown_registry_stop; return; }
+  assert_log_contains $'AUDIT\tpackage-audit\tfresh@1.7.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME: npm exec audit" || { cooldown_registry_stop; return; }
+  assert_log_contains $'REAL\tnpm\texec\tfresh@1.7.0' "$FUNCNAME: npm exec real" || { cooldown_registry_stop; return; }
+  assert_log_not_contains_fragment 'fresh@latest' "$FUNCNAME: npm exec no @latest" || { cooldown_registry_stop; return; }
+
+  # (3) mise use npm:fresh@latest translates to 1.7.0 and rewrites delegated argv.
+  : > "${LOG_FILE}"
+  SAFE_INSTALL_TEST_SCRIPT='mise use npm:fresh@latest' run_zsh
+  assert_status 0 "$FUNCNAME: mise use" || { cooldown_registry_stop; return; }
+  assert_err_contains_fragment 'translated npm:fresh@latest -> npm:fresh@1.7.0' "$FUNCNAME: mise use line" || { cooldown_registry_stop; return; }
+  assert_log_contains $'AUDIT\tpackage-audit\tfresh@1.7.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME: mise use audit" || { cooldown_registry_stop; return; }
+  assert_log_contains $'REAL\tmise\tuse\tnpm:fresh@1.7.0' "$FUNCNAME: mise use real" || { cooldown_registry_stop; return; }
+  assert_log_not_contains_fragment 'fresh@latest' "$FUNCNAME: mise use no @latest" || { cooldown_registry_stop; return; }
+
+  # (4) All versions inside cooldown: refuse 100 with exact handoff, never run real npm.
+  : > "${LOG_FILE}"
+  SAFE_INSTALL_TEST_SCRIPT='npm install -g youngonly@latest' run_zsh
+  cooldown_registry_stop
+  assert_status 100 "$FUNCNAME: all young" || return
+  assert_err_contains_fragment 'no version of youngonly passes the 3-day cooldown' "$FUNCNAME: all young msg" || return
+  assert_err_contains_fragment 'npm install -g youngonly@1.0.0' "$FUNCNAME: all young handoff" || return
+  assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME: all young no real" || return
+  pass "$FUNCNAME"
+}
+
 # npm's filter keeps young versions out of an update; safe's own reading is the decision: the report lists nothing young,
 # and what is already in the baseline is not judged (the coordinator's default for the spec's first open question).
 case_project_lane_cooldown_judges_what_the_command_introduces_not_the_baseline() {
@@ -20273,6 +20326,7 @@ main() {
     case_project_lane_cooldown_named_young_version_waits_with_the_date \
     case_project_lane_cooldown_latest_translates_to_newest_outside_window \
     case_project_lane_cooldown_latest_waits_when_no_version_is_outside_window \
+    case_ordinary_gates_translate_latest_outside_cooldown \
     case_project_lane_cooldown_a_dependency_with_no_older_version_waits_with_the_date \
     case_project_lane_cooldown_judges_what_the_command_introduces_not_the_baseline \
     case_project_lane_cooldown_catches_another_young_version_and_a_young_entry_on_disk \

@@ -46,10 +46,12 @@ func TestMain(m *testing.M) {
 }
 
 func newGate(root string, environ ...string) *Gate {
-	return New(&host.Host{
+	g := New(&host.Host{
 		Name: "safe", Dir: root + "/bin", Caller: callerenv.Capture(environ),
 		Roots: roots.Roots{Home: root, Config: root + "/config", Data: root + "/data", Bin: root + "/bin", Cache: root + "/cache", Source: "record"},
 	})
+	g.latestSkip = true
+	return g
 }
 
 // machine is an installation whose auditor answers with the status and the

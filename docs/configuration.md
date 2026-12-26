@@ -1386,6 +1386,26 @@ pass and warnings under `environment.release_follow`.
   is a configuration error naming the key — `safe audit package-audit` exits 30
   and decides nothing, the lane refuses 100 — never a cooldown capped, wrapped or
   silently turned off.
+  On the public default source, `safe audit` reads publish times for `npm`,
+  `python`, `rust` (crates.io sparse index), `go` (`proxy.golang.org` when
+  `GOPROXY` uses the public proxy), and `php` (Packagist v2).
+  **Translating `@latest` on ordinary and global gates** (ticket 4338): when an
+  ordinary or global install/exec command names a public-registry package
+  explicitly with `@latest` (or `:latest` for Composer) — `npm install -g` /
+  `update -g` / `exec`, `pnpm add -g` / `dlx` / `pnpx`, `yarn global add` /
+  Yarn Classic / `yarn dlx`, `bun add -g` / `bun x`, `vp` / `vpx`, `mise`
+  CLI targets (`use`/`install`/`upgrade`/`exec`), `go install` / `run` / `get`
+  / `mod download`, `cargo install`, `uv tool install` / `run`, `composer
+  global require`, and `safe run` (`npx`/`bunx`/`uvx`) — safe translates it
+  before auditing and execution to the newest non-prerelease, non-deprecated,
+  non-yanked version `<= latest` outside `install.cooldown_days` (or exact
+  `latest` when `cooldown_days` is `0`), prints the resolved version on stderr,
+  and rewrites the delegated command's arguments so the exact audited version
+  is what installs or runs. If every version is inside the cooldown, the
+  command refuses (exit 100) with the next installable date and an exact
+  operator-terminal command; missing registry metadata refuses with exit 102
+  (exit 100 on HTTP 404). Registered private namespaces and custom registries
+  are never queried against public registries.
 - `cooldown_security_fix`: `exempt` (default) or `enforce`. A cooldown that
   blocks the release fixing a published CVE recreates the catch-22 this gate
   was built to end. When the resolved version IS the remediation — an

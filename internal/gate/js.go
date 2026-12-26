@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/projectlane"
 )
 
 // jsTool is how a package manager of the npm registry reads its words. npm has
@@ -88,16 +89,23 @@ var jsTools = map[string]*jsTool{
 
 // gate is the Tool of a manager.
 func (t *jsTool) gate(g *Gate, args []string) int {
-	if code := t.check(g, args); code != 0 {
+	rewritten, code := t.checkRewrite(g, args)
+	if code != 0 {
 		return code
 	}
-	return g.Exec(t.name, args...)
+	return g.Exec(t.name, rewritten...)
 }
 
 func (t *jsTool) check(g *Gate, args []string) int {
+	_, code := t.checkRewrite(g, args)
+	return code
+}
+
+func (t *jsTool) checkRewrite(g *Gate, args []string) ([]string, int) {
+	args = slices.Clone(args)
 	before, after, code := g.Route(t.name, args)
 	if code != 0 {
-		return code
+		return nil, code
 	}
 	g.Selectors = t.selectors(args)
 	asked := ""
@@ -111,25 +119,25 @@ func (t *jsTool) check(g *Gate, args []string) int {
 		case "yarn ":
 			// Without a command yarn installs, except to print something.
 			if globalFlags["yarn"].has(before, "-v", "--version", "-h", "--help") {
-				return 0
+				return args, 0
 			}
-			return t.install(g, "install", args, nil)
+			return args, t.install(g, "install", args, nil)
 		case "yarn global":
 			if _, after, code = g.Route("yarn", after); code != 0 {
-				return code
+				return nil, code
 			}
 			if g.Subcommand == "add" || g.Subcommand == "upgrade" {
-				return t.checkPackages(g, after, false)
+				return args, t.checkPackages(g, after, false, "yarn global "+g.Subcommand)
 			}
-			return 0
+			return args, 0
 		case "yarn workspaces":
 			if len(after) > 0 && after[0] == "focus" {
 				g.Subcommand = "workspaces focus"
-				return t.projectGate(g, "install", args)
+				return args, t.projectGate(g, "install", args)
 			}
 			at := heldCommand(after)
 			if at < 0 {
-				return 0
+				return args, 0
 			}
 			g.Subcommand, after, holds = after[at], after[at+1:], true
 		case "pnpm recursive", "pnpm multi", "pnpm m":
@@ -153,32 +161,32 @@ func (t *jsTool) check(g *Gate, args []string) int {
 			}
 		case "pnpm self-update":
 			version := append(operands(after, t.value), "*")[0]
-			return g.CheckMany("npm", managerRelease("pnpm", strings.TrimPrefix(version, "pnpm@")))
+			return args, g.CheckMany("npm", managerRelease("pnpm", strings.TrimPrefix(version, "pnpm@")))
 		case "yarn set", "yarn policies":
-			return g.yarnRelease(after)
+			return args, g.yarnRelease(after)
 		case "vp pm":
 			if len(after) == 0 || after[0] != "ci" {
-				return 0
+				return args, 0
 			}
-			return t.projectGate(g, "ci", args)
+			return args, t.projectGate(g, "ci", args)
 		}
 		if code != 0 {
-			return code
+			return nil, code
 		}
 	}
 	if t.name == "vp" {
 		if code, own := g.vpOwn(after); own {
-			return code
+			return args, code
 		}
 	}
 	run, runs := t.runs[g.Subcommand]
 	installs := slices.Contains(t.installs, g.Subcommand)
 	if t.name == "bun" && (runs || installs) {
 		if code := g.bunSource(args); code != 0 {
-			return code
+			return nil, code
 		}
 		if installs && (slices.Contains(after, "--analyze") || slices.Contains(after, "-a")) {
-			return g.refuse(host.Policy, "safe: BLOCKED bun %s — --analyze installs the packages that a file imports, which safe cannot tell beforehand; to allow: name the packages (bun add <package>@<version>), then retry; details: safe explain", g.Subcommand)
+			return nil, g.refuse(host.Policy, "safe: BLOCKED bun %s — --analyze installs the packages that a file imports, which safe cannot tell beforehand; to allow: name the packages (bun add <package>@<version>), then retry; details: safe explain", g.Subcommand)
 		}
 	}
 	if runs {
@@ -186,18 +194,23 @@ func (t *jsTool) check(g *Gate, args []string) int {
 		if g.Subcommand[0] == 'c' {
 			run.Package = func(word string) string { return t.creates(g, word) }
 		}
-		return g.ExecGate(run, after)
+		rewritten, code := g.ExecGateRewrite(run, after)
+		if code != 0 {
+			return nil, code
+		}
+		copy(after, rewritten)
+		return args, 0
 	}
 	if installs {
-		return t.install(g, g.Subcommand, args, after)
+		return args, t.install(g, g.Subcommand, args, after)
 	}
 	if asked == "install" {
 		// The command has pnpm install first. Its own words are a script or a
 		// program, never a package.
 		g.errorf("safe: pnpm %s is set to install dependencies before it runs (verify-deps-before-run); gating it as a project install", or(g.Subcommand, "<script>"))
-		return t.projectGate(g, g.Subcommand, args)
+		return args, t.projectGate(g, g.Subcommand, args)
 	}
-	return 0
+	return args, 0
 }
 
 // yarnRelease audits the Yarn that "yarn set version" and "yarn policies
@@ -279,7 +292,7 @@ func (t *jsTool) install(g *Gate, command string, args, after []string) int {
 	if t.name != "yarn" && globalFlags[t.name].with(t.value).has(args, "-g", "--global") {
 		// A global install has no project, and no workspace that could hold a
 		// catalog.
-		return t.checkPackages(g, after, false)
+		return t.checkPackages(g, after, false, t.name+" "+command+" -g")
 	}
 	if code := t.projectGate(g, command, args); code != 0 || command == "migrate" {
 		return code
@@ -291,7 +304,7 @@ func (t *jsTool) install(g *Gate, command string, args, after []string) int {
 		// pnpm links these from the workspace or fails. It fetches none.
 		return 0
 	}
-	return t.checkPackages(g, after, true)
+	return t.checkPackages(g, after, true, t.name+" "+command)
 }
 
 // projectGate checks what the project itself installs.
@@ -305,9 +318,29 @@ func (t *jsTool) projectGate(g *Gate, class string, args []string) int {
 }
 
 // checkPackages audits the packages that the words after an install command
-// name. catalogs: the project can hold the version of one.
-func (t *jsTool) checkPackages(g *Gate, after []string, catalogs bool) int {
-	named := operands(after, slices.Concat(t.valueAfter[g.Subcommand], t.value))
+// name, translating explicit public `@latest` targets in place so both the
+// audit and delegated command receive the exact resolved version. catalogs:
+// the project can hold the version of one.
+func (t *jsTool) checkPackages(g *Gate, after []string, catalogs bool, cmdLabel string) int {
+	valFlags := slices.Concat(t.valueAfter[g.Subcommand], t.value)
+	positions := operandIndices(after, valFlags)
+	for _, pos := range positions {
+		word := after[pos]
+		name, ok := projectlane.LatestArg(word)
+		if !ok {
+			continue
+		}
+		out := g.TranslateLatest(LatestRequest{
+			Ecosystem: "npm", Name: name, OrigSpec: word, Command: cmdLabel, PinSep: "@",
+		})
+		if out.Code != 0 {
+			return out.Code
+		}
+		if out.Translated {
+			after[pos] = name + "@" + out.Version
+		}
+	}
+	named := operands(after, valFlags)
 	if catalogs {
 		for i, word := range named {
 			named[i] = g.catalogSpec(t.name, word)
@@ -331,15 +364,27 @@ func (t *jsTool) checkPackages(g *Gate, after []string, catalogs bool) int {
 // operands are the words that are neither an option nor the value of one.
 // Options end at "--".
 func operands(args, value []string) []string {
-	var out []string
+	idx := operandIndices(args, value)
+	out := make([]string, len(idx))
+	for i, pos := range idx {
+		out[i] = args[pos]
+	}
+	return out
+}
+
+func operandIndices(args, value []string) []int {
+	var out []int
 	for i := 0; i < len(args); i++ {
 		word := args[i]
 		switch {
 		case word == "--":
-			return append(out, args[i+1:]...)
+			for j := i + 1; j < len(args); j++ {
+				out = append(out, j)
+			}
+			return out
 		case word == "":
 		case word[0] != '-':
-			out = append(out, word)
+			out = append(out, i)
 		case strings.Contains(word, "="):
 		case slices.Contains(value, word) || strings.HasPrefix(word, "--@") && strings.HasSuffix(word, ":registry"):
 			// Where a value should be, the tools read a dash as an option.

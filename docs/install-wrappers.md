@@ -995,9 +995,16 @@ must never manufacture one, clear markers or answer these prompts.
 
 An unattended command may name any number of package targets. Each target keeps
 its normal audit and refusal paths; package count alone requires no terminal.
-ALWAYS pin exact versions in agent installs and operator handoffs; NEVER use
-`@latest`, moving tags, ranges or unversioned package targets. Lockfile installs
-retain their exact resolved versions without listing transitives on the CLI.
+Prefer exact pinned versions in agent installs, and ALWAYS use exact pinned
+versions in operator handoff commands (NEVER hand the operator `@latest`,
+moving tags, ranges or unversioned targets). For public registry packages,
+explicit `<pkg>@latest` (and Composer `:latest`) on the project lanes and
+ordinary/global gates is translated before auditing and execution to the newest
+exact version outside `install.cooldown_days`, printing the resolved version on
+stderr and rewriting the delegated command so the judged version is installed;
+private registries, other moving tags and ranges still require exact pins.
+Lockfile installs retain their exact resolved versions without listing
+transitives on the CLI.
 
 Local exact host-allow grants, standing tolerated WARNs and source-bound gate
 confirmations proceed without duplicate approval (gate exit 22). Audits still

@@ -86,10 +86,11 @@ func vpx(g *Gate, args []string) int {
 		}
 		return vpProgram(word)
 	}
-	if code := g.ExecGate(run, args); code != 0 {
+	rewritten, code := g.ExecGateRewrite(run, args)
+	if code != 0 {
 		return code
 	}
-	return g.Exec("vpx", args...)
+	return g.Exec("vpx", rewritten...)
 }
 
 // onVpPath: vpx runs a program of PATH before it fetches one. The programs

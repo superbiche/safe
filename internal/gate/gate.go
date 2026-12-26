@@ -81,6 +81,11 @@ type Gate struct {
 	// command with its packages, for messages, and args the words of an npm
 	// command after the one that names it. nil: nothing looks at them.
 	Closure func(g *Gate, name string, args, specs []string) int
+
+	// latestSkip and latestBase are package-internal test hooks for hermetic
+	// unit tests inside package gate.
+	latestSkip bool
+	latestBase string
 }
 
 // Session is what one command remembers from one package to the next. It ends

@@ -7,6 +7,7 @@ import (
 
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/projectlane"
 )
 
 // command is one npm command line as the gate read it.
@@ -148,7 +149,34 @@ func (c *command) ordinary(class Class) int {
 	var specs []string
 	// ci takes no package, dedupe and prune resolve inside the project.
 	if class == ClassInstall || class == ClassUpdate {
-		for _, word := range c.operands() {
+		cmdLabel := "npm " + Canonical(c.word)
+		if c.Global {
+			cmdLabel += " -g"
+		}
+		clonedArgs := false
+		for i := 1; i < len(c.Remain); i++ {
+			word := c.Remain[i]
+			if name, ok := projectlane.LatestArg(word); ok {
+				out := c.TranslateLatest(gate.LatestRequest{
+					Ecosystem: "npm", Name: name, OrigSpec: word, Command: cmdLabel, PinSep: "@",
+				})
+				if out.Code != 0 {
+					return out.Code
+				}
+				if out.Translated {
+					pinned := name + "@" + out.Version
+					if !clonedArgs {
+						c.args = slices.Clone(c.args)
+						c.Remain = slices.Clone(c.Remain)
+						clonedArgs = true
+					}
+					c.Remain[i] = pinned
+					if i < len(c.RemainAt) && c.RemainAt[i] > 0 && c.RemainAt[i]-1 < len(c.args) {
+						c.args[c.RemainAt[i]-1] = pinned
+					}
+					word = pinned
+				}
+			}
 			specs = append(specs, gate.NpmSpec(word))
 		}
 	}
@@ -211,7 +239,7 @@ func (c *command) exec() int {
 	if before := Parse(c.args[:c.at-1]); before.Seen["package"] || before.Seen["call"] {
 		return c.blocked("a package selector (--package) or a call string (-c, --call) is written before the verb, where the gate's audit does not read it, so it cannot see the package npm would fetch; to allow: write it after the verb (npm %s --package=<spec> …), then retry", c.word)
 	}
-	code := c.ExecGate(gate.ExecGate{
+	rewritten, code := c.ExecGateRewrite(gate.ExecGate{
 		Label: "npm " + c.word, Ecosystem: "npm", LocalBin: true, AfterCommand: true,
 		From: []string{"--package"}, Value: execValue, Switch: execSwitch,
 		Unknown: func(option string) string {
@@ -224,6 +252,7 @@ func (c *command) exec() int {
 	if code != 0 {
 		return code
 	}
+	c.args = append(slices.Clone(c.args[:c.at]), rewritten...)
 	return c.start()
 }
 

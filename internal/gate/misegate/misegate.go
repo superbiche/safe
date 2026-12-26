@@ -113,9 +113,10 @@ type run struct {
 
 	tasks     []task
 	tasksRead bool
-	taskNames []string // the tasks the command names
-	tools     []string // the tools exec and run --tool name
-	noDeps    bool     // no provider of [deps] runs by itself
-	gated     bool     // the command behind exec -- has a gate of its own
-	runAt     int      // the index after "run", behind "tasks"
+	taskNames []string          // the tasks the command names
+	tools     []string          // the tools exec and run --tool name
+	noDeps    bool              // no provider of [deps] runs by itself
+	gated     bool              // the command behind exec -- has a gate of its own
+	runAt     int               // the index after "run", behind "tasks"
+	rewrites  map[string]string // CLI spec -> @latest-translated exact spec
 }

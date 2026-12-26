@@ -6,6 +6,7 @@ import (
 
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/laneredact"
+	"github.com/superbiche/safe/internal/projectlane"
 )
 
 // Flags are the options a tool takes before its command. A mistake in either
@@ -154,42 +155,60 @@ type ExecGate struct {
 // Exec-style gate: every package the command would fetch is checked. An option
 // in no list stops the command, since its value could be the package.
 func (g *Gate) ExecGate(e ExecGate, args []string) int {
-	blocked := func(format string, a ...any) int {
-		return g.refuse(host.Policy, "safe: BLOCKED "+e.Label+" — "+format+"; details: safe explain", a...)
+	_, code := g.ExecGateRewrite(e, args)
+	return code
+}
+
+// ExecGateRewrite behaves like ExecGate and also translates explicit public
+// `@latest` package arguments to the newest exact version outside the cooldown,
+// returning the rewritten argument vector for delegation.
+func (g *Gate) ExecGateRewrite(e ExecGate, args []string) ([]string, int) {
+	outArgs := slices.Clone(args)
+	blocked := func(format string, a ...any) ([]string, int) {
+		return nil, g.refuse(host.Policy, "safe: BLOCKED "+e.Label+" — "+format+"; details: safe explain", a...)
+	}
+	type argRef struct {
+		index  int
+		prefix string // e.g. "--package=" when attached, "" when separate arg
 	}
 	var from, extra, editable []string
-	command, found := "", false
-	own := args
-	take := func(i int, into *[]string) (int, int) {
-		if i+1 >= len(args) {
+	var fromRefs []argRef
+	command, found, cmdIndex := "", false, -1
+	own := outArgs
+	take := func(i int, into *[]string, refs *[]argRef) (int, int) {
+		if i+1 >= len(outArgs) {
 			return i, 0
 		}
-		word := args[i+1]
+		word := outArgs[i+1]
 		if len(word) >= 2 && strings.Trim(word, "-") == "" {
 			// npm reads the option as given without a value here, and then
 			// fetches another package than the one the gate would check.
-			return i, blocked("an option that selects the package is followed by '%s', which is the option terminator, not a package; to allow: name the package (--package=<spec>), then retry", word)
+			_, code := blocked("an option that selects the package is followed by '%s', which is the option terminator, not a package; to allow: name the package (--package=<spec>), then retry", word)
+			return i, code
 		}
 		*into = append(*into, word)
+		if refs != nil {
+			*refs = append(*refs, argRef{index: i + 1})
+		}
 		return i + 1, 0
 	}
 read:
-	for i := 0; i < len(args); i++ {
-		word := args[i]
+	for i := 0; i < len(outArgs); i++ {
+		word := outArgs[i]
 		if word == "--" {
-			if !found && i+1 < len(args) {
-				command, found = args[i+1], true
+			if !found && i+1 < len(outArgs) {
+				command, found, cmdIndex = outArgs[i+1], true, i+1
 			}
 			if !e.AfterCommand {
-				own = args[:i]
+				own = outArgs[:i]
 			}
 			break
 		}
 		if len(word) < 2 || word[0] != '-' {
 			if !found {
-				command, found = word, true
+				command, found, cmdIndex = word, true, i
 				if !e.AfterCommand {
-					own = args[:i]
+					own = outArgs[:i]
 					break read
 				}
 			}
@@ -211,23 +230,24 @@ read:
 			return blocked("cannot vet the packages named by %s inline; to allow: ask the operator to review them (safe audit package-audit <pkg> --ecosystem %s), then retry", option, e.Ecosystem)
 		case slices.Contains(e.From, option) && attached:
 			from = append(from, value)
+			fromRefs = append(fromRefs, argRef{index: i, prefix: option + "="})
 		case slices.Contains(e.Extra, option) && attached:
 			extra = append(extra, value)
 		case slices.Contains(e.Editable, option) && attached:
 			editable = append(editable, value)
 		case attached:
 		case slices.Contains(e.From, option):
-			i, code = take(i, &from)
+			i, code = take(i, &from, &fromRefs)
 		case slices.Contains(e.Extra, option):
-			i, code = take(i, &extra)
+			i, code = take(i, &extra, nil)
 		case slices.Contains(e.Editable, option):
-			i, code = take(i, &editable)
+			i, code = take(i, &editable, nil)
 		case found:
 			// The command's own option.
 		case slices.Contains(e.Value, option):
 			i++
 		case slices.Contains(e.Switch, option):
-			if e.AfterCommand && word != "--silent" && word != "--quiet" && i+1 < len(args) && (args[i+1] == "true" || args[i+1] == "false") {
+			if e.AfterCommand && word != "--silent" && word != "--quiet" && i+1 < len(outArgs) && (outArgs[i+1] == "true" || outArgs[i+1] == "false") {
 				i++
 			}
 		default:
@@ -242,13 +262,63 @@ read:
 			return blocked("cannot identify the package to audit past unrecognized option '%s'; to allow: %s, then retry", name, way)
 		}
 		if code != 0 {
-			return code
+			return nil, code
+		}
+	}
+	if e.Ecosystem == "python" {
+		// The other words are the program's.
+		g.Selectors.read("python", own)
+	}
+	// Translate explicit `@latest` package arguments on direct fetch-and-run
+	// commands (skipping project-program `uv run` and initializer `create`).
+	translateExecToken := func(token string) (string, bool, int) {
+		switch e.Ecosystem {
+		case "npm":
+			name, ok := projectlane.LatestArg(token)
+			if !ok {
+				return token, false, 0
+			}
+			out := g.TranslateLatest(LatestRequest{
+				Ecosystem: "npm", Name: name, OrigSpec: token, Command: e.Label, PinSep: "@",
+			})
+			if out.Code != 0 {
+				return "", false, out.Code
+			}
+			if out.Translated {
+				return name + "@" + out.Version, true, 0
+			}
+		case "python":
+			name, ok := pythonLatestArg(token)
+			if !ok {
+				return token, false, 0
+			}
+			out := g.TranslateLatest(LatestRequest{
+				Ecosystem: "python", Name: name, OrigSpec: token, Command: e.Label, PinSep: "==",
+			})
+			if out.Code != 0 {
+				return "", false, out.Code
+			}
+			if out.Translated {
+				return name + "==" + out.Version, true, 0
+			}
+		}
+		return token, false, 0
+	}
+	if e.Own == nil {
+		for idx, tok := range from {
+			pinned, changed, code := translateExecToken(tok)
+			if code != 0 {
+				return nil, code
+			}
+			if changed {
+				from[idx] = pinned
+				ref := fromRefs[idx]
+				outArgs[ref.index] = ref.prefix + pinned
+			}
 		}
 	}
 	specs := append(extra, from...)
 	if e.Ecosystem == "python" {
-		// The other words are the program's.
-		g.Selectors.read("python", own)
 		specs = nil
 		for _, list := range append(extra, from...) {
 			for _, spec := range splitRequirements(list) {
@@ -268,15 +338,26 @@ read:
 		}
 	}
 	if len(from) == 0 && command != "" && e.Own == nil && !(e.LocalBin && BareName(command) && g.LocalBin(command)) {
+		origCmd := command
 		if e.Package != nil {
 			command = e.Package(command)
 		}
 		if command != "" {
+			if command == origCmd && cmdIndex >= 0 {
+				pinned, changed, code := translateExecToken(command)
+				if code != 0 {
+					return nil, code
+				}
+				if changed {
+					command = pinned
+					outArgs[cmdIndex] = pinned
+				}
+			}
 			specs = append(specs, command)
 		}
 	}
 	if e.Check != nil {
-		return e.Check(g, specs)
+		return outArgs, e.Check(g, specs)
 	}
 	read := NpmSpec
 	if e.Ecosystem == "python" {
@@ -286,9 +367,17 @@ read:
 		specs[i] = read(specs[i])
 	}
 	if code := g.CheckMany(e.Ecosystem, specs...); code != 0 || e.Own == nil {
-		return code
+		return outArgs, code
 	}
-	return e.Own(own, command)
+	return outArgs, e.Own(own, command)
+}
+
+func pythonLatestArg(word string) (string, bool) {
+	base, ok := strings.CutSuffix(word, "@latest")
+	if !ok || base == "" || !plainName.MatchString(base) {
+		return "", false
+	}
+	return base, true
 }
 
 // OptionName is the name of an option for a message. What follows "=" is a

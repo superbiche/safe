@@ -62,7 +62,10 @@ func (a *Auditor) examine(q *question) (*audit, error) {
 	// Socket reads the age too: it is asked about fresh releases only.
 	t.ages = releaseAges{status: 2}
 	if t.resolved.ok && (t.cooldown > 0 || p.asksSocket(q.ecosystem)) {
-		t.ages = a.readAges(q.ecosystem, q.name, t.resolved.versions)
+		publicSource := len(q.sources) == 0 && (q.ecosystem != "go" || q.selection.publicGoProxy())
+		if publicSource || q.ecosystem == "npm" || q.ecosystem == "python" {
+			t.ages = a.readAges(q.ecosystem, q.name, t.resolved.versions)
+		}
 	}
 	t.readBehaviour(p)
 	t.readAdvisories()

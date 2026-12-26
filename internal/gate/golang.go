@@ -51,16 +51,54 @@ func goOperands(args []string) (flags, operands []string, unknown string) {
 func goLocal(word string) bool { return strings.HasPrefix(word, ".") || strings.HasPrefix(word, "/") }
 
 func golang(g *Gate, args []string) int {
-	if code := g.goCheck(args); code != 0 {
+	rewritten, code := g.goCheckRewrite(args)
+	if code != 0 {
 		return code
 	}
-	return g.Exec("go", args...)
+	return g.Exec("go", rewritten...)
 }
 
 func (g *Gate) goCheck(args []string) int {
+	_, code := g.goCheckRewrite(args)
+	return code
+}
+
+func (g *Gate) translateGoLatest(named []string, cmdLabel string, firstOnly bool) int {
+	limit := len(named)
+	if firstOnly && limit > 1 {
+		limit = 1
+	}
+	for i := 0; i < limit; i++ {
+		word := named[i]
+		if goLocal(word) || strings.HasPrefix(word, "-") || !strings.HasSuffix(word, "@latest") {
+			continue
+		}
+		modPath := strings.TrimSuffix(word, "@latest")
+		if modPath == "" || strings.HasSuffix(modPath, "/...") || slices.Contains(words("all std cmd tool work go toolchain"), modPath) {
+			continue
+		}
+		first, _, _ := strings.Cut(modPath, "/")
+		if !strings.Contains(first, ".") {
+			continue
+		}
+		out := g.TranslateLatest(LatestRequest{
+			Ecosystem: "go", Name: modPath, OrigSpec: word, Command: cmdLabel, PinSep: "@",
+		})
+		if out.Code != 0 {
+			return out.Code
+		}
+		if out.Translated {
+			named[i] = modPath + "@" + out.Version
+		}
+	}
+	return 0
+}
+
+func (g *Gate) goCheckRewrite(args []string) ([]string, int) {
+	args = slices.Clone(args)
 	_, after, code := g.Route("go", args)
 	if code != 0 {
-		return code
+		return nil, code
 	}
 	// Where the private modules of the project come from. The auditor follows
 	// -C itself.
@@ -76,61 +114,73 @@ func (g *Gate) goCheck(args []string) int {
 	switch g.Subcommand {
 	case "build", "test":
 		there := g.goThere(after)
-		return scan(there, there.Exists(goProject...) && there.goResident(after))
+		return args, scan(there, there.Exists(goProject...) && there.goResident(after))
 	case "vet", "list":
 		// The scanner runs "go list" itself: a scan here would never end.
-		return private()
+		return args, private()
 	case "mod":
 		if len(after) == 0 {
-			return 0
+			return args, 0
 		}
 		switch after[0] {
 		case "download":
 			// "path@version" is downloaded whatever the project needs.
 			_, named, _ := goOperands(after[1:])
+			if code := g.translateGoLatest(named, "go mod download", false); code != 0 {
+				return nil, code
+			}
 			chosen := slices.DeleteFunc(slices.Clone(named), func(word string) bool { return !strings.Contains(word, "@") })
 			there := g.goThere(after[1:])
 			if len(chosen) == 0 {
-				return scan(there, false)
+				return args, scan(there, false)
 			}
 			if code := private(); code != 0 {
-				return code
+				return nil, code
 			}
 			if len(chosen) < len(named) && there.Exists(goProject...) {
 				if code := there.ScanProject(); code != 0 {
-					return code
+					return nil, code
 				}
 			}
-			return g.CheckMany("go", goModules(chosen)...)
+			return args, g.CheckMany("go", goModules(chosen)...)
 		case "tidy":
-			return scan(g.goThere(after[1:]), false)
+			return args, scan(g.goThere(after[1:]), false)
 		case "vendor", "graph", "why", "verify":
-			return private()
+			return args, private()
 		}
 	case "get":
 		_, named, _ := goOperands(after)
-		return g.CheckMany("go", goModules(named)...)
+		if code := g.translateGoLatest(named, "go get", false); code != 0 {
+			return nil, code
+		}
+		return args, g.CheckMany("go", goModules(named)...)
 	case "install":
 		_, named, _ := goOperands(after)
+		if code := g.translateGoLatest(named, "go install", false); code != 0 {
+			return nil, code
+		}
 		// Without a version the project's go.mod decides.
 		if len(named) == 0 || slices.ContainsFunc(named, func(word string) bool { return !strings.Contains(word, "@") }) {
 			if code := private(); code != 0 {
-				return code
+				return nil, code
 			}
 		}
-		return g.CheckMany("go", goModules(named)...)
+		return args, g.CheckMany("go", goModules(named)...)
 	case "run":
 		_, named, unknown := goOperands(after)
 		if unknown != "" {
-			return g.refuse(host.Policy, "safe: BLOCKED go run — cannot identify the run target past unrecognized flag '%s'; to allow: rewrite it as '%s=<value>', then retry; details: safe explain", OptionName(unknown), OptionName(unknown))
+			return nil, g.refuse(host.Policy, "safe: BLOCKED go run — cannot identify the run target past unrecognized flag '%s'; to allow: rewrite it as '%s=<value>', then retry; details: safe explain", OptionName(unknown), OptionName(unknown))
 		}
 		// The words after the program are its own.
 		if len(named) == 0 || goLocal(named[0]) || !strings.Contains(named[0], "@") {
-			return private()
+			return args, private()
 		}
-		return g.CheckMany("go", GoSpec(named[0]))
+		if code := g.translateGoLatest(named, "go run", true); code != 0 {
+			return nil, code
+		}
+		return args, g.CheckMany("go", GoSpec(named[0]))
 	}
-	return 0
+	return args, 0
 }
 
 // goThere is the gate of the directory -C names, which go reads only as the

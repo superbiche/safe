@@ -115,13 +115,20 @@ func (c composerCommand) canonical() string {
 }
 
 func composer(g *Gate, args []string) int {
-	if code := g.composerCheck(args); code != 0 {
+	rewritten, code := g.composerCheckRewrite(args)
+	if code != 0 {
 		return code
 	}
-	return g.Exec("composer", args...)
+	return g.Exec("composer", rewritten...)
 }
 
 func (g *Gate) composerCheck(args []string) int {
+	_, code := g.composerCheckRewrite(args)
+	return code
+}
+
+func (g *Gate) composerCheckRewrite(args []string) ([]string, int) {
+	args = slices.Clone(args)
 	c, unknown := readComposer(args)
 	label := "composer"
 	if c.global {
@@ -136,7 +143,7 @@ func (g *Gate) composerCheck(args []string) int {
 			what = "nested command"
 		}
 		name := OptionName(unknown)
-		return refuse(" — cannot find the %s past unrecognized flag '%s'; to allow: rewrite it as '%s=<value>', then retry", what, name, name)
+		return nil, refuse(" — cannot find the %s past unrecognized flag '%s'; to allow: rewrite it as '%s=<value>', then retry", what, name, name)
 	}
 	if full := c.canonical(); full != "" {
 		way := label + " " + full
@@ -144,7 +151,7 @@ func (g *Gate) composerCheck(args []string) int {
 			way = "composer global <command>"
 		}
 		name := OptionName(c.name)
-		return refuse(" %s — spell it canonically (%s) or, if '%s' is a project script, run it via %s run-script %s", name, way, name, label, name)
+		return nil, refuse(" %s — spell it canonically (%s) or, if '%s' is a project script, run it via %s run-script %s", name, way, name, label, name)
 	}
 	g.Subcommand = strings.ToLower(c.name)
 	g.Update = g.Subcommand == "update"
@@ -158,43 +165,76 @@ func (g *Gate) composerCheck(args []string) int {
 		scan = true
 	case "require":
 		scan = true
+		for _, pos := range operandIndices(c.after, composerValue) {
+			word := c.after[pos]
+			name, isLatest := composerLatestArg(word)
+			if !isLatest {
+				continue
+			}
+			out := g.TranslateLatest(LatestRequest{
+				Ecosystem: "php", Name: name, OrigSpec: word, Command: label + " require", PinSep: ":",
+			})
+			if out.Code != 0 {
+				return nil, out.Code
+			}
+			if out.Translated {
+				c.after[pos] = name + ":" + out.Version
+			}
+		}
 		for _, word := range operands(c.after, composerValue) {
 			packages = append(packages, composerSpec(word, ""))
 		}
 		if len(packages) == 0 {
-			return refuse(" require — specify at least one package explicitly so safe can audit it before Composer's interactive selection; to allow: pass <vendor/package>:<version>")
+			return nil, refuse(" require — specify at least one package explicitly so safe can audit it before Composer's interactive selection; to allow: pass <vendor/package>:<version>")
 		}
 	case "create-project":
 		var named bool
 		var code int
 		if packages, named, code = g.createProject(c, args, refuse); code != 0 {
-			return code
+			return nil, code
 		}
 		// Without a package it installs the project it is started in.
 		scan = !named
 		if scan && (c.global || !g.composerProject()) {
 			if len(packages) > 0 {
-				return refuse(" create-project --require — no Composer project here to install into; to allow: run it inside a project, or name the <vendor/package> to create from")
+				return nil, refuse(" create-project --require — no Composer project here to install into; to allow: run it inside a project, or name the <vendor/package> to create from")
 			}
-			return refuse(" create-project — name the <vendor/package> to create from so safe can audit it before Composer fetches it; to allow: pass <vendor/package>[:<version>]")
+			return nil, refuse(" create-project — name the <vendor/package> to create from so safe can audit it before Composer fetches it; to allow: pass <vendor/package>[:<version>]")
 		}
 	default:
-		return 0
+		return args, 0
 	}
 
 	if c.global && scan {
 		if code := g.composerGlobalScan(c, refuse); code != 0 {
-			return code
+			return nil, code
 		}
 	} else if scan && g.composerProject() {
 		if !entered(g.ProjectDir()) {
-			return refuse(" — cannot enter the --working-dir project for audit; repair its directory permissions, then retry")
+			return nil, refuse(" — cannot enter the --working-dir project for audit; repair its directory permissions, then retry")
 		}
 		if code := g.composerScan(c.dir); code != 0 {
-			return code
+			return nil, code
 		}
 	}
-	return g.CheckMany("composer", packages...)
+	return args, g.CheckMany("composer", packages...)
+}
+
+func composerLatestArg(word string) (string, bool) {
+	if m := composerPair.FindStringSubmatch(word); m != nil {
+		name, constraint := strings.ToLower(m[1]), strings.TrimSpace(m[2])
+		if strings.Contains(name, "/") && strings.EqualFold(constraint, "latest") {
+			return name, true
+		}
+		return "", false
+	}
+	if base, ok := strings.CutSuffix(word, "@latest"); ok {
+		name := strings.ToLower(base)
+		if strings.Contains(name, "/") {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 // createProject reads "create-project [<package> [<directory> [<version>]]]".
