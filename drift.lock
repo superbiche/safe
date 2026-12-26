@@ -3,7 +3,7 @@ version = 1
 [[bindings]]
 doc = "docs/agents.md"
 target = "docs/contract/agent-contract.json"
-sig = "0e809ce4b6b413e6"
+sig = "6e62ca0b9b4ab0d9"
 
 [[bindings]]
 doc = "docs/agents.md"

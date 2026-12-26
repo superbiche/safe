@@ -391,6 +391,17 @@ func (r *Run) checkpoint() {
 	}
 }
 
+// Context is the command's cancellation context, ended by SIGINT/SIGTERM/SIGHUP.
+func (r *Run) Context() context.Context {
+	if r.ctx != nil {
+		return r.ctx
+	}
+	return context.Background()
+}
+
+// Checkpoint ends the lane if a signal arrived while work outside Child ran.
+func (r *Run) Checkpoint() { r.checkpoint() }
+
 // guard runs a part of the lane and returns the signal that ended it.
 func (r *Run) guard(part func() *Stop) (stop *Stop, ended syscall.Signal) {
 	defer func() {

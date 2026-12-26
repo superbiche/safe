@@ -97,7 +97,7 @@ func (c *command) translateLatest(r *lane.Run) *lane.Stop {
 	}
 
 	eco, _ := projectlane.EcosystemOf("npm")
-	baselineHas, stop := c.baselineVersions(r, eco)
+	baselineGraph, stop := c.baselineGraph(r)
 	if stop != nil {
 		return stop
 	}
@@ -110,10 +110,11 @@ func (c *command) translateLatest(r *lane.Run) *lane.Stop {
 		hasTime bool
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), latestLimit)
+	ctx, cancel := context.WithTimeout(r.Context(), latestLimit)
 	defer cancel()
 	reader := r.RegistryReader()
 	now := time.Now().UTC()
+	fetched := map[string]projectlane.LatestResult{}
 	var items []resolved
 
 	for i, spec := range c.specs {
@@ -125,12 +126,18 @@ func (c *command) translateLatest(r *lane.Run) *lane.Stop {
 			return lane.Refuse(host.Policy, laneredact.Text(spec)+" resolves through a registry other than the canonical public one ("+laneredact.Text(picked)+"); @latest translation reads only the canonical public npm registry",
 				"specify an exact version (npm install "+laneredact.Text(name)+"@<version>), then retry")
 		}
-		doc, failure := reader.Every(ctx, name, projectlane.DefaultRegistryHost)
-		if failure != "" {
-			return lane.Missing("cannot translate "+laneredact.Text(spec)+": "+laneredact.Text(failure),
-				"retry when the registry is reachable, or name an exact version (npm install "+laneredact.Text(name)+"@<version>)")
+		res, seen := fetched[name]
+		if !seen {
+			doc, failure := reader.Every(ctx, name, projectlane.DefaultRegistryHost)
+			r.Checkpoint()
+			if failure != "" {
+				return lane.Missing("cannot translate "+laneredact.Text(spec)+": "+laneredact.Text(failure),
+					"retry when the registry is reachable, or name an exact version (npm install "+laneredact.Text(name)+"@<version>)")
+			}
+			has := baselineGraph.BaselineVersion(eco, c.targets, name)
+			res = projectlane.TranslateLatest(doc, eco, now, r.Policy.CooldownDays, has)
+			fetched[name] = res
 		}
-		res := projectlane.TranslateLatest(doc, eco, now, r.Policy.CooldownDays, baselineHas[name])
 		if res.Missing != "" {
 			return lane.Missing("cannot translate "+laneredact.Text(spec)+": "+laneredact.Text(res.Missing),
 				"retry when the registry answers completely, or name an exact version (npm install "+laneredact.Text(name)+"@<version>)")
@@ -186,29 +193,19 @@ func (c *command) sayLatest(r *lane.Run, name string, res projectlane.LatestResu
 	}
 }
 
-// baselineVersions maps each public package name already present in the
-// baseline lockfile to its highest version there.
-func (c *command) baselineVersions(r *lane.Run, eco projectlane.Ecosystem) (map[string]string, *lane.Stop) {
-	has := map[string]string{}
+// baselineGraph loads the baseline lockfile graph when one exists.
+func (c *command) baselineGraph(r *lane.Run) (projectlane.Graph, *lane.Stop) {
 	base := r.Baseline()
 	if base.File == "" {
-		return has, nil
+		return projectlane.Graph{}, nil
 	}
 	hosts, stop := r.Hosts()
 	if stop != nil {
-		return nil, stop
+		return projectlane.Graph{}, stop
 	}
 	graph, err := projectlane.LoadGraphAnyVersion(base.File, hosts)
 	if err != nil {
-		return nil, base.Refuse("the "+base.Kind+" baseline lockfile cannot be read, so what the command introduces cannot be told", "repair the lockfile and retry")
+		return projectlane.Graph{}, base.Refuse("the "+base.Kind+" baseline lockfile cannot be read, so what the command introduces cannot be told", "repair the lockfile and retry")
 	}
-	for _, o := range graph.Occurrences {
-		if o.Kind != projectlane.KindRegistry || !o.Public || !eco.ValidVersion(o.Version) {
-			continue
-		}
-		if cur, ok := has[o.Name]; !ok || eco.Compare(o.Version, cur) > 0 {
-			has[o.Name] = o.Version
-		}
-	}
-	return has, nil
+	return graph, nil
 }

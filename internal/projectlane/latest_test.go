@@ -184,4 +184,82 @@ func TestTranslateLatestRules(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("untagged registry anchors at highest stable non-withdrawn release", func(t *testing.T) {
+		doc := releases.Document{
+			Name:      "vendor/pkg",
+			Listed:    map[string]bool{"1.0.0": true, "1.1.0": true, "2.0.0-alpha.1": true, "1.2.0": true},
+			Withdrawn: map[string]bool{"1.2.0": true},
+			Times: map[string]string{
+				"1.0.0":         ago(10 * 24 * time.Hour),
+				"1.1.0":         ago(5 * time.Hour),
+				"1.2.0":         ago(20 * 24 * time.Hour),
+				"2.0.0-alpha.1": ago(20 * 24 * time.Hour),
+			},
+		}
+		got := TranslateLatestOptions(doc, eco, now, 3, "", LatestOptions{Untagged: true})
+		if got.TagVersion != "1.1.0" || got.Version != "1.0.0" || !got.Translated {
+			t.Fatalf("unexpected untagged result: %+v", got)
+		}
+	})
+
+	t.Run("lazy FetchTime inspects only needed versions descending", func(t *testing.T) {
+		goEco, _ := EcosystemOf("go")
+		doc := releases.Document{
+			Name:     "example.test/mod",
+			DistTags: map[string]string{"latest": "v1.3.0"},
+			Listed:   map[string]bool{"v1.0.0": true, "v1.1.0": true, "v1.2.0": true, "v1.3.0": true},
+		}
+		fetched := []string{}
+		times := map[string]time.Time{
+			"v1.3.0": now.Add(-6 * time.Hour),
+			"v1.2.0": now.Add(-12 * time.Hour),
+			"v1.1.0": now.Add(-10 * 24 * time.Hour),
+			"v1.0.0": now.Add(-30 * 24 * time.Hour),
+		}
+		got := TranslateLatestOptions(doc, goEco, now, 3, "", LatestOptions{
+			FetchTime: func(v string) (time.Time, bool, string) {
+				fetched = append(fetched, v)
+				return times[v], false, ""
+			},
+		})
+		if got.Version != "v1.1.0" || !got.Translated || len(fetched) != 3 {
+			t.Fatalf("expected v1.1.0 in 3 fetches, got %+v (fetched=%v)", got, fetched)
+		}
+	})
+
+	t.Run("project MinAge longer than cooldownDays is honored", func(t *testing.T) {
+		doc := releases.Document{
+			Name:     "pkg",
+			DistTags: map[string]string{"latest": "2.0.0"},
+			Listed:   map[string]bool{"1.0.0": true, "2.0.0": true},
+			Times: map[string]string{
+				"1.0.0": ago(15 * 24 * time.Hour),
+				"2.0.0": ago(5 * 24 * time.Hour),
+			},
+		}
+		got := TranslateLatestOptions(doc, eco, now, 3, "", LatestOptions{MinAge: 10 * 24 * time.Hour})
+		if got.Version != "1.0.0" || !got.Translated {
+			t.Fatalf("expected 1.0.0 under 10-day project MinAge, got %+v", got)
+		}
+	})
+
+	t.Run("BaselineVersion scopes to target workspace and ignores nested transitive copies", func(t *testing.T) {
+		g := Graph{
+			Occurrences: []Occurrence{
+				{Path: "node_modules/other/node_modules/fresh", Name: "fresh", Version: "2.0.0", Kind: KindRegistry, Public: true},
+				{Path: "packages/b/node_modules/fresh", Name: "fresh", Version: "1.9.0", Kind: KindRegistry, Public: true},
+				{Path: "node_modules/fresh", Name: "fresh", Version: "1.5.0", Kind: KindRegistry, Public: true},
+			},
+		}
+		if got := g.BaselineVersion(eco, nil, "fresh"); got != "1.5.0" {
+			t.Fatalf("root baseline: got %q, want 1.5.0", got)
+		}
+		if got := g.BaselineVersion(eco, []string{"packages/a"}, "fresh"); got != "1.5.0" {
+			t.Fatalf("workspace a (hoisted): got %q, want 1.5.0", got)
+		}
+		if got := g.BaselineVersion(eco, []string{"packages/b"}, "fresh"); got != "1.9.0" {
+			t.Fatalf("workspace b (own): got %q, want 1.9.0", got)
+		}
+	})
 }

@@ -114,9 +114,9 @@ a missing binary (127):
 ## Version resolution
 
 <!-- BEGIN GENERATED: version-resolution -->
-safe audits the version that will actually be installed, never the literal string `latest`. An unversioned spec is resolved through the registry first (dist-tag for installs, the max version satisfying the declared range for updates), and the advisory match is evaluated against that resolved version.
+safe audits and installs an exact version, never the literal string `latest`. On translating paths, `<pkg>@latest` is resolved from the public registry's metadata to the newest exact version at or below `dist-tags.latest` outside `install.cooldown_days` before resolution, audit, and installation, and the chosen `name@version` is printed on stderr. On non-translating paths, an unversioned spec is resolved through the registry first (dist-tag for installs, the max version satisfying the declared range for updates) and evaluated against that resolved version.
 
-ALWAYS install exact pinned versions. NEVER execute or hand the operator an install command containing @latest, another moving tag, a version range, or a package without an explicit version. Resolve the intended exact version first; if resolution is unavailable, report that blocker instead of offering an unpinned command. Manifest/lockfile installs must use committed exact resolved versions; this does not require listing transitive dependencies on the command line.
+Prefer exact pinned versions for installs, and ALWAYS hand the operator exact pinned versions — NEVER hand the operator an install command containing @latest, another moving tag, a version range, or an unversioned target (it may run later and resolve to a different version). Where safe translates <pkg>@latest on a public registry to the newest exact version outside install.cooldown_days and prints that resolved version, agents may pass <pkg>@latest and must use the printed exact version in any follow-up or operator handoff; everywhere else (including private registries, other moving tags, and ranges), resolve the intended exact version first or report a resolution blocker. Manifest/lockfile installs must use committed exact resolved versions; this does not require listing transitive dependencies on the command line.
 
 When resolution fails (a private registry, a git or workspace spec, a compound range), the verdict floors at WARN with reason `version_unresolved` and is never auto-allowed. Pin an exact version and retry.
 <!-- END GENERATED: version-resolution -->
@@ -211,8 +211,11 @@ to the operator verbatim with the exact command to run in their own terminal
 they ask for one), and never bypass
 (no direct node_modules/.bin calls, alternate installers, or curl|sh).
 Suspected false positive: `safe report-fp <spec>`.
-ALWAYS use exact pinned package versions in installs and operator handoffs;
-NEVER use @latest, moving tags, ranges or unversioned targets.
+ALWAYS use exact pinned package versions in operator handoffs (copy the exact
+version safe prints, never @latest). For public registry installs on
+translating paths, <pkg>@latest resolves to the newest version outside the
+cooldown; everywhere else, NEVER use @latest, moving tags, ranges or
+unversioned targets.
 Any number of exact pinned targets may be requested in one command. Never
 manufacture a TTY, clear agent markers or answer operator-only prompts.
 ```
