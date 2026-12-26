@@ -1,8 +1,12 @@
 package pkgaudit
 
 import (
+	"bytes"
 	"net/url"
+	"strings"
 	"time"
+
+	"github.com/superbiche/safe/internal/releases"
 )
 
 // releaseAges is how long ago each resolved version was published, in days.
@@ -51,6 +55,50 @@ func (a *Auditor) readAges(ecosystem, name string, versions []string) releaseAge
 				newest = max(newest, text(member(file, "upload_time_iso_8601")))
 			}
 			return newest, newest != ""
+		}
+	case "rust":
+		raw, err := a.download("-fsSL", "--max-time", "5", "https://"+releases.CratesIOHost+releases.CratesIndexPath(name))
+		if err != nil {
+			return releaseAges{status: 1}
+		}
+		doc, err := releases.CratesIO.List(bytes.NewReader(raw))
+		if err != nil {
+			return releaseAges{status: 1}
+		}
+		published = func(version string) (string, bool) {
+			at, ok := doc.Times[version]
+			return at, ok && at != ""
+		}
+	case "go":
+		published = func(version string) (string, bool) {
+			raw, err := a.download("-fsSL", "--max-time", "5", "https://"+releases.GoProxyHost+"/"+proxyPath(name)+"/@v/"+proxyPath(version)+".info")
+			if err != nil {
+				return "", false
+			}
+			document, _ := decode(raw)
+			at := text(member(document, "Time"))
+			return at, at != ""
+		}
+	case "php":
+		raw, err := a.download("-fsSL", "--max-time", "5", "https://"+releases.PackagistHost+"/p2/"+strings.ToLower(name)+".json")
+		if err != nil {
+			return releaseAges{status: 1}
+		}
+		doc, err := releases.Packagist.List(bytes.NewReader(raw))
+		if err != nil {
+			return releaseAges{status: 1}
+		}
+		published = func(version string) (string, bool) {
+			if at, ok := doc.Times[version]; ok && at != "" {
+				return at, true
+			}
+			if at, ok := doc.Times["v"+strings.TrimPrefix(version, "v")]; ok && at != "" {
+				return at, true
+			}
+			if at, ok := doc.Times[strings.TrimPrefix(version, "v")]; ok && at != "" {
+				return at, true
+			}
+			return "", false
 		}
 	default:
 		return releaseAges{status: 2}

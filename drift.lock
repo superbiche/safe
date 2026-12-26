@@ -53,7 +53,7 @@ sig = "0503041e5fbee53f"
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "internal/gate/npmgate/gate.go"
-sig = "1184db4f6782ab64"
+sig = "b0621bbc627765e3"
 
 [[bindings]]
 doc = "docs/installation.md"
