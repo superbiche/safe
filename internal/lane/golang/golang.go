@@ -73,6 +73,9 @@ type command struct {
 	// led are the modules a workspace leads to that no go.sum of it names.
 	led  []found
 	view *privtrust.View
+	// origNamed keeps caller args before @latest translation so Again rewrites
+	// the original command line cleanly.
+	origNamed []string
 }
 
 // Covers gives the full name of a command the lane judges.
@@ -176,10 +179,13 @@ func (c *command) Again(_ *lane.Run, picks []lane.Pick) []string {
 	var named, now []string
 	for _, pick := range picks {
 		asked := pick.Name
-		for _, word := range c.line.named {
+		for _, word := range slices.Concat(c.line.named, c.origNamed) {
 			path, _, _ := strings.Cut(word, "@")
 			if c.line.verb == "get" && (path == pick.Name || strings.HasPrefix(path, pick.Name+"/")) {
-				named, asked = append(named, word), path
+				if !slices.Contains(named, word) {
+					named = append(named, word)
+				}
+				asked = path
 			}
 		}
 		now = append(now, asked+"@"+pick.Version)
@@ -326,7 +332,7 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 		}
 	}
 	c.askOperator()
-	return nil
+	return c.translateLatest(r)
 }
 
 // unread ends a command on a file of the project that the lane cannot read.

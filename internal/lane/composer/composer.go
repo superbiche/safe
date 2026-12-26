@@ -56,6 +56,13 @@ type command struct {
 	plan   *lockfile
 	events []string
 	links  []string
+	// hasOtherRepos / packagistDisabled keep bare-package @latest translation
+	// from sending non-Packagist names to repo.packagist.org.
+	hasOtherRepos     bool
+	packagistDisabled bool
+	// origOperands keeps caller operands before @latest/cooldown translation so
+	// Again rewrites the original command line cleanly.
+	origOperands []string
 }
 
 // Run takes a Composer project command through the lane. args are the words
@@ -129,7 +136,11 @@ func (c *command) Again(r *lane.Run, picks []lane.Pick) []string {
 				operands = append(operands, pick.Name+":"+pick.Version)
 			}
 		}
-		return append(words, lane.Reworded(c.args, c.line.operands, operands)...)
+		old := c.line.operands
+		if len(c.origOperands) > 0 {
+			old = c.origOperands
+		}
+		return append(words, lane.Reworded(c.args, old, operands)...)
 	}
 	if c.line.dir != "" {
 		words = append(words, "--working-dir="+c.line.dir)

@@ -53,7 +53,10 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 	if stop := c.admit(r, c.names); stop != nil {
 		return stop
 	}
-	return c.decide(r)
+	if stop := c.decide(r); stop != nil {
+		return stop
+	}
+	return c.translateLatest(r)
 }
 
 // decide ends the routing. On the one-shot route Yarn loads the project's

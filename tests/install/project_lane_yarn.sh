@@ -21,7 +21,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PASS=0
 FAIL=0
 LEFT=253 # laneHandOver of cmd/safe-core
-SHORT=" frozen repair workspaces "
+SHORT=" frozen repair workspaces latest "
 pass() { printf 'ok - %s\n' "${LABEL:-}$1"; PASS=$((PASS + 1)); }
 fail() { printf 'FAIL - %s\n' "${LABEL:-}$1" >&2; FAIL=$((FAIL + 1)); }
 
@@ -419,6 +419,37 @@ case_age() {
   printf '{"install":{"cooldown_days":0}}\n' > "${CONFIG}"
   printf 'nodeLinker: node-modules\nnpmMinimalAgeGate: 0\n' > "${PROJ}/.yarnrc.yml"
   if modern; then lane add young@1.1.0; expect "without a cooldown it goes through" 0; fi
+}
+
+case_latest() {
+  setup latest
+  packages '{"young":{"1.0.0":{},"1.1.0":{"published":"'"${NOW}"'"}},"fresh":{"1.0.0":{"published":"'"${NOW}"'"}},"@acme/ui":{"auth":"t0ken-1","1.0.0":{"published":"'"${NOW}"'"}}}'
+  manifest '{"name":"app","dependencies":{}}'
+  lockfile
+  lane add young@latest
+  expect "@latest translates past young version outside cooldown" 0 "translated young@latest -> young@1.0.0"
+  same "installed version is 1.0.0" "$(version_of node_modules/young)" 1.0.0
+  local before; before="$(state)"
+  lane add fresh@latest
+  expect "@latest waits when no version is outside cooldown" 100 "no version of fresh passes the 3-day cooldown" "fresh@1.0.0" "yarn add fresh@1.0.0"
+  same "project stays unchanged on refusal" "$(state)" "${before}"
+  # No silent downgrade when baseline already holds a newer version.
+  packages '{"young":{"1.0.0":{},"1.1.0":{}},"fresh":{"1.0.0":{"published":"'"${NOW}"'"}},"@acme/ui":{"auth":"t0ken-1","1.0.0":{"published":"'"${NOW}"'"}}}'
+  manifest '{"name":"app","dependencies":{"young":"1.1.0"}}'
+  lockfile
+  packages '{"young":{"1.0.0":{},"1.1.0":{"published":"'"${NOW}"'"}},"fresh":{"1.0.0":{"published":"'"${NOW}"'"}},"@acme/ui":{"auth":"t0ken-1","1.0.0":{"published":"'"${NOW}"'"}}}'
+  lane add young@latest
+  expect "@latest refuses silent downgrade" 100 "older than the project's current young@1.1.0"
+  # Private registry @latest must never leak the package name to public registry.
+  manifest '{"name":"app","dependencies":{}}'
+  lockfile
+  printf 'npmScopes:\n  acme:\n    npmRegistryServer: "https://npm.acme.test"\n    npmAlwaysAuth: true\n    npmAuthToken: "${ACME_TOKEN}"\n' > "${USER_HOME}/.yarnrc.yml"
+  MORE_ENV=(ACME_TOKEN=t0ken-1)
+  safe_test_private_registry "${LAYOUT}/safe-run" acme npm https://npm.acme.test '@acme/*' || fail "private registry"
+  : > "${CASE}/front.log"
+  lane add @acme/ui@latest
+  expect "private @latest installs from private registry" 0
+  fails "private @latest never hits public registry" grep -q 'registry.npmjs.org /@acme' "${CASE}/front.log"
 }
 
 case_private() {

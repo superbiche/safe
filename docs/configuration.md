@@ -1530,7 +1530,7 @@ takes the place of the old one, with `composer.lock` and `composer.json`. PHP an
 in the project, or that is not a PHP file, is not followed. The archives go in a cache of safe's own.
 
 Composer 2.9 and later can leave out versions with an advisory, and 2.11 versions of the last days. The lane keeps both on. When Composer makes no
-plan with them, it tries again without, says so, and judges the result.
+plan with them, it tries again without, says so, and judges the result. On `composer require` against Packagist alone (when no custom repository is configured and the package is not registered private), explicit `vendor/pkg:latest` / `vendor/pkg@latest` and bare `vendor/pkg` whose newest stable release is inside `install.cooldown_days` are translated before resolution to the newest exact `vendor/pkg:<version>` outside the cooldown (leaving bare names untouched when the newest release is already old enough, never downgrading a newer baseline, and refusing with the next installable date when no release passes).
 
 **What holds `vendor/` to the plan.** A `composer.lock` names a commit, and almost never a digest. So before the tree is published:
 
@@ -1637,7 +1637,7 @@ version, a setting of the project's `.npmrc` that npm's lane does not allow eith
 user's own pnpm configuration that the lane does not know. The first two are code that pnpm loads to resolve: with one of them, no pnpm of the lane runs.
 
 **Release age.** The project's own `minimumReleaseAge` is pnpm's to enforce and stays in force. `install.cooldown_days` is judged by safe on what
-the command introduces.
+the command introduces. Explicit public `<pkg>@latest` arguments on `pnpm add` and `pnpm update` are translated before resolution to the newest exact version `<= dist-tags.latest` outside the longer of `install.cooldown_days` and `minimumReleaseAge`, printing the chosen `name@version` on stderr (bare package names stay untouched so `package.json` keeps pnpm's caret range; registered private packages and non-canonical registries are never sent to the public registry).
 
 **Credentials.** A `${NAME}` reaches pnpm when the user's own `~/.npmrc`, `pnpm/auth.ini` or `pnpm/rc` takes a registry credential from it, through
 the environment of pnpm alone. A project file never makes a variable carried, nor does a file that `--userconfig`, `--npmrc-auth-file` or
@@ -1676,7 +1676,7 @@ of the machine.
   read in the operator's own `~/.yarnrc.yml` only; a committed project file that takes a value from the environment is on the
   one-shot route. A `YARN_*` variable that the lane does not know, or that weakens TLS or carries a credential, puts the command on
   that route too, and is named.
-- **Cooldown.** The longer of `install.cooldown_days` and the project's `npmMinimalAgeGate` applies.
+- **Cooldown.** The longer of `install.cooldown_days` and the project's `npmMinimalAgeGate` applies. Explicit public `<pkg>@latest` arguments on `yarn add` and `yarn up` are translated before resolution to the newest exact version `<= dist-tags.latest` outside that effective window, printing the chosen `name@version` on stderr (bare package names stay untouched, and private or custom-registry packages are never sent to the public registry).
 - **The one-shot route.** From a committed shape: `nodeLinker` `pnp` or `pnpm`, `portal:`, `link:`, `file:`, git and
   tarball sources, a lockfile of a newer Yarn than the one that runs, a committed `.yarn/cache` when the plan changes.
 
@@ -1701,7 +1701,7 @@ overrides, patches, both linkers. The suite is `tests/install/project_lane_bun.s
   file never makes a variable carried.
 - **Scripts** never run. The report names the commands for them: `bun pm trust <package>`, which also adds the package to `trustedDependencies`,
   or `bun run --cwd <folder> <script>` for one that is trusted already.
-- **Cooldown.** The longer of `install.cooldown_days` and the project's `minimumReleaseAge` applies.
+- **Cooldown.** The longer of `install.cooldown_days` and the project's `minimumReleaseAge` applies. Explicit public `<pkg>@latest` arguments on `bun add` and `bun update` are translated before resolution to the newest exact version `<= dist-tags.latest` outside that effective window, printing the chosen `name@version` on stderr (bare package names stay untouched, and private or custom-registry packages are never sent to the public registry).
 - **A tree that is already there** is kept, or built upon, as with [Yarn](#the-yarn-berry-project-lane). Bun writes no record of its tree, so the lane knows
   it by the `package.json` of every package in it.
 - **A binary lockfile** (`bun.lockb`) keeps today's gate. To have a text one: `bun install --save-text-lockfile --frozen-lockfile --lockfile-only`,
@@ -1720,7 +1720,7 @@ of the go gate, under the same `install.project_lane` switch. It covers `go buil
   files judged again.
 - **What is judged.** The modules of the build that are new over the committed files, before go compiles any of them. A `go get` or
   `go mod tidy` works on copies of `go.mod` and `go.sum` with a module cache of safe's own; the project gets the two files after the
-  judgement.
+  judgement. On `go get`, explicit public `<module>@latest` arguments (excluding registered private modules, `GOPRIVATE`/`GONOPROXY`/`GONOSUMDB`, and `GOPROXY=off|direct`) are translated before resolution to the newest exact `<module>@<version>` outside `install.cooldown_days` using the public module proxy (`/@latest`, `/@v/list`, and lazy `.info` reads), printing the chosen version on stderr and refusing without downgrading a newer baseline.
 - **What a build is held to.** go holds each module to `go.sum`, and the lane holds each new hash of `go.sum` to the public checksum database,
   whatever `GONOSUMDB`, `GOFLAGS` or `GOPROXY` the project or the caller sets. A Go toolchain that `go` downloads under `GOTOOLCHAIN` is held
   by `go` to the public checksum database; the lane refuses settings that let `go` skip or replace that check (a sole `file://` `GOPROXY` or
@@ -1760,7 +1760,7 @@ of the go gate, under the same `install.project_lane` switch. It covers `go buil
   others pass. The variables `CARGO_SOURCE_*`, `CARGO_PATCH_*`, `CARGO_PATHS` and `CARGO_INCLUDE` are refused.
 - **The scan after a command** hears of the crates of crates.io only: those of another registry or of a git repository are left out of it.
 - **Release age.** cargo 1.100 and later gets `install.cooldown_days` as its own `min-publish-age` and takes an older version by itself. safe
-  judges the result with any cargo.
+  judges the result with any cargo. On `cargo add` against crates.io (without `--path`, `--git`, `--registry`, `--offline`, or a custom default/replaced source), explicit `<crate>@latest` and bare `<crate>` whose newest non-yanked stable release is inside `install.cooldown_days` are translated before resolution to exact `<crate>@=<version>` pins outside the cooldown (leaving bare names untouched when the newest release is already old enough, never downgrading a newer baseline, and refusing with the next installable date when no release passes).
 
 ### The npm project lane: machine readiness (`safe doctor`)
 
