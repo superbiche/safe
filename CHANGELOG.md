@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 2.0.2 - 2026-12-25
+## 2.0.2 - 2026-12-28
 
 - Security: no build runs before the uv project lane has judged the plan, whatever the version of uv. Since 0.12.20 uv builds the packages of the project itself in spite of `--no-build` when it needs their metadata. For a project with a `dynamic` version or `dynamic` dependencies, `uv add`, `uv lock`, `uv sync` and `uv run` could then download its build requirements and run them before safe looked at them, a known malware included. uv now gets a program of safe in the place of Python until the plan is judged. It starts nothing for a build, so that no setting of the project (`extra-build-variables`) can have the start of Python itself run something. A command whose plan needs such a build goes to the ordinary gate or is refused, as with an older uv.
 - Security: an uncommitted change that brings a build no longer takes a uv project to the ordinary gate, which does not judge the closure. Several did: metadata left to a build (`dynamic`, or a manifest without its `[project]` table), a `setup_requires` in a new `setup.py`, a member of the workspace that asks for a package without a wheel, or a setting that adds to a build (`dependency-metadata`, `build-constraint-dependencies`, an index). The build then ran requirements that nobody had judged. Now the committed files must have had the same thing, or all the files the plan rests on must be the committed ones; otherwise the command is refused, and the operator can confirm it at a terminal. `docs/configuration.md` has the rule. Two rarer cases remain, and will be closed in a later release.

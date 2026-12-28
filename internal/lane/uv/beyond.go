@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -109,23 +110,49 @@ func (c *command) changedElsewhere(r *lane.Run) string {
 			}
 		}
 		if c.taken[name] == aLink {
-			was, found := lane.CommittedLink(r.Gate.Host, dir, base)
-			if to, err := os.Readlink(name); err != nil || !found || to != was {
-				return laneredact.Text(path.Join(inside, base))
-			}
-			continue
+			files = []string{base}
 		}
-		if base == "pyproject.toml" && name != c.higher && c.taken[name] != "absent" {
+		if base == "pyproject.toml" && name != c.higher && c.taken[name] != "absent" && c.taken[name] != aLink {
 			files = append(files, "setup.py", "setup.cfg")
 		}
 		for _, file := range files {
-			raw, _ := os.ReadFile(dir + "/" + file)
-			if !bytes.Equal(raw, c.head(r, dir, file)) {
+			if !c.asCommitted(r, dir+"/"+file) {
 				return laneredact.Text(path.Join(inside, file))
 			}
 		}
 	}
 	return ""
+}
+
+// asCommitted reports whether a file is the committed one. A link is when the
+// commit has that link, and the file it leads to is the committed one as well.
+// What lies in no repository is taken as it is.
+func (c *command) asCommitted(r *lane.Run, name string) bool {
+	for range 40 { // as many links as the kernel follows
+		dir, base := path.Dir(name), path.Base(name)
+		committed := c.commit(r, dir, base)
+		if !committed.Repository {
+			return true
+		}
+		to, err := os.Readlink(name)
+		if err != nil {
+			raw, err := lane.ReadFile(name)
+			return (err == nil || os.IsNotExist(err)) && bytes.Equal(raw, committed.Raw)
+		}
+		if was, found := lane.CommittedLink(r.Gate.Host, dir, base); !found || to != was {
+			return false
+		}
+		if !path.IsAbs(to) {
+			to = dir + "/" + to
+		}
+		// Only the directory is followed here: the last part can be a link of its own.
+		at, last := path.Split(to)
+		if at, err = filepath.EvalSymlinks(at); err != nil {
+			return os.IsNotExist(err)
+		}
+		name = path.Join(at, last)
+	}
+	return false
 }
 
 // choosing are the settings that say which packages the project wants, as its

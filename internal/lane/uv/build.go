@@ -166,19 +166,23 @@ func (c *command) asksTheSame(r *lane.Run, dir string, requires []string) bool {
 	return len(head.Table) > 0 && why == "" && slices.Equal(before, requires) && slices.Equal(limits(c.root), limits(c.headManifest(r, r.Project)))
 }
 
-// ownDirectory is where a package of the project's own lies: a member of the
-// workspace, or one that a manifest names by a path. "" for any other package.
-func (c *command) ownDirectory(r *lane.Run, name string) string {
+// ownDirectories are where a package of the project's own lies: a member of the
+// workspace, or one that a manifest names by a path. Two can have one name, and
+// uv alone knows which it takes. None for any other package.
+func (c *command) ownDirectories(r *lane.Run, name string) (dirs []string) {
 	if name == "" {
-		return ""
+		return nil
 	}
 	for _, file := range sortedKeys(c.taken) {
 		if path.Base(file) != "pyproject.toml" || c.taken[file] == "absent" {
 			continue
 		}
 		if m, err := readManifest(c.at(file)); err == nil && normal(m.Table.Table("project").Text("name")) == name {
-			return path.Dir(file)
+			dirs = append(dirs, path.Dir(file))
 		}
+	}
+	if len(dirs) > 0 {
+		return dirs
 	}
 	for _, lock := range []*lockfile{c.before, c.committedLock(r)} { // one whose manifest has no name
 		if lock == nil {
@@ -186,26 +190,31 @@ func (c *command) ownDirectory(r *lane.Run, name string) string {
 		}
 		for _, p := range lock.find(name) {
 			if p.local() {
-				return path.Clean(join(r.Project, p.from))
+				return []string{path.Clean(join(r.Project, p.from))}
 			}
 		}
 	}
-	return ""
+	return nil
 }
 
 // builtBefore reports whether the committed files of the project had a package
 // that needs a build.
 func (c *command) builtBefore(r *lane.Run, name string) bool {
-	if dir := c.ownDirectory(r, name); dir != "" {
-		return c.ownBefore(r, name, dir)
+	if dirs := c.ownDirectories(r, name); len(dirs) > 0 {
+		return !slices.ContainsFunc(dirs, func(dir string) bool { return !c.ownBefore(r, name, dir) })
 	}
 	return slices.ContainsFunc(c.committedLock(r).find(name), func(p pkg) bool { return !p.local() && len(c.usable(p)) == 0 })
 }
 
 // ownBefore reports whether a package of the project's own was one in the
-// committed files, built with the same.
+// committed files, built with the same. The committed uv.lock tells. Without
+// one only the root and the members of the workspace are certain: every plan
+// has them. Whether another directory was in it is not to be read from the
+// manifests.
 func (c *command) ownBefore(r *lane.Run, name, dir string) bool {
-	had := dir == r.Project || c.hadLockedAt(r, name, dir) || !c.commit(r, r.Project, "uv.lock").Found && c.sameReferences(r) && c.askedBefore(r, name, dir)
+	inside, own := rel(r.Project, dir)
+	member := own && slices.Contains(c.members, inside)
+	had := dir == r.Project || c.hadLockedAt(r, name, dir) || member && !c.commit(r, r.Project, "uv.lock").Found && c.sameReferences(r)
 	return had && c.builtAsBefore(r, dir)
 }
 
@@ -231,49 +240,6 @@ func (c *command) sameReferences(r *lane.Run) bool {
 		}
 	}
 	return true
-}
-
-// askedBefore reports whether the committed manifests ask for a package of the
-// project's own: a source alone brings nothing in.
-func (c *command) askedBefore(r *lane.Run, name, dir string) bool {
-	if inside, own := rel(r.Project, dir); own && slices.Contains(c.members, inside) {
-		return true
-	}
-	for _, file := range sortedKeys(c.taken) {
-		if path.Base(file) != "pyproject.toml" || file == c.higher {
-			continue
-		}
-		at := path.Dir(file)
-		m := c.headManifest(r, at)
-		if c.loose(r, at) {
-			m, _ = c.read(r, at)
-		}
-		if slices.ContainsFunc(m.asked(), func(text string) bool { return requirementName(text) == name }) {
-			return true
-		}
-	}
-	return false
-}
-
-// asked are the requirements of a manifest, those of its extras and groups
-// included.
-func (m manifest) asked() (all []string) {
-	project := m.Table.Table("project")
-	lists := []any{project["dependencies"], m.uv()["dev-dependencies"]}
-	for _, table := range []tomlread.Table{project.Table("optional-dependencies"), m.Table.Table("dependency-groups")} {
-		for _, name := range sortedKeys(table) {
-			lists = append(lists, table[name])
-		}
-	}
-	for _, list := range lists {
-		items, _ := list.([]any)
-		for _, item := range items {
-			if text, ok := item.(string); ok { // a group can include another one
-				all = append(all, text)
-			}
-		}
-	}
-	return all
 }
 
 // builtAsBefore reports whether the committed manifest of a directory leaves

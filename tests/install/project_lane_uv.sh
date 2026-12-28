@@ -723,7 +723,12 @@ case_a_dynamic_package_is_held_to_its_committed_manifest() {
   expect "committed files are an established state without a uv.lock too" "${LEFT}" "only a build can tell (beside)"
   printf '[tool.other]\nx = 1\n' >> "${PROJ}/pyproject.toml"
   lane sync
-  expect "also with another change" "${LEFT}" "only a build can tell (beside)"
+  expect "but with another change nothing tells that the project had that directory" 100 "only a build can tell (beside)" "pyproject.toml differs"
+  git -C "${PROJ}" checkout -q .
+  { dynamic one; printf '%b' "${OWN}"; } > "${PROJ}/packages/one/pyproject.toml"; commit_all
+  sed -i 's/, "beside"//' "${PROJ}/pyproject.toml"
+  lane sync
+  expect "a member of the workspace is in every plan" "${LEFT}" "only a build can tell (one)"
 }
 # The build of the project itself runs last, offline, with what was judged.
 case_a_build_that_is_made_to_ask_for_more() {
@@ -874,11 +879,28 @@ case_a_link_is_held_to_the_commit() {
   mv "${PROJ}/packages/one/pyproject.toml" "${PROJ}/one.toml"; ln -s ../../one.toml "${PROJ}/packages/one/pyproject.toml"; commit_all
   lane sync
   expect "so does the committed link of a member" "${LEFT}" "a link or a special file"
+  printf '[tool.other]\nx = 1\n' >> "${PROJ}/one.toml"
+  lane sync
+  expect "until the file it leads to is changed" 100 "packages/one/pyproject.toml differs from the committed one"
+  git -C "${PROJ}" rm -rqf packages one.toml; manifest '"acme-app"' "${OWN}"; own_code
+  mkdir "${PROJ}/tools"
+  printf '# setup_requires\n' | tee "${PROJ}/tools/setup.py" > "${PROJ}/tools/other.py"
+  ln -s setup.py "${PROJ}/tools/link.py"; ln -s tools/link.py "${PROJ}/setup.py"
+  plain lock; commit_all
+  lane sync
+  expect "a committed link to a setup.py is a committed one" "${LEFT}" "demo with a setup_requires"
+  printf '# more\n' >> "${PROJ}/tools/setup.py"
+  lane sync
+  expect "with the text it leads to" 100 "setup.py differs from the committed one"
+  git -C "${PROJ}" checkout -q .
+  ln -sfn other.py "${PROJ}/tools/link.py"
+  lane sync
+  expect "and every link on the way" 100 "setup.py differs from the committed one"
 }
 # The committed project came to a directory when its files ask for it, there.
 case_a_directory_the_project_did_not_come_to() {
   setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
-  local locked sources='[tool.uv.sources]\nunused = {path = "unused"}\n'
+  local locked file sources='[tool.uv.sources]\nunused = {path = "unused"}\n'
   mkdir -p "${PROJ}/unused" "${CASE}/acme-app"
   { dynamic unused; own_backend "${PROJ}/unused"; } > "${PROJ}/unused/pyproject.toml"
   { dynamic acme-app; own_backend "${CASE}/acme-app"; } > "${CASE}/acme-app/pyproject.toml"
@@ -893,11 +915,43 @@ case_a_directory_the_project_did_not_come_to() {
     expect "an uncommitted change that asks for it does not reach today's gate, ${locked}" 100 "(unused)" "uncommitted"
     git -C "${PROJ}" checkout -q .
   done
-  manifest '"acme-app", "unused"' "${sources}"; commit_all
+  # Without a uv.lock nothing in the manifests stands for one: neither a directory that asks for itself, nor one that nobody came to, nor the
+  # name of a package that the index has.
+  mkdir -p "${PROJ}/a" "${PROJ}/packages/one" "${CASE}/loose"
+  { dynamic unused; own_backend "${PROJ}/unused"; printf '[project.optional-dependencies]\nall = ["unused"]\n'; } > "${PROJ}/unused/pyproject.toml"
+  for locked in a loose; do
+    [[ "${locked}" == a ]] && file="${PROJ}/a/pyproject.toml" || file="${CASE}/loose/pyproject.toml"
+    printf '[project]\nname = "%s"\nversion = "1"\ndependencies = ["unused"]\n' "${locked}" > "${file}"
+  done
+  printf '[project]\nname = "one"\nversion = "1"\nrequires-python = ">=3.11"\ndependencies = []\n[tool.uv.sources]\nacme-app = {path = "../../../acme-app"}\n' > "${PROJ}/packages/one/pyproject.toml"
+  sources+='a = {path = "a"}\nloose = {path = "../loose"}\n[tool.uv.workspace]\nmembers = ["packages/*"]\n'
+  manifest '"acme-app"' "${sources}"; commit_all
+  lane sync --no-dev
+  expect "a project without a uv.lock is judged" 0
+  git -C "${PROJ}" clean -fdqx
+  manifest '"acme-app", "unused"' "${sources}"
+  lane sync
+  expect "whoever asks for the directory in it" 100 "(unused)" "uncommitted"
+  git -C "${PROJ}" checkout -q .
+  sed -i 's/^dependencies = \[\]/dependencies = ["acme-app"]/' "${PROJ}/packages/one/pyproject.toml"; manifest '' "${sources}"
+  lane sync --all-packages
+  expect "also when the name was a package of the index" 100 "(acme-app)" "uncommitted"
+  git -C "${PROJ}" checkout -q .
+
+  manifest '"acme-app", "unused"' "${sources}"; cp "${PROJ}/unused/pyproject.toml" "${CASE}/unused.dynamic"
+  sed -i 's/^dynamic = .*/version = "1"/' "${PROJ}/unused/pyproject.toml"; plain lock # without a build
+  cp "${CASE}/unused.dynamic" "${PROJ}/unused/pyproject.toml"; commit_all
   printf '[tool.other]\nx = 1\n' >> "${PROJ}/pyproject.toml"
   lane sync
   expect "a committed one does, and any other edit leaves it so" "${LEFT}" "(unused)"
-  rm -rf "${PROJ}/unused"
+  git -C "${PROJ}" checkout -q .
+  mkdir "${PROJ}/zz"; { dynamic unused; own_backend "${PROJ}/zz"; } > "${PROJ}/zz/pyproject.toml"
+  printf '[tool.uv.sources]\nunused = {path = "../unused"}\n' >> "${PROJ}/a/pyproject.toml"; commit_all
+  sed -i 's/^unused = .*/unused = {path = "zz"}/' "${PROJ}/pyproject.toml"
+  lane sync
+  expect "a second directory of that name does not stand in for the first" 100 "(unused)" "uncommitted"
+  git -C "${PROJ}" checkout -q .
+  rm -rf "${PROJ}/unused" "${PROJ}/a" "${PROJ}/packages" "${PROJ}/zz"
   base_project '"acme-app"' || return
   manifest '"acme-app"' '[tool.uv.sources]\nacme-app = {path = "../acme-app"}\n'
   lane sync

@@ -726,31 +726,3 @@ func TestBuildMissing(t *testing.T) {
 		}
 	}
 }
-
-func TestWhatAManifestAsksFor(t *testing.T) {
-	doc, err := tomlread.Parse([]byte(`[project]
-dependencies = ["a>=1"]
-[project.optional-dependencies]
-more = ["b"]
-[dependency-groups]
-dev = ["c", {include-group = "test"}]
-test = ["d ; python_version > '3'"]
-[tool.uv]
-dev-dependencies = ["e[x]"]
-sources = {f = {path = "f"}}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, text := range (manifest{doc}).asked() {
-		names = append(names, requirementName(text))
-	}
-	slices.Sort(names)
-	if got := strings.Join(names, " "); got != "a b c d e" {
-		t.Error(got)
-	}
-	if len((manifest{}).asked()) != 0 {
-		t.Error("an empty manifest asks for something")
-	}
-}
