@@ -22,7 +22,7 @@ const LatestLimit = 45 * time.Second
 type LatestFormat struct {
 	Command  string // e.g. "npm install", "pnpm add", "go get", "cargo add"
 	Sep      string // separator between name and exact version: "@", "@=", ":"
-	Manifest string // when non-empty (e.g. "Cargo.toml", "composer.json"), note the exact pin written there
+	Manifest string // when non-empty (e.g. "Cargo.toml", "composer.json"), note the exact pin selected for it
 }
 
 // Pin joins name and exact version using the manager's pinning separator.
@@ -42,9 +42,16 @@ func LatestSeamMissing(f LatestFormat) *Stop {
 	return nil
 }
 
-// LatestMissingStop returns an audit-infrastructure missing-evidence refusal
-// when registry metadata cannot establish a safe translation for origSpec.
+// LatestMissingStop returns a policy refusal (100) when the public registry
+// explicitly answered HTTP 404 (matching the ordinary gate), and an
+// audit-infrastructure missing-evidence refusal (102) for all other metadata
+// or transport failures.
 func LatestMissingStop(f LatestFormat, origSpec, name, why string) *Stop {
+	if why == "the registry answered HTTP 404" {
+		return Refuse(host.Policy,
+			"cannot translate "+laneredact.Text(origSpec)+": the registry answered HTTP 404 (package not found on the public registry)",
+			"check the package name or name an exact version ("+f.Command+" "+laneredact.Text(name)+f.Sep+"<version>)")
+	}
 	return Missing("cannot translate "+laneredact.Text(origSpec)+": "+laneredact.Text(why),
 		"retry when the registry is reachable and answers completely, or name an exact version ("+f.Command+" "+laneredact.Text(name)+f.Sep+"<version>)")
 }
@@ -58,51 +65,114 @@ func LatestWindowText(cooldownDays int, minAge time.Duration) string {
 }
 
 // LatestDowngradeStop refuses silently downgrading a package whose baseline
-// version is already newer than the newest version outside the window.
+// version is already newer than the resolved version — whether due to cooldown
+// fallback, a deprecated/prerelease tag, or a rolled-back mature tag.
 func LatestDowngradeStop(f LatestFormat, origSpec, name string, res projectlane.LatestResult, cooldownDays int, minAge time.Duration) *Stop {
 	safeOrig, safeName := laneredact.Text(origSpec), laneredact.Text(name)
 	safeTag, safeVer, safeHas := laneredact.Text(res.TagVersion), laneredact.Text(res.Version), laneredact.Text(res.Has)
 	window := LatestWindowText(cooldownDays, minAge)
-	todo := fmt.Sprintf("keep %s@%s, retry on or after %s, or run `%s %s` at an operator terminal",
-		safeName, safeHas, res.TagInstallable, f.Command, laneredact.Text(f.Pin(name, res.TagVersion)))
-	if minAge > time.Duration(max(0, cooldownDays))*24*time.Hour {
-		todo = fmt.Sprintf("keep %s@%s, or retry on or after %s", safeName, safeHas, res.TagInstallable)
+	switch {
+	case !res.Translated:
+		return Refuse(host.Policy,
+			fmt.Sprintf("%s points to %s@%s, which is older than the project's current %s@%s; safe will not silently downgrade it",
+				safeOrig, safeName, safeVer, safeName, safeHas),
+			fmt.Sprintf("keep %s@%s, or run `%s %s` explicitly if you intend to downgrade",
+				safeName, safeHas, f.Command, laneredact.Text(f.Pin(name, res.Version))))
+	case res.TagWithdrawn:
+		return Refuse(host.Policy,
+			fmt.Sprintf("%s points to %s@%s (deprecated/yanked); the newest eligible version is %s@%s, which is older than the project's current %s@%s",
+				safeOrig, safeName, safeTag, safeName, safeVer, safeName, safeHas),
+			fmt.Sprintf("keep %s@%s, or run `%s %s` explicitly if you intend to downgrade",
+				safeName, safeHas, f.Command, laneredact.Text(f.Pin(name, res.Version))))
+	case res.TagPrerelease:
+		return Refuse(host.Policy,
+			fmt.Sprintf("%s points to %s@%s (prerelease); the newest stable version is %s@%s, which is older than the project's current %s@%s",
+				safeOrig, safeName, safeTag, safeName, safeVer, safeName, safeHas),
+			fmt.Sprintf("keep %s@%s, or pin %s %s explicitly",
+				safeName, safeHas, f.Command, laneredact.Text(f.Pin(name, res.TagVersion))))
+	default:
+		todo := fmt.Sprintf("keep %s@%s, retry on or after %s, or run `%s %s` at an operator terminal",
+			safeName, safeHas, res.TagInstallable, f.Command, laneredact.Text(f.Pin(name, res.TagVersion)))
+		if minAge > time.Duration(max(0, cooldownDays))*24*time.Hour {
+			todo = fmt.Sprintf("keep %s@%s, or retry on or after %s", safeName, safeHas, res.TagInstallable)
+		}
+		return Refuse(host.Policy,
+			fmt.Sprintf("%s points to %s@%s (inside %s, installable on %s); the newest version outside %s is %s@%s, which is older than the project's current %s@%s",
+				safeOrig, safeName, safeTag, window, res.TagInstallable, window, safeName, safeVer, safeName, safeHas),
+			todo)
 	}
-	return Refuse(host.Policy,
-		fmt.Sprintf("%s points to %s@%s (inside %s, installable on %s); the newest version outside %s is %s@%s, which is older than the project's current %s@%s",
-			safeOrig, safeName, safeTag, window, res.TagInstallable, window, safeName, safeVer, safeName, safeHas),
-		todo)
 }
 
-// LatestNonePassStop refuses when no eligible version of name is outside the
-// effective release-age window, naming the earliest installable release and date.
+// LatestNonePassStop refuses when no eligible version of name can be selected
+// automatically: prerelease-only (NoStable), all deprecated/yanked (AllWithdrawn),
+// or all eligible versions inside the effective release-age window.
 func LatestNonePassStop(f LatestFormat, origSpec, name string, res projectlane.LatestResult, cooldownDays int, minAge time.Duration) *Stop {
 	safeOrig, safeName := laneredact.Text(origSpec), laneredact.Text(name)
 	safeTag := laneredact.Text(res.TagVersion)
+	if res.NoStable {
+		return Refuse(host.Policy,
+			fmt.Sprintf("no stable version of %s is available for %s (newest release is prerelease %s@%s); safe will not select a prerelease automatically",
+				safeName, safeOrig, safeName, safeTag),
+			fmt.Sprintf("pin the exact prerelease explicitly if you want it (`%s %s`)",
+				f.Command, laneredact.Text(f.Pin(name, res.TagVersion))))
+	}
+	if res.AllWithdrawn {
+		return Refuse(host.Policy,
+			fmt.Sprintf("no non-deprecated/non-yanked stable version of %s is available for %s (%s is %s@%s, deprecated/yanked)",
+				safeName, safeOrig, safeOrig, safeName, safeTag),
+			fmt.Sprintf("choose another package, or pin an exact version explicitly (`%s %s`)",
+				f.Command, laneredact.Text(f.Pin(name, res.TagVersion))))
+	}
 	window := LatestWindowText(cooldownDays, minAge)
 	next := fmt.Sprintf("%s@%s is the first that will, on %s", safeName, laneredact.Text(res.NextVersion), res.NextInstallable)
 	todo := fmt.Sprintf("retry on or after %s, or run `%s %s` at an operator terminal",
 		res.NextInstallable, f.Command, laneredact.Text(f.Pin(name, res.TagVersion)))
+	if res.TagWithdrawn || res.TagPrerelease {
+		todo = fmt.Sprintf("retry on or after %s, or run `%s %s` at an operator terminal",
+			res.NextInstallable, f.Command, laneredact.Text(f.Pin(name, res.NextVersion)))
+	}
 	if minAge > time.Duration(max(0, cooldownDays))*24*time.Hour {
 		todo = fmt.Sprintf("retry on or after %s", res.NextInstallable)
 	}
+	tagDetail := fmt.Sprintf("%s is %s@%s", safeOrig, safeName, safeTag)
+	if !res.TagPublished.IsZero() {
+		tagDetail += ", published " + res.TagPublished.UTC().Format(time.RFC3339Nano)
+	}
 	return Refuse(host.Policy,
-		fmt.Sprintf("no version of %s passes %s (%s is %s@%s, published %s; %s)",
-			safeName, window, safeOrig, safeName, safeTag, res.TagPublished.UTC().Format(time.RFC3339Nano), next),
+		fmt.Sprintf("no version of %s passes %s (%s; %s)",
+			safeName, window, tagDetail, next),
 		todo)
 }
 
-// SayLatest logs the exact version chosen for origSpec on stderr so agents and
-// operators can see and reuse the pinned version.
+// SayLatest logs the exact version selected for origSpec on stderr so agents
+// and operators can see and reuse the pinned version. It announces the
+// selection before resolution/judgement rather than claiming the manifest has
+// already been written.
 func SayLatest(r *Run, f LatestFormat, origSpec, name string, res projectlane.LatestResult, minAge time.Duration) {
 	safeOrig := laneredact.Text(origSpec)
 	safePinned := laneredact.Text(f.Pin(name, res.Version))
 	ver, tag := laneredact.Text(res.Version), laneredact.Text(res.TagVersion)
 	pinNote := ""
 	if f.Manifest != "" {
-		pinNote = "; exact pin written to " + f.Manifest
+		pinNote = "; exact pin selected for " + f.Manifest
 	}
 	switch {
+	case res.Translated && res.TagWithdrawn:
+		if res.Published.IsZero() {
+			r.Say("translated %s -> %s (latest %s is deprecated/yanked; chosen %s%s)",
+				safeOrig, safePinned, tag, ver, pinNote)
+		} else {
+			r.Say("translated %s -> %s (latest %s is deprecated/yanked; chosen %s published %s, %d days old%s)",
+				safeOrig, safePinned, tag, ver, res.Published.UTC().Format("2006-01-02"), res.AgeDays, pinNote)
+		}
+	case res.Translated && res.TagPrerelease:
+		if res.Published.IsZero() {
+			r.Say("translated %s -> %s (latest %s is a prerelease; chosen stable %s%s)",
+				safeOrig, safePinned, tag, ver, pinNote)
+		} else {
+			r.Say("translated %s -> %s (latest %s is a prerelease; chosen stable %s published %s, %d days old%s)",
+				safeOrig, safePinned, tag, ver, res.Published.UTC().Format("2006-01-02"), res.AgeDays, pinNote)
+		}
 	case res.Translated:
 		r.Say("translated %s -> %s (latest %s published %s is inside %s, installable on %s; chosen %s published %s, %d days old%s)",
 			safeOrig, safePinned, tag, res.TagPublished.UTC().Format("2006-01-02"),

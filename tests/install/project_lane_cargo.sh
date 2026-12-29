@@ -259,7 +259,7 @@ case_latest_translates_outside_cooldown() {
   local now; now="$(date -u +%FT%TZ)"
   crates "map(if .name == \"acme-base\" and .vers == \"1.1.0\" then .time = \"${now}\" else . end) + [{\"name\":\"acme-fresh\",\"vers\":\"0.1.0\",\"time\":\"${now}\",\"files\":{\"src/lib.rs\":\"pub const V: u8 = 1;\\n\"}}]"
   lane add acme-base
-  expect "bare cargo add translates past young version outside cooldown" 0 "translated acme-base -> acme-base@=1.0.0" "exact pin written to Cargo.toml"
+  expect "bare cargo add translates past young version outside cooldown" 0 "translated acme-base -> acme-base@=1.0.0" "exact pin selected for Cargo.toml"
   holds "Cargo.lock locks 1.0.0" locked acme-base 1.0.0
   git -C "${PROJ}" checkout -q -- .
   # Bare fallback preserves an existing constraint in Cargo.toml (never overwrites with @=).
@@ -277,6 +277,18 @@ case_latest_translates_outside_cooldown() {
   lane add acme-fresh
   expect "bare cargo add refuses when all versions are inside cooldown" 100 "no version of acme-fresh passes the 3-day cooldown" "acme-fresh@0.1.0" "cargo add acme-fresh@=0.1.0"
   holds "project stays unchanged on refusal" test "${before}" == "$(files_hash)"
+  # Prerelease-only crate: never auto-selected by @latest or bare add, while deliberate exact pin works.
+  crates '. + [{"name":"acme-preview","vers":"2.0.0-alpha.1","files":{"src/lib.rs":"pub const V: u8 = 1;\n"}}]'
+  before="$(files_hash)"
+  lane add acme-preview@latest
+  expect "@latest refuses prerelease-only crate" 100 "no stable version of acme-preview" "acme-preview@=2.0.0-alpha.1"
+  holds "project unchanged on @latest prerelease refusal" test "${before}" == "$(files_hash)"
+  lane add acme-preview
+  expect "bare cargo add refuses prerelease-only crate" 100 "no stable version of acme-preview"
+  holds "project unchanged on bare prerelease refusal" test "${before}" == "$(files_hash)"
+  lane add acme-preview@=2.0.0-alpha.1
+  expect "deliberate exact prerelease pin still installs" 0
+  holds "Cargo.lock locks deliberate prerelease 2.0.0-alpha.1" locked acme-preview 2.0.0-alpha.1
   # No silent downgrade when baseline Cargo.lock already holds 1.1.0.
   git -C "${PROJ}" checkout -q -- .
   plain add acme-base@=1.1.0 >/dev/null || fail "baseline 1.1.0"

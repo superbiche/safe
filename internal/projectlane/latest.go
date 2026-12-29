@@ -18,8 +18,7 @@ type LatestOptions struct {
 	Tag string
 	// Untagged allows registries without dist-tags (such as Packagist or
 	// crates.io sparse listings) to anchor at the highest valid non-prerelease,
-	// non-withdrawn listed version (falling back to the highest non-withdrawn
-	// prerelease only when no stable release exists).
+	// non-withdrawn listed version. Prereleases are never selected automatically.
 	Untagged bool
 	// MinAge overrides the cooldown window duration when larger than
 	// cooldownDays * 24h (for example, a project's own minimumReleaseAge /
@@ -35,27 +34,38 @@ type LatestOptions struct {
 // complete registry metadata document (internal/releases.Document).
 type LatestResult struct {
 	// TagVersion is the anchor version (dist-tags["latest"], or the highest
-	// eligible release on untagged registries).
+	// eligible release on untagged registries, or the newest ineligible release
+	// for diagnostics when NoStable/AllWithdrawn is set).
 	TagVersion     string
 	TagPublished   time.Time
 	TagBounded     bool
 	TagInstallable string
+	TagWithdrawn   bool
+	TagPrerelease  bool
 
 	// Version is the chosen exact version (equal to TagVersion when TagVersion
-	// already satisfies the cooldown or cooldown is 0). Empty when no version passes.
+	// is eligible and satisfies the cooldown or cooldown is 0). Empty when no
+	// eligible version passes.
 	Version    string
 	Published  time.Time
 	Bounded    bool
 	AgeDays    int
 	Translated bool
 
-	// NextVersion and NextInstallable name the earliest candidate (<= TagVersion)
-	// that will leave the cooldown when no version passes now.
+	// NextVersion and NextInstallable name the earliest eligible candidate
+	// (<= TagVersion) that will leave the cooldown when no version passes now.
 	NextVersion     string
 	NextInstallable string
 
+	// NoStable is true when no non-prerelease version exists (<= anchor) to
+	// select automatically.
+	NoStable bool
+	// AllWithdrawn is true when every stable version (<= anchor) is deprecated
+	// or yanked.
+	AllWithdrawn bool
+
 	// Downgrade is true when the project already holds a version Has newer than
-	// the newest cooled-down candidate Version.
+	// the selected candidate Version (including a rolled-back mature tag).
 	Downgrade bool
 	Has       string
 
@@ -71,19 +81,21 @@ func TranslateLatest(doc releases.Document, eco Ecosystem, now time.Time, cooldo
 }
 
 // TranslateLatestOptions translates `<name>@latest` (or an untagged registry's
-// newest release) to the newest exact version `<= anchor` (by ecosystem version
-// order, never publish date) that satisfies the cooldown window. Prereleases
-// are excluded unless the anchor itself is a prerelease; deprecated/withdrawn
-// versions are excluded when stepping back from a young anchor; a project
-// version newer than the translated candidate is reported as Downgrade rather
-// than silently downgrading.
+// newest release) to the newest non-prerelease, non-deprecated, non-yanked
+// exact version `<= anchor` (by ecosystem version order, never publish date)
+// that satisfies the cooldown window. Prereleases and deprecated/yanked
+// versions are never selected automatically — including when the anchor tag
+// itself is deprecated/yanked or a prerelease, or when the cooldown is 0. A
+// project baseline version newer than the selected version is always reported
+// as Downgrade rather than silently downgrading.
 func TranslateLatestOptions(doc releases.Document, eco Ecosystem, now time.Time, cooldownDays int, has string, opts LatestOptions) LatestResult {
 	tag := cmp.Or(opts.Tag, "latest")
 	tagVer := doc.DistTags[tag]
 	if tagVer == "" && opts.Untagged {
-		tagVer = highestListedAnchor(doc, eco)
+		var outcome LatestResult
+		tagVer, outcome = highestListedAnchor(doc, eco)
 		if tagVer == "" {
-			return LatestResult{Missing: "the registry's answer lists no valid release"}
+			return outcome
 		}
 	}
 	if tagVer == "" {
@@ -143,55 +155,85 @@ func TranslateLatestOptions(doc releases.Document, eco Ecosystem, now time.Time,
 		return t.UTC(), true, ""
 	}
 
-	if window <= 0 {
-		res := LatestResult{TagVersion: tagVer, Version: tagVer}
-		if pub, bounded, gap := reading(tagVer); gap == "" {
-			res.TagPublished, res.TagBounded = pub, bounded
-			res.Published, res.Bounded = pub, bounded
-			res.AgeDays = max(0, int(now.Sub(pub)/day))
+	applyDowngrade := func(res LatestResult) LatestResult {
+		if has != "" && res.Version != "" && eco.ValidVersion(has) && eco.Compare(has, res.Version) > 0 {
+			res.Downgrade = true
+			res.Has = has
 		}
 		return res
 	}
 
-	tagPub, tagBounded, gap := reading(tagVer)
-	if gap != "" {
-		return LatestResult{TagVersion: tagVer, Missing: fmt.Sprintf("%s@%s: %s", doc.Name, tagVer, gap)}
-	}
-	tagAge := max(0, int(now.Sub(tagPub)/day))
-	if oldEnough(tagPub) {
-		return LatestResult{
-			TagVersion:   tagVer,
-			TagPublished: tagPub,
-			TagBounded:   tagBounded,
-			Version:      tagVer,
-			Published:    tagPub,
-			Bounded:      tagBounded,
-			AgeDays:      tagAge,
+	tagWithdrawn := doc.Withdrawn[tagVer]
+	tagPre := eco.parts(tagVer).stage < 0
+	tagEligible := !tagWithdrawn && !tagPre
+
+	if window <= 0 {
+		if tagEligible {
+			res := LatestResult{TagVersion: tagVer, Version: tagVer}
+			if pub, bounded, gap := reading(tagVer); gap == "" {
+				res.TagPublished, res.TagBounded = pub, bounded
+				res.Published, res.Bounded = pub, bounded
+				res.AgeDays = max(0, int(now.Sub(pub)/day))
+			}
+			return applyDowngrade(res)
 		}
+		candidates := eligibleBelow(doc, eco, tagVer)
+		if len(candidates) > 0 {
+			v := candidates[0]
+			res := LatestResult{
+				TagVersion:    tagVer,
+				TagWithdrawn:  tagWithdrawn,
+				TagPrerelease: tagPre,
+				Version:       v,
+				Translated:    true,
+			}
+			if pub, bounded, gap := reading(tagVer); gap == "" {
+				res.TagPublished, res.TagBounded = pub, bounded
+			}
+			if pub, bounded, gap := reading(v); gap == "" {
+				res.Published, res.Bounded = pub, bounded
+				res.AgeDays = max(0, int(now.Sub(pub)/day))
+			}
+			return applyDowngrade(res)
+		}
+		res := LatestResult{TagVersion: tagVer, TagWithdrawn: tagWithdrawn, TagPrerelease: tagPre}
+		if tagPre {
+			res.NoStable = true
+		} else {
+			res.AllWithdrawn = true
+		}
+		return res
 	}
 
 	res := LatestResult{
-		TagVersion:     tagVer,
-		TagPublished:   tagPub,
-		TagBounded:     tagBounded,
-		TagInstallable: readyText(tagPub),
+		TagVersion:    tagVer,
+		TagWithdrawn:  tagWithdrawn,
+		TagPrerelease: tagPre,
 	}
 
-	allowPre := eco.parts(tagVer).stage < 0
-	var candidates []string
-	for v := range doc.Listed {
-		if v == tagVer || doc.Withdrawn[v] || !eco.ValidVersion(v) {
-			continue
+	var tagPub time.Time
+	var tagBounded bool
+	if tagEligible {
+		var gap string
+		tagPub, tagBounded, gap = reading(tagVer)
+		if gap != "" {
+			return LatestResult{TagVersion: tagVer, Missing: fmt.Sprintf("%s@%s: %s", doc.Name, tagVer, gap)}
 		}
-		if eco.Compare(v, tagVer) >= 0 {
-			continue
+		res.TagPublished, res.TagBounded = tagPub, tagBounded
+		tagAge := max(0, int(now.Sub(tagPub)/day))
+		if oldEnough(tagPub) {
+			res.Version = tagVer
+			res.Published = tagPub
+			res.Bounded = tagBounded
+			res.AgeDays = tagAge
+			return applyDowngrade(res)
 		}
-		if !allowPre && eco.parts(v).stage < 0 {
-			continue
-		}
-		candidates = append(candidates, v)
+		res.TagInstallable = readyText(tagPub)
+	} else if pub, bounded, gap := reading(tagVer); gap == "" {
+		res.TagPublished, res.TagBounded = pub, bounded
 	}
-	slices.SortFunc(candidates, func(a, b string) int { return eco.Compare(b, a) })
+
+	candidates := eligibleBelow(doc, eco, tagVer)
 
 	var nextAt time.Time
 	considerNext := func(v string, pub time.Time) {
@@ -202,7 +244,7 @@ func TranslateLatestOptions(doc releases.Document, eco Ecosystem, now time.Time,
 			res.NextInstallable = readyText(pub)
 		}
 	}
-	if !doc.Withdrawn[tagVer] {
+	if tagEligible {
 		considerNext(tagVer, tagPub)
 	}
 
@@ -218,25 +260,53 @@ func TranslateLatestOptions(doc releases.Document, eco Ecosystem, now time.Time,
 			res.Bounded = bounded
 			res.AgeDays = age
 			res.Translated = true
-			if has != "" && eco.ValidVersion(has) && eco.Compare(has, v) > 0 {
-				res.Downgrade = true
-				res.Has = has
-			}
-			return res
+			return applyDowngrade(res)
 		}
 		considerNext(v, pub)
 	}
 
 	if res.NextVersion == "" {
-		considerNext(tagVer, tagPub)
+		if tagPre {
+			res.NoStable = true
+		} else if tagWithdrawn {
+			res.AllWithdrawn = true
+		}
 	}
 	return res
 }
 
-func highestListedAnchor(doc releases.Document, eco Ecosystem) string {
-	var stable, pre []string
+// eligibleBelow returns all listed, non-withdrawn, valid, non-prerelease
+// versions strictly lower than anchor, sorted highest first.
+func eligibleBelow(doc releases.Document, eco Ecosystem, anchor string) []string {
+	var candidates []string
 	for v := range doc.Listed {
-		if doc.Withdrawn[v] || !eco.ValidVersion(v) {
+		if v == anchor || doc.Withdrawn[v] || !eco.ValidVersion(v) {
+			continue
+		}
+		if eco.parts(v).stage < 0 {
+			continue
+		}
+		if eco.Compare(v, anchor) >= 0 {
+			continue
+		}
+		candidates = append(candidates, v)
+	}
+	slices.SortFunc(candidates, func(a, b string) int { return eco.Compare(b, a) })
+	return candidates
+}
+
+// highestListedAnchor selects the highest valid, non-withdrawn stable version
+// from an untagged registry document. When none exists, it returns "" and a
+// structured LatestResult distinguishing prerelease-only (NoStable),
+// all-withdrawn (AllWithdrawn), and empty/unparseable listings (Missing).
+func highestListedAnchor(doc releases.Document, eco Ecosystem) (string, LatestResult) {
+	var stable, pre, withdrawn []string
+	for v := range doc.Listed {
+		if !eco.ValidVersion(v) {
+			continue
+		}
+		if doc.Withdrawn[v] {
+			withdrawn = append(withdrawn, v)
 			continue
 		}
 		if eco.parts(v).stage >= 0 {
@@ -245,15 +315,19 @@ func highestListedAnchor(doc releases.Document, eco Ecosystem) string {
 			pre = append(pre, v)
 		}
 	}
-	pool := stable
-	if len(pool) == 0 {
-		pool = pre
+	if len(stable) > 0 {
+		slices.SortFunc(stable, func(a, b string) int { return eco.Compare(b, a) })
+		return stable[0], LatestResult{}
 	}
-	if len(pool) == 0 {
-		return ""
+	if len(pre) > 0 {
+		slices.SortFunc(pre, func(a, b string) int { return eco.Compare(b, a) })
+		return "", LatestResult{TagVersion: pre[0], TagPrerelease: true, NoStable: true}
 	}
-	slices.SortFunc(pool, func(a, b string) int { return eco.Compare(b, a) })
-	return pool[0]
+	if len(withdrawn) > 0 {
+		slices.SortFunc(withdrawn, func(a, b string) int { return eco.Compare(b, a) })
+		return "", LatestResult{TagVersion: withdrawn[0], TagWithdrawn: true, AllWithdrawn: true}
+	}
+	return "", LatestResult{Missing: "the registry's answer lists no valid release"}
 }
 
 // BaselineVersion returns the highest public registry version of name currently

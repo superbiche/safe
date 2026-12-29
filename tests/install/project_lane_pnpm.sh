@@ -788,6 +788,28 @@ case_latest() {
   fails "private @latest never hits public registry" grep -q 'registry.npmjs.org /@acme' "${CASE}/front.log"
 }
 
+case_latest_deprecated_and_rolled_tag() {
+  setup latest_deprecated_and_rolled_tag
+  # (1) Mature deprecated dist-tags.latest must step down to newest non-deprecated stable.
+  packages '{"young":{"1.9.0":{},"2.0.0":{"manifest":{"deprecated":"unsupported"}},"latest":"2.0.0"}}'
+  manifest '{"name":"app","version":"1.0.0","dependencies":{}}'
+  commit_all
+  lane add young@latest
+  expect "deprecated mature tag selects newest non-deprecated stable" 0 "translated young@latest -> young@1.9.0"
+  same "installed version is 1.9.0" "$(version_of node_modules/young)" 1.9.0
+  same "manifest pins 1.9.0" "$(jq -r .dependencies.young "${PROJ}/package.json")" 1.9.0
+  # (2) Rolled-back mature tag older than committed baseline refuses 100 without touching manifest/lock.
+  packages '{"young":{"2.0.0":{},"3.0.0":{},"latest":"2.0.0"}}'
+  manifest '{"name":"app","version":"1.0.0","dependencies":{"young":"3.0.0"}}'
+  rm -f "${PROJ}/pnpm-lock.yaml"
+  plain install --lockfile-only >/dev/null || { fail "baseline lock"; return; }
+  commit_all
+  local before; before="$(state)"
+  lane add young@latest
+  expect "rolled-back mature tag refuses downgrade" 100 "young@2.0.0" "young@3.0.0"
+  same "manifest and lock unchanged on rolled-back tag" "$(state)" "${before}"
+}
+
 # No command of the lane loads project code, and what brings some leaves the lane.
 case_hooks() {
   local name text what

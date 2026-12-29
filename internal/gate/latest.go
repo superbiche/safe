@@ -284,18 +284,53 @@ func translateLatestResolved(r roots.Roots, req LatestRequest, ecoKey, baseOverr
 		safeName := laneredact.Text(req.Name)
 		safeOrig := laneredact.Text(req.OrigSpec)
 		safeTag := laneredact.Text(res.TagVersion)
+		if res.NoStable {
+			return LatestOutcome{Code: refuse(host.Policy,
+				"safe: BLOCKED %s — no stable version of %s is available for %s (newest release is prerelease %s@%s); safe will not select a prerelease automatically; pin the exact prerelease explicitly if you want it (%s %s); details: safe explain",
+				laneredact.Text(req.Command), safeName, safeOrig, safeName, safeTag,
+				laneredact.Text(req.Command), laneredact.Text(req.pin(res.TagVersion)))}
+		}
+		if res.AllWithdrawn {
+			return LatestOutcome{Code: refuse(host.Policy,
+				"safe: BLOCKED %s — no non-deprecated/non-yanked stable version of %s is available for %s (%s is %s@%s, deprecated/yanked); choose another package or pin an exact version explicitly (%s %s); details: safe explain",
+				laneredact.Text(req.Command), safeName, safeOrig, safeOrig, safeName, safeTag,
+				laneredact.Text(req.Command), laneredact.Text(req.pin(res.TagVersion)))}
+		}
 		next := fmt.Sprintf("%s@%s is the first that will, on %s", safeName, laneredact.Text(res.NextVersion), res.NextInstallable)
+		hintVer := res.TagVersion
+		if res.TagWithdrawn || res.TagPrerelease {
+			hintVer = res.NextVersion
+		}
+		tagDetail := fmt.Sprintf("%s is %s@%s", safeOrig, safeName, safeTag)
+		if !res.TagPublished.IsZero() {
+			tagDetail += ", published " + res.TagPublished.UTC().Format(time.RFC3339Nano)
+		}
 		return LatestOutcome{Code: refuse(host.Policy,
-			"safe: BLOCKED %s — no version of %s passes the %d-day cooldown (%s is %s@%s, published %s; %s); retry on or after %s, or run `%s %s` at an operator terminal; details: safe explain",
-			laneredact.Text(req.Command), safeName, cooldownDays, safeOrig, safeName, safeTag,
-			res.TagPublished.UTC().Format(time.RFC3339Nano), next, res.NextInstallable,
-			laneredact.Text(req.Command), laneredact.Text(req.pin(res.TagVersion)))}
+			"safe: BLOCKED %s — no version of %s passes the %d-day cooldown (%s; %s); retry on or after %s, or run `%s %s` at an operator terminal; details: safe explain",
+			laneredact.Text(req.Command), safeName, cooldownDays, tagDetail, next, res.NextInstallable,
+			laneredact.Text(req.Command), laneredact.Text(req.pin(hintVer)))}
 	}
 
 	safeOrig := laneredact.Text(req.OrigSpec)
 	safePinned := laneredact.Text(req.pin(res.Version))
 	ver, tag := laneredact.Text(res.Version), laneredact.Text(res.TagVersion)
 	switch {
+	case res.Translated && res.TagWithdrawn:
+		if res.Published.IsZero() {
+			say("safe: translated %s -> %s (latest %s is deprecated/yanked; chosen %s)",
+				safeOrig, safePinned, tag, ver)
+		} else {
+			say("safe: translated %s -> %s (latest %s is deprecated/yanked; chosen %s published %s, %d days old)",
+				safeOrig, safePinned, tag, ver, res.Published.UTC().Format("2006-01-02"), res.AgeDays)
+		}
+	case res.Translated && res.TagPrerelease:
+		if res.Published.IsZero() {
+			say("safe: translated %s -> %s (latest %s is a prerelease; chosen stable %s)",
+				safeOrig, safePinned, tag, ver)
+		} else {
+			say("safe: translated %s -> %s (latest %s is a prerelease; chosen stable %s published %s, %d days old)",
+				safeOrig, safePinned, tag, ver, res.Published.UTC().Format("2006-01-02"), res.AgeDays)
+		}
 	case res.Translated:
 		say("safe: translated %s -> %s (latest %s published %s is inside the %d-day cooldown, installable on %s; chosen %s published %s, %d days old)",
 			safeOrig, safePinned, tag, res.TagPublished.UTC().Format("2006-01-02"), cooldownDays, res.TagInstallable,

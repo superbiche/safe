@@ -464,15 +464,16 @@ pass and warnings under `environment.release_follow`.
   introduced, and is judged. **Translating `@latest`** (ticket 4338): when `npm install` names a public registry
   package as `<name>@latest`, the lane reads the full packument via `internal/releases` after npm's effective registry
   configuration is verified (`registry.npmjs.org` only; registered private namespaces and non-canonical registries are
-  refused without contacting the public registry), picks the newest exact version `<= dist-tags.latest` by semver order
-  (excluding prereleases unless `dist-tags.latest` is a prerelease, and excluding deprecated versions when stepping back
-  from a young tag) whose publish time is outside `install.cooldown_days` (or `dist-tags.latest` directly when
-  `install.cooldown_days` is `0`), prints the resolved `name@version` on stderr, warms the publish-time cache, and
-  rewrites the argument to exact `name@version` before admission, agreement, projection, and frozen installation. It
-  refuses 100 without downgrading when the project already holds a newer version than the translated one, refuses 100
-  with the earliest installable date and exact operator override when every version is inside the window, refuses 102
-  when metadata or publish times cannot be read, and never silently skips past an advisory or malice refusal on the
-  translated version. The npm must define `min-release-age-exclude` (npm 11.17.0 or later, which the
+  refused without contacting the public registry), picks the newest non-prerelease, non-deprecated exact version
+  `<= dist-tags.latest` by semver order whose publish time is outside `install.cooldown_days` (checking eligibility of
+  `dist-tags.latest` itself even when mature or when `install.cooldown_days` is `0`), prints the selected `name@version`
+  on stderr, warms the publish-time cache, and rewrites the argument to exact `name@version` before admission,
+  agreement, projection, and frozen installation. It refuses 100 without downgrading whenever the project already holds
+  a newer version than the selected one (including when a mature tag rolled back or `install.cooldown_days` is `0`),
+  refuses 100 when no stable non-deprecated version exists (prerelease-only or all-deprecated) or when every eligible
+  version is inside the window (naming the earliest installable date and exact operator override), refuses 100 on HTTP
+  404 from the public registry, refuses 102 when other metadata or publish times cannot be read, and never silently
+  skips past an advisory or malice refusal on the translated version. The npm must define `min-release-age-exclude` (npm 11.17.0 or later, which the
   capability probe checks on top of the 11.12.1 floor).
   **The operator's terminal.** At the operator's terminal (stdin is a terminal and no recognized agent marker is set:
   today's predicate, never loosened; an answer is never read from stdin and `--yes` reaches no prompt), and only there, each
@@ -1398,14 +1399,16 @@ pass and warnings under `environment.release_follow`.
   / `mod download`, `cargo install`, `uv tool install` / `run`, `composer
   global require`, and `safe run` (`npx`/`bunx`/`uvx`) — safe translates it
   before auditing and execution to the newest non-prerelease, non-deprecated,
-  non-yanked version `<= latest` outside `install.cooldown_days` (or exact
-  `latest` when `cooldown_days` is `0`), prints the resolved version on stderr,
+  non-yanked version `<= latest` outside `install.cooldown_days` (never
+  selecting a prerelease or deprecated/yanked tag automatically even when
+  `cooldown_days` is `0`), prints the selected version on stderr,
   and rewrites the delegated command's arguments so the exact audited version
-  is what installs or runs. If every version is inside the cooldown, the
-  command refuses (exit 100) with the next installable date and an exact
-  operator-terminal command; missing registry metadata refuses with exit 102
-  (exit 100 on HTTP 404). Registered private namespaces and custom registries
-  are never queried against public registries.
+  is what installs or runs. If no eligible stable version exists or every
+  eligible version is inside the cooldown, the command refuses (exit 100) with
+  an exact pinned command (and the next installable date when waiting); missing
+  registry metadata refuses with exit 102 (exit 100 on HTTP 404). Registered
+  private namespaces and custom registries are never queried against public
+  registries.
 - `cooldown_security_fix`: `exempt` (default) or `enforce`. A cooldown that
   blocks the release fixing a published CVE recreates the catch-22 this gate
   was built to end. When the resolved version IS the remediation — an
@@ -1550,7 +1553,7 @@ takes the place of the old one, with `composer.lock` and `composer.json`. PHP an
 in the project, or that is not a PHP file, is not followed. The archives go in a cache of safe's own.
 
 Composer 2.9 and later can leave out versions with an advisory, and 2.11 versions of the last days. The lane keeps both on. When Composer makes no
-plan with them, it tries again without, says so, and judges the result. On `composer require` against Packagist alone (when no custom repository is configured and the package is not registered private), explicit `vendor/pkg:latest` / `vendor/pkg@latest` and bare `vendor/pkg` (not already constrained in `composer.json`) whose newest stable release is inside `install.cooldown_days` are translated before resolution to the newest exact `vendor/pkg:<version>` outside the cooldown, clearly noting on stderr that an exact pin is written to `composer.json` (leaving existing manifest constraints and already-mature bare names untouched, never downgrading a newer baseline, and refusing with the next installable date when no release passes).
+plan with them, it tries again without, says so, and judges the result. On `composer require` against Packagist alone (when no custom repository is configured and the package is not registered private), explicit `vendor/pkg:latest` / `vendor/pkg@latest` and bare `vendor/pkg` (not already constrained in `composer.json`) whose newest stable release is inside `install.cooldown_days` are translated before resolution to the newest exact `vendor/pkg:<version>` outside the cooldown, clearly noting on stderr that an exact pin is selected for `composer.json` (leaving existing manifest constraints and already-mature bare names untouched, treating Composer's `-stable` suffix as stable, never auto-selecting a prerelease, never downgrading a newer baseline, and refusing with exit 100 when no eligible stable release passes).
 
 **What holds `vendor/` to the plan.** A `composer.lock` names a commit, and almost never a digest. So before the tree is published:
 
@@ -1780,7 +1783,7 @@ of the go gate, under the same `install.project_lane` switch. It covers `go buil
   others pass. The variables `CARGO_SOURCE_*`, `CARGO_PATCH_*`, `CARGO_PATHS` and `CARGO_INCLUDE` are refused.
 - **The scan after a command** hears of the crates of crates.io only: those of another registry or of a git repository are left out of it.
 - **Release age.** cargo 1.100 and later gets `install.cooldown_days` as its own `min-publish-age` and takes an older version by itself. safe
-  judges the result with any cargo. On `cargo add` against crates.io (without `--path`, `--git`, `--registry`, `--offline`, or a custom default/replaced source), explicit `<crate>@latest` and bare `<crate>` (not already constrained in `Cargo.toml`) whose newest non-yanked stable release is inside `install.cooldown_days` are translated before resolution to exact `<crate>@=<version>` pins outside the cooldown, clearly noting on stderr that an exact pin is written to `Cargo.toml` (leaving existing manifest constraints and already-mature bare names untouched, never downgrading a newer baseline, and refusing with the next installable date when no release passes).
+  judges the result with any cargo. On `cargo add` against crates.io (without `--path`, `--git`, `--registry`, `--offline`, or a custom default/replaced source), explicit `<crate>@latest` and bare `<crate>` (not already constrained in `Cargo.toml`) whose newest non-yanked stable release is inside `install.cooldown_days` are translated before resolution to exact `<crate>@=<version>` pins outside the cooldown, clearly noting on stderr that an exact pin is selected for `Cargo.toml` (leaving existing manifest constraints and already-mature bare names untouched, never auto-selecting a prerelease when no stable release exists while preserving deliberate exact prerelease pins, never downgrading a newer baseline, and refusing with exit 100 when no eligible stable release passes).
 
 ### The npm project lane: machine readiness (`safe doctor`)
 

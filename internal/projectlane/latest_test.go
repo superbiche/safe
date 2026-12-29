@@ -57,7 +57,7 @@ func TestTranslateLatestRules(t *testing.T) {
 		}
 	})
 
-	t.Run("prerelease latest allows prerelease fallback", func(t *testing.T) {
+	t.Run("prerelease latest steps down to newest eligible stable and never picks prerelease", func(t *testing.T) {
 		doc := releases.Document{
 			Name:     "pkg",
 			DistTags: map[string]string{"latest": "2.0.0-beta.2"},
@@ -70,8 +70,70 @@ func TestTranslateLatestRules(t *testing.T) {
 			Modified: ago(6 * time.Hour),
 		}
 		got := TranslateLatest(doc, eco, now, 3, "")
-		if got.Version != "2.0.0-beta.1" || !got.Translated {
-			t.Fatalf("expected 2.0.0-beta.1, got %+v", got)
+		if got.Version != "1.9.0" || !got.Translated || !got.TagPrerelease {
+			t.Fatalf("expected stable 1.9.0, got %+v", got)
+		}
+		onlyPre := releases.Document{
+			Name:     "pkg",
+			DistTags: map[string]string{"latest": "2.0.0-alpha.1"},
+			Listed:   map[string]bool{"2.0.0-alpha.1": true},
+			Times:    map[string]string{"2.0.0-alpha.1": ago(10 * 24 * time.Hour)},
+		}
+		for _, days := range []int{0, 3} {
+			gotPre := TranslateLatest(onlyPre, eco, now, days, "")
+			if !gotPre.NoStable || gotPre.Version != "" || gotPre.Missing != "" || gotPre.TagVersion != "2.0.0-alpha.1" {
+				t.Fatalf("cooldown=%d expected NoStable refusal, got %+v", days, gotPre)
+			}
+		}
+	})
+
+	t.Run("deprecated mature latest tag steps down to newest non-deprecated stable", func(t *testing.T) {
+		doc := releases.Document{
+			Name:      "pkg",
+			DistTags:  map[string]string{"latest": "2.0.0"},
+			Listed:    map[string]bool{"1.9.0": true, "2.0.0": true},
+			Withdrawn: map[string]bool{"2.0.0": true},
+			Times: map[string]string{
+				"1.9.0": ago(20 * 24 * time.Hour),
+				"2.0.0": ago(10 * 24 * time.Hour),
+			},
+		}
+		for _, days := range []int{0, 3} {
+			got := TranslateLatest(doc, eco, now, days, "")
+			if got.Version != "1.9.0" || !got.Translated || !got.TagWithdrawn || got.Downgrade {
+				t.Fatalf("cooldown=%d expected 1.9.0 (TagWithdrawn), got %+v", days, got)
+			}
+		}
+		allDep := releases.Document{
+			Name:      "pkg",
+			DistTags:  map[string]string{"latest": "1.0.0"},
+			Listed:    map[string]bool{"1.0.0": true},
+			Withdrawn: map[string]bool{"1.0.0": true},
+			Times:     map[string]string{"1.0.0": ago(20 * 24 * time.Hour)},
+		}
+		for _, days := range []int{0, 3} {
+			got := TranslateLatest(allDep, eco, now, days, "")
+			if !got.AllWithdrawn || got.Version != "" || got.Missing != "" {
+				t.Fatalf("cooldown=%d expected AllWithdrawn, got %+v", days, got)
+			}
+		}
+	})
+
+	t.Run("rolled-back mature tag refuses downgrade under both cooldown 0 and 3", func(t *testing.T) {
+		doc := releases.Document{
+			Name:     "pkg",
+			DistTags: map[string]string{"latest": "2.0.0"},
+			Listed:   map[string]bool{"2.0.0": true, "3.0.0": true},
+			Times: map[string]string{
+				"2.0.0": ago(20 * 24 * time.Hour),
+				"3.0.0": ago(10 * 24 * time.Hour),
+			},
+		}
+		for _, days := range []int{0, 3} {
+			got := TranslateLatest(doc, eco, now, days, "3.0.0")
+			if !got.Downgrade || got.Has != "3.0.0" || got.Version != "2.0.0" || got.Translated {
+				t.Fatalf("cooldown=%d expected downgrade on rolled-back mature tag, got %+v", days, got)
+			}
 		}
 	})
 
@@ -241,6 +303,46 @@ func TestTranslateLatestRules(t *testing.T) {
 		got := TranslateLatestOptions(doc, eco, now, 3, "", LatestOptions{MinAge: 10 * 24 * time.Hour})
 		if got.Version != "1.0.0" || !got.Translated {
 			t.Fatalf("expected 1.0.0 under 10-day project MinAge, got %+v", got)
+		}
+	})
+
+	t.Run("untagged prerelease-only registry returns NoStable instead of picking prerelease", func(t *testing.T) {
+		cargoEco, _ := EcosystemOf("cargo")
+		doc := releases.Document{
+			Name:   "acme-preview",
+			Listed: map[string]bool{"2.0.0-alpha.1": true},
+			Times:  map[string]string{"2.0.0-alpha.1": ago(10 * 24 * time.Hour)},
+		}
+		for _, days := range []int{0, 3} {
+			got := TranslateLatestOptions(doc, cargoEco, now, days, "", LatestOptions{Untagged: true})
+			if !got.NoStable || got.Version != "" || got.Missing != "" || got.TagVersion != "2.0.0-alpha.1" {
+				t.Fatalf("cooldown=%d expected NoStable, got %+v", days, got)
+			}
+		}
+	})
+
+	t.Run("composer -stable suffix is classified as stable, not prerelease", func(t *testing.T) {
+		compEco, _ := EcosystemOf("composer")
+		if compEco.parts("1.2.0-stable").stage != 0 {
+			t.Fatalf("expected stage 0 for composer 1.2.0-stable, got %+v", compEco.parts("1.2.0-stable"))
+		}
+		if compEco.Compare("1.2.0-stable", "1.1.0") <= 0 {
+			t.Fatalf("expected composer 1.2.0-stable > 1.1.0")
+		}
+		if eco.parts("1.2.0-stable").stage >= 0 {
+			t.Fatalf("npm 1.2.0-stable must remain a prerelease")
+		}
+		doc := releases.Document{
+			Name:   "acme/base",
+			Listed: map[string]bool{"1.1.0": true, "1.2.0-stable": true},
+			Times: map[string]string{
+				"1.1.0":        ago(20 * 24 * time.Hour),
+				"1.2.0-stable": ago(10 * 24 * time.Hour),
+			},
+		}
+		got := TranslateLatestOptions(doc, compEco, now, 3, "", LatestOptions{Untagged: true})
+		if got.Version != "1.2.0-stable" || got.Missing != "" {
+			t.Fatalf("expected 1.2.0-stable, got %+v", got)
 		}
 	})
 

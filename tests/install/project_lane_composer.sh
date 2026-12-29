@@ -242,7 +242,7 @@ case_latest_translates_outside_cooldown() {
   local now; now="$(date -u -d '1 hour ago' +%FT%T+00:00)"
   packages "[{name: \"acme/base\", version: \"1.0.0\", files: {\"a\": \"1\"}}, {name: \"acme/base\", version: \"1.1.0\", published: \"${now}\", files: {\"a\": \"2\"}}, {name: \"acme/fresh\", version: \"1.0.0\", published: \"${now}\", files: {\"b\": \"1\"}}]"
   lane require acme/base
-  expect "bare composer require translates past young version outside cooldown" 0 "translated acme/base -> acme/base:1.0.0" "exact pin written to composer.json"
+  expect "bare composer require translates past young version outside cooldown" 0 "translated acme/base -> acme/base:1.0.0" "exact pin selected for composer.json"
   holds "the tree has 1.0.0" installed acme/base 1.0.0
   rm -rf -- "${PROJ}/composer.json" "${PROJ}/composer.lock" "${PROJ}/vendor"
   lane require acme/base@latest
@@ -269,6 +269,32 @@ case_latest_translates_outside_cooldown() {
   commit_all
   lane require acme/base@latest
   expect "composer require @latest refuses silent downgrade" 100 "older than the project's current acme/base@1.1.0"
+}
+
+case_latest_stable_suffix_and_pin_report() {
+  # (1) Composer -stable suffix is stable, not prerelease (V3).
+  setup "${FUNCNAME[0]}_stable"
+  packages '[{name:"acme/base", version:"1.1.0", files:{"a":"1"}}, {name:"acme/base", version:"1.2.0-stable", version_normalized:"1.2.0.0", files:{"a":"2"}}]'
+  plain require acme/base:1.2.0-stable >/dev/null || { fail "Composer rejected exact 1.2.0-stable"; return; }
+  holds "Composer installs exact 1.2.0-stable" installed acme/base 1.2.0-stable
+  rm -rf -- "${PROJ}/composer.json" "${PROJ}/composer.lock" "${PROJ}/vendor"
+  lane require acme/base:latest
+  expect "stable suffix is eligible for :latest" 0 "acme/base:1.2.0-stable"
+  holds "the newer -stable package is installed" installed acme/base 1.2.0-stable
+
+  # (2) Dry-run and advisory refusal never claim a pin was written to composer.json (R2).
+  setup "${FUNCNAME[0]}_pin"
+  local now; now="$(date -u -d '1 hour ago' +%FT%T+00:00)"
+  packages "[{name: \"acme/base\", version: \"1.0.0\", files: {\"a\": \"1\"}}, {name: \"acme/base\", version: \"1.1.0\", published: \"${now}\", files: {\"a\": \"2\"}}]"
+  lane require acme/base --dry-run
+  expect "a dry run succeeds" 0 "exact pin selected for composer.json"
+  holds "a dry run leaves no manifest" test ! -f "${PROJ}/composer.json"
+  [[ "${OUT}" != *"pin written"* ]] && pass "dry run does not prematurely claim pin written" || fail "premature pin confirmation for a dry run: ${OUT}"
+  printf '{"acme/base@1.0.0": [{"id":"CVE-2026-0003","severity":"critical","malware":false}]}' > "${CASE}/advisories"
+  lane require acme/base
+  expect "critical advisory stops before writing manifest" 104
+  holds "refusal leaves no manifest" test ! -f "${PROJ}/composer.json"
+  [[ "${OUT}" != *"pin written"* ]] && pass "refusal does not prematurely claim pin written" || fail "premature pin confirmation on refusal: ${OUT}"
 }
 
 # Composer stops at a record without a publish time while its cooldown is on.

@@ -15250,6 +15250,44 @@ case_project_lane_cooldown_named_young_version_waits_with_the_date() {
   pass "$FUNCNAME"
 }
 
+case_project_lane_cooldown_latest_rolled_back_tag_refuses_downgrade() {
+  local days t100 t200 before
+  t100="$(date -u -d '100 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+  t200="$(date -u -d '200 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+  for days in 0 3; do
+    lane_prepare "lane-cooldown-rollback-${days}" kept@1.0.0 fresh@3.0.0
+    cooldown_config "${days}"
+    cooldown_registry_start "${CASE_DIR}" "kept@1.0.0=2400"
+    cat > "${CASE_DIR}/reg/packuments/fresh.json" <<JSON
+{"name":"fresh","dist-tags":{"latest":"2.0.0"},"time":{"modified":"${t100}","3.0.0":"${t100}","2.0.0":"${t200}"},"versions":{"3.0.0":{},"2.0.0":{}}}
+JSON
+    before="$(lane_digests)"
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 fresh@2.0.0)" lane_run 'npm install fresh@latest'
+    cooldown_registry_stop
+    assert_status 100 "$FUNCNAME (cooldown=${days})" || return
+    assert_lane_final_line install "$FUNCNAME (cooldown=${days})" || return
+    assert_err_contains_fragment 'fresh@3.0.0' "$FUNCNAME (cooldown=${days}): baseline" || return
+    assert_err_contains_fragment 'fresh@2.0.0' "$FUNCNAME (cooldown=${days}): tag" || return
+    assert_err_not_contains_fragment 'retry on or after' "$FUNCNAME (cooldown=${days}): no fake retry" || return
+    assert_lane_untouched "${before}" "$FUNCNAME (cooldown=${days}): untouched" || return
+  done
+  pass "$FUNCNAME"
+}
+
+case_project_lane_cooldown_latest_not_found_refuses_policy() {
+  local before
+  lane_prepare "lane-cooldown-latest-404" kept@1.0.0
+  cooldown_registry_start "${CASE_DIR}" "kept@1.0.0=2400"
+  before="$(lane_digests)"
+  lane_run 'npm install fresh@latest'
+  cooldown_registry_stop
+  assert_status 100 "$FUNCNAME: 404 refuses 100" || return
+  assert_lane_final_line install "$FUNCNAME: 404 line" || return
+  assert_err_contains_fragment 'HTTP 404' "$FUNCNAME: 404 text" || return
+  assert_lane_untouched "${before}" "$FUNCNAME: 404 untouched" || return
+  pass "$FUNCNAME"
+}
+
 case_project_lane_cooldown_latest_translates_to_newest_outside_window() {
   local t10 t100 t200 t240 before run
   t10="$(date -u -d '10 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)"
@@ -20324,6 +20362,8 @@ main() {
     case_project_lane_cooldown_sets_npms_release_age_filter_on_every_run \
     case_project_lane_cooldown_cannot_be_widened_by_configuration \
     case_project_lane_cooldown_named_young_version_waits_with_the_date \
+    case_project_lane_cooldown_latest_rolled_back_tag_refuses_downgrade \
+    case_project_lane_cooldown_latest_not_found_refuses_policy \
     case_project_lane_cooldown_latest_translates_to_newest_outside_window \
     case_project_lane_cooldown_latest_waits_when_no_version_is_outside_window \
     case_ordinary_gates_translate_latest_outside_cooldown \
