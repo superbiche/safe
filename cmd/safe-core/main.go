@@ -14,6 +14,7 @@ import (
 	"github.com/superbiche/safe/internal/auditremote"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/lane/uv"
 	"github.com/superbiche/safe/internal/setup"
 	"github.com/superbiche/safe/internal/treescan"
 )
@@ -21,6 +22,9 @@ import (
 var version = "dev"
 
 func main() {
+	if code, ours := uv.Still(os.Args); ours {
+		os.Exit(code)
+	}
 	if len(os.Args) == 2 && os.Args[1] == host.MirrorCommand {
 		os.Exit(host.Mirror())
 	}

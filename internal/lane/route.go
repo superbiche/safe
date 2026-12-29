@@ -35,6 +35,9 @@ import (
 type cause struct {
 	text  string
 	files []string
+	// changed is a file outside those that Decide compares, which a manager
+	// found to differ from the committed one.
+	changed string
 }
 
 // Collect notes a cause. files are relative to the project.
@@ -44,7 +47,13 @@ func (r *Run) Collect(text string, files ...string) {
 			return
 		}
 	}
-	r.causes = append(r.causes, cause{text, files})
+	r.causes = append(r.causes, cause{text: text, files: files})
+}
+
+// CollectChanged notes a cause that an uncommitted change brings, in a file
+// that the manager compared with the committed one itself.
+func (r *Run) CollectChanged(text, file string) {
+	r.causes = append(r.causes, cause{text: text, changed: file})
 }
 
 // Decide ends the routing of the causes collected so far: nil without any.
@@ -60,8 +69,14 @@ func (r *Run) Decide(snapshot string, loaded ...string) *Stop {
 	})
 	var reasons []string
 	for _, c := range r.causes {
+		var whys []string
 		for _, file := range c.files {
-			why := r.unestablished(snapshot, file)
+			whys = append(whys, r.unestablished(snapshot, file))
+		}
+		if c.changed != "" {
+			whys = append(whys, c.changed+onlyUncommitted)
+		}
+		for _, why := range whys {
 			if why == "" {
 				continue
 			}
@@ -108,6 +123,8 @@ func (r *Run) unsettled(files []string) string {
 	return ""
 }
 
+const onlyUncommitted = " differs from the committed one: it exists only in uncommitted changes"
+
 // unestablished says why a file is not what the head commit holds, and nothing
 // when it is, or when neither has it.
 func (r *Run) unestablished(snapshot, file string) string {
@@ -128,7 +145,7 @@ func (r *Run) unestablishedIn(dir, snapshot, file string) string {
 	case committed.Found && diskErr == nil && bytes.Equal(committed.Raw, disk), !committed.Found && os.IsNotExist(diskErr):
 		return ""
 	case committed.Found:
-		return file + " differs from the committed one: it exists only in uncommitted changes"
+		return file + onlyUncommitted
 	}
 	return file + " is not committed: it exists only in uncommitted changes"
 }

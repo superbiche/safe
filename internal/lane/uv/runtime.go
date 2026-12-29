@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -32,6 +33,9 @@ type runtime struct {
 	// python is the interpreter the environment is made with, and version its
 	// major and minor number.
 	python, version string
+	// still is the interpreter a uv gets that works before the judgement
+	// (still.go).
+	still string
 	// env is the whole environment of uv: nothing is inherited that
 	// environment does not name.
 	env []string
@@ -225,6 +229,16 @@ func (rt *runtime) start(dir string, more []string, args ...string) (said, out [
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(&all, &result), &all
 	code = rt.run.Child(cmd, uvLimit)
 	return all.Bytes(), result.Bytes(), code
+}
+
+// plan runs a uv that works before the judgement: nothing it starts may run
+// code of a package or of the project. --no-build alone does not hold that.
+// Since 0.12.20 uv builds the project's own packages in spite of it when it
+// needs their metadata, with build requirements that nobody judged. It builds
+// with the interpreter of the project's environment when there is one, so that
+// environment is the still one too.
+func (rt *runtime) plan(dir string, args ...string) (said, out []byte, code int) {
+	return rt.start(dir, []string{"UV_NO_BUILD_ISOLATION=1", "UV_PYTHON=" + rt.still, "UV_PROJECT_ENVIRONMENT=" + path.Dir(path.Dir(rt.still))}, args...)
 }
 
 // sharedBuffer takes both streams of a child, which arrive in parallel.

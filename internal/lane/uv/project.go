@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -138,6 +139,9 @@ func rel(root, name string) (string, bool) {
 	return strings.CutPrefix(name, root+"/")
 }
 
+// aLink stands for the digest of an input that is a link or a special file.
+const aLink = "link"
+
 // take copies one input to the projection, and to the snapshot when it is the
 // project's. Every later step reads the copies; publication compares the files
 // once more with what was read here.
@@ -154,6 +158,7 @@ func (c *command) take(r *lane.Run, name string) *lane.Stop {
 		return nil
 	}
 	if !lane.Regular(name) {
+		c.taken[name] = aLink
 		return c.beyond(r, "a "+inside+" that is a link or a special file")
 	}
 	raw, err := lane.ReadFile(name)
@@ -206,8 +211,13 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 			return stop
 		}
 	}
+	now, _ := c.read(r, r.Project)
+	same := reflect.DeepEqual(now.uv()["workspace"], c.headManifest(r, r.Project).uv()["workspace"])
 	for _, member := range c.members {
-		if stop := c.follow(r, path.Join(r.Project, member)); stop != nil {
+		dir := path.Join(r.Project, member)
+		m, _ := c.read(r, dir)
+		there := c.commit(r, r.Project, "pyproject.toml").Found && (member == "" || same || c.hadLockedAt(r, normal(m.Table.Table("project").Text("name")), dir))
+		if stop := c.follow(r, dir, there); stop != nil {
 			return stop
 		}
 	}
@@ -223,26 +233,22 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 }
 
 // follow copies the manifests of the projects that a manifest names by a path,
-// and notes the sources the lane does not judge.
-func (c *command) follow(r *lane.Run, dir string) *lane.Stop {
+// and notes the sources the lane does not judge. there: the committed project
+// came to this directory too.
+func (c *command) follow(r *lane.Run, dir string, there bool) *lane.Stop {
 	head := c.headManifest(r, dir)
-	inside, own := rel(r.Project, dir+"/pyproject.toml")
-	var files []string
-	if own {
-		files = []string{inside}
-	}
 	m, err := readManifest(c.at(dir + "/pyproject.toml"))
 	if err != nil {
 		return c.beyond(r, "a "+dir+"/pyproject.toml that safe cannot read ("+err.Error()+")")
 	}
 	names, entries := m.sources()
 	for i, entry := range entries {
-		before := head.hadSource(names[i], entry)
+		before := there && (c.loose(r, dir) || head.hadSource(names[i], entry))
 		switch {
 		case entry["git"] != nil:
-			c.collect(r, "a package from git ("+names[i]+")", before, files...)
+			c.collect("a package from git ("+names[i]+")", before)
 		case entry["url"] != nil:
-			c.collect(r, "a package from an address of its own ("+names[i]+")", before, files...)
+			c.collect("a package from an address of its own ("+names[i]+")", before)
 		case entry["path"] != nil:
 			target := path.Clean(join(dir, entry.Text("path")))
 			info, err := os.Stat(target)
@@ -250,10 +256,10 @@ func (c *command) follow(r *lane.Run, dir string) *lane.Stop {
 			case err != nil:
 				continue // uv says so
 			case !info.IsDir():
-				c.collect(r, "a package from a file ("+names[i]+")", before, files...)
+				c.collect("a package from a file ("+names[i]+")", before)
 				continue
 			case !lane.Exists(target + "/pyproject.toml"):
-				c.collect(r, "a package of a directory without a pyproject.toml ("+names[i]+"), which only a build can read", before, files...)
+				c.collect("a package of a directory without a pyproject.toml ("+names[i]+"), which only a build can read", before)
 				continue
 			}
 			if _, known := c.taken[target+"/pyproject.toml"]; known {
@@ -262,7 +268,7 @@ func (c *command) follow(r *lane.Run, dir string) *lane.Stop {
 			if stop := c.take(r, target+"/pyproject.toml"); stop != nil {
 				return stop
 			}
-			if stop := c.follow(r, target); stop != nil {
+			if stop := c.follow(r, target, before); stop != nil {
 				return stop
 			}
 		}

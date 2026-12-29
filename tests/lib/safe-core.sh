@@ -32,8 +32,9 @@ safe_core_test_prepare() {
 
   # The safetest build reads its test parameters from safe-test-seams beside it
   # (internal/seam). A release has no reader: tests/go checks that.
+  # It is a static program, as the installed one is.
   # Without a shared cache each suite compiles the standard library again in its own home, which is most of the time of a short suite.
-  if ! ( cd "$root" && { [[ -z "${SAFE_TEST_GO_CACHE:-}" ]] || export GOCACHE="$SAFE_TEST_GO_CACHE"; } && "$go" build -trimpath -tags safetest \
+  if ! ( cd "$root" && { [[ -z "${SAFE_TEST_GO_CACHE:-}" ]] || export GOCACHE="$SAFE_TEST_GO_CACHE"; } && CGO_ENABLED=0 "$go" build -trimpath -tags safetest \
       -ldflags "-s -w -X main.version=$(tr -d '[:space:]' < VERSION)" \
       -o "$out" ./cmd/safe-core ) || ! chmod 0555 "$out"; then
     printf 'not ok - safe-core test binary build failed\n' >&2

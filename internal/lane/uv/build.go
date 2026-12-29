@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	goruntime "runtime"
 	"slices"
 	"strconv"
@@ -36,11 +37,12 @@ import (
 type build struct {
 	requires []string
 	packages []pkg
-	// committed: every package that builds with it asks for the same in its
-	// committed manifest, and what it resolves to is older than the cooldown.
+	// committed: a package that builds with it did so in the committed files, and
+	// what it resolves to is older than the cooldown.
 	// Then nothing of it is new with this command.
 	committed bool
-	// asked: they are the ones of the committed manifests.
+	// asked: the committed manifests ask for them, for the same packages and with
+	// the same settings of uv.
 	asked bool
 }
 
@@ -110,33 +112,28 @@ func (m manifest) buildRequirements() (requires []string, why string) {
 func (c *command) readBuilds(r *lane.Run) *lane.Stop {
 	for _, own := range c.own {
 		name := own.from + "/pyproject.toml"
-		inside, inProject := rel(r.Project, name)
-		var files []string
-		if inProject {
-			files = []string{inside}
-		}
 		m, err := readManifest(c.at(name))
 		if err != nil {
 			return lane.Refuse(host.Policy, "the manifest of "+own.name+" cannot be read ("+err.Error()+")", "repair "+name+" and retry")
 		}
 		requires, why := m.buildRequirements()
 		if why != "" {
-			_, before := c.headManifest(r, own.from).buildRequirements()
-			c.collect(r, own.name+" with "+why, before == why, files...)
+			c.collect(own.name+" with "+why, c.ownBefore(r, own.name, own.from))
 			continue
 		}
-		if name := setupRequires(own.from); name != "" {
-			c.collect(r, own.name+" with a setup_requires, which only a run can tell", strings.Contains(string(c.head(r, own.from, name)), setupWord), files...)
+		if setupRequires(own.from) != "" {
+			c.collect(own.name+" with a setup_requires, which only a run can tell", c.ownBefore(r, own.name, own.from))
 			continue
 		}
-		asked := c.asksTheSame(r, own.from, requires)
+		committed := c.ownBefore(r, own.name, own.from) && c.asksTheSame(r, own.from, requires)
+		asked := committed && c.sameSettings(r)
 		at := slices.IndexFunc(c.builds, func(b build) bool { return slices.Equal(b.requires, requires) })
 		if at >= 0 {
 			c.builds[at].asked = c.builds[at].asked && asked
-			c.builds[at].committed = c.builds[at].asked
+			c.builds[at].committed = c.builds[at].committed || committed
 			continue
 		}
-		c.builds = append(c.builds, build{requires: requires, committed: asked, asked: asked})
+		c.builds = append(c.builds, build{requires: requires, committed: committed, asked: asked})
 	}
 	if stop := c.decide(r, c.snapshot); stop != nil {
 		return stop
@@ -165,7 +162,121 @@ func setupRequires(dir string) string {
 func (c *command) asksTheSame(r *lane.Run, dir string, requires []string) bool {
 	head := c.headManifest(r, dir)
 	before, why := head.buildRequirements()
-	return len(head.Table) > 0 && why == "" && slices.Equal(before, requires)
+	limits := func(m manifest) []string { list, _ := m.uv().Strings("build-constraint-dependencies"); return list }
+	return len(head.Table) > 0 && why == "" && slices.Equal(before, requires) && slices.Equal(limits(c.root), limits(c.headManifest(r, r.Project)))
+}
+
+// ownDirectories are where a package of the project's own lies: a member of the
+// workspace, or one that a manifest names by a path. Two can have one name, and
+// uv alone knows which it takes. None for any other package.
+func (c *command) ownDirectories(r *lane.Run, name string) (dirs []string) {
+	if name == "" {
+		return nil
+	}
+	for _, file := range sortedKeys(c.taken) {
+		if path.Base(file) != "pyproject.toml" || c.taken[file] == "absent" {
+			continue
+		}
+		if m, err := readManifest(c.at(file)); err == nil && normal(m.Table.Table("project").Text("name")) == name {
+			dirs = append(dirs, path.Dir(file))
+		}
+	}
+	if len(dirs) > 0 {
+		return dirs
+	}
+	for _, lock := range []*lockfile{c.before, c.committedLock(r)} { // one whose manifest has no name
+		if lock == nil {
+			continue
+		}
+		for _, p := range lock.find(name) {
+			if p.local() {
+				return []string{path.Clean(join(r.Project, p.from))}
+			}
+		}
+	}
+	return nil
+}
+
+// builtBefore reports whether the committed files of the project had a package
+// that needs a build.
+func (c *command) builtBefore(r *lane.Run, name string) bool {
+	if dirs := c.ownDirectories(r, name); len(dirs) > 0 {
+		return !slices.ContainsFunc(dirs, func(dir string) bool { return !c.ownBefore(r, name, dir) })
+	}
+	return slices.ContainsFunc(c.committedLock(r).find(name), func(p pkg) bool { return !p.local() && len(c.usable(p)) == 0 })
+}
+
+// ownBefore reports whether a package of the project's own was one in the
+// committed files, built with the same. The committed uv.lock tells. Without
+// one only the root and the members of the workspace are certain: every plan
+// has them. Whether another directory was in it is not to be read from the
+// manifests.
+func (c *command) ownBefore(r *lane.Run, name, dir string) bool {
+	inside, own := rel(r.Project, dir)
+	member := own && slices.Contains(c.members, inside)
+	had := dir == r.Project || c.hadLockedAt(r, name, dir) || member && !c.commit(r, r.Project, "uv.lock").Found && c.sameReferences(r)
+	return had && c.builtAsBefore(r, dir)
+}
+
+// read is the manifest of a directory as this command found it.
+func (c *command) read(r *lane.Run, dir string) (manifest, error) {
+	if inside, own := rel(r.Project, dir+"/pyproject.toml"); own {
+		return readManifest(c.snapshot + "/" + inside)
+	}
+	return readManifest(c.at(dir + "/pyproject.toml"))
+}
+
+// sameReferences reports whether the committed manifests name the same
+// directories: that tells for a project whose uv.lock is not committed.
+func (c *command) sameReferences(r *lane.Run) bool {
+	for _, name := range sortedKeys(c.taken) {
+		dir := path.Dir(name)
+		if path.Base(name) != "pyproject.toml" || name == c.higher || c.loose(r, dir) {
+			continue
+		}
+		m, err := c.read(r, dir)
+		if head := c.headManifest(r, dir); err != nil || !reflect.DeepEqual(m.uv()["sources"], head.uv()["sources"]) || !reflect.DeepEqual(m.uv()["workspace"], head.uv()["workspace"]) {
+			return false
+		}
+	}
+	return true
+}
+
+// builtAsBefore reports whether the committed manifest of a directory leaves
+// the same to a build, and has it built with the same.
+func (c *command) builtAsBefore(r *lane.Run, dir string) bool {
+	if c.loose(r, dir) {
+		return true
+	}
+	m, err := c.read(r, dir)
+	if err != nil {
+		return false
+	}
+	head := c.headManifest(r, dir)
+	root, _ := c.read(r, r.Project)
+	left := func(m manifest) []string {
+		words, _ := m.Table.Table("project").Strings("dynamic")
+		return slices.Sorted(slices.Values(words))
+	}
+	requires, why := m.buildRequirements()
+	had, whyThen := head.buildRequirements()
+	listed, _ := m.Table.Table("build-system").Strings("requires")
+	// from are the sources that a manifest gives those requirements.
+	from := func(m manifest) (found []any) {
+		table := m.uv().Table("sources")
+		for _, name := range sortedKeys(table) {
+			if slices.ContainsFunc(slices.Concat(listed, requires), func(text string) bool { return requirementName(text) == normal(name) }) {
+				found = append(found, name, table[name])
+			}
+		}
+		return found
+	}
+	setup := setupRequires(dir)
+	return (m.Table["project"] == nil) == (head.Table["project"] == nil) && len(head.Table) > 0 &&
+		reflect.DeepEqual(m.uv()["package"], head.uv()["package"]) && slices.Equal(left(m), left(head)) && slices.Equal(requires, had) && why == whyThen &&
+		reflect.DeepEqual(m.Table.Table("build-system"), head.Table.Table("build-system")) &&
+		reflect.DeepEqual(from(m), from(head)) && reflect.DeepEqual(from(root), from(c.headManifest(r, r.Project))) &&
+		(setup == "" || strings.Contains(string(c.head(r, dir, setup)), setupWord))
 }
 
 // resolveBuild has uv lock one set of build requirements, as the only
@@ -185,10 +296,10 @@ func (c *command) resolveBuild(r *lane.Run, i int) *lane.Stop {
 	words := []string{"lock", "--no-build", "--no-config", "--default-index", publicIndex}
 	cooldown := time.Duration(r.Policy.CooldownDays) * 24 * time.Hour
 	cutoff := time.Now().Add(-cooldown).UTC()
-	said, _, code := c.rt.start(dir, nil, append(slices.Clone(words), "--exclude-newer", cutoff.Format(time.RFC3339))...)
+	said, _, code := c.rt.plan(dir, append(slices.Clone(words), "--exclude-newer", cutoff.Format(time.RFC3339))...)
 	if code != 0 {
 		b.committed = false
-		said, _, code = c.rt.start(dir, nil, words...)
+		said, _, code = c.rt.plan(dir, words...)
 	}
 	if code != 0 {
 		say(r, said)
