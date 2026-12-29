@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	cargoLatestFormat = lane.LatestFormat{Command: "cargo add", Sep: "@="}
+	cargoLatestFormat = lane.LatestFormat{Command: "cargo add", Sep: "@=", Manifest: "Cargo.toml"}
 	crateNamePattern  = regexp.MustCompile(`\A[A-Za-z][A-Za-z0-9_-]*\z`)
 )
 
@@ -84,6 +84,68 @@ func (c *command) usesCustomDefaultRegistry() bool {
 	return false
 }
 
+func normCrateName(name string) string {
+	return strings.ReplaceAll(strings.ToLower(name), "_", "-")
+}
+
+// manifestHasCrate reports whether doc already declares a dependency on name
+// in any dependency table (including workspace.dependencies, target.*.dependencies,
+// and renamed `alias = { package = "..." }` entries).
+func manifestHasCrate(doc tomlread.Table, name string) bool {
+	want := normCrateName(name)
+	var checkTable func(t tomlread.Table) bool
+	checkTable = func(t tomlread.Table) bool {
+		for key, val := range t {
+			if normCrateName(key) == want {
+				return true
+			}
+			if entry, ok := val.(tomlread.Table); ok {
+				if pkg := entry.Text("package"); pkg != "" && normCrateName(pkg) == want {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, section := range []string{"dependencies", "dev-dependencies", "build-dependencies"} {
+		if checkTable(doc.Table(section)) {
+			return true
+		}
+	}
+	if ws := doc.Table("workspace"); ws != nil && checkTable(ws.Table("dependencies")) {
+		return true
+	}
+	for _, val := range doc.Table("target") {
+		if cfg, ok := val.(tomlread.Table); ok {
+			for _, section := range []string{"dependencies", "dev-dependencies", "build-dependencies"} {
+				if checkTable(cfg.Table(section)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// hasManifestConstraint reports whether any Cargo.toml in the project already
+// declares a requirement for name, so a bare `cargo add` fallback will not
+// silently overwrite an existing manifest constraint with an exact pin.
+func (c *command) hasManifestConstraint(name string) bool {
+	if c.project == nil {
+		return false
+	}
+	for _, raw := range c.project.manifests {
+		doc, err := tomlread.Parse(raw)
+		if err != nil {
+			continue
+		}
+		if manifestHasCrate(doc, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *command) baselineVersion(eco projectlane.Ecosystem, name string) string {
 	if c.known == nil {
 		return ""
@@ -130,7 +192,7 @@ func (c *command) translateLatest(r *lane.Run) *lane.Stop {
 		if !ok {
 			continue
 		}
-		if !explicit && r.Policy.CooldownDays == 0 {
+		if !explicit && (r.Policy.CooldownDays == 0 || c.hasManifestConstraint(name)) {
 			continue
 		}
 		if view.Match(ecosystem, name).Lane != "none" || view.Match(ecosystem, strings.ToLower(name)).Lane != "none" {

@@ -259,9 +259,17 @@ case_latest_translates_outside_cooldown() {
   local now; now="$(date -u +%FT%TZ)"
   crates "map(if .name == \"acme-base\" and .vers == \"1.1.0\" then .time = \"${now}\" else . end) + [{\"name\":\"acme-fresh\",\"vers\":\"0.1.0\",\"time\":\"${now}\",\"files\":{\"src/lib.rs\":\"pub const V: u8 = 1;\\n\"}}]"
   lane add acme-base
-  expect "bare cargo add translates past young version outside cooldown" 0 "translated acme-base -> acme-base@=1.0.0"
+  expect "bare cargo add translates past young version outside cooldown" 0 "translated acme-base -> acme-base@=1.0.0" "exact pin written to Cargo.toml"
   holds "Cargo.lock locks 1.0.0" locked acme-base 1.0.0
   git -C "${PROJ}" checkout -q -- .
+  # Bare fallback preserves an existing constraint in Cargo.toml (never overwrites with @=).
+  plain add acme-base@^1.0 >/dev/null || fail "baseline ^1.0"
+  sed -i 's/acme-base = "1\.1\.0"/acme-base = "^1.0"/' "${PROJ}/Cargo.toml"
+  commit_all
+  lane add acme-base
+  holds "bare cargo add does not silently clobber existing Cargo.toml constraint" grep -Fq 'acme-base = "^1.0"' "${PROJ}/Cargo.toml"
+  [[ "${OUT}" != *"translated acme-base -> acme-base@=1.0.0"* ]] && pass "bare cargo add skipped translation for existing manifest constraint" || fail "translated despite existing constraint: ${OUT}"
+  git -C "${PROJ}" reset --hard -q HEAD~1
   lane add acme-base@latest
   expect "explicit @latest translates past young version outside cooldown" 0 "translated acme-base@latest -> acme-base@=1.0.0"
   holds "Cargo.lock locks 1.0.0 for @latest" locked acme-base 1.0.0

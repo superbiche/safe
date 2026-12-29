@@ -12,7 +12,7 @@ import (
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
-var composerLatestFormat = lane.LatestFormat{Command: "composer require", Sep: ":"}
+var composerLatestFormat = lane.LatestFormat{Command: "composer require", Sep: ":", Manifest: "composer.json"}
 
 func packagistDisabled(doc object) bool {
 	check := func(value any) bool {
@@ -61,6 +61,7 @@ func (c *command) translateLatest(r *lane.Run) *lane.Stop {
 		explicit bool
 	}
 
+	existing := c.own.requires()
 	var candidates []target
 	for i := 0; i < len(c.line.operands); i++ {
 		word := c.line.operands[i]
@@ -87,7 +88,7 @@ func (c *command) translateLatest(r *lane.Run) *lane.Stop {
 			i++
 			continue
 		}
-		if !strings.Contains(name, "/") || r.Policy.CooldownDays == 0 || registered(view, name) {
+		if !strings.Contains(name, "/") || r.Policy.CooldownDays == 0 || registered(view, name) || slices.Contains(existing, name) {
 			continue
 		}
 		candidates = append(candidates, target{index: i, orig: word, name: name, explicit: false})

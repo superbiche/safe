@@ -20,8 +20,9 @@ const LatestLimit = 45 * time.Second
 // LatestFormat describes how one manager renders package specs and hints in
 // translation messages and refusals.
 type LatestFormat struct {
-	Command string // e.g. "npm install", "pnpm add", "go get", "cargo add"
-	Sep     string // separator between name and exact version: "@", "@=", ":"
+	Command  string // e.g. "npm install", "pnpm add", "go get", "cargo add"
+	Sep      string // separator between name and exact version: "@", "@=", ":"
+	Manifest string // when non-empty (e.g. "Cargo.toml", "composer.json"), note the exact pin written there
 }
 
 // Pin joins name and exact version using the manager's pinning separator.
@@ -97,16 +98,20 @@ func SayLatest(r *Run, f LatestFormat, origSpec, name string, res projectlane.La
 	safeOrig := laneredact.Text(origSpec)
 	safePinned := laneredact.Text(f.Pin(name, res.Version))
 	ver, tag := laneredact.Text(res.Version), laneredact.Text(res.TagVersion)
+	pinNote := ""
+	if f.Manifest != "" {
+		pinNote = "; exact pin written to " + f.Manifest
+	}
 	switch {
 	case res.Translated:
-		r.Say("translated %s -> %s (latest %s published %s is inside %s, installable on %s; chosen %s published %s, %d days old)",
+		r.Say("translated %s -> %s (latest %s published %s is inside %s, installable on %s; chosen %s published %s, %d days old%s)",
 			safeOrig, safePinned, tag, res.TagPublished.UTC().Format("2006-01-02"),
 			LatestWindowText(r.Policy.CooldownDays, minAge), res.TagInstallable,
-			ver, res.Published.UTC().Format("2006-01-02"), res.AgeDays)
+			ver, res.Published.UTC().Format("2006-01-02"), res.AgeDays, pinNote)
 	case r.Policy.CooldownDays == 0 && minAge <= 0:
-		r.Say("resolved %s -> %s (cooldown: off)", safeOrig, safePinned)
+		r.Say("resolved %s -> %s (cooldown: off%s)", safeOrig, safePinned, pinNote)
 	default:
-		r.Say("resolved %s -> %s (published %s, %d days old)", safeOrig, safePinned, res.Published.UTC().Format("2006-01-02"), res.AgeDays)
+		r.Say("resolved %s -> %s (published %s, %d days old%s)", safeOrig, safePinned, res.Published.UTC().Format("2006-01-02"), res.AgeDays, pinNote)
 	}
 }
 
