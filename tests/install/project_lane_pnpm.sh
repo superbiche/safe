@@ -799,7 +799,8 @@ case_latest_deprecated_and_rolled_tag() {
   same "installed version is 1.9.0" "$(version_of node_modules/young)" 1.9.0
   same "manifest pins 1.9.0" "$(jq -r .dependencies.young "${PROJ}/package.json")" 1.9.0
   # (2) Rolled-back mature tag older than committed baseline refuses 100 without touching manifest/lock.
-  packages '{"young":{"2.0.0":{},"3.0.0":{},"latest":"2.0.0"}}'
+  # pnpm 11 checks the previous installation against the registry before writing the new lock.
+  packages '{"young":{"1.9.0":{},"2.0.0":{},"3.0.0":{},"latest":"2.0.0"}}'
   manifest '{"name":"app","version":"1.0.0","dependencies":{"young":"3.0.0"}}'
   rm -f "${PROJ}/pnpm-lock.yaml"
   plain install --lockfile-only >/dev/null || { fail "baseline lock"; return; }
