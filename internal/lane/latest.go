@@ -79,12 +79,38 @@ func LatestDowngradeStop(f LatestFormat, origSpec, name string, res projectlane.
 			fmt.Sprintf("keep %s@%s, or run `%s %s` explicitly if you intend to downgrade",
 				safeName, safeHas, f.Command, laneredact.Text(f.Pin(name, res.Version))))
 	case res.TagWithdrawn:
+		if res.NextNonDowngradeVersion != "" && res.NextNonDowngradeInstallable != "" {
+			safeWait := laneredact.Text(res.NextNonDowngradeVersion)
+			todo := fmt.Sprintf("keep %s@%s, retry on or after %s, or run `%s %s` explicitly if you intend to downgrade",
+				safeName, safeHas, res.NextNonDowngradeInstallable, f.Command, laneredact.Text(f.Pin(name, res.Version)))
+			if res.NextNonDowngradeVersion != res.Has && minAge <= time.Duration(max(0, cooldownDays))*24*time.Hour {
+				todo = fmt.Sprintf("keep %s@%s, retry on or after %s, or run `%s %s` at an operator terminal",
+					safeName, safeHas, res.NextNonDowngradeInstallable, f.Command, laneredact.Text(f.Pin(name, res.NextNonDowngradeVersion)))
+			}
+			return Refuse(host.Policy,
+				fmt.Sprintf("%s points to %s@%s (deprecated/yanked); the newest version outside %s is %s@%s, which is older than the project's current %s@%s (%s@%s is inside %s and becomes eligible on %s)",
+					safeOrig, safeName, safeTag, window, safeName, safeVer, safeName, safeHas, safeName, safeWait, window, res.NextNonDowngradeInstallable),
+				todo)
+		}
 		return Refuse(host.Policy,
 			fmt.Sprintf("%s points to %s@%s (deprecated/yanked); the newest eligible version is %s@%s, which is older than the project's current %s@%s",
 				safeOrig, safeName, safeTag, safeName, safeVer, safeName, safeHas),
 			fmt.Sprintf("keep %s@%s, or run `%s %s` explicitly if you intend to downgrade",
 				safeName, safeHas, f.Command, laneredact.Text(f.Pin(name, res.Version))))
 	case res.TagPrerelease:
+		if res.NextNonDowngradeVersion != "" && res.NextNonDowngradeInstallable != "" {
+			safeWait := laneredact.Text(res.NextNonDowngradeVersion)
+			todo := fmt.Sprintf("keep %s@%s, retry on or after %s, or run `%s %s` explicitly if you intend to downgrade",
+				safeName, safeHas, res.NextNonDowngradeInstallable, f.Command, laneredact.Text(f.Pin(name, res.Version)))
+			if res.NextNonDowngradeVersion != res.Has && minAge <= time.Duration(max(0, cooldownDays))*24*time.Hour {
+				todo = fmt.Sprintf("keep %s@%s, retry on or after %s, or run `%s %s` at an operator terminal",
+					safeName, safeHas, res.NextNonDowngradeInstallable, f.Command, laneredact.Text(f.Pin(name, res.NextNonDowngradeVersion)))
+			}
+			return Refuse(host.Policy,
+				fmt.Sprintf("%s points to %s@%s (prerelease); the newest stable version outside %s is %s@%s, which is older than the project's current %s@%s (%s@%s is inside %s and becomes eligible on %s)",
+					safeOrig, safeName, safeTag, window, safeName, safeVer, safeName, safeHas, safeName, safeWait, window, res.NextNonDowngradeInstallable),
+				todo)
+		}
 		return Refuse(host.Policy,
 			fmt.Sprintf("%s points to %s@%s (prerelease); the newest stable version is %s@%s, which is older than the project's current %s@%s",
 				safeOrig, safeName, safeTag, safeName, safeVer, safeName, safeHas),

@@ -137,6 +137,31 @@ func TestTranslateLatestRules(t *testing.T) {
 		}
 	})
 
+	t.Run("NextNonDowngrade tracks earliest waiting eligible version reaching baseline only", func(t *testing.T) {
+		doc := releases.Document{
+			Name:      "pkg",
+			DistTags:  map[string]string{"latest": "2.0.0"},
+			Listed:    map[string]bool{"1.8.0": true, "1.8.5": true, "1.9.0": true, "2.0.0": true},
+			Withdrawn: map[string]bool{"2.0.0": true},
+			Times: map[string]string{
+				"2.0.0": ago(10 * 24 * time.Hour),
+				"1.9.0": ago(12 * time.Hour), // reaches baseline 1.9.0, ready later than 1.8.5
+				"1.8.5": ago(48 * time.Hour), // earliest overall, but older than baseline 1.9.0
+				"1.8.0": ago(10 * 24 * time.Hour),
+			},
+		}
+		got := TranslateLatest(doc, eco, now, 3, "1.9.0")
+		want190 := installableText(now.Add(-12*time.Hour), 3)
+		if !got.Downgrade || got.Version != "1.8.0" || got.NextVersion != "1.8.5" || got.NextNonDowngradeVersion != "1.9.0" || got.NextNonDowngradeInstallable != want190 {
+			t.Fatalf("expected NextNonDowngrade 1.9.0 on %s (despite earlier 1.8.5), got %+v", want190, got)
+		}
+		// When no waiting version reaches baseline 1.9.5, NextNonDowngrade stays empty.
+		higher := TranslateLatest(doc, eco, now, 3, "1.9.5")
+		if !higher.Downgrade || higher.Version != "1.8.0" || higher.NextVersion != "1.8.5" || higher.NextNonDowngradeVersion != "" || higher.NextNonDowngradeInstallable != "" {
+			t.Fatalf("expected empty NextNonDowngrade for baseline 1.9.5, got %+v", higher)
+		}
+	})
+
 	t.Run("latest already outside cooldown resolves without translating", func(t *testing.T) {
 		doc := releases.Document{
 			Name:     "pkg",

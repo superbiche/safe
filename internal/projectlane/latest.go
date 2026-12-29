@@ -57,6 +57,12 @@ type LatestResult struct {
 	NextVersion     string
 	NextInstallable string
 
+	// NextNonDowngradeVersion and NextNonDowngradeInstallable name the earliest
+	// eligible waiting candidate (<= TagVersion) that is >= Has, when Downgrade
+	// is true. Empty when no waiting candidate can reach the baseline Has.
+	NextNonDowngradeVersion     string
+	NextNonDowngradeInstallable string
+
 	// NoStable is true when no non-prerelease version exists (<= anchor) to
 	// select automatically.
 	NoStable bool
@@ -235,13 +241,21 @@ func TranslateLatestOptions(doc releases.Document, eco Ecosystem, now time.Time,
 
 	candidates := eligibleBelow(doc, eco, tagVer)
 
-	var nextAt time.Time
+	var nextAt, nonDowngradeAt time.Time
+	hasValid := has != "" && eco.ValidVersion(has)
 	considerNext := func(v string, pub time.Time) {
 		at := readyAt(pub)
 		if res.NextVersion == "" || at.Before(nextAt) || (at.Equal(nextAt) && eco.Compare(v, res.NextVersion) > 0) {
 			nextAt = at
 			res.NextVersion = v
 			res.NextInstallable = readyText(pub)
+		}
+		if hasValid && eco.Compare(v, has) >= 0 {
+			if res.NextNonDowngradeVersion == "" || at.Before(nonDowngradeAt) || (at.Equal(nonDowngradeAt) && eco.Compare(v, res.NextNonDowngradeVersion) > 0) {
+				nonDowngradeAt = at
+				res.NextNonDowngradeVersion = v
+				res.NextNonDowngradeInstallable = readyText(pub)
+			}
 		}
 	}
 	if tagEligible {
