@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/runcli"
 )
 
@@ -66,6 +67,25 @@ func (r *runner) packageRun() int {
 	}
 	if route.tier == "unknown" && !(r.interactive() && r.h.OperatorTerminal()) {
 		return r.refuse("unknown", req.name, version, callerInfo())
+	}
+	if spec.Role == "explicit" && version == "latest" {
+		eco, pinSep := "npm", "@"
+		if p.Kind == "uv" || p.Kind == "pipx" {
+			eco, pinSep = "python", "=="
+		}
+		out := gate.TranslateLatestStandalone(r.r, r.h.Caller, r.stderr, gate.LatestRequest{
+			Ecosystem: eco,
+			Name:      req.name,
+			OrigSpec:  word,
+			Command:   runnerLabel(p.Kind),
+			PinSep:    pinSep,
+		})
+		if out.Code != 0 {
+			return out.Code
+		}
+		if out.Translated {
+			version = out.Version
+		}
 	}
 	entry := sandboxEntry{
 		sandboxPackage: sandboxPackage{

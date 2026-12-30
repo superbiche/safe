@@ -29,4 +29,14 @@ func TestTheCommandThatAsksForAnotherVersion(t *testing.T) {
 			t.Errorf("npm %s: got %q, want %q", tc.line, got, tc.want)
 		}
 	}
+	// A translated @latest argument is replaced in c.args by the proposed exact version.
+	c, r, _ := newCommand(t, "install left@latest -D")
+	if stop := c.parse(r); stop != nil {
+		t.Fatalf("parse: %s", stop.Stake)
+	}
+	c.origSpecs = []string{"left@latest"}
+	c.specs[0] = "left@2.0.0"
+	if got := strings.Join(c.Again(r, []lane.Pick{left}), " "); got != "npm install -D left@1.2.0" {
+		t.Errorf("translated Again: got %q, want %q", got, "npm install -D left@1.2.0")
+	}
 }

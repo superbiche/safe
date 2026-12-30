@@ -72,6 +72,32 @@ func (c *command) Check(check Check) int {
 	return g.Check(check.Package, check.Ecosystem)
 }
 
+func (c *command) TranslateLatest(check Check, origSpec, verb, pinPrefix string) (string, int) {
+	g := c.gate.In(check.Dir, check.Env)
+	g.Via = "mise"
+	g.Selectors.Installer = check.Installer
+	g.Selectors.AddRegistry(check.Registry)
+	cmd := "mise"
+	if verb != "" {
+		cmd = "mise " + verb
+	}
+	out := g.TranslateLatest(gate.LatestRequest{
+		Ecosystem: check.Ecosystem,
+		Name:      check.Package,
+		OrigSpec:  origSpec,
+		Command:   cmd,
+		PinSep:    "@",
+		PinPrefix: pinPrefix,
+	})
+	if out.Code != 0 {
+		return "", out.Code
+	}
+	if out.Translated {
+		return out.Version, 0
+	}
+	return "", 0
+}
+
 func (c *command) Brings(packages []Check) int {
 	g := c.gate.In(packages[0].Dir, packages[0].Env)
 	if g.Closure == nil || !npmgate.LaneOn(g) {

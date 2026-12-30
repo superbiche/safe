@@ -2,6 +2,7 @@ package gate
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/superbiche/safe/internal/host"
@@ -12,22 +13,30 @@ var cargoValue = words(`--version --vers --index --registry --git --branch --tag
 	--example --features -F --jobs -j --profile --target --target-dir --manifest-path --lockfile-path -Z -C`)
 
 func cargo(g *Gate, args []string) int {
-	if code := g.cargoCheck(args); code != 0 {
-		return code
-	}
-	return g.Exec("cargo", args...)
-}
-
-func (g *Gate) cargoCheck(args []string) int {
-	if len(args) > 0 && strings.HasPrefix(args[0], "+") {
-		// The toolchain, for rustup.
-		args = args[1:]
-	}
-	_, after, code := g.Route("cargo", args)
+	rewritten, code := g.cargoCheckRewrite(args)
 	if code != 0 {
 		return code
 	}
-	g.Selectors = ReadSelectors("cargo", args)
+	return g.Exec("cargo", rewritten...)
+}
+
+func (g *Gate) cargoCheck(args []string) int {
+	_, code := g.cargoCheckRewrite(args)
+	return code
+}
+
+func (g *Gate) cargoCheckRewrite(args []string) ([]string, int) {
+	outArgs := slices.Clone(args)
+	scan := outArgs
+	if len(scan) > 0 && strings.HasPrefix(scan[0], "+") {
+		// The toolchain, for rustup.
+		scan = scan[1:]
+	}
+	_, after, code := g.Route("cargo", scan)
+	if code != 0 {
+		return nil, code
+	}
+	g.Selectors = ReadSelectors("cargo", scan)
 	switch g.Subcommand {
 	case "build", "b", "check", "c", "test", "t", "update":
 		there := g
@@ -35,16 +44,35 @@ func (g *Gate) cargoCheck(args []string) int {
 			there = g.at(filepath.Dir(manifest))
 		}
 		if there.Exists("Cargo.lock", "Cargo.toml") {
-			return there.ScanProject()
+			return outArgs, there.ScanProject()
 		}
 	case "install":
-		if _, ok := optionValue(args, "--path", "--git"); ok {
-			return 0
+		if _, ok := optionValue(scan, "--path", "--git"); ok {
+			return outArgs, 0
 		}
-		if _, ok := optionValue(args, "--config"); ok {
+		if _, ok := optionValue(scan, "--config"); ok {
 			// It can set any key of cargo's configuration, the replacement of
 			// a source among them, which the audit cannot see.
-			return g.refuse(host.Policy, "safe: BLOCKED cargo install — --config can redirect the install source ([source] replacement, registry.default) in ways safe cannot audit; put persistent configuration in a config.toml and drop --config, then retry; details: safe explain")
+			return nil, g.refuse(host.Policy, "safe: BLOCKED cargo install — --config can redirect the install source ([source] replacement, registry.default) in ways safe cannot audit; put persistent configuration in a config.toml and drop --config, then retry; details: safe explain")
+		}
+		_, hasVer := optionValue(after, "--version", "--vers")
+		if !hasVer {
+			for _, pos := range operandIndices(after, cargoValue) {
+				word := after[pos]
+				name, ok := strings.CutSuffix(word, "@latest")
+				if !ok || name == "" || strings.ContainsAny(name, ":/@") {
+					continue
+				}
+				out := g.TranslateLatest(LatestRequest{
+					Ecosystem: "rust", Name: name, OrigSpec: word, Command: "cargo install", PinSep: "@",
+				})
+				if out.Code != 0 {
+					return nil, out.Code
+				}
+				if out.Translated {
+					after[pos] = name + "@" + out.Version
+				}
+			}
 		}
 		crates := operands(after, cargoValue)
 		// One version for every crate of the command.
@@ -53,9 +81,9 @@ func (g *Gate) cargoCheck(args []string) int {
 				crates[i] += "@" + version
 			}
 		}
-		return g.CheckMany("cargo", crates...)
+		return outArgs, g.CheckMany("cargo", crates...)
 	}
-	return 0
+	return outArgs, 0
 }
 
 // optionValue is the value of an option among args, the last one given, up to

@@ -215,8 +215,9 @@ func pnpx(g *Gate, args []string) int {
 	g.Selectors = jsTools["pnpm"].selectors(args)
 	run := pnpmRun
 	run.Label, run.Ecosystem = "pnpx", "npm"
-	if code := g.ExecGate(run, args); code != 0 {
+	rewritten, code := g.ExecGateRewrite(run, args)
+	if code != 0 {
 		return code
 	}
-	return g.Exec("pnpx", args...)
+	return g.Exec("pnpx", rewritten...)
 }

@@ -303,6 +303,8 @@ func (e Ecosystem) parts(version string) parts {
 	p := parts{numbers: strings.Split(found[1], "."), rest: strings.ToLower(strings.TrimLeft(found[2], "._-"))}
 	switch {
 	case p.rest == "":
+	case e.Name == "composer" && p.rest == "stable":
+		p.rest = ""
 	case e.Name != npm && e.Name != "cargo" && e.Name != "go" && afterRelease.MatchString(p.rest):
 		p.stage = 1
 	default:

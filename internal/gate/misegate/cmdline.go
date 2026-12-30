@@ -149,6 +149,14 @@ func (r *run) top(args []string) Outcome {
 		return Outcome{Code: code}
 	}
 	providers, changed, code := r.providers(args, sub)
+	if len(r.rewrites) > 0 && code == 0 {
+		if changed == nil {
+			changed = slices.Clone(args)
+		} else {
+			changed = slices.Clone(changed)
+		}
+		r.applyRewrites(name, changed, sub)
+	}
 	if r.gated && code == 0 {
 		if changed == nil {
 			changed = args
@@ -158,6 +166,45 @@ func (r *run) top(args []string) Outcome {
 		changed = append(slices.Clone(before), r.g.Gated(r.cmd.inner)...)
 	}
 	return Outcome{Code: code, Gated: code == 0, Args: changed, Providers: providers}
+}
+
+// applyRewrites replaces translated CLI `@latest` tool specs in args[sub+1:],
+// skipping flags and their values and stopping before `exec --`.
+func (r *run) applyRewrites(verb string, args []string, sub int) {
+	canonical := verb
+	switch verb {
+	case "i":
+		canonical = "install"
+	case "up":
+		canonical = "upgrade"
+	case "u":
+		canonical = "use"
+	case "x":
+		canonical = "exec"
+	}
+	table, ok := subTables[canonical]
+	if !ok {
+		return
+	}
+	for i := sub + 1; i < len(args); {
+		arg := args[i]
+		if canonical == "exec" && arg == "--" {
+			return
+		}
+		if !strings.HasPrefix(arg, "-") {
+			if pinned, ok := r.rewrites[arg]; ok {
+				args[i] = pinned
+			}
+			i++
+			continue
+		}
+		base, _, eq := strings.Cut(arg, "=")
+		if !eq && table.value[base] {
+			i += 2
+			continue
+		}
+		i++
+	}
 }
 
 func (r *run) dispatch(name string, rest []string) int {

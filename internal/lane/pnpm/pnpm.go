@@ -91,6 +91,9 @@ type command struct {
 	at map[string][]string
 	// rebuilds are the names of the packages the scripts report lists.
 	rebuilds map[string]string
+	// origSpecs keeps caller specs before @latest translation so Again rewrites
+	// the original command line cleanly.
+	origSpecs []string
 }
 
 // Run takes a pnpm project command through the lane.
@@ -164,9 +167,11 @@ func (c *command) Again(r *lane.Run, picks []lane.Pick) []string {
 			return nil
 		}
 		name := cmp.Or(pick.Alias, pick.Name)
-		for _, spec := range c.line.specs {
+		for _, spec := range slices.Concat(c.line.specs, c.origSpecs) {
 			if asked, _, versioned := cutKey(spec); versioned && asked == name || spec == name {
-				named = append(named, spec)
+				if !slices.Contains(named, spec) {
+					named = append(named, spec)
+				}
 			}
 		}
 		if pick.Alias != "" {

@@ -59,7 +59,7 @@ func (c *command) readAll(r *lane.Run) *lane.Stop {
 	if stop := c.admit(r, c.names, true); stop != nil {
 		return stop
 	}
-	return nil
+	return c.translateLatest(r)
 }
 
 // decide ends the routing. pnpm remove goes to the ordinary gate for any cause.

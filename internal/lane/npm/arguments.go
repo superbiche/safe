@@ -334,6 +334,7 @@ func (c *command) operand(r *lane.Run, word string) *lane.Stop {
 		}
 	case r.Verb == "install":
 		c.specs = append(c.specs, word)
+		c.specPos = append(c.specPos, len(c.projected))
 	default:
 		return refuse("naming packages to npm " + r.Verb)
 	}
@@ -375,9 +376,11 @@ func (c *command) Again(r *lane.Run, picks []lane.Pick) []string {
 		if pick.Alias != "" {
 			name = pick.Alias
 		}
-		for _, spec := range c.specs {
+		for _, spec := range slices.Concat(c.specs, c.origSpecs) {
 			if _, asked, _ := projectlane.ClassifyArg(spec); asked == name || asked == pick.Name {
-				named = append(named, spec)
+				if !slices.Contains(named, spec) {
+					named = append(named, spec)
+				}
 			}
 		}
 		if pick.Alias != "" {

@@ -254,6 +254,49 @@ case_young_versions_wait() {
   fi
 }
 
+case_latest_translates_outside_cooldown() {
+  setup "${FUNCNAME[0]}" && project acme-small 0.1.0 'acme_small::V' || return
+  local now; now="$(date -u +%FT%TZ)"
+  crates "map(if .name == \"acme-base\" and .vers == \"1.1.0\" then .time = \"${now}\" else . end) + [{\"name\":\"acme-fresh\",\"vers\":\"0.1.0\",\"time\":\"${now}\",\"files\":{\"src/lib.rs\":\"pub const V: u8 = 1;\\n\"}}]"
+  lane add acme-base
+  expect "bare cargo add translates past young version outside cooldown" 0 "translated acme-base -> acme-base@=1.0.0" "exact pin selected for Cargo.toml"
+  holds "Cargo.lock locks 1.0.0" locked acme-base 1.0.0
+  git -C "${PROJ}" checkout -q -- .
+  # Bare fallback preserves an existing constraint in Cargo.toml (never overwrites with @=).
+  plain add acme-base@^1.0 >/dev/null || fail "baseline ^1.0"
+  sed -i 's/acme-base = "1\.1\.0"/acme-base = "^1.0"/' "${PROJ}/Cargo.toml"
+  commit_all
+  lane add acme-base
+  holds "bare cargo add does not silently clobber existing Cargo.toml constraint" grep -Fq 'acme-base = "^1.0"' "${PROJ}/Cargo.toml"
+  [[ "${OUT}" != *"translated acme-base -> acme-base@=1.0.0"* ]] && pass "bare cargo add skipped translation for existing manifest constraint" || fail "translated despite existing constraint: ${OUT}"
+  git -C "${PROJ}" reset --hard -q HEAD~1
+  lane add acme-base@latest
+  expect "explicit @latest translates past young version outside cooldown" 0 "translated acme-base@latest -> acme-base@=1.0.0"
+  holds "Cargo.lock locks 1.0.0 for @latest" locked acme-base 1.0.0
+  local before; before="$(files_hash)"
+  lane add acme-fresh
+  expect "bare cargo add refuses when all versions are inside cooldown" 100 "no version of acme-fresh passes the 3-day cooldown" "acme-fresh@0.1.0" "cargo add acme-fresh@=0.1.0"
+  holds "project stays unchanged on refusal" test "${before}" == "$(files_hash)"
+  # Prerelease-only crate: never auto-selected by @latest or bare add, while deliberate exact pin works.
+  crates '. + [{"name":"acme-preview","vers":"2.0.0-alpha.1","files":{"src/lib.rs":"pub const V: u8 = 1;\n"}}]'
+  before="$(files_hash)"
+  lane add acme-preview@latest
+  expect "@latest refuses prerelease-only crate" 100 "no stable version of acme-preview" "acme-preview@=2.0.0-alpha.1"
+  holds "project unchanged on @latest prerelease refusal" test "${before}" == "$(files_hash)"
+  lane add acme-preview
+  expect "bare cargo add refuses prerelease-only crate" 100 "no stable version of acme-preview"
+  holds "project unchanged on bare prerelease refusal" test "${before}" == "$(files_hash)"
+  lane add acme-preview@=2.0.0-alpha.1
+  expect "deliberate exact prerelease pin still installs" 0
+  holds "Cargo.lock locks deliberate prerelease 2.0.0-alpha.1" locked acme-preview 2.0.0-alpha.1
+  # No silent downgrade when baseline Cargo.lock already holds 1.1.0.
+  git -C "${PROJ}" checkout -q -- .
+  plain add acme-base@=1.1.0 >/dev/null || fail "baseline 1.1.0"
+  commit_all
+  lane add acme-base@latest
+  expect "cargo add @latest refuses silent downgrade" 100 "older than the project's current acme-base@1.1.0"
+}
+
 case_missing_evidence() {
   setup "${FUNCNAME[0]}" && project acme-app 1.0.0 'acme_app::v()' || return
   audit '.gaps = ["acme-base@1.1.0"]'
