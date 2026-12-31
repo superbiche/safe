@@ -21,10 +21,11 @@ import (
 	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/sas"
+	"github.com/superbiche/safe/internal/sas/catalog"
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json> [--archives <private-composer-dir>] [--socket prefetch]
+const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json> [--archives <private-composer-dir>] [--packagist advisories] [--socket prefetch]
        safe audit sas probe --watch <trusted-public-list.json>
        safe audit sas unavailable --watch <trusted-public-list.json>
        safe audit sas pack --watch <trusted-public-list.json> --out-dir <private-directory>
@@ -56,6 +57,8 @@ Read all_manifests_match separately from npm_group.checks. If the launcher
 is missing, check that --node-modules names the directory itself, inside
 the intended prefix. This command never checks file integrity or runs the tool.
 For npm only, --socket prefetch uses the shared daily Socket budget.
+For Composer, --packagist advisories adds the public Packagist advisory
+list for each approved name. A missing list leaves a coverage gap.
 Without that option, supplement is offline and both commands read cached
 Socket results only.
 `
@@ -63,6 +66,9 @@ const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosyst
        safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>] [--known-public <trusted-npm-watch>]
        safe audit relais select --project <dir> --policy <policy.json>
            [--baseline <trusted-inventory.json>] [(--bundle <signed.json> | --feed <mirror-dir> --watch <trusted-public-list.json>) --trust <trusted-public.pem>]
+       safe audit relais compare --project <dir> --policy <policy.json> --archives <local-composer-dir>
+           [--head <candidate-lock>] [(--bundle <signed.json> | --feed <mirror-dir> --watch <trusted-public-list.json>) --trust <trusted-public.pem>]
+           [--events <response.json> [--mitigation <evidence-file>]]
        safe audit relais plan --project <dir> --policy <policy.json>
            [--head <candidate-lock>] [--baseline <trusted-inventory.json>]
            [(--bundle <signed.json> | --feed <mirror-dir> --watch <trusted-public-list.json>) --trust <trusted-public.pem>]
@@ -72,6 +78,9 @@ const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosyst
            [--events <response.json> [--mitigation <evidence-file>]]
 
 Offline observation only. Retain the inventory with the deployment record.
+Compare checks installed Composer files against a signed public subset.
+Use collect --packagist advisories. A comparison always leaves the whole
+deployment open. Only plan checks the full deployment and service proof.
 For npm --omit=dev or Composer --no-dev, use --profile production on
 inventory and pass that inventory as --baseline to select and plan.
 Use production-legacy-peers only for npm --omit=dev --legacy-peer-deps.
@@ -253,7 +262,7 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		}
 		return json.RawMessage(`{"schema_version":1,"private_key":"private.pem","public_key":"public.pem"}`), nil
 	case "sas collect", "sas supplement", "sas sign":
-		required, optional := "watch", "archives socket"
+		required, optional := "watch", "archives socket packagist"
 		if command == "sas sign" {
 			required += " input key"
 			optional = "out-dir"
@@ -284,6 +293,12 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 			}
 		}
 		if command == "sas collect" {
+			if mode := o["packagist"]; mode != "" {
+				if mode != "advisories" || w.Ecosystem != cidelta.EcosystemComposer {
+					return nil, errors.New("use --packagist advisories only with a Composer watchlist")
+				}
+				r.Origin.Packagist = catalog.PackagistAdvisories
+			}
 			if prefetch != nil {
 				read := r.Origin.Signals
 				r.Origin.Signals = func(ctx context.Context, eco string, items []cidelta.IdentityReading) ([]cidelta.SignalReadings, error) {
@@ -394,6 +409,18 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 			return nil, err
 		}
 		return r.inventoryForProfile(o["project"], o["ecosystem"], o["profile"])
+	case "relais compare":
+		o, err := parse(args, "project policy archives", "head bundle trust feed watch events mitigation")
+		if err != nil {
+			return nil, err
+		}
+		if err := o.observationSource(true); err != nil {
+			return nil, err
+		}
+		if o["mitigation"] != "" && o["events"] == "" {
+			return nil, errors.New("provide a trusted event record with mitigation evidence")
+		}
+		return r.compareComposer(ctx, o)
 	case "relais select", "relais plan":
 		optional := "baseline bundle trust feed watch"
 		if command == "relais plan" {

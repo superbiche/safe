@@ -188,6 +188,7 @@ func observe(opts Options, measured map[Archive]string, deployment *Deployment) 
 	evidenceBound := false
 	snapshotComparable := false
 	evidenceIndex := map[projectlane.Identity]*IdentityReading{}
+	databases := []string{SignalOSV, SignalGrype}
 
 	if !opts.EvidenceProvided || opts.Evidence == nil {
 		report.Evidence = EvidenceReport{
@@ -219,6 +220,9 @@ func observe(opts Options, measured map[Archive]string, deployment *Deployment) 
 		} else {
 			report.Evidence.Status = EvidenceStatusBound
 			evidenceBound = true
+			if len(ev.Identities) > 0 && ev.Identities[0].Signals.Packagist != nil {
+				databases = append(databases, SignalPackagist)
+			}
 			for i := range ev.Identities {
 				id := projectlane.Identity{Name: ev.Identities[i].Name, Version: ev.Identities[i].Version}
 				evidenceIndex[id] = &ev.Identities[i]
@@ -236,7 +240,7 @@ func observe(opts Options, measured map[Archive]string, deployment *Deployment) 
 	// Evaluate every introduced occurrence deterministically.
 	for _, ch := range changes {
 		row, rowUnmeasured, rowAdverse := evaluateOccurrence(
-			ch, evalTime, baseCompared, headCompared, opts.EvidenceProvided, evidenceBound, snapshotComparable, evidenceIndex,
+			ch, evalTime, baseCompared, headCompared, opts.EvidenceProvided, evidenceBound, snapshotComparable, evidenceIndex, databases,
 		)
 		report.Introduced = append(report.Introduced, row)
 		topUnmeasured = append(topUnmeasured, rowUnmeasured...)
@@ -462,6 +466,7 @@ func evaluateOccurrence(
 	evidenceBound bool,
 	snapshotComparable bool,
 	evidenceIndex map[projectlane.Identity]*IdentityReading,
+	databases []string,
 ) (IntroducedRow, []string, []string) {
 	h := ch.head
 	row := IntroducedRow{
@@ -567,7 +572,7 @@ func evaluateOccurrence(
 	if !hasSameNamePred {
 		for _, bOcc := range beforeSameNameOccs {
 			r := evidenceIndex[bOcc.identity()]
-			if r == nil || !advisoriesComplete(r) {
+			if !r.AdvisoriesComplete() {
 				beforeSameNameAllComplete = false
 			}
 			if r != nil {
@@ -585,7 +590,7 @@ func evaluateOccurrence(
 	afterOtherSameNameAllComplete := true
 	for _, other := range afterOtherSameNameOccs {
 		r := evidenceIndex[other.identity()]
-		if r == nil || !advisoriesComplete(r) {
+		if !r.AdvisoriesComplete() {
 			afterOtherSameNameAllComplete = false
 		}
 	}
@@ -605,10 +610,10 @@ func evaluateOccurrence(
 		}
 	}
 
-	// Aggregate OSV and Grype coverage across candidate, predecessor (if any),
+	// Aggregate advisory coverage across candidate, predecessor (if any),
 	// baseline same-name occurrences (if newly added path), and other head
 	// occurrences of the same package name.
-	for _, sigName := range []string{SignalOSV, SignalGrype} {
+	for _, sigName := range databases {
 		status, reason := aggregateAdvisoryCoverage(
 			sigName, candReading, hasSameNamePred, predReading,
 			beforeSameNameOccs, evidenceIndex, afterOtherSameNameOccs,
@@ -698,8 +703,8 @@ func evaluateOccurrence(
 		unmeasuredReasons = append(unmeasuredReasons, "advisory_snapshot_mismatch")
 	}
 
-	for _, sig := range AllSignals {
-		if st := row.Coverage[sig]; st != CoverageComplete {
+	for sig, st := range row.Coverage {
+		if st != CoverageComplete {
 			unmeasuredReasons = append(unmeasuredReasons, "signal_"+st+":"+sig)
 		}
 	}
@@ -752,6 +757,12 @@ func coverageSeverity(status string) int {
 func advisorySignalOf(r *IdentityReading, sigName string) AdvisorySignal {
 	if sigName == SignalOSV {
 		return r.Signals.OSV
+	}
+	if sigName == SignalPackagist {
+		if r.Signals.Packagist == nil {
+			return AdvisorySignal{Status: CoverageMissing, Reason: "packagist_reading_missing"}
+		}
+		return *r.Signals.Packagist
 	}
 	return r.Signals.Grype
 }

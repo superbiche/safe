@@ -67,6 +67,40 @@ func TestSelectionRemainsOpenOnGaps(t *testing.T) {
 	}
 }
 
+func TestCleanTargetRequiresCheckingInstalledSiblings(t *testing.T) {
+	for _, sibling := range []bool{false, true} {
+		e := setup(t)
+		original := e.runner.Origin.Signals
+		e.runner.Origin.Signals = func(ctx context.Context, eco string, items []cidelta.IdentityReading) ([]cidelta.SignalReadings, error) {
+			rows, err := original(ctx, eco, items)
+			for i, item := range items {
+				switch {
+				case item.Name == "fix" && item.Version == "1.0.0":
+					rows[i].OSV.Advisories = []cidelta.AdvisoryHit{}
+				case item.Name == "fix" && item.Version == "1.1.0":
+					// The witness establishes that this advisory is known.
+					rows[i].OSV.Advisories = []cidelta.AdvisoryHit{{ID: "GHSA-example", Severity: "moderate", Aliases: []string{"CVE-2026-1234"}}}
+				case sibling && item.Name == "resident":
+					rows[i].OSV.Advisories = []cidelta.AdvisoryHit{{ID: "GHSA-example", Severity: "high", Aliases: []string{}}}
+				}
+			}
+			return rows, err
+		}
+		e.collect()
+		out := e.selectCandidates()
+		if len(out.Candidates) != 1 || !slices.Contains(out.Candidates[0].Reasons, "baseline_not_affected") {
+			t.Fatal(out)
+		}
+		if sibling {
+			if out.Mitigation != relais.MitigationRecommended || !slices.Contains(out.Reasons, "verify_other_exposure") {
+				t.Fatal("overlooked an installed advisory alias", out)
+			}
+		} else if out.Mitigation != relais.MitigationNotApplicable || len(out.Reasons) != 0 {
+			t.Fatal("complete clean installation kept open", out)
+		}
+	}
+}
+
 func TestLauncherSelectionNeverOffersThePlatformBinary(t *testing.T) {
 	for _, test := range []struct{ label, want, reason string }{
 		{"observed", relais.NeedsDelta, "verify_complete_delta"},

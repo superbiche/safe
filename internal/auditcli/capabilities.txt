@@ -17,3 +17,5 @@ sas.pack
 sas.installed
 sas.probe
 sas.unavailable
+sas.packagist
+relais.compare

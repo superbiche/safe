@@ -247,23 +247,31 @@ func (r Runner) plan(ctx context.Context, o options) (decision, error) {
 	if err != nil {
 		return decision{}, err
 	}
+	events, err := readEvents(o)
+	if err != nil {
+		return decision{}, err
+	}
+	return r.compare(ctx, o, p, events)
+}
+
+func readEvents(o options) (*relais.Events, error) {
 	var events *relais.Events
 	if path := o["events"]; path != "" {
 		raw, err := read(path, sas.MaxDocument, false)
 		events = new(relais.Events)
 		if err != nil || sas.Decode(raw, events) != nil {
-			return decision{}, errors.New("invalid trusted response events")
+			return nil, errors.New("invalid trusted response events")
 		}
 		// The trusted response record states the outcome. Re-read the
 		// referenced evidence so a missing file cannot count as protection.
 		if events.MitigationEvidenceSHA256 != "" || o["mitigation"] != "" {
 			proof, err := read(o["mitigation"], sas.MaxDocument, false)
 			if err != nil || len(proof) == 0 || sas.Digest(proof) != events.MitigationEvidenceSHA256 {
-				return decision{}, errors.New("missing or mismatched mitigation evidence")
+				return nil, errors.New("missing or mismatched mitigation evidence")
 			}
 		}
 	}
-	return r.compare(ctx, o, p, events)
+	return events, nil
 }
 
 func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events *relais.Events) (decision, error) {

@@ -14,6 +14,12 @@ import (
 // Incomplete keeps the response clock running when a local observation or
 // signed snapshot cannot be obtained. It never fabricates a comparison.
 func Incomplete(policy Policy, now time.Time, reason string) (Report, error) {
+	return IncompleteWithBlock(policy, now, reason, false)
+}
+
+// IncompleteWithBlock keeps a local denial visible even if the remaining
+// evidence could not be bound. It never credits a missing installation.
+func IncompleteWithBlock(policy Policy, now time.Time, reason string, localBlock bool) (Report, error) {
 	pol, err := validatePolicy(policy)
 	if err != nil {
 		return Report{}, err
@@ -22,6 +28,9 @@ func Incomplete(policy Policy, now time.Time, reason string) (Report, error) {
 		return Report{}, fmt.Errorf("missing clock or evidence gap")
 	}
 	p := planner{pol: pol, now: now.UTC().Truncate(time.Second), gaps: []string{reason}}
+	if localBlock {
+		p.blocks = append(p.blocks, "blocklist_match_in_evidence")
+	}
 	return p.report(), nil
 }
 
@@ -61,9 +70,12 @@ func Plan(in Input) (Report, error) {
 	for i := range ev.Identities {
 		r := &ev.Identities[i]
 		p.idx[identity{r.Name, r.Version}] = r
-		for _, hit := range hitsOf(r) {
+		for _, hit := range r.Advisories() {
 			p.ac.addHit(hit)
 		}
+	}
+	if in.LocalBlock {
+		p.blocks = append(p.blocks, "blocklist_match_in_evidence")
 	}
 	p.bindEvidence()
 	p.scanMalice()
@@ -220,7 +232,7 @@ func (p *planner) bindEvidence() {
 func (p *planner) scanMalice() {
 	for i := range p.ev.Identities {
 		r := &p.ev.Identities[i]
-		for _, hit := range hitsOf(r) {
+		for _, hit := range r.Advisories() {
 			if hit.Malware {
 				p.blocks = append(p.blocks, "malware_in_evidence")
 			}
@@ -237,7 +249,7 @@ func (p *planner) scanMalice() {
 		} else if s.Socket.Status != cidelta.CoverageComplete {
 			p.gaps = append(p.gaps, "socket_coverage_gap")
 		}
-		if s.OSV.Status != cidelta.CoverageComplete || s.Grype.Status != cidelta.CoverageComplete || s.Blocklist.Status != cidelta.CoverageComplete {
+		if !r.AdvisoriesComplete() || s.Blocklist.Status != cidelta.CoverageComplete {
 			p.gaps = append(p.gaps, "evidence_coverage_gap")
 		}
 	}
@@ -320,7 +332,7 @@ func (p *planner) evaluateChanges() {
 			}
 			// The delta must account for every advisory the evidence
 			// holds against the candidate.
-			for _, hit := range hitsOf(reading) {
+			for _, hit := range reading.Advisories() {
 				root, _ := p.ac.classOf(hit.ID)
 				if !p.anyInClass(row.IntroducedAdvisories, root) && !p.anyInClass(row.RemainingAdvisories, root) {
 					rs.gaps = append(rs.gaps, "delta_advisories_mismatch")
@@ -395,7 +407,7 @@ func (p *planner) severity(reading *cidelta.IdentityReading, id string) string {
 		projectlane.SeverityHigh: 3, projectlane.SeverityUnknown: 4, projectlane.SeverityCritical: 5,
 	}
 	best := ""
-	for _, hit := range hitsOf(reading) {
+	for _, hit := range reading.Advisories() {
 		if r, _ := p.ac.classOf(hit.ID); r == root && rank[hit.Severity] > rank[best] {
 			best = hit.Severity
 		}
@@ -567,7 +579,7 @@ func (p *planner) exception(target Target, timing Timing) Exception {
 	}
 	for i := range p.ev.Identities {
 		s := p.ev.Identities[i].Signals
-		if s.OSV.Status != cidelta.CoverageComplete || s.Grype.Status != cidelta.CoverageComplete || s.Blocklist.Status != cidelta.CoverageComplete {
+		if !p.ev.Identities[i].AdvisoriesComplete() || s.Blocklist.Status != cidelta.CoverageComplete {
 			add("evidence_coverage_gap")
 		}
 	}
@@ -685,7 +697,7 @@ func (p *planner) remainsElsewhere(root string) bool {
 }
 
 func (p *planner) carries(r *cidelta.IdentityReading, root string) bool {
-	for _, hit := range hitsOf(r) {
+	for _, hit := range r.Advisories() {
 		if c, _ := p.ac.classOf(hit.ID); c == root {
 			return true
 		}
@@ -1029,14 +1041,6 @@ func (a *aliasClasses) classOf(id string) (string, bool) {
 		return "", false
 	}
 	return a.find(k), true
-}
-
-func hitsOf(r *cidelta.IdentityReading) []cidelta.AdvisoryHit {
-	if r == nil {
-		return nil
-	}
-	out := append([]cidelta.AdvisoryHit{}, r.Signals.OSV.Advisories...)
-	return append(out, r.Signals.Grype.Advisories...)
 }
 
 // --- small helpers ---------------------------------------------------------

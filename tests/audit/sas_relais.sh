@@ -79,6 +79,9 @@ reject sas probe --watch draft.json
 reject sas unavailable --watch draft.json
 reject sas probe --watch watch.json --socket prefetch
 reject sas unavailable --watch watch.json --input observation.json
+reject sas collect --watch watch.json --packagist unknown
+reject sas collect --watch draft.json --packagist advisories
+reject sas supplement --watch watch.json --input observation.json --packagist advisories
 sas unavailable --watch watch.json > interrupted.json 2> interrupted.log
 grep -q 'measured 0 of 2' interrupted.log
 jq -e 'all(.results[]; .artifact==null and .signals==null and .gap=="release_unavailable_or_unverified")' interrupted.json >/dev/null
@@ -220,6 +223,15 @@ base=(--project 1.0.0 --baseline 1.0.0.inventory)
 relais select "${base[@]}" "${trust[@]}" --policy response.json > selected.json
 jq -e '.authority=="none" and .requires_archives and .candidates[0].before_cooldown and .candidates[0].status=="needs_delta"' selected.json >/dev/null
 jq --slurpfile choice selected.json '.+{to:$choice[0].candidates[0].version,scripts:[]}' response.json > policy.json
+partial=(--project 1.0.0 --archives archives --policy policy.json)
+reject relais compare "${partial[@]}" --service 1.1.0
+reject relais compare "${partial[@]}" --baseline 1.0.0.inventory
+reject relais compare "${partial[@]}" --mitigation watch.json
+relais compare "${partial[@]}" "${trust[@]}" |
+  jq -e '.state=="open" and .authority=="none" and .status=="incomplete" and
+    .package_exposure=="unverified" and .measured_packages==[] and
+    .unmeasured_packages==[] and .coverage_gaps==["packagist_observation_required"]' >/dev/null
+echo "ok - partial comparison cannot use a legacy batch to rule out Composer exposure"
 comparison=("${base[@]}" "${trust[@]}" --policy policy.json --head 1.1.0/composer.lock)
 relais plan "${comparison[@]}" > gap.json
 jq -e '.status=="incomplete" and (.reasons|index("missing_integrity")) and .mitigation.status=="recommended"' gap.json >/dev/null

@@ -517,6 +517,10 @@ func githubArchive(owner, repo, commit string) redirectPolicy {
 
 // fetch reads one bounded metadata answer with HTTP 200 and no redirect.
 func (c collector) fetch(ctx context.Context, endpoint, what string) ([]byte, error) {
+	return c.fetchLimited(ctx, endpoint, what, maxManifest)
+}
+
+func (c collector) fetchLimited(ctx context.Context, endpoint, what string, limit int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, metadataTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -540,7 +544,7 @@ func (c collector) fetch(ctx context.Context, endpoint, what string) ([]byte, er
 	if len(encodings) > 1 || len(encodings) == 1 && encodings[0] != "identity" {
 		return nil, fail(ErrUnavailable, "the %s served an unexpected encoding", what)
 	}
-	raw, err := readBounded(resp, maxManifest)
+	raw, err := readBounded(resp, limit)
 	if err != nil {
 		return nil, bodyFailure(ctx, err, what)
 	}

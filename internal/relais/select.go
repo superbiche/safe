@@ -18,27 +18,71 @@ type Screening struct {
 	BeforeCooldown bool     `json:"before_cooldown"`
 }
 
-// UnaffectedInstallation checks a missing preselection target against the
-// same signed collection as the actual deployment. A wrong version alone
-// cannot establish that the advisory is absent, especially at disclosure.
-func UnaffectedInstallation(policy Policy, old cidelta.IdentityReading, installed []cidelta.IdentityReading, socketDisabled bool) bool {
+// PackageExposure describes only the measured package. The advisory must
+// appear on at least one signed version of that name. Missing signals can
+// preserve an affirmative finding but cannot establish absence.
+func PackageExposure(advisory string, installed cidelta.IdentityReading, versions []cidelta.IdentityReading) string {
+	if advisory == "" {
+		return "not_applicable"
+	}
+	p := planner{ac: newAliasClasses()}
+	for _, row := range versions {
+		if row.Name != installed.Name || row.Ecosystem != installed.Ecosystem {
+			continue
+		}
+		for _, hit := range row.Advisories() {
+			p.ac.addHit(hit)
+		}
+	}
+	for _, hit := range installed.Advisories() {
+		p.ac.addHit(hit)
+	}
+	id, known := p.ac.classOf(advisory)
+	if !known {
+		return "unverified"
+	}
+	if p.carries(&installed, id) {
+		return "affected"
+	}
+	if !installed.AdvisoriesComplete() {
+		return "unverified"
+	}
+	return "not_affected"
+}
+
+// UnaffectedInstallation checks exposure across the deployment. Neither
+// a missing predecessor nor a clean target rules out an affected sibling.
+// The caller binds installed readings and witnesses to the same snapshot.
+func UnaffectedInstallation(policy Policy, old cidelta.IdentityReading, installed []cidelta.IdentityReading, socketDisabled bool, witnesses ...cidelta.IdentityReading) bool {
 	pol, err := validatePolicy(policy)
 	if err != nil || old.Name != pol.name || old.Version != pol.From || len(installed) == 0 {
 		return false
 	}
-	rows := append([]cidelta.IdentityReading{old}, installed...)
+	rows := append([]cidelta.IdentityReading(nil), installed...)
+	seen := make(map[identity]bool)
+	for _, r := range rows {
+		seen[identity{r.Name, r.Version}] = true
+	}
+	present := seen[identity{old.Name, old.Version}]
+	for _, r := range append([]cidelta.IdentityReading{old}, witnesses...) {
+		key := identity{r.Name, r.Version}
+		if !seen[key] {
+			rows = append(rows, r)
+			seen[key] = true
+		}
+	}
 	if err := cidelta.ValidateReadings(pol.Ecosystem, rows); err != nil {
 		return false
 	}
 	p := planner{pol: pol, ac: newAliasClasses(), ev: cidelta.Evidence{Identities: rows}, socketDisabled: socketDisabled}
 	for i := range rows {
-		for _, hit := range hitsOf(&rows[i]) {
+		for _, hit := range rows[i].Advisories() {
 			p.ac.addHit(hit)
 		}
 	}
 	p.scanMalice()
 	id, known := p.ac.classOf(pol.Advisory)
-	if !known || !p.carries(&old, id) || len(p.blocks) != 0 || len(p.gaps) != 0 {
+	if !known || !present && !p.carries(&old, id) || len(p.blocks) != 0 || len(p.gaps) != 0 {
 		return false
 	}
 	for i := range installed {
@@ -106,7 +150,7 @@ func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, che
 	out := Screening{Status: NeedsDelta, NormalAgeAt: formatTime(due), BeforeCooldown: now.Before(due), Reasons: []string{}}
 	p := planner{pol: pol, now: now, ac: newAliasClasses(), ev: cidelta.Evidence{Identities: rows}, socketDisabled: checks.SocketDisabled}
 	for i := range rows {
-		for _, hit := range hitsOf(&rows[i]) {
+		for _, hit := range rows[i].Advisories() {
 			p.ac.addHit(hit)
 		}
 	}
@@ -126,12 +170,12 @@ func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, che
 		if !resident[identity{r.Name, r.Version}] {
 			continue
 		}
-		if r.Signals.OSV.Status != cidelta.CoverageComplete || r.Signals.Grype.Status != cidelta.CoverageComplete {
+		if !r.AdvisoriesComplete() {
 			// scanMalice already recorded the coverage gap. It prevents
 			// proving absence only for this package, never for a neighbor.
 			missingAdvisories[r.Name] = true
 		}
-		for _, hit := range hitsOf(r) {
+		for _, hit := range r.Advisories() {
 			alias, _ := p.ac.classOf(hit.ID)
 			present[finding{r.Name, alias}] = true
 		}
@@ -145,7 +189,7 @@ func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, che
 		if known && p.carries(r, id) {
 			stillAffected = true
 		}
-		for _, hit := range hitsOf(r) {
+		for _, hit := range r.Advisories() {
 			alias, _ := p.ac.classOf(hit.ID)
 			if present[finding{r.Name, alias}] || missingAdvisories[r.Name] || !harmfulSeverity(p.severity(r, hit.ID)) {
 				continue

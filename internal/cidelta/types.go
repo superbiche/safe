@@ -66,10 +66,11 @@ const (
 	SignalOSV       = "osv"
 	SignalSocket    = "socket"
 	SignalGrype     = "grype"
+	SignalPackagist = "packagist"
 	SignalBlocklist = "blocklist"
 )
 
-// AllSignals lists the canonical v1 signal set in deterministic order.
+// AllSignals lists the mandatory v1 signals in deterministic order.
 var AllSignals = []string{SignalOSV, SignalSocket, SignalGrype, SignalBlocklist}
 
 // Source safety classifications.
@@ -246,9 +247,12 @@ type SignalReadings struct {
 	Socket    SocketSignal    `json:"socket"`
 	Grype     AdvisorySignal  `json:"grype"`
 	Blocklist BlocklistSignal `json:"blocklist"`
+	// Packagist is opt-in for an entire Composer observation. A missing
+	// reading within that batch must be an explicit coverage gap.
+	Packagist *AdvisorySignal `json:"packagist,omitempty"`
 }
 
-// AdvisorySignal is one advisory database reading (OSV or Grype).
+// AdvisorySignal is one advisory database reading.
 type AdvisorySignal struct {
 	Status     string        `json:"status"`
 	Reason     string        `json:"reason"`

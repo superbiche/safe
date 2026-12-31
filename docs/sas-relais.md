@@ -296,6 +296,37 @@ Consumers can keep their [approved mirror list](#read-a-local-mirror).
 A short list for the response keeps routine lookups from delaying it.
 These commands run once per invocation. They install no background watcher.
 
+### Include Composer advisories
+
+For a Composer campaign, check support on the collector, signer and
+consumer before publishing an extended observation. Older readers reject
+unknown signals. The original observation format remains the default.
+
+```bash
+safe audit capabilities --json | jq -e '.capabilities["sas.packagist"]'
+safe audit sas collect --watch composer-public.json --packagist advisories \
+  --archives archives > observation.json
+```
+
+The watch must list approved public releases including the installed
+versions and each candidate. Keep project locks, inventories and private
+names local. The collector queries the
+[Packagist advisory API](https://packagist.org/apidoc#list-security-advisories)
+anonymously in groups of up to 16 public names. All versions of a name
+use one response. Requests are bounded to 2 MiB of response data. This
+source adds to OSV and Grype. For example, an advisory can appear on
+Packagist before other databases list it. Check `signals.packagist` on
+each observed release. Offline supplementation preserves this signal.
+
+The reader compares stable numeric versions with explicit interval
+bounds. It accepts one to four numeric components, an optional leading
+`v`, and alpha, beta or release candidate bounds. Commas and spaces before
+an operator express conjunction. A single or double vertical bar separates
+alternatives. A missing list, an unsupported range, an ambiguous record
+or a network failure leaves a gap. Valid findings from other records in
+the list remain visible. Release age still comes from publication metadata.
+Use the actual public disclosure for the immediate tier.
+
 ### Detect a change at the origin
 
 `safe audit sas probe --watch public.json` checks the entire approved list,
@@ -871,6 +902,73 @@ checkout. Keep the original deployment untouched. Carry the version in
 `to` and require a new comparison of the actual graph. A watch for a
 priority tool or a blocking incompatibility has no security exception.
 Use `routine` for a compatibility update. Its review stays separate.
+
+### Compare public distributions in a mixed Composer project
+
+Use `compare` when local dependencies, metapackages or incomplete public
+coverage prevent a full deployment inventory. Keep both original locks,
+including local packages. Run the comparison on a stable checkout with
+its existing `vendor/` tree. Provide the separately pinned public key,
+the [extended signed observation](#include-composer-advisories) and the
+staged archives in a private directory. No Composer command runs.
+
+```bash
+safe audit capabilities --json | jq -e '.capabilities["relais.compare"]'
+safe audit relais compare --project /srv/current --policy selection.json \
+  --archives archives --bundle snapshot.dsse.json --trust /etc/sas/public.pem
+safe audit relais compare --project /srv/current --policy proposal.json \
+  --head candidate.lock --archives archives \
+  --bundle snapshot.dsse.json --trust /etc/sas/public.pem
+```
+
+Before resolution, use a [selection policy](#select-before-resolution)
+with the exact installed name and version. Leave `to` out to see all
+observed replacements. For each candidate inspect `status`, `reasons`
+and `normal_age_at`. Even a `needs_delta` result requires a real
+candidate lock. For a live mirror use `--feed` with `--watch` in place of
+`--bundle`. A snapshot taken before disclosure needs a fresh collection.
+
+With `--head`, provide the real execution plan in `scripts`. A lock-only
+resolution disabling scripts and plugins can use `[]`. Review a subsequent
+build separately with the root package and any plugins or packages that
+will execute, including resident ones. A routine batch may omit the
+target. Check `changes[].release_age_due_at` for every changed dependency.
+A young companion still has its own age requirement.
+
+Read each result at its stated scope.
+
+- `locked_occurrences` and `uncovered_occurrences` count entries in the
+  installed and proposed locks, in that order. Before resolution both
+  counts refer to the installed lock. Uncovered names stay subject to
+  the local blocklist. The comparison never creates a public watch.
+- `measured_packages` lists installed distributions with matching lock,
+  Composer installation record, source, archive digests and regular file
+  contents. The ZIP reader checks names and sizes, streams file contents
+  without extracting them and rejects missing, additional or altered files.
+  Symlinks and special files in the measured tree prevent a match.
+  Limits include 32 MiB per archive, 128 MiB expanded and 10,000 ZIP entries.
+  `unmeasured_packages` gives the name, locked version and reason for
+  each watched installation that could not be verified. For example, a
+  missing development dependency or a locally patched file leaves the
+  other measured packages available. `unmeasured_source_installs` also
+  lists source checkouts. Only verified copies receive an exposure label.
+  An ambiguous shared inventory invalidates the whole measurement. A
+  local block on a name in either readable lock stays visible even
+  when the other lock, the observation or the archives are unavailable.
+- `package_exposure` describes the measured target alone. `affected`
+  records a matching advisory or alias. `not_affected` requires complete
+  advisory readings and a known advisory on that package in the same
+  signed observation. An unknown advisory stays `unverified`.
+  `advisory_change` separates fixed, remaining and introduced identifiers
+  for comparable version changes. A retained advisory on a different
+  package never counts as a new finding for this update.
+- `status` stays `incomplete` or `blocked`, `state` stays `open` and
+  `authority` stays `none`. Inspect `coverage_gaps` even when the command
+  succeeds. A match for one package cannot clear the project, verify the
+  running service, change the cooldown or approve execution. A
+  [trusted response record](#measure-time-to-protection) can supply an
+  independent mitigation and measured prompt counts. Use the full
+  [deployment checks](#confirm-the-result) to close a response.
 
 ### Check the proposed delta
 

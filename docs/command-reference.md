@@ -129,6 +129,8 @@ and `relais` before using them on a machine that may run an older release.
 For split collection, check `sas.supplement` on the scanner as well.
 Check `sas.pack` on the Linux host preparing a disposable collector.
 Check `sas.probe` and `sas.unavailable` on a watch producer.
+Check `sas.packagist` across the collection and verification chain and
+`relais.compare` on the local consumer before comparing a mixed Composer project.
 The `sas.npm-optionals` capability means the host understands companion
 packages in an npm watch. It is a watch format feature.
 Check `sas.installed` for offline comparison of installed manifests
@@ -145,7 +147,7 @@ safe audit private-python-project [--gate install] -- <requirement files>
 safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm] [--grype-local-db]
 safe audit tools-scan [--publish [--out <file>]] [--host <name>]
 safe audit socket-prefetch [<project>...]
-safe audit sas collect --watch <public-list> [--archives <composer-dir>] [--socket prefetch]
+safe audit sas collect --watch <public-list> [--archives <composer-dir>] [--packagist advisories] [--socket prefetch]
 safe audit sas probe --watch <public-list>
 safe audit sas unavailable --watch <public-list>
 safe audit sas pack --watch <public-list> --out-dir <private-dir>
@@ -158,6 +160,7 @@ safe audit sas installed --tool <name@version> --node-modules <dir> (--bundle <s
 safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>] [--known-public <trusted-npm-watch>]
 safe audit relais inventory --project <dir> --ecosystem npm|composer [--profile <production|production-legacy-peers>]
 safe audit relais select --project <dir> --policy <file> [--baseline <inventory>] [(--bundle <file> | --feed <mirror-dir> --watch <trusted-public-list>) --trust <public.pem>]
+safe audit relais compare --project <dir> --policy <file> --archives <composer-dir> [--head <lock>] [(--bundle <file> | --feed <mirror-dir> --watch <trusted-public-list>) --trust <public.pem>] [--events <file> [--mitigation <evidence>]]
 safe audit relais plan --project <dir> --policy <file> [--head <lock>] [--baseline <inventory>] [(--bundle <file> | --feed <mirror-dir> --watch <trusted-public-list>) --trust <public.pem>] [--archives <composer-dir>] [--service <dir> --smoke <file>] [--deployment in-place [--baseline-lock <original-lock>]] [--events <file> [--mitigation <evidence>]]
 safe audit ioc <identifier> [--all | --machine <csv>]
 safe audit ioc --list <ioc.json> [--all | --machine <csv>]

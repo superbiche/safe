@@ -9,7 +9,7 @@ USAGE
   safe audit sas <collect|probe|unavailable|pack|supplement|keygen|sign|verify|installed> --help
 
   relais — compare a candidate with a local deployment and plan the response
-  safe audit relais <inventory|watch|select|plan> --help
+  safe audit relais <inventory|watch|select|compare|plan> --help
 
   package-audit — one package, before it is installed
   safe audit package-audit <pkg>@<version> [--ecosystem <name>] [--installer <name>] [--json]
