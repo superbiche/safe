@@ -84,14 +84,17 @@ func TestLargeWatchWithExplicitCapacity(t *testing.T) {
 }
 
 func TestMalwareOutranksMissingScores(t *testing.T) {
-	s := missingSignals()
+	var c Candidate
+	s := missingSignals("unavailable")
 	s.OSV.Advisories = []cidelta.AdvisoryHit{{ID: "MAL-2026-001", Malware: true, Severity: "critical", Aliases: []string{}}}
-	if coverage(s, false) != "blocked" {
+	c.summarize(s)
+	if c.Checks != "blocked" || !c.HasFindings || len(c.CoverageGaps) == 0 {
 		t.Fatal("malware was hidden behind an outage")
 	}
-	s = missingSignals()
+	s = missingSignals("unavailable")
 	s.Socket.Reasons = []string{cidelta.SocketKnownMalware}
-	if coverage(s, false) != "blocked" {
+	c.summarize(s)
+	if c.Checks != "blocked" || !c.HasFindings || len(c.CoverageGaps) == 0 {
 		t.Fatal("socket malware was hidden behind an outage")
 	}
 }

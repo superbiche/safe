@@ -50,7 +50,7 @@ _safe() {
                 case "${COMP_WORDS[3]}" in
                   collect) words="--watch --archives" ;;
                   keygen) words="--out" ;;
-                  sign) words="--watch --input --key" ;;
+                  sign) words="--watch --input --key --out-dir" ;;
                   verify) words="--bundle --trust" ;;
                   inventory) words="--project --ecosystem" ;;
                   select) words="--project --policy --baseline --bundle --trust" ;;

@@ -150,15 +150,18 @@ type Report struct {
 	Digest        string                    `json:"snapshot_sha256"`
 	HostPolicy    projectlane.ReleasePolicy `json:"host_policy"`
 	Snapshot      Snapshot                  `json:"snapshot"`
-	Candidates    []Candidate               `json:"candidates"`
+	ReleaseCounts
+	Candidates []Candidate `json:"candidates"`
 }
 
 type Candidate struct {
-	Name       string `json:"name"`
-	Version    string `json:"version,omitempty"`
-	EligibleAt string `json:"normal_age_at,omitempty"`
-	Checks     string `json:"checks"`
-	LocalBlock bool   `json:"local_block"`
+	Name         string   `json:"name"`
+	Version      string   `json:"version,omitempty"`
+	EligibleAt   string   `json:"normal_age_at,omitempty"`
+	Checks       string   `json:"checks"`
+	LocalBlock   bool     `json:"local_block"`
+	HasFindings  bool     `json:"has_findings"`
+	CoverageGaps []string `json:"coverage_gaps"`
 }
 
 func (v Verified) Report(policy projectlane.ReleasePolicy, blocked LocalBlock) (Report, error) {
@@ -175,8 +178,9 @@ func (v Verified) Report(policy projectlane.ReleasePolicy, blocked LocalBlock) (
 	if err := json.Unmarshal(body, &report.Snapshot); err != nil {
 		return Report{}, err
 	}
+	report.ReleaseCounts = v.snapshot.Counts()
 	for _, r := range v.snapshot.Results {
-		c := Candidate{Name: r.Request.Name, Version: r.Request.Version, Checks: r.Gap}
+		c := Candidate{Name: r.Request.Name, Version: r.Request.Version, Checks: r.Gap, CoverageGaps: []string{r.Gap}}
 		if a := r.Artifact; a != nil {
 			local, err := blocked(a.Ecosystem, a.Name)
 			if err != nil {
@@ -186,27 +190,36 @@ func (v Verified) Report(policy projectlane.ReleasePolicy, blocked LocalBlock) (
 			c.EligibleAt = timestamp(published.AddDate(0, 0, policy.CooldownDays))
 			c.Version = a.Version
 			c.LocalBlock = local
-			c.Checks = coverage(*r.Signals, local)
+			c.summarize(*r.Signals)
 		}
 		report.Candidates = append(report.Candidates, c)
 	}
 	return report, nil
 }
 
-func coverage(s cidelta.SignalReadings, blocked bool) string {
-	for _, advisories := range [][]cidelta.AdvisoryHit{s.OSV.Advisories, s.Grype.Advisories} {
-		if slices.ContainsFunc(advisories, func(hit cidelta.AdvisoryHit) bool { return hit.Malware }) {
-			return "blocked"
+// Findings and gaps are independent. In particular a missing score
+// cannot mask an advisory in the compact output.
+func (c *Candidate) summarize(s cidelta.SignalReadings) {
+	c.CoverageGaps = []string{}
+	for _, check := range []struct{ name, status string }{
+		{"osv", s.OSV.Status}, {"grype", s.Grype.Status}, {"socket", s.Socket.Status}, {"blocklist", s.Blocklist.Status},
+	} {
+		if check.status != cidelta.CoverageComplete {
+			c.CoverageGaps = append(c.CoverageGaps, check.name+":"+check.status)
 		}
 	}
+	malware := func(hit cidelta.AdvisoryHit) bool { return hit.Malware }
+	blocked := c.LocalBlock || s.Blocklist.Matched || slices.Contains(s.Socket.Reasons, cidelta.SocketKnownMalware) ||
+		slices.ContainsFunc(s.OSV.Advisories, malware) || slices.ContainsFunc(s.Grype.Advisories, malware)
+	c.HasFindings = blocked || len(s.OSV.Advisories)+len(s.Grype.Advisories) > 0 || s.Socket.Finding == cidelta.SocketFindingAdverse
 	switch {
-	case blocked || s.Blocklist.Matched || slices.Contains(s.Socket.Reasons, cidelta.SocketKnownMalware):
-		return "blocked"
-	case s.OSV.Status != cidelta.CoverageComplete || s.Grype.Status != cidelta.CoverageComplete || s.Socket.Status != cidelta.CoverageComplete || s.Blocklist.Status != cidelta.CoverageComplete:
-		return "incomplete"
-	case len(s.OSV.Advisories)+len(s.Grype.Advisories) > 0 || s.Socket.Finding == cidelta.SocketFindingAdverse:
-		return "findings"
+	case blocked:
+		c.Checks = "blocked"
+	case c.HasFindings:
+		c.Checks = "findings"
+	case len(c.CoverageGaps) > 0:
+		c.Checks = "incomplete"
 	default:
-		return "complete"
+		c.Checks = "complete"
 	}
 }

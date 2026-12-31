@@ -51,6 +51,11 @@ release is absent from a successful registry listing, `release_not_listed`
 distinguishes a late publication from `registry_or_archive_unavailable` or
 `archive_integrity_mismatch`. The signed envelope is limited to 8 MiB.
 Keep an urgent list small so a routine batch cannot delay its results.
+The collector reserves up to nine minutes for archive lookups and the
+rest of its fifteen-minute budget for the common scanner batch. A stalled
+lookup leaves `release_lookup_timeout` on that request and on queued
+requests that could not start. Completed lookups survive. Caller
+cancellation interrupts the command without publishing a partial report.
 
 The signal set covers OSV, Grype, Socket and the origin blocklist. Inspect
 each status. A cache miss or unavailable scanner is a missing check. The
@@ -103,8 +108,21 @@ never imply authority to sign safe grants.
 # Once, on the signer, in a private location outside the publication tree.
 safe audit sas keygen --out /var/lib/sas/signing
 safe audit sas sign --watch public.json --input observation.json \
-  --key /var/lib/sas/signing/private.pem > snapshot.dsse.json
+  --key /var/lib/sas/signing/private.pem --out-dir /var/lib/sas/results
 ```
+
+The command stores a complete envelope as `<bundle_sha256>.dsse.json`
+without replacing any file. Its JSON receipt names the `file`, digest and
+expiry. Send only the named file to the mirror. Keep the results directory
+private and separate from the key directory. Omit `--out-dir` to emit the
+envelope on stdout instead. Never redirect into an existing published file.
+
+The receipt and verified report count watch requests. `requested` includes
+every entry and `observed` counts entries whose archives were measured,
+including two requests that converged on one release. `availability` is
+`none`, `partial` or `all`. Report an outage or a late publication to
+Relais even when nothing was measured. Keep earlier observations for
+diagnosis. Never use a stale or pre-disclosure observation as a substitute.
 
 Provision only `public.pem` on consumers through a trusted channel independent
 of the snapshot. Never use a key supplied by a candidate checkout or fetched
@@ -124,6 +142,9 @@ The snapshot expires six hours after collection started. Signing again
 cannot extend it. `candidates` gives the exact versions and their normal
 age dates before a resolver can discard a young fix. A priority flag changes
 queue order only. Check the original readings under `snapshot.results`.
+Read `has_findings` and `coverage_gaps` independently. The shortest
+summary, `checks`, gives priority to blocks, then findings, then missing
+or skipped coverage. A measured archive can still lack scanner results.
 
 ## Use the local deployment
 

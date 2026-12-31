@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lane"
@@ -26,11 +25,13 @@ import (
 
 const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json> [--archives <private-composer-dir>]
        safe audit sas keygen --out <new-private-directory>
-       safe audit sas sign --watch <trusted-public-list.json> --input <observation.json> --key <private.pem>
+       safe audit sas sign --watch <trusted-public-list.json> --input <observation.json> --key <private.pem> [--out-dir <private-directory>]
        safe audit sas verify --bundle <signed.json> --trust <trusted-public.pem>
 
 Only collect contacts public services. Keep the signer separate and pin
 the public key independently. These observations grant no install permission.
+Use --out-dir to retain distinct signed results. Check availability and the
+per-candidate coverage gaps even when the command succeeds.
 `
 const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosystem <npm|composer>
        safe audit relais select --project <dir> --policy <policy.json>
@@ -141,6 +142,11 @@ func (r Runner) Run(ctx context.Context, name string, args []string) int {
 	if err != nil {
 		return r.Host.Refuse(1, "safe audit %s: %v (see safe audit %s --help)", name, err, name)
 	}
+	if s, ok := out.(sas.Snapshot); ok {
+		if counts := s.Counts(); counts.Observed < counts.Requested {
+			r.Host.Errorf("safe audit sas: measured %d of %d requested releases, inspect results[].gap before publication", counts.Observed, counts.Requested)
+		}
+	}
 	if err := json.NewEncoder(r.Host.Stdout).Encode(out); err != nil {
 		return 1
 	}
@@ -162,7 +168,7 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		required, optional := "watch", "archives"
 		if command == "sas sign" {
 			required += " input key"
-			optional = ""
+			optional = "out-dir"
 		}
 		o, err := parse(args, required, optional)
 		if err != nil {
@@ -181,15 +187,12 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 				if w.Ecosystem != "composer" {
 					return nil, errors.New("archive staging requires a Composer watchlist")
 				}
-				r.Origin.Archives, err = stageDirectory(dir)
+				r.Origin.Archives, err = privateDirectory(dir, "Composer archives")
 				if err != nil {
 					return nil, err
 				}
 				defer r.Origin.Archives.Close()
 			}
-			// A stuck registry must never postpone the report indefinitely.
-			ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
-			defer cancel()
 			return r.Origin.Collect(ctx, w)
 		}
 		var s sas.Snapshot
@@ -204,6 +207,9 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		signed, err := sas.Sign(s, w, key, r.Origin.Clock(), r.Origin.Public)
 		if err != nil {
 			return nil, errors.New("cannot sign observation, check the watchlist, credentials, timestamps and coverage")
+		}
+		if dir := o["out-dir"]; dir != "" {
+			return storeBundle(ctx, dir, signed, s)
 		}
 		return json.RawMessage(signed), nil
 	case "sas verify":
@@ -249,8 +255,8 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 	return nil, errors.New("unknown subcommand")
 }
 
-func stageDirectory(dir string) (*os.Root, error) {
-	bad := errors.New("choose a private directory for Composer archives")
+func privateDirectory(dir, purpose string) (*os.Root, error) {
+	bad := errors.New("choose a private directory for " + purpose)
 	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, bad
 	}

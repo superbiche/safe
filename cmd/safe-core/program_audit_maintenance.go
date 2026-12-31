@@ -33,7 +33,10 @@ func init() {
 						for i, grype := range treescan.SasGrype(ctx, h, items) {
 							signals[i].Grype = grype
 						}
-						return signals, ctx.Err()
+						// Grype reports its own gaps. A scanner deadline must not
+						// erase known OSV, Socket or blocklist findings. The origin
+						// separately checks caller cancellation before publishing.
+						return signals, nil
 					},
 				},
 			}

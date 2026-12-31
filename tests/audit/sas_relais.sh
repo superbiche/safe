@@ -72,10 +72,24 @@ jq --slurpfile before 1.0.0/artifact.json --slurpfile after 1.1.0/artifact.json 
 sas keygen --out signing > key-info.json
 reject sas keygen --out signing
 sas sign --input observation.json --key signing/private.pem --watch watch.json > snapshot.json
+publish=(--key signing/private.pem --watch watch.json --out-dir results)
+sas sign --input observation.json "${publish[@]}" > first.json
+jq -e '.availability=="all" and .requested==2 and .observed==2' first.json >/dev/null
+first_bundle="results/$(jq -r '.file' first.json)"
+[[ $(sha256sum "$first_bundle" | cut -d' ' -f1) == "$(jq -r '.bundle_sha256' first.json)" ]]
+jq '.results[] |= (.artifact=null | .signals=null | .gap="registry_or_archive_unavailable")' observation.json > outage.json
+sas sign --input outage.json "${publish[@]}" > second.json
+jq -e '.availability=="none" and .requested==2 and .observed==0' second.json >/dev/null
+sas verify --bundle "results/$(jq -r '.file' second.json)" --trust signing/public.pem | jq -e '.availability=="none"' >/dev/null
+sas verify --bundle "$first_bundle" --trust signing/public.pem | jq -e '.availability=="all"' >/dev/null
+echo "ok - signed outage reports retain the preceding observation"
 rm signing/private.pem
 trust=(--bundle snapshot.json --trust signing/public.pem)
 sas verify "${trust[@]}" > verified.json
-jq -e '.mode=="observer" and (.candidates|length)==2' verified.json >/dev/null
+jq -e '.mode=="observer" and (.candidates|length)==2 and
+  .candidates[0].checks=="findings" and .candidates[0].has_findings and
+  .candidates[0].coverage_gaps==["socket:skipped"] and
+  .candidates[1].checks=="incomplete" and (.candidates[1].has_findings|not)' verified.json >/dev/null
 jq '.signatures[0].sig="AAAA"' snapshot.json > changed.json
 reject sas verify --bundle changed.json --trust signing/public.pem
 echo "ok - separate offline signing and verification, changed signature rejected"

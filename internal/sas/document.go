@@ -81,6 +81,33 @@ type Snapshot struct {
 	Results       []Result `json:"results"`
 }
 
+// ReleaseCounts counts requests with a measured archive. A watch and
+// an exact pin can resolve to the same release. Counts say nothing about
+// the findings or completeness of the signals for that release.
+type ReleaseCounts struct {
+	Availability string `json:"availability"`
+	Requested    int    `json:"requested"`
+	Observed     int    `json:"observed"`
+}
+
+func (s Snapshot) Counts() ReleaseCounts {
+	c := ReleaseCounts{Requested: len(s.Results)}
+	for _, r := range s.Results {
+		if r.Artifact != nil {
+			c.Observed++
+		}
+	}
+	switch {
+	case c.Observed == 0:
+		c.Availability = "none"
+	case c.Observed < c.Requested:
+		c.Availability = "partial"
+	default:
+		c.Availability = "all"
+	}
+	return c
+}
+
 type Result struct {
 	Request  Target                  `json:"request"`
 	Artifact *Artifact               `json:"artifact"`
@@ -219,7 +246,7 @@ func (s Snapshot) Validate(now time.Time, public Public) error {
 	for _, r := range s.Results {
 		if r.Artifact == nil && r.Signals == nil {
 			switch r.Gap {
-			case "release_not_listed", "registry_or_archive_unavailable", "archive_integrity_mismatch",
+			case "release_not_listed", "release_lookup_timeout", "registry_or_archive_unavailable", "archive_integrity_mismatch",
 				"unsupported_release", "unverified_registry_metadata", "unverified_staged_archive", "release_unavailable_or_unverified":
 			default:
 				return errors.New("unknown release gap")

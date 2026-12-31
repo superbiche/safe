@@ -14,6 +14,13 @@ import (
 	"github.com/superbiche/safe/internal/sas/catalog"
 )
 
+// Reserve the last six minutes of even a saturated batch for the common
+// advisory query and Grype. Caller cancellation still discards the run.
+const (
+	lookupBudget     = 9 * time.Minute
+	collectionBudget = 15 * time.Minute
+)
+
 // Origin uses a registry reader and a single, comparable advisory query for
 // all resolved identities. Neither has a key or a local project as input.
 type Origin struct {
@@ -73,6 +80,10 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 	}
 	s := Snapshot{SchemaVersion: Schema, PolicyVersion: Policy, Ecosystem: w.Ecosystem, Platform: w.Platform,
 		StartedAt: timestamp(start), ExpiresAt: timestamp(start.Add(Lifetime)), Results: make([]Result, len(w.Public))}
+	run, cancelRun := context.WithTimeout(ctx, collectionBudget)
+	defer cancelRun()
+	lookups, cancelLookups := context.WithTimeout(run, lookupBudget)
+	defer cancelLookups()
 	order := make([]int, len(w.Public))
 	for i, r := range w.Public {
 		order[i] = i
@@ -89,11 +100,14 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 	for range min(4, len(order)) {
 		workers.Go(func() {
 			for i := range jobs {
-				if ctx.Err() != nil {
+				if lookups.Err() != nil {
 					return
 				}
 				r := &s.Results[i]
-				a, err := o.lookup(ctx, w.Ecosystem, r.Request, start)
+				a, err := o.lookup(lookups, w.Ecosystem, r.Request, start)
+				if err != nil && lookups.Err() != nil {
+					return
+				}
 				if err != nil || !a.valid(w.Ecosystem, r.Request, start) {
 					r.Gap = releaseGap(err)
 					continue
@@ -103,6 +117,7 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 		})
 	}
 	workers.Wait()
+	cancelLookups()
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
@@ -111,6 +126,11 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 	for _, i := range order {
 		a := s.Results[i].Artifact
 		if a == nil {
+			// Both in-flight lookups cancelled by our budget and queued
+			// requests have an explicit gap. Do not lose other releases.
+			if s.Results[i].Gap == "" {
+				s.Results[i].Gap = "release_lookup_timeout"
+			}
 			continue
 		}
 		key := projectlane.Identity{Name: a.Name, Version: a.Version}
@@ -121,14 +141,18 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 		batch = append(batch, cidelta.IdentityReading{Ecosystem: a.Ecosystem, Name: a.Name, Version: a.Version, PublishedAt: &a.PublishedAt})
 	}
 	if len(batch) > 0 {
-		signals, err := o.Signals(ctx, w.Ecosystem, batch)
+		signals, err := o.Signals(run, w.Ecosystem, batch)
 		if ctx.Err() != nil {
 			return Snapshot{}, ctx.Err()
 		}
 		if err != nil || len(signals) != len(batch) {
+			reason := "audit_batch_unavailable"
+			if errors.Is(run.Err(), context.DeadlineExceeded) {
+				reason = "audit_batch_timeout"
+			}
 			signals = make([]cidelta.SignalReadings, len(batch))
 			for i := range signals {
-				signals[i] = missingSignals()
+				signals[i] = missingSignals(reason)
 			}
 		}
 		for i := range s.Results {
@@ -146,8 +170,7 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 	return s, nil
 }
 
-func missingSignals() cidelta.SignalReadings {
-	const reason = "audit_batch_unavailable"
+func missingSignals(reason string) cidelta.SignalReadings {
 	adv := cidelta.AdvisorySignal{Status: cidelta.CoverageMissing, Reason: reason, Advisories: []cidelta.AdvisoryHit{}}
 	return cidelta.SignalReadings{OSV: adv, Grype: adv,
 		Socket:    cidelta.SocketSignal{Status: cidelta.CoverageMissing, Reason: reason, Finding: cidelta.SocketFindingNone, Reasons: []string{}},
