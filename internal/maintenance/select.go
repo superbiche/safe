@@ -84,8 +84,12 @@ func (r Runner) selectVersions(o options) (selection, error) {
 		}
 	}
 	if len(occurrences) == 0 {
-		out.Mitigation = relais.MitigationNotApplicable
-		return stop("target_not_installed")
+		// Still check the advisory against installed versions. A missing
+		// policy target could simply name an outdated inventory.
+		out.Reasons = append(out.Reasons, "target_not_installed")
+		if o["trust"] == "" || p.Tier == relais.TierRoutine {
+			return out, nil
+		}
 	}
 	if o["bundle"] == "" {
 		return stop("missing_sas_observation")
@@ -120,6 +124,26 @@ func (r Runner) selectVersions(o options) (selection, error) {
 	if old.Artifact == nil {
 		return stop("missing_installed_release")
 	}
+	disabled := r.SocketDisabled != nil && r.SocketDisabled(p.Ecosystem)
+	if len(occurrences) == 0 {
+		absent := absentLocations(resident, entries)
+		scope := cidelta.Deployment{Production: resident.Profile != "", AbsentBase: absent, AbsentHead: absent}
+		binding, err := verified.BindDeployment(base, base, now, p.DisclosedAt, r.Blocked, "", scope)
+		if err != nil {
+			return stop("verify_other_exposure")
+		}
+		var installed []cidelta.IdentityReading
+		for _, item := range binding.Evidence.Identities {
+			if binding.Presence.Base[projectlane.Identity{Name: item.Name, Version: item.Version}] {
+				installed = append(installed, item)
+			}
+		}
+		if !relais.UnaffectedInstallation(p, old.Reading(), installed, disabled) {
+			return stop("verify_other_exposure")
+		}
+		out.Mitigation = relais.MitigationNotApplicable
+		return out, nil
+	}
 	for _, entry := range occurrences {
 		if entry.Source != old.Artifact.Source || entry.Integrity != "" && entry.Integrity != old.Artifact.Integrity {
 			return stop("artifact_source_or_integrity_mismatch")
@@ -131,7 +155,6 @@ func (r Runner) selectVersions(o options) (selection, error) {
 			out.RequiresArchives = true
 		}
 	}
-	disabled := r.SocketDisabled != nil && r.SocketDisabled(p.Ecosystem)
 	seen := map[string]bool{}
 	for _, result := range feed.Snapshot.Results {
 		if result.Request.Name != p.Name {

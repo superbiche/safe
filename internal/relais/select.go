@@ -18,6 +18,37 @@ type Screening struct {
 	BeforeCooldown bool     `json:"before_cooldown"`
 }
 
+// UnaffectedInstallation checks a missing preselection target against the
+// same signed collection as the actual deployment. A wrong version alone
+// cannot establish that the advisory is absent, especially at disclosure.
+func UnaffectedInstallation(policy Policy, old cidelta.IdentityReading, installed []cidelta.IdentityReading, socketDisabled bool) bool {
+	pol, err := validatePolicy(policy)
+	if err != nil || old.Name != pol.name || old.Version != pol.From || len(installed) == 0 {
+		return false
+	}
+	rows := append([]cidelta.IdentityReading{old}, installed...)
+	if err := cidelta.ValidateReadings(pol.Ecosystem, rows); err != nil {
+		return false
+	}
+	p := planner{pol: pol, ac: newAliasClasses(), ev: cidelta.Evidence{Identities: rows}, socketDisabled: socketDisabled}
+	for i := range rows {
+		for _, hit := range hitsOf(&rows[i]) {
+			p.ac.addHit(hit)
+		}
+	}
+	p.scanMalice()
+	id, known := p.ac.classOf(pol.Advisory)
+	if !known || !p.carries(&old, id) || len(p.blocks) != 0 || len(p.gaps) != 0 {
+		return false
+	}
+	for i := range installed {
+		if p.carries(&installed[i], id) {
+			return false
+		}
+	}
+	return true
+}
+
 // Screen compares an exact release with the affected installed identity
 // before an age-based resolver can hide it. Both inputs must be from the
 // same verified snapshot. Plan will check every occurrence of the real delta.

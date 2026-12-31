@@ -890,6 +890,30 @@ func (p *planner) effective(target Target, timing Timing) Effective {
 	return result(EffectiveVerified, notes...)
 }
 
+// Deployment scope and audit coverage decide whether a missing target
+// rules out exposure. An independent script review or a proposed update
+// does not change the baseline. An unknown advisory or any evidence gap
+// other than the absent target leaves mitigation active.
+func (p *planner) confirmedAbsence() bool {
+	if p.presence == nil || p.presence.Base[projectlane.Identity{Name: p.pol.name, Version: p.pol.From}] || !contains(p.gaps, "target_not_installed") {
+		return false
+	}
+	if _, known := p.ac.classOf(p.pol.Advisory); !known {
+		return false
+	}
+	for _, gap := range p.gaps {
+		if gap != "target_not_installed" && gap != "target_not_in_deployment" {
+			return false
+		}
+	}
+	for _, row := range p.rows {
+		if len(row.gaps) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *planner) mitigation(target Target, timing Timing, pr Prepared, ef Effective) Mitigation {
 	m := Mitigation{Status: MitigationNotNeeded, Reasons: []string{}}
 	switch {
@@ -913,13 +937,7 @@ func (p *planner) mitigation(target Target, timing Timing, pr Prepared, ef Effec
 	if pr.Status == StatusUnavailable && contains(pr.Reasons, "baseline_not_affected") {
 		unaffected = "baseline_not_affected"
 	}
-	// A measured deployment can omit a development-only target. An
-	// incomplete audit, a different gap or an unmeasured tree cannot
-	// establish that the deployment is unaffected.
-	if pr.Status == StatusIncomplete && p.presence != nil &&
-		!p.presence.Base[projectlane.Identity{Name: p.pol.name, Version: p.pol.From}] &&
-		contains(pr.Reasons, "target_not_installed") &&
-		(len(pr.Reasons) == 1 || len(pr.Reasons) == 2 && contains(pr.Reasons, "target_not_in_deployment")) {
+	if pr.Status == StatusIncomplete && p.confirmedAbsence() {
 		unaffected = "target_not_installed"
 	}
 	if unaffected != "" {

@@ -154,8 +154,8 @@ type npmPackage struct {
 	optionalOnly, devOptional    bool
 	entry                        json.RawMessage
 
-	dependencies, optional, peers map[string]string
-	peersMeta                     map[string]struct {
+	dependencies, optional, peers, development map[string]string
+	peersMeta                                  map[string]struct {
 		Optional bool `json:"optional"`
 	}
 
@@ -169,7 +169,7 @@ func readNPMPackage(raw []byte) (*npmPackage, error) {
 		"name": &n.name, "version": &n.version, "resolved": &n.resolved, "integrity": &n.integrity,
 		"dev": &n.dev, "inBundle": &n.bundled,
 		"optional": &n.optionalOnly, "devOptional": &n.devOptional,
-		"dependencies": &n.dependencies, "optionalDependencies": &n.optional,
+		"dependencies": &n.dependencies, "optionalDependencies": &n.optional, "devDependencies": &n.development,
 		"peerDependencies": &n.peers, "peerDependenciesMeta": &n.peersMeta,
 	})
 }
@@ -271,6 +271,40 @@ func (p *project) verifyRecordedNPM(lock, record []byte, profile string) (*npmPa
 	return root, packages, checkHiddenOrigins(packages, record)
 }
 
+// npmReachable includes optional edges and bundled descendants. It follows
+// peer edges only when the deployment uses npm's standard resolution.
+func npmReachable(legacy bool, queue ...*npmPackage) map[*npmPackage]bool {
+	reached := make(map[*npmPackage]bool, len(queue))
+	for _, n := range queue {
+		reached[n] = true
+	}
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		reach := func(to *npmPackage) {
+			if to != nil && !reached[to] {
+				reached[to] = true
+				queue = append(queue, to)
+			}
+		}
+		edges := []map[string]string{n.dependencies, n.optional}
+		if !legacy {
+			edges = append(edges, n.peers)
+		}
+		for _, names := range edges {
+			for name := range names {
+				reach(n.find(name))
+			}
+		}
+		for _, child := range n.held {
+			if child.bundled { // it came in the archive of its parent
+				reach(child)
+			}
+		}
+	}
+	return reached
+}
+
 // A deselected package must really be absent and nothing installed may need
 // it. Check the dependency graph as well as npm's flags.
 func (p *project) inspectProductionNode(lock, record []byte, profile string) (contents, error) {
@@ -296,31 +330,7 @@ func (p *project) inspectProductionNode(lock, record []byte, profile string) (co
 		}
 	}
 	legacy := profile == ProductionLegacyPeers
-	reached := map[*npmPackage]bool{root: true}
-	for queue := []*npmPackage{root}; len(queue) > 0; {
-		n := queue[0]
-		queue = queue[1:]
-		reach := func(to *npmPackage) {
-			if to != nil && !reached[to] {
-				reached[to] = true
-				queue = append(queue, to)
-			}
-		}
-		edges := []map[string]string{n.dependencies, n.optional}
-		if !legacy {
-			edges = append(edges, n.peers)
-		}
-		for _, names := range edges {
-			for name := range names {
-				reach(n.find(name))
-			}
-		}
-		for _, child := range n.held {
-			if child.bundled { // it came in the archive of its parent
-				reach(child)
-			}
-		}
-	}
+	reached := npmReachable(legacy, root)
 	installed := func(n *npmPackage) bool { return n.present }
 	if !root.required(legacy, installed) {
 		return c, errors.New("incomplete_production_packages")

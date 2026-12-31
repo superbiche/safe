@@ -30,7 +30,7 @@ func TestProjectionFollowsNewRequiredEdgesThroughOptionalCycles(t *testing.T) {
 }
 
 func TestProjectionDistinguishesPeersFromRegularDependencies(t *testing.T) {
-	lock := `{"packages":{"":{"peerDependencies":{"a":"1"}},"node_modules/a":{"dev":true}}}`
+	lock := `{"packages":{"":{"devDependencies":{"a":"1"},"peerDependencies":{"a":"1"}},"node_modules/a":{"dev":true}}}`
 	for _, tc := range []struct {
 		profile, lock string
 		consistent    bool
@@ -47,5 +47,24 @@ func TestProjectionDistinguishesPeersFromRegularDependencies(t *testing.T) {
 	}
 	if ValidProfile("composer", ProductionLegacyPeers) || ValidProfile("npm", "legacy") {
 		t.Fatal("accepted out-of-scope inventory profile")
+	}
+}
+
+func TestProjectedChildRejoinsThePlanWhenItsParentIsRequired(t *testing.T) {
+	old := `{"packages":{
+		"":{"optionalDependencies":{"a":"1"}},
+		"node_modules/a":{"optional":true,"optionalDependencies":{"b":"1"}},
+		"node_modules/a/node_modules/b":{"optional":true,"version":"1.0.0"}
+	}}`
+	absent := map[string]bool{"node_modules/a": true, "node_modules/a/node_modules/b": true}
+	head := strings.Replace(old, "1.0.0", "1.1.0", 1)
+	got, err := ProjectNPMOmissions([]byte(old), []byte(head), "", absent)
+	if err != nil || !maps.Equal(got, absent) {
+		t.Fatalf("unrelated change: %v %v", got, err)
+	}
+	head = strings.Replace(head, "optionalDependencies", "dependencies", 1)
+	got, err = ProjectNPMOmissions([]byte(old), []byte(head), "", absent)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("missed activated subtree: %v %v", got, err)
 	}
 }

@@ -202,7 +202,9 @@ A dependency listed as optional in an npm lockfile can be absent on disk.
 An installed required copy establishes exposure even if an optional copy
 of the same release is absent elsewhere. If the target is entirely optional,
 Relais requires measured manifests at all its locations. Service verification
-always requires every location of the proposed fix in the deployment.
+requires every deployed copy of the proposed fix. An optional sibling of a
+required fix can be omitted only if the sibling and its physical parent are
+both absent from both measurements.
 If npm left a hidden lockfile, its recorded origins and integrity values
 must agree too. Composer
 must record a `dist` installation with the same archive type, URL, reference
@@ -233,16 +235,20 @@ Relais rejects a leftover development package or a missing runtime dependency.
 
 For an npm deployment built with both `--omit=dev` and
 [`--legacy-peer-deps`](https://docs.npmjs.com/cli/v11/using-npm/config/#legacy-peer-deps),
-record `--profile production-legacy-peers` on both inventories. This mode
-ignores peer edges when checking the selected tree. Ordinary runtime
-dependencies remain mandatory. Relais never infers this mode from missing
-packages. To switch profiles, start with a new deployment record.
+record `--profile production-legacy-peers` on both inventories. Use the same
+[peer mode for lock creation and deployment](https://docs.npmjs.com/cli/v11/commands/npm-ci/).
+This mode ignores peer edges when checking the selected tree. A peer present
+solely because of a standard-mode lock is outside this scope. Ordinary
+runtime dependencies remain mandatory. Relais never infers this mode from
+missing packages. To switch profiles, start with a new deployment record.
 
 An omitted package that becomes required enters the comparison even at
 the same version. Before rollout, Relais carries forward a measured absence
 only at the same optional npm path with the same lock entry and no new
-required edge. A changed optional entry counts as a possible installation.
-A runtime dependency marked as development-only makes the plan incomplete.
+required edge. A changed optional entry counts as a possible installation
+unless it was already absent underneath a parent that remains omitted.
+An unreachable development entry or a runtime dependency marked as
+development-only makes the plan incomplete.
 With `--service` Relais measures the tree again. A previously absent package
 actually installed by the update enters the comparison. An absent
 development package cannot prove exposure or a fix.
@@ -321,6 +327,12 @@ or exposure and where policy permits. Other candidates can be `waiting`,
 `preparing`, `blocked`, `unavailable` or `incomplete`. An empty list
 has its explanation in the top-level `reasons`. A value of `true` for
 `requires_archives` means the installed entry lacks a Composer checksum.
+
+`target_not_installed` leaves the response open. Check the requested
+version and the inventory. An unknown advisory or an incomplete reading
+cannot establish that mitigation is unnecessary. A fully checked deployment
+may exclude the affected development package. A script review for another
+change remains separate from that exposure decision.
 
 Pass the chosen exact version to a resolver in an isolated candidate
 checkout. Keep the original deployment untouched. Carry the version in

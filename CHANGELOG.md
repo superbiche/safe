@@ -7,13 +7,16 @@
   recorded archive origins and compares deployed packages while checking
   both complete locks for malware, blocks and integrity. An absent package
   becoming required counts as new even at an unchanged version. A
-  measured optional absence can carry forward until service verification.
+  measured optional absence can carry forward until service verification,
+  including a nested update under an omitted parent. Relais checks the
+  production dependency graph before excluding development packages.
   For npm deployments built with `--omit=dev --legacy-peer-deps`, record
   `--profile production-legacy-peers` on both inventories.
 
 - Relais keeps mitigation active when an advisory affects a different
   package or another copy in the project, even if the named package is
-  unaffected.
+  unaffected. A wrong target version and an unknown advisory no longer
+  suppress mitigation on an unverified installation.
 
 - Relais checks the actual npm locations of optional dependencies and
   requires measured files in each Composer package directory. A missing

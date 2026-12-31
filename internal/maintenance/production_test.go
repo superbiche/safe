@@ -200,6 +200,9 @@ func TestOmittedDevelopmentTargetDoesNotRecommendMitigation(t *testing.T) {
 		} else if got.Mitigation.Status != relais.MitigationRecommended || !slices.Contains(got.Mitigation.Reasons, "verify_other_exposure") {
 			t.Fatal(got.Mitigation)
 		}
+		if selected := e.selectCandidates(); selected.Mitigation != got.Mitigation.Status || len(selected.Candidates) != 0 {
+			t.Fatal("selection and planning disagree on an omitted target", selected, got.Mitigation)
+		}
 	}
 }
 
@@ -242,4 +245,85 @@ func TestProductionLegacyPeersIsExplicitAndBoundToTheService(t *testing.T) {
 	deployed.Profile = "production"
 	save()
 	e.expect(relais.StatusIncomplete)
+}
+
+func TestProductionForecastCannotInventADevelopmentPackage(t *testing.T) {
+	for _, kind := range []string{"optional", "detached", "development", "transitive development"} {
+		t.Run(kind, func(t *testing.T) {
+			e := productionExample(t)
+			head := developmentOnly("1.1.0", "resident")
+			pkgs := head["packages"].(map[string]any)
+			root := pkgs[""].(map[string]any)
+			path := "node_modules/tool"
+			want := relais.StatusIncomplete
+			switch kind {
+			case "optional":
+				root["optionalDependencies"] = map[string]string{"tool": "1.1.0"}
+			case "detached":
+				path = "node_modules/fix/node_modules/tool"
+			case "development":
+				root["devDependencies"].(map[string]string)["tool"] = "1.1.0"
+				want = relais.StatusReady
+			case "transitive development":
+				path = "node_modules/resident/node_modules/tool"
+				pkgs["node_modules/resident"].(map[string]any)["dependencies"] = map[string]string{"tool": "1.1.0"}
+				want = relais.StatusReady
+			}
+			pkgs[path] = map[string]any{"version": "1.1.0", "resolved": archive("tool", "1.1.0"), "integrity": sri("1.1.0"), "dev": true}
+			e.write("candidate.lock", head)
+			got := e.expect(want)
+			if want == relais.StatusIncomplete && !slices.Contains(got.Reasons, "inconsistent_production_graph") {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestOmittedDevelopmentMitigationIsIndependentOfTheProposedActions(t *testing.T) {
+	e := productionExample(t)
+	e.policy["name"] = "resident"
+	e.policy["advisory"] = "CVE-2026-0001"
+	e.policy["scripts"] = []string{"fix"}
+	got := e.expect(relais.StatusIncomplete)
+	if got.Mitigation.Status != relais.MitigationNotApplicable || !slices.Contains(got.Reasons, "script_review_required") || len(got.Changes) != 1 || got.State != relais.StateOpen {
+		t.Fatal(got)
+	}
+	invalid := developmentOnly("1.1.0", "resident")
+	invalid["packages"].(map[string]any)[""].(map[string]any)["dependencies"].(map[string]string)["resident"] = "1.0.0"
+	e.write("candidate.lock", invalid)
+	if got := e.expect(relais.StatusIncomplete); got.Mitigation.Status != relais.MitigationRecommended || !slices.Contains(got.Reasons, "inconsistent_production_graph") {
+		t.Fatal(got)
+	}
+	// Unknown evidence must not turn a missing target into reassurance.
+	e.policy["advisory"] = "CVE-2099-9999"
+	delete(e.policy, "to")
+	delete(e.args, "head")
+	e.policy["scripts"] = []string{}
+	if got := e.expect(relais.StatusIncomplete); got.Mitigation.Status != relais.MitigationRecommended {
+		t.Fatal(got.Mitigation)
+	}
+}
+
+func TestNoMitigationReliefForAnUnconfirmedVersion(t *testing.T) {
+	for _, tier := range []string{"immediate", "emergency"} {
+		t.Run(tier, func(t *testing.T) {
+			e := setup(t)
+			e.policy["from"] = "0.9.0"
+			e.policy["advisory"] = "CVE-2099-9999"
+			delete(e.policy, "to")
+			delete(e.args, "head")
+			if tier == "emergency" {
+				e.policy["tier"] = tier
+				delete(e.policy, "announced_for")
+				delete(e.policy, "disclosed_at")
+				e.policy["exposure_at"] = "2026-12-30T09:30:00Z"
+			}
+			if got := e.expect(relais.StatusIncomplete); got.State != relais.StateOpen || got.Mitigation.Status != relais.MitigationRecommended {
+				t.Fatal(got.Mitigation)
+			}
+			if s := e.selectCandidates(); s.Mitigation != relais.MitigationRecommended || !slices.Contains(s.Reasons, "target_not_installed") {
+				t.Fatal(s)
+			}
+		})
+	}
 }

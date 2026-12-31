@@ -95,24 +95,40 @@ func (r Runner) responsePolicy(path string, requireScripts bool) (relais.Policy,
 
 // A required baseline copy proves exposure independently of an optional
 // sibling. Without such an anchor keep requiring every optional target.
-// Service verification always measures every occurrence of the proposed fix.
-func targetLocations(entries []cidelta.Archive, p relais.Policy, version, profile string, baseline bool) []string {
+// Return the required measurements and any optional siblings separately.
+func targetLocations(entries []cidelta.Archive, p relais.Policy, version, profile string) (required, siblings []string) {
 	if p.Ecosystem != cidelta.EcosystemNPM || p.Name == "" || version == "" {
-		return nil
+		return nil, nil
 	}
-	var paths, required []string
 	for _, entry := range entries {
 		if entry.Name == p.Name && entry.Version == version && (profile == "" || !entry.Dev) {
-			paths = append(paths, entry.Path)
-			if !entry.Optional {
+			if entry.Optional {
+				siblings = append(siblings, entry.Path)
+			} else {
 				required = append(required, entry.Path)
 			}
 		}
 	}
-	if baseline && len(required) > 0 {
-		return required
+	if len(required) == 0 {
+		return siblings, nil
 	}
-	return paths
+	return required, siblings
+}
+
+// A physical child cannot be installed beneath a missing package. Only
+// exempt optional siblings known absent with their parent at both
+// measurements. The required copy must have passed the manifest check.
+func verifiedSiblings(paths []string, d cidelta.Deployment) bool {
+	for _, path := range paths {
+		if !d.AbsentHead[path] {
+			continue
+		}
+		i := strings.LastIndex(path, "/node_modules/")
+		if i < 0 || !d.AbsentBase[path] || !d.AbsentBase[path[:i]] || !d.AbsentHead[path[:i]] {
+			return false
+		}
+	}
+	return true
 }
 
 // An optional npm occurrence can be absent while the lock is valid.
@@ -154,7 +170,8 @@ func (r Runner) baseline(o options, p relais.Policy, base []byte, entries []cide
 			return reuse.Installation{}, "unmeasured", errors.New("resident_inventory_mismatch")
 		}
 	}
-	current, err := reuse.ObserveInstallation(r.Host.Roots.Data, o["project"], p.Ecosystem, previous.Profile, base, targetLocations(entries, p, p.From, previous.Profile, true)...)
+	required, _ := targetLocations(entries, p, p.From, previous.Profile)
+	current, err := reuse.ObserveInstallation(r.Host.Roots.Data, o["project"], p.Ecosystem, previous.Profile, base, required...)
 	if err != nil {
 		return current, "unmeasured", err
 	}
@@ -207,7 +224,7 @@ func (r Runner) service(o options, p *relais.Policy, head []byte, result smoke, 
 	if err != nil {
 		return errors.New("unsupported_inventory")
 	}
-	paths := targetLocations(entries, *p, p.To, profile, false)
+	paths, siblings := targetLocations(entries, *p, p.To, profile)
 	if p.Ecosystem == cidelta.EcosystemNPM && len(paths) == 0 {
 		return errors.New("service_target_not_installed")
 	}
@@ -216,8 +233,11 @@ func (r Runner) service(o options, p *relais.Policy, head []byte, result smoke, 
 		return errors.New("service_inventory_mismatch")
 	}
 	deployment.AbsentHead = absentLocations(observed, entries)
+	if !verifiedSiblings(siblings, *deployment) {
+		return errors.New("service_inventory_mismatch")
+	}
 	// The complete candidate lock and every installed package matched. Verify
-	// that the selected version was actually observed at all target locations.
+	// that the selected version was observed in the deployed target scope.
 	p.ObservedVersion, p.VerifiedAt = p.To, result.VerifiedAt
 	return nil
 }
