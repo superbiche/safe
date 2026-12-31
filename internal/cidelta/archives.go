@@ -36,6 +36,16 @@ func (p parsedLockfile) attachDigests(measured map[Archive]string) {
 // Refuse layouts where the archive cannot account for all the package bytes.
 // A missing integrity field stays missing for callers to report explicitly.
 func Archives(raw []byte, ecosystem string) ([]Archive, error) {
+	return archives(raw, ecosystem, false)
+}
+
+// DraftArchives also checks the Packagist marker. A GitHub distribution
+// alone says nothing about whether a Composer name may be disclosed.
+func DraftArchives(raw []byte, ecosystem string) ([]Archive, error) {
+	return archives(raw, ecosystem, true)
+}
+
+func archives(raw []byte, ecosystem string, draft bool) ([]Archive, error) {
 	parsed, _, why := parseLockfile(raw, "project", ecosystem, nil)
 	if why != "" {
 		return nil, errors.New(why)
@@ -50,6 +60,9 @@ func Archives(raw []byte, ecosystem string) ([]Archive, error) {
 		}
 		if ecosystem == EcosystemComposer && !sameRevision(o) {
 			return nil, errors.New("unbound_composer_source")
+		}
+		if draft && ecosystem == EcosystemComposer && !o.packagist {
+			return nil, errors.New("unconfirmed_composer_registry")
 		}
 		result = append(result, o.archive())
 	}

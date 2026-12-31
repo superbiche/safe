@@ -37,7 +37,7 @@ For npm only, --socket prefetch uses the shared daily Socket budget.
 Without that option, collection reads cached Socket results only.
 `
 const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosystem <npm|composer>
-       safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>]
+       safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>] [--known-public <trusted-npm-watch>]
        safe audit relais select --project <dir> --policy <policy.json>
            [--baseline <trusted-inventory.json>] [--bundle <signed.json> --trust <trusted-public.pem>]
        safe audit relais plan --project <dir> --policy <policy.json>
@@ -159,6 +159,15 @@ func (r Runner) Run(ctx context.Context, name string, args []string) int {
 	return 0
 }
 
+func (r Runner) publicList(file string) (sas.Watch, error) {
+	raw, err := read(file, sas.MaxDocument, false)
+	w, parseErr := sas.ParseWatch(raw)
+	if err != nil || parseErr != nil {
+		return sas.Watch{}, errors.New("invalid public watchlist")
+	}
+	return w, w.Check(r.Origin.Clock(), r.Origin.Public)
+}
+
 func (r Runner) execute(ctx context.Context, command string, args []string) (any, error) {
 	switch command {
 	case "sas keygen":
@@ -180,12 +189,8 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		if err != nil {
 			return nil, err
 		}
-		raw, err := read(o["watch"], sas.MaxDocument, false)
-		w, parseErr := sas.ParseWatch(raw)
-		if err != nil || parseErr != nil {
-			return nil, errors.New("invalid public watchlist")
-		}
-		if err = w.Check(r.Origin.Clock(), r.Origin.Public); err != nil {
+		w, err := r.publicList(o["watch"])
+		if err != nil {
 			return nil, err
 		}
 		if command == "sas collect" {
@@ -216,7 +221,7 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 			return r.Origin.Collect(ctx, w)
 		}
 		var s sas.Snapshot
-		raw, err = read(o["input"], sas.MaxDocument, false)
+		raw, err := read(o["input"], sas.MaxDocument, false)
 		if err != nil || sas.Decode(raw, &s) != nil {
 			return nil, errors.New("invalid observation")
 		}
@@ -247,9 +252,20 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		}
 		return v.Report(p, r.Blocked)
 	case "relais watch":
-		o, err := parse(args, "project ecosystem", "head")
+		o, err := parse(args, "project ecosystem", "head known-public")
 		if err != nil {
 			return nil, err
+		}
+		known := map[string]bool{}
+		platform := runtime.GOOS + "/" + runtime.GOARCH
+		if file := o["known-public"]; file != "" {
+			w, err := r.publicList(file)
+			if err != nil || o["ecosystem"] != cidelta.EcosystemNPM || w.Ecosystem != o["ecosystem"] || w.Platform != platform {
+				return nil, errors.New("use --known-public with a trusted npm watchlist for this platform")
+			}
+			for _, target := range w.Public {
+				known[target.Name] = true
+			}
 		}
 		base, err := lock(o["project"], o["ecosystem"])
 		if err != nil {
@@ -263,7 +279,7 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 			}
 			locks = append(locks, head)
 		}
-		w, err := sas.WatchForLocks(o["ecosystem"], runtime.GOOS+"/"+runtime.GOARCH, r.Origin.Public, locks...)
+		w, err := sas.WatchForLocks(o["ecosystem"], platform, r.Origin.Public, known, locks...)
 		if err != nil {
 			return nil, err
 		}

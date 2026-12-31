@@ -19,8 +19,10 @@
   scoring calls and leaves a diagnostic. Installs keep their existing gate.
 - Sas reports known findings alongside missing coverage. Signing with
   `--out-dir` retains separate snapshots even during an outage. Relais
-  can prepare a local public watch draft from both lockfiles and keeps
-  mitigation open when the advisory is still missing at disclosure.
+  keeps mitigation open when advisories lag disclosure and prepares a
+  private draft from both locks. It requires the Packagist marker or,
+  for scoped npm names, a trusted `--known-public` list. A draft cannot
+  serve directly as a collector watchlist.
 - For in-place deployments, `safe audit relais plan --deployment in-place`
   can retain the measured baseline and original lock privately on the
   same machine. Verification still requires the live tree and smoke test.

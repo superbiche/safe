@@ -55,7 +55,7 @@ _safe() {
                   sign) words="--watch --input --key --out-dir" ;;
                   verify) words="--bundle --trust" ;;
                   inventory) words="--project --ecosystem" ;;
-                  watch) words="--project --ecosystem --head" ;;
+                  watch) words="--project --ecosystem --head --known-public" ;;
                   select) words="--project --policy --baseline --bundle --trust" ;;
                   plan) words="--project --policy --head --baseline --bundle --trust --service --smoke --archives --events --mitigation --deployment" ;;
                 esac

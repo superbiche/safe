@@ -206,7 +206,7 @@ autoload files, empty directories and symbolic links alone do not count.
 The installed inventory measures the files present. It does not prove that
 the package manager extracted those files from a particular archive.
 
-To prepare a public watchlist locally, read the current lock and optionally
+To prepare a watchlist draft locally, read the current lock and optionally
 the candidate lock. This step makes no network requests and emits no
 project paths, dependency edges or root project name.
 
@@ -215,14 +215,26 @@ safe audit relais watch --project /srv/current --ecosystem npm \
   --head /srv/candidate/package-lock.json > draft.json
 ```
 
-The draft is local inventory. Keep it private. Review the exact public
-coordinates as a batch before incorporating them into the origin's shared
-watchlist. A checkout cannot approve its own watchlist. Protected names,
-unknown sources, conflicting archives or an oversized set prevent the
-entire draft. Collect the union in a single run to get a comparable
+The draft is private inventory. Its `requests` array cannot be read as a
+collector's `public` list. Review the exact public coordinates as a batch
+before incorporating them into the origin's shared list. Neither a URL
+in a lock nor a local draft proves that a registry package is public.
+
+For scoped npm packages, supply `--known-public /etc/sas/npm-public.json`
+with the operator's separately maintained npm watchlist for the same
+platform. An exact name in that list lets the draft include another
+version of that name. It never covers an entire scope. A Composer draft
+requires the Packagist notification marker on every entry as well as a
+supported distribution URL. The marker is only a local filter. Confirm
+that a package may be disclosed independently of the project.
+
+Protected names, ambiguous origin, conflicting archives or an oversized
+set prevent the entire draft. Collect the union in a single run to get a comparable
 advisory snapshot. Independent snapshots cannot be spliced together.
 When a plan lacks a reading, `missing_observations` lists the exact
-requests only if the entire local draft passes the same checks.
+requests only if the entire local draft passes the same checks. For
+scoped npm packages, the verified snapshot itself must already contain
+a measured public release of that name.
 Use the ordinary local gate for private or unsupported projects.
 
 For Preventive Maintenance for Technology (PMT), use the project's actual

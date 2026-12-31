@@ -142,7 +142,7 @@ safe audit sas collect --watch <public-list> [--archives <composer-dir>] [--sock
 safe audit sas keygen --out <new-directory>
 safe audit sas sign --watch <public-list> --input <observation> --key <private.pem> [--out-dir <private-directory>]
 safe audit sas verify --bundle <signed-observation> --trust <public.pem>
-safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>]
+safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>] [--known-public <trusted-npm-watch>]
 safe audit relais inventory --project <dir> --ecosystem npm|composer
 safe audit relais select --project <dir> --policy <file> [--baseline <inventory>] [--bundle <file> --trust <public.pem>]
 safe audit relais plan --project <dir> --policy <file> [--head <lock>] [--baseline <inventory>] [--bundle <file> --trust <public.pem>] [--archives <composer-dir>] [--service <dir> --smoke <file>] [--deployment in-place] [--events <file> [--mitigation <evidence>]]

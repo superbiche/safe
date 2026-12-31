@@ -45,8 +45,10 @@ Use [Sas and Relais](sas-relais.md) to prepare a public release before its
 normal age and check what a proposed change would do on a particular host.
 `safe audit sas collect` reads a trusted list of public names. Separate
 commands sign and verify the resulting snapshot. `safe audit relais watch`
-drafts exact public requests from local locks for review. It contacts
-no registry and publishes nothing. `safe audit relais select`
+drafts exact requests from local locks for review. It contacts no
+registry and publishes nothing. Its private draft cannot serve directly
+as an origin watchlist. Scoped npm names require a separate trusted
+list via `--known-public`. `safe audit relais select`
 lists possible replacements before age filtering. `safe audit relais plan`
 uses the local project, a trusted inventory and a proposed lockfile. These
 observers grant no installations and run no package scripts. The normal

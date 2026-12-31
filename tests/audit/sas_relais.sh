@@ -49,7 +49,7 @@ for version in 1.0.0 1.1.0; do
     source:("https://api.github.com/repos/fixture/lib/zipball/"+$legacy),
     integrity:("shasum:"+$legacy),sha256:$digest,published_at:((now-900)|todateiso8601)
   }' > "$version/artifact.json"
-  jq '{packages:[{name,version,dist:{type:"zip",url:.source,reference:(.source|split("/")|last),shasum:""}}],"packages-dev":[]}' \
+  jq '{packages:[{name,version,"notification-url":"https://packagist.org/downloads/",dist:{type:"zip",url:.source,reference:(.source|split("/")|last),shasum:""}}],"packages-dev":[]}' \
     "$version/artifact.json" > "$version/composer.lock"
   jq '{packages:[.packages[] + {"install-path":"../fixture/lib"}],dev:true}' \
     "$version/composer.lock" > "$version/vendor/composer/installed.json"
@@ -70,9 +70,12 @@ jq --slurpfile before 1.0.0/artifact.json --slurpfile after 1.1.0/artifact.json 
       }
     }]} | del(.public)' watch.json > observation.json
 relais watch --project 1.0.0 --ecosystem composer --head 1.1.0/composer.lock > draft.json
-jq -e --slurpfile original watch.json '.public==($original[0].public|map({name,version}))' draft.json >/dev/null
+jq -e --slurpfile original watch.json '.requests==($original[0].public|map({name,version})) and (has("public")|not)' draft.json >/dev/null
+jq 'del(.packages[0]["notification-url"])' 1.1.0/composer.lock > ambiguous.lock
+reject relais watch --project 1.0.0 --ecosystem composer --head ambiguous.lock
 echo "ok - local watch draft from both locks contains only the two exact public releases"
 sas keygen --out signing > key-info.json
+reject sas sign --input observation.json --key signing/private.pem --watch draft.json
 reject sas keygen --out signing
 sas sign --input observation.json --key signing/private.pem --watch watch.json > snapshot.json
 publish=(--key signing/private.pem --watch watch.json --out-dir results)
