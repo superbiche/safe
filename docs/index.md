@@ -10,6 +10,11 @@ It combines three workflows:
 
 The repo installs one static program, `safe-core`, with the links `safe`, `safe-run` and `safe-audit` to it, the scanner adapter `safe-scanner.mjs` beside it, the PATH wrappers and runner links, one config tree under `~/.config/safe`, one data tree under `~/.local/share/safe`, and one bash completion file.
 
+For [Sas and Relais](sas-relais.md), start with a public watchlist at
+the collection origin. A host can verify the signed result offline and
+assess a fix against its own installation before the resolver filters out
+young releases. This workflow leaves the local install gate in control.
+
 ## Start Here
 
 Clone, inspect, scan, then install:
