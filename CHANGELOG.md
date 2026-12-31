@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.3.0 - 2026-12-31
+
 - Added `safe audit sas probe` for change detection on an approved public
   list and `safe audit sas unavailable` to record a failed collection.
   The offline signer can publish that failure to supersede an earlier
