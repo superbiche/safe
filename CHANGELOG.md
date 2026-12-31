@@ -8,7 +8,8 @@
   is visible alongside its launcher. Relais preselection respects both
   publication times and never proposes the binary in place of its launcher.
   It checks for a matching installed copy before classifying a companion
-  advisory as already present.
+  advisory as already present. An incomplete reading of that copy is a
+  coverage gap and cannot establish that the update introduced a finding.
 
 - `safe audit sas collect` can query OSV in a minimal worker without
   `curl`. A separate trusted scanner can run `safe audit sas supplement`

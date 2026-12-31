@@ -120,10 +120,16 @@ func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, che
 	id, known := p.ac.classOf(pol.Advisory)
 	type finding struct{ name, advisory string }
 	present := map[finding]bool{}
+	missingAdvisories := map[string]bool{}
 	for i := range rows {
 		r := &rows[i]
 		if !resident[identity{r.Name, r.Version}] {
 			continue
+		}
+		if r.Signals.OSV.Status != cidelta.CoverageComplete || r.Signals.Grype.Status != cidelta.CoverageComplete {
+			// scanMalice already recorded the coverage gap. It prevents
+			// proving absence only for this package, never for a neighbor.
+			missingAdvisories[r.Name] = true
 		}
 		for _, hit := range hitsOf(r) {
 			alias, _ := p.ac.classOf(hit.ID)
@@ -141,7 +147,7 @@ func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, che
 		}
 		for _, hit := range hitsOf(r) {
 			alias, _ := p.ac.classOf(hit.ID)
-			if present[finding{r.Name, alias}] || !harmfulSeverity(p.severity(r, hit.ID)) {
+			if present[finding{r.Name, alias}] || missingAdvisories[r.Name] || !harmfulSeverity(p.severity(r, hit.ID)) {
 				continue
 			}
 			if checks.Unmeasured[r.Name] {
@@ -153,7 +159,7 @@ func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, che
 	}
 	switch {
 	case len(p.blocks) > 0:
-		out.Status, out.Reasons = StatusBlocked, p.blocks
+		out.Status, out.Reasons = StatusBlocked, append(p.blocks, p.gaps...)
 	case len(p.gaps) > 0:
 		out.Status, out.Reasons = StatusIncomplete, p.gaps
 	case pol.Advisory != "" && !known:

@@ -48,17 +48,34 @@ type candidate struct {
 
 // A release can be listed twice, once on its own and once under an
 // installation alias. Never offer the executable in place of its launcher.
-func payloadVersions(feed sas.Report, groups map[int][]int, name string) map[string]bool {
+func payloadVersions(feed sas.Report, groups map[int][]int, entries []cidelta.Archive, name string) map[string]bool {
 	versions := make(map[string]bool)
+	keys := make(map[string]bool)
 	for root, members := range groups {
 		if feed.Snapshot.Results[root].Request.Name != name {
 			continue
 		}
 		for _, i := range members {
 			r := feed.Snapshot.Results[i]
-			if r.Request.Name == name && r.NPMOptionalVersion != "" {
+			if r.Request.Name != name {
+				continue
+			}
+			keys[r.Request.NPMInstallAs] = true
+			if r.NPMOptionalVersion != "" {
 				versions[r.NPMOptionalVersion] = true
 			}
+		}
+	}
+	if len(keys) == 0 {
+		return versions
+	}
+	// A lock draft carries exact registry versions without local aliases.
+	// Recognize the old platform builds from the lock, including optional
+	// builds for other platforms. A shared package can lose its optional
+	// flag, so also match the actual install keys requested for this tool.
+	for _, entry := range entries {
+		if entry.Name == name && entry.Alias != "" && (entry.Optional || keys[entry.Alias]) {
+			versions[entry.Version] = true
 		}
 	}
 	return versions
@@ -205,7 +222,7 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 		return stop("policy_ecosystem_mismatch")
 	}
 	groups := feed.Snapshot.OptionalPackages()
-	payloads := payloadVersions(feed, groups, p.Name)
+	payloads := payloadVersions(feed, groups, entries, p.Name)
 	isLauncher := func(r sas.Result) bool {
 		return r.Request.Name == p.Name && r.Request.NPMOptionalOf == "" && (r.Artifact == nil || !payloads[r.Artifact.Version])
 	}

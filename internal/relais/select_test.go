@@ -1,6 +1,7 @@
 package relais
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/superbiche/safe/internal/cidelta"
@@ -48,6 +49,19 @@ func TestPreselectionChecksTheScopedFixBeforeAgeFiltering(t *testing.T) {
 				t.Fatal(result, err)
 			}
 		})
+	}
+}
+
+func TestMissingBaselineCannotEstablishIntroduction(t *testing.T) {
+	s := fixScenario()
+	old := s.readings["demo-child@2.0.0"]
+	old.Signals.Grype = cidelta.AdvisorySignal{Status: cidelta.CoverageMissing, Reason: "offline", Advisories: []cidelta.AdvisoryHit{}}
+	next := s.readings["demo-child@2.0.1"]
+	next.Signals.OSV.Advisories = []cidelta.AdvisoryHit{hit("DEMO-new", "high")}
+	got, err := Screen(s.policy, instant(t, testNow), *old, *next, SelectionChecks{})
+	if err != nil || got.Status != StatusIncomplete || !slices.Contains(got.Reasons, "evidence_coverage_gap") ||
+		slices.Contains(got.Reasons, "introduced_adverse_advisory") {
+		t.Fatal(got, err)
 	}
 }
 

@@ -150,8 +150,15 @@ func TestToolSelectionDistinguishesResidentAdvisories(t *testing.T) {
 	for _, tc := range []struct{ mode, want, reason string }{
 		{"existing", relais.NeedsDelta, "verify_complete_delta"},
 		{"same name", relais.NeedsDelta, "verify_complete_delta"},
+		{"clean alias", relais.NeedsDelta, "verify_complete_delta"},
+		{"shared alias", relais.NeedsDelta, "verify_complete_delta"},
 		{"absent optional", relais.StatusBlocked, "introduced_adverse_advisory"},
+		{"omitted dev", relais.StatusBlocked, "introduced_adverse_advisory"},
 		{"new high", relais.StatusBlocked, "introduced_adverse_advisory"},
+		{"missing OSV", relais.StatusIncomplete, "evidence_coverage_gap"},
+		{"missing Grype", relais.StatusIncomplete, "evidence_coverage_gap"},
+		{"malware and gap", relais.StatusBlocked, "malware_in_evidence"},
+		{"different name gap", relais.StatusBlocked, "introduced_adverse_advisory"},
 		{"different source", relais.StatusIncomplete, "companion_baseline_unverified"},
 		{"missing", relais.StatusIncomplete, "companion_baseline_unverified"},
 		{"malware", relais.StatusBlocked, "malware_in_evidence"},
@@ -161,14 +168,18 @@ func TestToolSelectionDistinguishesResidentAdvisories(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			e := setup(t)
+			if tc.mode == "omitted dev" {
+				e.args["baseline"] = e.write("production.json", e.deployed("installed", "1.0.0"))
+			}
 			delete(e.policy, "scripts")
+			delete(e.policy, "to")
 			name, from := "resident", "1.0.0"
-			if tc.mode == "same name" || tc.mode == "absent optional" {
+			if tc.mode == "same name" || tc.mode == "absent optional" || tc.mode == "clean alias" || tc.mode == "shared alias" {
 				name, from = "fix", "1.0.0-linux-x64"
 				lock := npmLock("1.0.0")
 				pkgs := lock["packages"].(map[string]any)
 				pkgs["node_modules/fix"].(map[string]any)["optionalDependencies"] = map[string]string{"payload": "npm:fix@" + from}
-				pkgs["node_modules/payload"] = map[string]any{"name": "fix", "version": from, "optional": true, "resolved": archive("fix", from), "integrity": sri(from)}
+				pkgs["node_modules/payload"] = map[string]any{"name": "fix", "version": from, "optional": tc.mode != "shared alias", "resolved": archive("fix", from), "integrity": sri(from)}
 				e.write("installed/package-lock.json", lock)
 				if tc.mode != "absent optional" {
 					e.write("installed/node_modules/payload/package.json", map[string]string{"name": "fix", "version": from})
@@ -180,7 +191,16 @@ func TestToolSelectionDistinguishesResidentAdvisories(t *testing.T) {
 				{Name: "fix", Version: "1.0.0"}, {Name: "fix", Priority: true}, {Name: name, NPMOptionalOf: "fix", NPMInstallAs: "payload"},
 			}}
 			if tc.mode != "missing" {
-				watch.Public = append(watch.Public, sas.Target{Name: name, Version: from})
+				// Operators add the exact registry coordinates from a draft.
+				// The draft must never reveal the project's local aliases.
+				draft := e.run("relais watch", "--project", e.args["project"], "--ecosystem", "npm").(sas.Draft)
+				exact := sas.Target{Name: name, Version: from}
+				if !slices.Contains(draft.Requests, exact) || slices.ContainsFunc(draft.Requests, func(r sas.Target) bool {
+					return r.Name == "payload" || r.NPMInstallAs != "" || r.NPMOptionalOf != ""
+				}) {
+					t.Fatal("unexpected draft", draft)
+				}
+				watch.Public = append(watch.Public, exact)
 			}
 			o := &e.runner.Origin
 			o.AliasBlocked = e.runner.Blocked
@@ -200,15 +220,30 @@ func TestToolSelectionDistinguishesResidentAdvisories(t *testing.T) {
 			o.Signals = func(ctx context.Context, eco string, b []cidelta.IdentityReading) ([]cidelta.SignalReadings, error) {
 				out, err := signals(ctx, eco, b)
 				for i, row := range b {
-					if row.Name != name || row.Version != from && row.Version != to {
+					missing := cidelta.AdvisorySignal{Status: cidelta.CoverageMissing, Reason: "offline", Advisories: []cidelta.AdvisoryHit{}}
+					if tc.mode == "different name gap" && row.Name == "fix" && row.Version == "1.0.0" {
+						out[i].Grype = missing
+					}
+					if tc.mode == "clean alias" || row.Name != name || row.Version != from && row.Version != to {
 						continue
+					}
+					if row.Version == from {
+						switch tc.mode {
+						case "missing OSV", "malware and gap":
+							out[i].OSV = missing
+							continue
+						case "missing Grype":
+							out[i].OSV.Advisories = []cidelta.AdvisoryHit{}
+							out[i].Grype = missing
+							continue
+						}
 					}
 					adv := cidelta.AdvisoryHit{ID: "CVE-2026-0001", Severity: "high", Aliases: []string{}}
 					if row.Version == to {
 						switch tc.mode {
-						case "new high":
+						case "new high", "different name gap":
 							adv.ID = "CVE-2026-0002"
-						case "malware":
+						case "malware", "malware and gap":
 							adv.Malware = true
 						case "same CVE on different package":
 							adv.ID = "CVE-2026-1234"
@@ -225,8 +260,17 @@ func TestToolSelectionDistinguishesResidentAdvisories(t *testing.T) {
 			obs := e.run("sas collect", "--watch", w)
 			e.args["bundle"] = e.write("release.json", e.run("sas sign", "--watch", w, "--input", e.write("obs.json", obs), "--key", e.dir+"/keys/private.pem"))
 			d := e.selectCandidates()
-			if len(d.Candidates) != 1 || d.Candidates[0].Status != tc.want || !slices.Contains(d.Candidates[0].Reasons, tc.reason) {
+			if len(d.Candidates) != 1 || d.Candidates[0].Version != "1.1.0" || d.Candidates[0].Status != tc.want || !slices.Contains(d.Candidates[0].Reasons, tc.reason) {
 				t.Fatalf("want %s, got %+v, reasons %v", tc.want, d.Candidates, d.Reasons)
+			}
+			if tc.reason != "introduced_adverse_advisory" && slices.Contains(d.Candidates[0].Reasons, "introduced_adverse_advisory") {
+				t.Fatal("an incomplete comparison cannot prove an introduction", d.Candidates)
+			}
+			if name == "fix" {
+				e.policy["to"] = from
+				if other := e.selectCandidates(); len(other.Candidates) != 0 || !slices.Contains(other.Reasons, "no_fix_candidate") {
+					t.Fatal("the lock's install alias is not a replacement launcher", other)
+				}
 			}
 		})
 	}

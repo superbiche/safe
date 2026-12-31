@@ -92,17 +92,26 @@ When `relais select` considers a launcher, it uses the group for age,
 coverage and blocking checks even if an exact request resolves to the same
 release. If the moving lookup failed, an exact request for that name needs
 the same companion checks. A failed exact lookup affects only that version.
+If the moving watch resolves to a different release, the pinned launcher
+needs its own `npm_optional_of` entry for each companion. For example, use
+`@openai/codex@0.180.0` as its parent reference. Without `npm_group`,
+only the launcher was checked.
 An independent lookup for the same key and registry name on the candidate
 can supply the check. Without the archive, the group and candidate omit
-`normal_age_at`. A platform version sharing the launcher's name cannot
-replace it.
+`normal_age_at`. Relais excludes the launcher's same-name platform pins
+from its possible replacements. A lock draft lists plain versions. Relais
+recovers optional aliases and the watched install keys from the local lock
+so the old platform versions also stay out of this list, even if absent
+on this machine. Only a measured installation can establish prior exposure.
 
 Preselection compares an advisory by package name and advisory identity
 across the installed occurrences of a watched companion. It needs a
 measured location, matching source and integrity, and readings from the
 same signed batch. A lock entry alone cannot establish that an advisory
 was already there. If that distinction matters and the evidence is missing,
-the comparison reports `companion_baseline_unverified`. Malware, blocks and
+the comparison reports `companion_baseline_unverified`. If a scanner missed
+an installed copy, `evidence_coverage_gap` records that its advisories cannot
+be compared reliably. Malware, blocks and
 coverage gaps remain visible. If an advisory still applies to the actual
 payload version, the launcher's version number cannot clear it.
 The actual lock, installed copies and script plan still decide the scope of
