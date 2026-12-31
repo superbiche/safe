@@ -349,3 +349,51 @@ func TestNewestExposesOnlyAuthenticatedPositionsOnClockFailure(t *testing.T) {
 		t.Fatal("protected name advanced the position", err)
 	}
 }
+
+func TestNewestAuthenticatesButDoesNotPinTheNotice(t *testing.T) {
+	pub, priv := testKey(t)
+	w, s := feedExample(t)
+	old := at(s, instant.Add(-time.Hour), 0)
+	newer := at(s, instant, 0)
+	newer.Results[1].Request.DisclosedAt = newer.StartedAt
+	newer.Results[1].Request.AnnouncedFor = timestamp(instant.Add(time.Hour))
+	// The signer must still attest to both times on this exact request.
+	if _, err := Sign(newer, w, priv, instant, allowed); err == nil {
+		t.Fatal("origin accepted a different notice")
+	}
+	correct := w
+	correct.Public = slices.Clone(w.Public)
+	correct.Public[1] = newer.Results[1].Request
+	body, err := Sign(newer, correct, priv, instant, allowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, local := range []Watch{w, correct} {
+		got, err := Newest(feed(body, seal(t, old, priv)), local, pub, platform, instant, allowed)
+		if err != nil || got.snapshot.Results[1].Request != newer.Results[1].Request {
+			t.Fatal("dropped or rewrote signed dates", err)
+		}
+	}
+	// A local disclosure constrains the collection start, even if the
+	// origin finished evaluating the earlier observation after disclosure.
+	spanning := at(s, instant.Add(-time.Second), time.Second)
+	var position *FeedTimeError
+	got, err := Newest(feed(seal(t, spanning, priv)), correct, pub, platform, instant, allowed)
+	if got.Digest() != "" || !errors.Is(err, ErrFeedBeforeDisclosure) || !errors.As(err, &position) || position.StartedAt != spanning.StartedAt {
+		t.Fatal("lost the position of a pre-disclosure observation or returned its evidence", err)
+	}
+	if _, err := Newest(feed(body, seal(t, at(s, instant, 0), priv)), w, pub, platform, instant, allowed); !errors.Is(err, ErrFeedConflict) {
+		t.Fatal("different notices at identical signed times were not a conflict", err)
+	}
+	for _, bad := range []string{"soon", timestamp(instant.Add(time.Second))} {
+		broken := at(s, instant, 0)
+		broken.Results[1].Request.DisclosedAt = bad
+		got, err := Newest(feed(seal(t, old, priv), seal(t, broken, priv)), w, pub, platform, instant, allowed)
+		if err == nil || got.Digest() != "" || errors.As(err, &position) {
+			t.Fatal("invalid origin date admitted evidence or advanced history", err)
+		}
+	}
+	if correct.Public[1] != newer.Results[1].Request || w.Public[1].DisclosedAt != "" {
+		t.Fatal("changed the caller's watch")
+	}
+}

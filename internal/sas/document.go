@@ -328,12 +328,18 @@ func (s Snapshot) Validate(now time.Time, public Public) error {
 	return cidelta.ValidateReadings(s.Ecosystem, readings)
 }
 
+// Matches compares every request field, including the origin's exact notice.
+// Both supplementation and signing require this stronger comparison.
 func (s Snapshot) Matches(w Watch) bool {
+	return s.matches(w, func(a, b Target) bool { return a == b })
+}
+
+func (s Snapshot) matches(w Watch, same func(Target, Target) bool) bool {
 	if w.SchemaVersion != s.SchemaVersion || w.Platform != s.Platform || w.Ecosystem != s.Ecosystem || len(s.Results) != len(w.Public) {
 		return false
 	}
 	for i, r := range s.Results {
-		if w.Public[i] != r.Request {
+		if !same(w.Public[i], r.Request) {
 			return false
 		}
 	}

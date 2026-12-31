@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -527,5 +528,156 @@ func TestMirrorClockJumpCannotForgetAnIntermediateOutage(t *testing.T) {
 	e.now = started.Add(sas.Lifetime + 2*time.Minute)
 	if _, err := e.runner.execute(t.Context(), "sas verify", old); !errors.Is(err, errFeedOlder) {
 		t.Errorf("restored a withheld outage predecessor: %v", err)
+	}
+}
+
+// A publisher may reschedule an announcement, disclose early or publish
+// without notice. A workstation keeps the public list it already approved.
+func TestMirrorFollowsNoticeChangesAndRetainsTheNewestPosition(t *testing.T) {
+	e := setup(t)
+	mirror := e.dir + "/mirror"
+	watch, err := e.runner.publicList(e.dir + "/public.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := &watch.Public[2]
+	entry.DisclosedAt = ""
+	consumer := e.write("approved.json", watch)
+	publish := func(gap bool) string {
+		t.Helper()
+		w := e.write("public.json", watch)
+		e.write("obs.json", e.run("sas collect", "--watch", w))
+		return e.publishSnapshot(mirror, gap)
+	}
+
+	publish(false)
+	args := e.useMirror(mirror)
+	args[3] = consumer
+	e.args["watch"] = consumer
+	read := func() sas.Report {
+		t.Helper()
+		return e.run("sas verify", args...).(sas.Report)
+	}
+	before := read()
+	e.now = e.now.Add(time.Minute)
+	entry.AnnouncedFor = "2026-12-31T12:00:00Z"
+	publish(false)
+	notice := read()
+	if got := notice.Snapshot.Results[2].Request; got != *entry || notice.Digest == before.Digest {
+		t.Errorf("the first announcement did not reach the consumer: %+v", got)
+	}
+	e.now = e.now.Add(time.Minute)
+	entry.AnnouncedFor = "2026-12-31T14:00:00Z"
+	publish(false)
+	if got := read().Snapshot.Results[2].Request; got != *entry {
+		t.Errorf("announcement did not move: %+v", got)
+	}
+	e.now = e.now.Add(time.Minute)
+	entry.DisclosedAt = e.now.Format(time.RFC3339)
+	e.policy["disclosed_at"] = entry.DisclosedAt
+	latest := publish(true)
+	outage := read()
+	if got := outage.Snapshot.Results[2]; got.Request != *entry || got.Gap != "release_not_listed" {
+		t.Errorf("newer signed outage hidden: request %+v, gap %q", got.Request, got.Gap)
+	}
+	if plan := e.expect(relais.StatusIncomplete); plan.Snapshot != outage.Digest || plan.Mitigation.Status != relais.MitigationRecommended {
+		t.Errorf("wrong evidence or mitigation for outage: %+v", plan)
+	}
+	if err := os.Remove(latest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.runner.execute(t.Context(), "sas verify", args); !errors.Is(err, errFeedOlder) {
+		t.Errorf("removing disclosure restored a prior observation: %v", err)
+	}
+	// Editing the local notice alone must not forget the observed outage.
+	args[3] = e.write("revised.json", watch)
+	if _, err := e.runner.execute(t.Context(), "sas verify", args); !errors.Is(err, errFeedOlder) {
+		t.Errorf("a date-only change split history: %v", err)
+	}
+	e.now = e.now.Add(time.Minute)
+	publish(false)
+	e.expect(relais.StatusReady)
+}
+
+func TestMirrorInheritsDatedHistoryEvenWhenTheFirstReadRollsBack(t *testing.T) {
+	e := setup(t)
+	mirror := e.dir + "/mirror"
+	e.publishSnapshot(mirror, false)
+	e.now = e.now.Add(time.Minute)
+	e.collect()
+	latest := e.publishSnapshot(mirror, true)
+	args := e.useMirror(mirror)
+	observed := e.run("sas verify", args...).(sas.Report)
+	w, err := e.runner.publicList(e.args["watch"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Recreate the original reader's on-disk record. Its filename included
+	// the consumer's exact notice times.
+	original, err := json.Marshal(struct {
+		Key   string
+		Watch sas.Watch
+	}{observed.KeyID, w})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := sas.Digest(original)
+	history := e.dir + "/data/sas-feeds/"
+	files, err := os.ReadDir(history)
+	if err != nil || len(files) != 1 {
+		t.Fatal(files, err)
+	}
+	if err := os.Remove(history + files[0].Name()); err != nil {
+		t.Fatal(err)
+	}
+	legacy := e.write(history+scope+".json", feedObservation{SchemaVersion: 1, Scope: scope,
+		StartedAt: observed.Snapshot.StartedAt, EvaluatedAt: observed.Snapshot.EvaluatedAt, Digest: observed.Digest})
+	if err := os.Remove(latest); err != nil {
+		t.Fatal(err)
+	}
+	w.Public[2].DisclosedAt = ""
+	for _, path := range []string{e.args["watch"], e.write("without-notice", w)} {
+		args[3] = path
+		if _, err := e.runner.execute(t.Context(), "sas verify", args); !errors.Is(err, errFeedOlder) {
+			t.Fatalf("read with %s forgot dated history: %v", filepath.Base(path), err)
+		}
+	}
+	e.write(legacy, "{}")
+	args[3] = e.args["watch"]
+	if _, err := e.runner.execute(t.Context(), "sas verify", args); !errors.Is(err, errFeedHistory) {
+		t.Fatal("damaged legacy record was ignored", err)
+	}
+}
+
+func TestMirrorLocalDisclosureRequiresNewCollection(t *testing.T) {
+	e := setup(t)
+	mirror := e.dir + "/mirror"
+	e.publishSnapshot(mirror, false)
+	args := e.useMirror(mirror)
+	watch, err := e.runner.publicList(e.args["watch"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.now = e.now.Add(time.Second)
+	watch.Public[3].DisclosedAt = e.now.Format(time.RFC3339)
+	args[3] = e.write("local", watch)
+	e.args["watch"] = args[3]
+	if _, err := e.runner.execute(t.Context(), "sas verify", args); !errors.Is(err, sas.ErrFeedBeforeDisclosure) {
+		t.Fatal("accepted the pre-disclosure observation or lost the reason", err)
+	}
+	if got := e.expect(relais.StatusIncomplete); !slices.Contains(got.Reasons, "recheck_after_disclosure") || got.Mitigation.Status != relais.MitigationRecommended {
+		t.Fatal(got)
+	}
+	// The signer recollects at disclosure. A publication notice cannot
+	// change the actual response time in the locally supplied policy.
+	e.collect()
+	e.publishSnapshot(mirror, false)
+	e.useMirror(mirror)
+	e.args["watch"] = args[3]
+	e.expect(relais.StatusReady)
+	e.policy["disclosed_at"] = e.now.Add(time.Second).Format(time.RFC3339)
+	e.now = e.now.Add(time.Minute)
+	if got := e.expect(relais.StatusIncomplete); !slices.Contains(got.Reasons, "recheck_after_disclosure") {
+		t.Fatal(got)
 	}
 }

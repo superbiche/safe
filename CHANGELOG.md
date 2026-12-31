@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Sas mirrors now follow revised announcements and actual disclosures
+  for the same approved packages. A new signed outage supersedes a
+  previous success even when the notice changes. Hosts retain rollback
+  history and reject collections started before a local disclosure.
+  The collector, scanner and signer still require identical notices.
+
 - `safe audit sas installed` checks a watched npm launcher and its
   platform packages against local manifests. It can reveal a missing
   optional package after a successful install. It runs offline and

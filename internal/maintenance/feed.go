@@ -48,6 +48,8 @@ func (o options) observationSource(allowMissing bool) error {
 
 func observationGap(err error) string {
 	switch {
+	case errors.Is(err, sas.ErrFeedBeforeDisclosure):
+		return "recheck_after_disclosure"
 	case errors.Is(err, errFeedOlder), errors.Is(err, sas.ErrFeedConflict):
 		return "sas_mirror_rollback_or_conflict"
 	case errors.Is(err, sas.ErrFeedNoMatch):
@@ -153,9 +155,6 @@ func (r Runner) fromFeed(ctx context.Context, o options, pub ed25519.PublicKey) 
 	if err != nil {
 		return sas.Verified{}, err
 	}
-	if err := w.CheckScope(r.Origin.Public); err != nil {
-		return sas.Verified{}, err
-	}
 	var failure error
 	records := func(yield func([]byte, error) bool) {
 		failure = readMirror(ctx, o["feed"], func(raw []byte) bool { return yield(raw, nil) })
@@ -181,6 +180,9 @@ func (r Runner) fromFeed(ctx context.Context, o options, pub ed25519.PublicKey) 
 		return sas.Verified{}, err
 	}
 	if timing != nil {
+		if errors.Is(timing, sas.ErrFeedBeforeDisclosure) {
+			return sas.Verified{}, sas.ErrFeedBeforeDisclosure
+		}
 		if timing.Future {
 			return sas.Verified{}, errFeedFuture
 		}
@@ -213,15 +215,51 @@ func (m feedObservation) newerThan(prior feedObservation) bool {
 	return m.StartedAt > prior.StartedAt || m.StartedAt == prior.StartedAt && m.EvaluatedAt > prior.EvaluatedAt
 }
 
+func feedScope(key string, w sas.Watch) (string, error) {
+	scope, err := json.Marshal(struct {
+		Key   string
+		Watch sas.Watch
+	}{key, w})
+	if err != nil {
+		return "", errFeedHistory
+	}
+	return sas.Digest(scope), nil
+}
+
+func readPosition(root *os.Root, scope string) (feedObservation, error) {
+	name := scope + ".json"
+	if _, err := root.Lstat(name); errors.Is(err, os.ErrNotExist) {
+		return feedObservation{}, nil
+	} else if err != nil {
+		return feedObservation{}, errFeedHistory
+	}
+	raw, err := readAt(root, name, 4096, true)
+	var prior feedObservation
+	if err != nil || sas.Decode(raw, &prior) != nil || !prior.valid(scope) {
+		return feedObservation{}, errFeedHistory
+	}
+	return prior, nil
+}
+
+func (next feedObservation) checkAfter(prior feedObservation) error {
+	if prior.Digest == next.Digest {
+		if prior.StartedAt != next.StartedAt || prior.EvaluatedAt != next.EvaluatedAt {
+			return errFeedHistory
+		}
+		return nil
+	}
+	if !next.newerThan(prior) {
+		return errFeedOlder
+	}
+	return nil
+}
+
 func (r Runner) remember(ctx context.Context, w sas.Watch, key string, next feedObservation) error {
 	data := r.Host.Roots.Data
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	scope, err := json.Marshal(struct {
-		Key   string
-		Watch sas.Watch
-	}{key, w})
+	scope, err := feedScope(key, w.FeedScope())
 	if err != nil || data == "" {
 		return errFeedHistory
 	}
@@ -245,24 +283,43 @@ func (r Runner) remember(ctx context.Context, w sas.Watch, key string, next feed
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	next.Scope = sas.Digest(scope)
-	name := next.Scope + ".json"
-	if _, err = root.Lstat(name); !errors.Is(err, os.ErrNotExist) {
-		raw, readErr := readAt(root, name, 4096, true)
-		var prior feedObservation
-		if err != nil || readErr != nil || sas.Decode(raw, &prior) != nil || !prior.valid(next.Scope) {
-			return errFeedHistory
+	prior, err := readPosition(root, scope)
+	if err != nil {
+		return err
+	}
+	// Earlier readers included both dates. Import a stronger local bound
+	// even on a failed first comparison, before the next change of date.
+	legacy, err := feedScope(key, w)
+	if err != nil {
+		return err
+	}
+	if legacy != scope {
+		dated, err := readPosition(root, legacy)
+		if err != nil {
+			return err
 		}
-		if prior.Digest == next.Digest {
-			if prior.StartedAt != next.StartedAt || prior.EvaluatedAt != next.EvaluatedAt {
+		if dated.newerThan(prior) {
+			if dated.Digest == prior.Digest {
 				return errFeedHistory
 			}
-			return nil
+			if err := writePosition(ctx, root, lock, scope, dated); err != nil {
+				return err
+			}
+			prior = dated
 		}
-		if !next.newerThan(prior) {
-			return errFeedOlder
+		if err := next.checkAfter(dated); err != nil {
+			return err
 		}
 	}
+	if err := next.checkAfter(prior); err != nil || next.Digest == prior.Digest {
+		return err
+	}
+	return writePosition(ctx, root, lock, scope, next)
+}
+
+func writePosition(ctx context.Context, root *os.Root, lock *os.File, scope string, next feedObservation) error {
+	next.Scope = scope
+	name := scope + ".json"
 	if !next.valid(next.Scope) {
 		return errFeedHistory
 	}
