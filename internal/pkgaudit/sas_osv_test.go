@@ -422,4 +422,19 @@ func TestSasUsesTheOperatorsProxyAndCertificates(t *testing.T) {
 	if got := run(); !strings.Contains(got, `"status":"missing"`) || strings.Contains(got, "127.0.0.1") || strings.Contains(got, "certificate") {
 		t.Errorf("an unknown certificate: %s", got)
 	}
+	// Simulate a system CA directory containing the server certificate.
+	// An explicit bundle must not fall back to those certificates.
+	dir := "SSL_CERT_DIR=" + strings.TrimSuffix(ca, "/ca.pem")
+	if got := run(dir); !strings.Contains(got, `"status":"complete"`) {
+		t.Errorf("directory control: %s", got)
+	}
+	invalid := t.TempDir() + "/bundle.pem"
+	if err := os.WriteFile(invalid, []byte("no certificates"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{invalid, invalid + ".missing"} {
+		if got := run(dir, "SSL_CERT_FILE="+path); !strings.Contains(got, `"status":"missing"`) || strings.Contains(got, path) {
+			t.Errorf("accepted a directory certificate outside the configured bundle: %s", got)
+		}
+	}
 }

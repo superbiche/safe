@@ -124,10 +124,10 @@ func (x LocalChecks) apply(ctx context.Context, eco string, items []cidelta.Iden
 	if len(hits) != len(items) {
 		return errors.New("incomplete supplemental Grype batch")
 	}
+	// Every prior reading was missing and carried no advisory. Keep
+	// the scanner's diagnosis even when this attempt also failed.
 	for i, signal := range hits {
-		if signal.Status == cidelta.CoverageComplete || len(signal.Advisories) > 0 {
-			readings[i].Grype = signal
-		}
+		readings[i].Grype = signal
 	}
 	return nil
 }

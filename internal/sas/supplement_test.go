@@ -104,6 +104,11 @@ func TestSupplementPreservesOriginAndUsesOneComparableGrypeBatch(t *testing.T) {
 	if err := v.CheckTime(o.Clock(), timestamp(instant.Add(time.Second))); err == nil {
 		t.Fatal("supplementation replaced a post-disclosure collection")
 	}
+	old := lock(*s.Results[0].Artifact)
+	bound, err := v.Bind(old, old, o.Clock(), "", noBlock)
+	if err != nil || bound.Evidence.AdvisorySnapshot.CapturedAt != s.StartedAt {
+		t.Fatal("scanner made the advisory batch appear newer", err, bound.Evidence.AdvisorySnapshot)
+	}
 	if _, err := Verify(signed, pub, platform, instant.Add(Lifetime), allowed); err == nil {
 		t.Fatal("extended original expiry")
 	}
@@ -314,5 +319,34 @@ func TestSupplementSkippedSocketNeedsTheScannerPolicy(t *testing.T) {
 	got, err := testOrigin().Supplement(t.Context(), w, s, x)
 	if err != nil || batches != 1 || !reflect.DeepEqual(got.Results[1].Signals.Socket, clear) {
 		t.Fatal("skipped on the collector but requested on the scanner", err, batches)
+	}
+}
+
+func TestSupplementReportsTheScannerGrypeGap(t *testing.T) {
+	w, s := splitCollection(t)
+	o, x := testOrigin(), localChecks()
+	o.Clock = func() time.Time { return instant.Add(time.Hour) }
+	x.Grype = func(_ context.Context, b []cidelta.IdentityReading) []cidelta.AdvisorySignal {
+		out := make([]cidelta.AdvisorySignal, len(b))
+		for i := range b {
+			out[i] = missingSignals("grype_db_stale").Grype
+		}
+		return out
+	}
+	got, err := o.Supplement(t.Context(), w, s, x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range got.Results {
+		if r.Signals == nil {
+			continue
+		}
+		g := r.Signals.Grype
+		if g.Status != cidelta.CoverageMissing || g.Reason != "grype_db_stale" {
+			t.Errorf("%d: lost the scanner diagnosis: %+v", i, g)
+		}
+	}
+	if got.ExpiresAt != s.ExpiresAt || s.Results[0].Signals.Grype.Reason != "not_available_here" {
+		t.Fatal("changed the original observation or renewed its lifetime")
 	}
 }

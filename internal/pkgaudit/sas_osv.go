@@ -3,12 +3,17 @@ package pkgaudit
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
+
+	"github.com/superbiche/safe/internal/jsonfile"
 )
 
 // Sas asks OSV in this process, so that a qualification needs no curl on its
@@ -41,7 +46,7 @@ var (
 // are read from. Neither is the caller's.
 func newSasOSV(transport http.RoundTripper) *http.Client {
 	if transport == nil {
-		transport = &http.Transport{
+		tr := &http.Transport{
 			Proxy:                  http.ProxyFromEnvironment,
 			ForceAttemptHTTP2:      true,
 			MaxIdleConnsPerHost:    recordsAtOnce,
@@ -49,6 +54,16 @@ func newSasOSV(transport http.RoundTripper) *http.Client {
 			// None is asked for, so that the bytes counted are the bytes read.
 			DisableCompression: true,
 		}
+		if path := os.Getenv("SSL_CERT_FILE"); path != "" {
+			// SystemCertPool would also include the system directories.
+			// A broken explicit bundle must leave a gap, never fall back.
+			roots := x509.NewCertPool()
+			if raw, err := jsonfile.ReadRegular(path); err == nil {
+				roots.AppendCertsFromPEM(raw)
+			}
+			tr.TLSClientConfig = &tls.Config{RootCAs: roots}
+		}
+		transport = tr
 	}
 	return &http.Client{
 		Transport:     transport,

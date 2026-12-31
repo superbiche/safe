@@ -33,11 +33,12 @@ Use the machine-readable capability command when integrating with other scripts:
 safe audit capabilities --json
 ```
 
-The capability response has three groups.
+The capability response has four groups.
 
 - `top_level` includes package-audit, repo-audit, machine-audit, tools-scan, diff, status, sas and relais.
 - `ioc` covers lookup, list scanning and updates.
 - `setup` covers machine setup and scanner bundle creation.
+- `sas` includes `supplement` on hosts that can complete a collector's observation.
 
 ## Public qualification and local maintenance
 

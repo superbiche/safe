@@ -133,7 +133,8 @@ jq -e --arg version "$audit_version" '
     "diff": true,
     "status": true,
     "sas": true,
-    "relais": true
+    "relais": true,
+    "sas.supplement": true
   }
   and .versions == {}
   and .groups == {
@@ -155,6 +156,9 @@ jq -e --arg version "$audit_version" '
     "setup": {
       "machine": true,
       "create-bundle": true
+    },
+    "sas": {
+      "supplement": true
     }
   }
 ' <<<"$capabilities_json" >/dev/null || fail "capabilities json contract changed"

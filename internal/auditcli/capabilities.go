@@ -36,6 +36,7 @@ type groups struct {
 	Top   features `json:"top_level"`
 	IOC   features `json:"ioc"`
 	Setup features `json:"setup"`
+	Sas   features `json:"sas"`
 }
 
 func Capabilities(version string, asJSON bool) string {
@@ -43,11 +44,14 @@ func Capabilities(version string, asJSON bool) string {
 	names := features(strings.Fields(capabilityNames))
 	var g groups
 	for _, name := range names {
-		switch group, short, _ := strings.Cut(name, "."); group {
-		case "ioc":
+		group, short, _ := strings.Cut(name, ".")
+		switch {
+		case group == "ioc":
 			g.IOC = append(g.IOC, short)
-		case "setup":
+		case group == "setup":
 			g.Setup = append(g.Setup, short)
+		case group == "sas" && short != "":
+			g.Sas = append(g.Sas, short)
 		default:
 			g.Top = append(g.Top, name)
 		}
@@ -79,6 +83,7 @@ func Capabilities(version string, asJSON bool) string {
 		group("top_level", g.Top)
 		group("ioc", g.IOC)
 		group("setup", g.Setup)
+		group("sas", g.Sas)
 	}
 	return b.String()
 }

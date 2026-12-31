@@ -86,3 +86,27 @@ func TestSignalBudgetAndCallerCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestSupplementBudgetStopsAtExpiry(t *testing.T) {
+	for _, remaining := range []time.Duration{5 * time.Minute, time.Hour} {
+		synctest.Test(t, func(t *testing.T) {
+			w, s := splitCollection(t)
+			o, x := testOrigin(), localChecks()
+			start := time.Now()
+			o.Clock = func() time.Time { return instant.Add(Lifetime - remaining + time.Since(start)) }
+			scan := x.Grype
+			x.Grype = func(ctx context.Context, batch []cidelta.IdentityReading) []cidelta.AdvisorySignal {
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Hour):
+					t.Fatal("unbounded supplemental scan")
+				}
+				return scan(ctx, batch)
+			}
+			got, err := o.Supplement(t.Context(), w, s, x)
+			if !errors.Is(err, context.DeadlineExceeded) || len(got.Results) != 0 || time.Since(start) != min(15*time.Minute, remaining) {
+				t.Fatal("expected interruption without publishing", remaining, time.Since(start), err)
+			}
+		})
+	}
+}
