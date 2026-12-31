@@ -28,20 +28,33 @@ func (v Verified) Bind(base, head []byte, now time.Time, disclosedAt string, blo
 	return v.BindStaged(base, head, now, disclosedAt, blocked, "")
 }
 
-// BindStaged also checks the bytes of an explicit local Composer archive
-// directory. No lockfile-provided path is ever passed to the filesystem.
-func (v Verified) BindStaged(base, head []byte, now time.Time, disclosedAt string, blocked LocalBlock, dir string) (Binding, error) {
+// CheckTime is repeated after local inventory checks. A pre-disclosure
+// observation has to be renewed regardless of its original expiry.
+func (v Verified) CheckTime(now time.Time, disclosedAt string) error {
 	s := v.snapshot
 	expires, err := cidelta.ParseUTCInstant(s.ExpiresAt)
-	if err != nil || !now.Before(expires) || timestamp(now) < s.EvaluatedAt || blocked == nil {
-		return Binding{}, errors.New("unusable_sas_snapshot")
+	if err != nil || !now.Before(expires) || timestamp(now) < s.EvaluatedAt {
+		return errors.New("unusable_sas_snapshot")
 	}
 	if disclosedAt != "" {
 		at, err := cidelta.ParseUTCInstant(disclosedAt)
 		if err != nil || at.After(now) || s.StartedAt < disclosedAt {
-			return Binding{}, errors.New("recheck_after_disclosure")
+			return errors.New("recheck_after_disclosure")
 		}
 	}
+	return nil
+}
+
+// BindStaged also checks the bytes of an explicit local Composer archive
+// directory. No lockfile-provided path is ever passed to the filesystem.
+func (v Verified) BindStaged(base, head []byte, now time.Time, disclosedAt string, blocked LocalBlock, dir string) (Binding, error) {
+	if err := v.CheckTime(now, disclosedAt); err != nil {
+		return Binding{}, err
+	}
+	if blocked == nil {
+		return Binding{}, errors.New("local_blocklist_unreadable")
+	}
+	s := v.snapshot
 	byID := map[projectlane.Identity]Result{}
 	for _, r := range s.Results {
 		if a := r.Artifact; a != nil {
@@ -62,6 +75,7 @@ func (v Verified) BindStaged(base, head []byte, now time.Time, disclosedAt strin
 		if s.Ecosystem != cidelta.EcosystemComposer {
 			return Binding{}, errors.New("archives_require_composer")
 		}
+		var err error
 		root, err = os.OpenRoot(dir)
 		if err != nil {
 			return Binding{}, errors.New("unavailable_archive_directory")

@@ -314,7 +314,7 @@ func TestNoImplicitInputs(t *testing.T) {
 			} else {
 				e.policy[k] = "forged"
 			}
-			if _, err := e.runner.responsePolicy(e.write("bad.json", e.policy)); err == nil {
+			if _, err := e.runner.responsePolicy(e.write("bad.json", e.policy), true); err == nil {
 				t.Fatal(fmt.Sprintf("accepted %s", k))
 			}
 		})

@@ -48,7 +48,7 @@ type decision struct {
 	Measurements relais.Measurements `json:"measurements"`
 }
 
-func (r Runner) responsePolicy(path string) (relais.Policy, error) {
+func (r Runner) responsePolicy(path string, requireScripts bool) (relais.Policy, error) {
 	raw, err := read(path, sas.MaxDocument, false)
 	if err != nil {
 		return relais.Policy{}, err
@@ -62,7 +62,7 @@ func (r Runner) responsePolicy(path string) (relais.Policy, error) {
 		return relais.Policy{}, errors.New("use a service inventory and smoke result for verification")
 	}
 	// Omitted execution plans cannot be interpreted as no scripts running.
-	if p.Scripts == nil {
+	if requireScripts && p.Scripts == nil {
 		return relais.Policy{}, errors.New("provide the planned scripts explicitly, including [] for none")
 	}
 	host, err := r.policy()
@@ -155,7 +155,7 @@ func (r Runner) plan(o options) (decision, error) {
 }
 
 func (r Runner) compare(o options) (decision, error) {
-	p, err := r.responsePolicy(o["policy"])
+	p, err := r.responsePolicy(o["policy"], true)
 	if err != nil {
 		return decision{}, err
 	}

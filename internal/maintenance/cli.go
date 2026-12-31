@@ -33,6 +33,8 @@ Only collect contacts public services. Keep the signer separate and pin
 the public key independently. These observations grant no install permission.
 `
 const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosystem <npm|composer>
+       safe audit relais select --project <dir> --policy <policy.json>
+           [--baseline <trusted-inventory.json>] [--bundle <signed.json> --trust <trusted-public.pem>]
        safe audit relais plan --project <dir> --policy <policy.json>
            [--head <candidate-lock>] [--baseline <trusted-inventory.json>]
            [--bundle <signed.json> --trust <trusted-public.pem>]
@@ -224,8 +226,12 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 			return nil, err
 		}
 		return r.inventory(o["project"], o["ecosystem"])
-	case "relais plan":
-		o, err := parse(args, "project policy", "head baseline bundle trust service smoke archives events mitigation")
+	case "relais select", "relais plan":
+		optional := "baseline bundle trust"
+		if command == "relais plan" {
+			optional += " head service smoke archives events mitigation"
+		}
+		o, err := parse(args, "project policy", optional)
 		if err != nil {
 			return nil, err
 		}
@@ -234,6 +240,9 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		}
 		if o["mitigation"] != "" && o["events"] == "" {
 			return nil, errors.New("provide a trusted event record with mitigation evidence")
+		}
+		if command == "relais select" {
+			return r.selectVersions(o)
 		}
 		return r.plan(o)
 	}

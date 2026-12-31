@@ -699,6 +699,10 @@ func (p *planner) finishChanges(timing Timing, ex Exception) {
 // every status, and also when the script belongs to an unchanged package.
 func (p *planner) prepared(target Target, timing Timing) Prepared {
 	pr := Prepared{Reasons: []string{}}
+	var missingFix []string
+	if target.Status == TargetPresent && p.pol.Advisory != "" {
+		missingFix = p.removalGaps()
+	}
 	if len(p.pol.scripts) > 0 {
 		pr.Reasons = append(pr.Reasons, "script_review_required")
 	}
@@ -738,6 +742,11 @@ func (p *planner) prepared(target Target, timing Timing) Prepared {
 	case count[StatusWaiting] > 0:
 		pr.Status = StatusWaiting
 		pr.Reasons = append(pr.Reasons, "release_age_pending")
+	case len(missingFix) > 0:
+		// Elapsed release age can make an update routine. It cannot turn a
+		// still-affected version into a proposed remediation.
+		pr.Status = StatusUnavailable
+		pr.Reasons = append(pr.Reasons, missingFix...)
 	case len(p.pol.scripts) > 0:
 		pr.Status = StatusNeedsReview
 	default:
