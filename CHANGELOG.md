@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.2.0 - 2026-12-31
+
 - Sas mirrors now follow revised announcements and actual disclosures
   for the same approved packages. A new signed outage supersedes a
   previous success even when the notice changes. Hosts retain rollback
