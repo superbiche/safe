@@ -1,11 +1,9 @@
 package pkgaudit
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -98,9 +96,12 @@ func (a *Auditor) SasSignals(ctx context.Context, ecosystem string, items []cide
 	defer cancel()
 	stopRun := context.AfterFunc(a.ctx, cancel)
 	defer stopRun()
-	saved, savedBody, savedPublic := a.ctx, a.bodyInFile, a.publicObservation
-	a.ctx, a.bodyInFile, a.publicObservation = runCtx, true, true
-	defer func() { a.ctx, a.bodyInFile, a.publicObservation = saved, savedBody, savedPublic }()
+	saved, savedOSV := a.ctx, a.sasOSV
+	a.ctx, a.sasOSV = runCtx, newSasOSV(a.sasTransport)
+	defer func() {
+		a.sasOSV.CloseIdleConnections()
+		a.ctx, a.sasOSV = saved, savedOSV
+	}()
 
 	b := &batch{Auditor: a, lane: eco.Name, ecosystem: eco.Receipts, evidence: true, stamps: map[string][]string{}}
 	for _, item := range items {
@@ -226,7 +227,7 @@ func (b *batch) sasRecord(id string, names []string) *sasRecord {
 	if b.ctx.Err() != nil {
 		return lost(recordNotFetched)
 	}
-	raw, err := b.getSaying(nil, osvAPI+"vulns/"+url.PathEscape(id), 8)
+	raw, err := b.readOSV(nil, id)
 	if err != nil {
 		return lost(recordNotFetched)
 	}
@@ -448,17 +449,4 @@ func sasCheck(ecosystem string, items []cidelta.IdentityReading, readings []cide
 		rows[i].Signals = readings[i]
 	}
 	return cidelta.ValidateReadings(ecosystem, rows)
-}
-
-// Bound chunked responses even with older curl versions. Do not embed the
-// buffer, as its ReaderFrom method would skip this limit.
-const maxSasResponse = 16 << 20
-
-type sasOutput struct{ buf *bytes.Buffer }
-
-func (w sasOutput) Write(p []byte) (int, error) {
-	if len(p) > maxSasResponse-w.buf.Len() {
-		return 0, errors.New("oversized public advisory response")
-	}
-	return w.buf.Write(p)
 }
