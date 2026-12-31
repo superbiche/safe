@@ -169,8 +169,9 @@ func (r cancelReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
-// Serialize writers on the directory itself, without a separate lock file.
-func lockDirectory(ctx context.Context, root *os.Root) (*os.File, error) {
+// LockDirectory serializes writers on the directory itself. Close the returned
+// descriptor to release the lock after a read-modify-write.
+func LockDirectory(ctx context.Context, root *os.Root) (*os.File, error) {
 	dir, err := root.Open(".")
 	if err != nil {
 		return nil, err
@@ -230,7 +231,7 @@ func Publish(ctx context.Context, docs []Document) (int, error) {
 		files = append(files, s)
 	}
 	if len(files) > 1 {
-		lock, err := lockDirectory(ctx, files[0].root)
+		lock, err := LockDirectory(ctx, files[0].root)
 		if err != nil {
 			return 0, err
 		}

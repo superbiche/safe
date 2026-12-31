@@ -180,6 +180,50 @@ Read `has_findings` and `coverage_gaps` independently. The shortest
 summary, `checks`, gives priority to blocks, then findings, then missing
 or skipped coverage. A measured archive can still lack scanner results.
 
+### Read a local mirror
+
+The signer can publish multiple results to one directory with `--out-dir`.
+Copy the completed `<bundle_sha256>.dsse.json` files unchanged to a
+local mirror, using a staging name and atomic rename for each transfer.
+Keep a separate mirror for each signing key. Provision the approved
+watchlist and public key independently of this directory and the project.
+The consumer reads local files only. It never needs the signing key.
+
+```bash
+evidence=(--feed /var/lib/sas/mirror --watch /etc/sas/public.json
+          --trust /etc/sas/public.pem)
+safe audit sas verify "${evidence[@]}"
+safe audit relais select "${evidence[@]}" --project /srv/current \
+  --baseline deployed.json --policy response.json
+safe audit relais plan "${evidence[@]}" --project /srv/current \
+  --baseline deployed.json --policy policy.json \
+  --head /srv/candidate/package-lock.json
+```
+
+Each command authenticates every completed report, including history.
+Selection matches the exact ordered watchlist with its platform, ecosystem,
+priority flags and disclosure dates. Signed collection start time decides
+which result wins. A later evaluation breaks a tie. Conflicting snapshots at
+the newest pair of timestamps prevent selection. File order and modification
+times have no bearing on the result.
+
+An outage or a late publication can be the latest result. A host never
+falls back to an earlier success. It stores a private record of the
+verified timestamps and snapshot digest under `sas-feeds/` in safe's data
+directory, indexed by signing key and watch. An older copy, or different
+content at the same timestamps, produces `sas_mirror_rollback_or_conflict`
+in Relais. Refresh the mirror from the signer. An unreadable history needs
+repair from a trusted copy. A first observation, a new key or a changed
+watch cannot detect a newer result withheld by the distributor. Expiry
+and rechecks after disclosure always apply.
+
+Keep the active mirror within 512 directory entries and 128 MiB of signed
+files. Archive history elsewhere. The reader rejects damaged publications
+and symlinks, and can request a retry during rotation. Inspect a specific
+envelope with `--bundle`. That mode verifies only the supplied file and
+neither consults nor advances mirror history. Keep using `--feed` for
+selection, planning and service verification when tracking a mirror.
+
 ## Use the local deployment
 
 Keep the output of the inventory command with the trusted deployment

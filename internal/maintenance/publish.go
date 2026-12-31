@@ -42,6 +42,21 @@ func storeBundle(ctx context.Context, dir string, signed []byte, s sas.Snapshot)
 // Publish once per digest. Retries may reuse identical private bytes.
 // Neither a symlink nor a partial file may replace a complete result.
 func publishFile(ctx context.Context, root *os.Root, name string, content []byte) error {
+	return stageFile(ctx, root, content, func(tmp string) error {
+		err := root.Link(tmp, name)
+		if errors.Is(err, os.ErrExist) {
+			got, readErr := readAt(root, name, int64(len(content)), true)
+			if readErr == nil && bytes.Equal(got, content) {
+				return ctx.Err()
+			}
+		}
+		return err
+	})
+}
+
+// Fully write a private file before either a publish-once link or an atomic
+// replacement of a private state record. Clean up after failed commits too.
+func stageFile(ctx context.Context, root *os.Root, content []byte, commit func(string) error) error {
 	tmp := ".partial-" + rand.Text()
 	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -57,12 +72,5 @@ func publishFile(ctx context.Context, root *os.Root, name string, content []byte
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	err = root.Link(tmp, name)
-	if errors.Is(err, os.ErrExist) {
-		got, readErr := readAt(root, name, int64(len(content)), true)
-		if readErr == nil && bytes.Equal(got, content) {
-			return ctx.Err()
-		}
-	}
-	return err
+	return commit(tmp)
 }

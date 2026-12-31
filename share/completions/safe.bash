@@ -54,11 +54,11 @@ _safe() {
                   collect) words="--watch --archives --socket" ;;
                   keygen) words="--out" ;;
                   sign) words="--watch --input --key --out-dir" ;;
-                  verify) words="--bundle --trust" ;;
+                  verify) words="--bundle --feed --watch --trust" ;;
                   inventory) words="--project --ecosystem --profile" ;;
                   watch) words="--project --ecosystem --head --known-public" ;;
-                  select) words="--project --policy --baseline --bundle --trust" ;;
-                  plan) words="--project --policy --head --baseline --bundle --trust --service --smoke --archives --events --mitigation --deployment --baseline-lock" ;;
+                  select) words="--project --policy --baseline --bundle --feed --watch --trust" ;;
+                  plan) words="--project --policy --head --baseline --bundle --feed --watch --trust --service --smoke --archives --events --mitigation --deployment --baseline-lock" ;;
                 esac
               fi
               ;;
