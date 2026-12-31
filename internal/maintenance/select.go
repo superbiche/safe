@@ -8,7 +8,6 @@ import (
 	"github.com/superbiche/safe/internal/cidelta"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/relais"
-	"github.com/superbiche/safe/internal/reuse"
 	"github.com/superbiche/safe/internal/sas"
 )
 
@@ -79,7 +78,8 @@ func (r Runner) selectVersions(o options) (selection, error) {
 	}
 	var occurrences []cidelta.Archive
 	for _, entry := range entries {
-		if entry.Name == p.Name && entry.Version == p.From && (resident.Profile != reuse.Production || !entry.Dev) {
+		if entry.Name == p.Name && entry.Version == p.From && (resident.Profile == "" || !entry.Dev) &&
+			(p.Ecosystem != cidelta.EcosystemNPM || resident.Locations[entry.Path]) {
 			occurrences = append(occurrences, entry)
 		}
 	}

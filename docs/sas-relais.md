@@ -199,9 +199,12 @@ proposal. No client names, deployment policy, smoke result or local lockfile
 go to the origin.
 
 A dependency listed as optional in an npm lockfile can be absent on disk.
-Relais requires a measured package manifest at every scoped location, even
-when another parent has the same version installed. If npm left a hidden
-lockfile, its recorded origins and integrity values must agree too. Composer
+An installed required copy establishes exposure even if an optional copy
+of the same release is absent elsewhere. If the target is entirely optional,
+Relais requires measured manifests at all its locations. Service verification
+always requires every location of the proposed fix in the deployment.
+If npm left a hidden lockfile, its recorded origins and integrity values
+must agree too. Composer
 must record a `dist` installation with the same archive type, URL, reference
 and checksum as the lock, with files in the standard directory. Generated
 autoload files, empty directories and symbolic links alone do not count.
@@ -228,10 +231,21 @@ observation requires Composer's explicit `dev: false` or npm's
 [hidden lockfile](https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json/#hidden-lockfiles).
 Relais rejects a leftover development package or a missing runtime dependency.
 
+For an npm deployment built with both `--omit=dev` and
+[`--legacy-peer-deps`](https://docs.npmjs.com/cli/v11/using-npm/config/#legacy-peer-deps),
+record `--profile production-legacy-peers` on both inventories. This mode
+ignores peer edges when checking the selected tree. Ordinary runtime
+dependencies remain mandatory. Relais never infers this mode from missing
+packages. To switch profiles, start with a new deployment record.
+
 An omitted package that becomes required enters the comparison even at
-the same version. Before rollout, Relais includes optional packages the
-candidate could install. With `--service` it checks what was actually
-installed. An absent development package cannot prove exposure or a fix.
+the same version. Before rollout, Relais carries forward a measured absence
+only at the same optional npm path with the same lock entry and no new
+required edge. A changed optional entry counts as a possible installation.
+A runtime dependency marked as development-only makes the plan incomplete.
+With `--service` Relais measures the tree again. A previously absent package
+actually installed by the update enters the comparison. An absent
+development package cannot prove exposure or a fix.
 Both full locks still need archive evidence, and origin, integrity,
 blocklist and malware checks still cover omitted entries. Keep those
 packages in the watch and in the staged Composer archives.
@@ -334,8 +348,9 @@ age filtering for fixes. Project settings can lengthen the host's age
 requirement and cannot disable an explicit host enforcement rule.
 
 An early proposal applies only to the same affected package at the same
-location with the named advisory removed across the candidate. A different
-young release keeps its own wait. Existing unrelated advisories on unchanged
+location with the named advisory removed across the proposed deployment.
+Each other young release entering the deployment keeps its own wait.
+Existing unrelated advisories on unchanged
 bytes do not create a decision. List every package whose scripts would run,
 including repeated execution. Use `scripts: []` only for a plan that executes
 none. Review the resulting list together. Malware and local or signed blocks

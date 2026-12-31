@@ -159,3 +159,87 @@ func TestProductionOmissionsAffectExposureAndNeverAuthorizeALock(t *testing.T) {
 		t.Run(name, func(t *testing.T) { test(productionExample(t)) })
 	}
 }
+
+func TestPlanChecksRequiredProductionGraphBeforeOmittingDevelopment(t *testing.T) {
+	e := productionExample(t)
+	head := developmentOnly("1.1.0", "resident")
+	pkgs := head["packages"].(map[string]any)
+	pkgs[""].(map[string]any)["dependencies"].(map[string]string)["tool"] = "1.1.0"
+	tool := map[string]any{"version": "1.1.0", "resolved": archive("tool", "1.1.0"), "integrity": sri("1.1.0"), "dev": true}
+	pkgs["node_modules/tool"] = tool
+	e.args["head"] = e.write("candidate.lock", head)
+	if got := e.expect(relais.StatusIncomplete); !slices.Contains(got.Reasons, "inconsistent_production_graph") {
+		t.Fatal(got)
+	}
+	previous := e.runner.Blocked
+	e.runner.Blocked = func(_, name string) (bool, error) { return name == "tool", nil }
+	e.expect(relais.StatusBlocked)
+	e.runner.Blocked = previous
+	delete(tool, "dev")
+	e.write("candidate.lock", head)
+	if got := e.expect(relais.StatusWaiting); len(got.Changes) != 2 {
+		t.Fatal(got)
+	}
+}
+
+func TestOmittedDevelopmentTargetDoesNotRecommendMitigation(t *testing.T) {
+	e := productionExample(t)
+	e.policy["name"] = "resident"
+	delete(e.policy, "to")
+	delete(e.args, "head")
+	for _, id := range []string{"CVE-2026-0001", "CVE-2026-1234"} {
+		e.policy["advisory"] = id
+		got := e.expect(relais.StatusIncomplete)
+		if got.State != relais.StateOpen || !slices.Contains(got.Reasons, "target_not_installed") {
+			t.Fatal(got)
+		}
+		if id == "CVE-2026-0001" {
+			if got.Mitigation.Status != relais.MitigationNotApplicable {
+				t.Fatal(got.Mitigation)
+			}
+		} else if got.Mitigation.Status != relais.MitigationRecommended || !slices.Contains(got.Mitigation.Reasons, "verify_other_exposure") {
+			t.Fatal(got.Mitigation)
+		}
+	}
+}
+
+func TestProductionLegacyPeersIsExplicitAndBoundToTheService(t *testing.T) {
+	e := productionExample(t)
+	candidate := func(version string) map[string]any {
+		lock := developmentOnly(version, "resident")
+		lock["packages"].(map[string]any)["node_modules/fix"].(map[string]any)["peerDependencies"] = map[string]string{"resident": "^1"}
+		return lock
+	}
+	observe := func(dir, version string) reuse.Resident {
+		t.Helper()
+		e.write(dir+"/package-lock.json", candidate(version))
+		project := e.dir + "/" + dir
+		if _, err := e.runner.inventoryForProfile(project, "npm", "production"); err == nil {
+			t.Fatal("ignored required peer in a standard production deployment")
+		}
+		if _, err := e.runner.inventoryForProfile(project, "composer", "production-legacy-peers"); err == nil {
+			t.Fatal("npm profile accepted for Composer")
+		}
+		return e.run("relais inventory", "--project", project, "--ecosystem", "npm", "--profile", "production-legacy-peers").(reuse.Resident)
+	}
+	base := observe("installed", "1.0.0")
+	if base.Profile != "production-legacy-peers" || base.Packages != 1 {
+		t.Fatal(base)
+	}
+	e.args["baseline"] = e.write("deployment.json", base)
+	e.args["head"] = e.write("candidate.lock", candidate("1.1.0"))
+	if got := e.expect(relais.StatusReady); len(got.Changes) != 1 {
+		t.Fatal(got)
+	}
+	e.deployed("new", "1.1.0")
+	e.args["service"] = e.dir + "/new"
+	deployed := observe("new", "1.1.0")
+	save := func() {
+		e.args["smoke"] = e.write("smoke.json", smoke{SchemaVersion: 1, Outcome: "passed", VerifiedAt: e.now.Format(time.RFC3339), Inventory: deployed})
+	}
+	save()
+	e.expect(relais.StatusEffective)
+	deployed.Profile = "production"
+	save()
+	e.expect(relais.StatusIncomplete)
+}

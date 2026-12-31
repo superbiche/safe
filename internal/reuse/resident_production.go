@@ -18,6 +18,16 @@ import (
 // development needs (npm --omit=dev, composer --no-dev).
 const Production = "production"
 
+// ProductionLegacyPeers identifies npm --omit=dev --legacy-peer-deps.
+// Only an explicit deployment record selects this peer resolution mode.
+const ProductionLegacyPeers = "production-legacy-peers"
+
+// ValidProfile checks the scope of a deployment observation. The empty
+// profile is a full installation.
+func ValidProfile(eco, profile string) bool {
+	return profile == "" || profile == Production || eco == "npm" && profile == ProductionLegacyPeers
+}
+
 // ObserveProduction is ObserveResident for a deployment the caller explicitly
 // declares production-only. The complete production set must be installed and
 // nothing that only development needs. The second result is always false: the
@@ -26,9 +36,9 @@ func ObserveProduction(data, dir, eco string, lock []byte, requiredNPM ...string
 	return observe(data, dir, eco, Production, lock, requiredNPM, nil)
 }
 
-func (p *project) inspectProduction(lock, record []byte) (contents, error) {
+func (p *project) inspectProduction(lock, record []byte, profile string) (contents, error) {
 	if p.ecosystem == "node" {
-		return p.inspectProductionNode(lock, record)
+		return p.inspectProductionNode(lock, record, profile)
 	}
 	c := p.inspect([]string{p.tree})
 	return c, p.checkProductionVendor(c, lock, record)
@@ -141,6 +151,8 @@ type npmPackage struct {
 	key, name                    string
 	version, resolved, integrity string
 	dev, bundled, present        bool
+	optionalOnly, devOptional    bool
+	entry                        json.RawMessage
 
 	dependencies, optional, peers map[string]string
 	peersMeta                     map[string]struct {
@@ -152,10 +164,11 @@ type npmPackage struct {
 }
 
 func readNPMPackage(raw []byte) (*npmPackage, error) {
-	n := &npmPackage{held: map[string]*npmPackage{}}
+	n := &npmPackage{held: map[string]*npmPackage{}, entry: raw}
 	return n, exactMembers(raw, map[string]any{
 		"name": &n.name, "version": &n.version, "resolved": &n.resolved, "integrity": &n.integrity,
 		"dev": &n.dev, "inBundle": &n.bundled,
+		"optional": &n.optionalOnly, "devOptional": &n.devOptional,
 		"dependencies": &n.dependencies, "optionalDependencies": &n.optional,
 		"peerDependencies": &n.peers, "peerDependenciesMeta": &n.peersMeta,
 	})
@@ -171,29 +184,33 @@ func (n *npmPackage) find(name string) *npmPackage {
 	return nil
 }
 
-// complete says whether everything this installed package cannot do without is
-// installed. A peer the lockfile does not have was not asked for.
-func (n *npmPackage) complete() bool {
+// required checks all mandatory edges in the selected install mode. An
+// optional dependency wins over the same name in dependencies. A peer the
+// lockfile does not have was not requested.
+func (n *npmPackage) required(legacyPeers bool, check func(*npmPackage) bool) bool {
 	for name := range n.dependencies {
 		if _, optional := n.optional[name]; optional {
 			continue
 		}
-		if found := n.find(name); found == nil || !found.present {
+		if found := n.find(name); found == nil || !check(found) {
 			return false
 		}
+	}
+	if legacyPeers {
+		return true
 	}
 	for name := range n.peers {
 		if _, optional := n.optional[name]; optional || n.peersMeta[name].Optional {
 			continue
 		}
-		if found := n.find(name); found != nil && !found.present {
+		if found := n.find(name); found != nil && !check(found) {
 			return false
 		}
 	}
 	return true
 }
 
-// lockedNPM reads the packages of a lockfile VerifyTree accepted.
+// lockedNPM links the ordinary node_modules locations of an npm lock.
 func lockedNPM(raw []byte) (root *npmPackage, packages []*npmPackage, err error) {
 	var entries map[string]json.RawMessage
 	if err := exactMembers(raw, map[string]any{"packages": &entries}); err != nil {
@@ -230,13 +247,13 @@ func lockedNPM(raw []byte) (root *npmPackage, packages []*npmPackage, err error)
 
 // The project lane checks identities, origins, hidden entries and commands.
 // Also check the origins that npm recorded for packages it did not install.
-func (p *project) verifyRecordedNPM(lock, record []byte, production bool) (*npmPackage, []*npmPackage, error) {
+func (p *project) verifyRecordedNPM(lock, record []byte, profile string) (*npmPackage, []*npmPackage, error) {
 	omit := []string{"optional"}
-	if production {
+	if profile != "" {
 		omit = append(omit, "dev")
 	}
 	mismatch := errors.New("installed_inventory_mismatch")
-	report, err := projectlane.VerifyTree(lock, p.source, projectlane.Selection{Omit: omit})
+	report, err := projectlane.VerifyTree(lock, p.source, projectlane.Selection{Omit: omit, LegacyPeers: profile == ProductionLegacyPeers})
 	if err != nil {
 		return nil, nil, errors.New("unsupported_npm_layout")
 	}
@@ -256,10 +273,10 @@ func (p *project) verifyRecordedNPM(lock, record []byte, production bool) (*npmP
 
 // A deselected package must really be absent and nothing installed may need
 // it. Check the dependency graph as well as npm's flags.
-func (p *project) inspectProductionNode(lock, record []byte) (contents, error) {
+func (p *project) inspectProductionNode(lock, record []byte, profile string) (contents, error) {
 	var c contents
 	mismatch := errors.New("installed_inventory_mismatch")
-	root, packages, err := p.verifyRecordedNPM(lock, record, true)
+	root, packages, err := p.verifyRecordedNPM(lock, record, profile)
 	if err != nil {
 		return c, err
 	}
@@ -278,6 +295,7 @@ func (p *project) inspectProductionNode(lock, record []byte) (contents, error) {
 			omitted[n.key] = true
 		}
 	}
+	legacy := profile == ProductionLegacyPeers
 	reached := map[*npmPackage]bool{root: true}
 	for queue := []*npmPackage{root}; len(queue) > 0; {
 		n := queue[0]
@@ -288,7 +306,11 @@ func (p *project) inspectProductionNode(lock, record []byte) (contents, error) {
 				queue = append(queue, to)
 			}
 		}
-		for _, names := range []map[string]string{n.dependencies, n.optional, n.peers} {
+		edges := []map[string]string{n.dependencies, n.optional}
+		if !legacy {
+			edges = append(edges, n.peers)
+		}
+		for _, names := range edges {
 			for name := range names {
 				reach(n.find(name))
 			}
@@ -299,7 +321,8 @@ func (p *project) inspectProductionNode(lock, record []byte) (contents, error) {
 			}
 		}
 	}
-	if !root.complete() {
+	installed := func(n *npmPackage) bool { return n.present }
+	if !root.required(legacy, installed) {
 		return c, errors.New("incomplete_production_packages")
 	}
 	for _, n := range packages {
@@ -307,7 +330,7 @@ func (p *project) inspectProductionNode(lock, record []byte) (contents, error) {
 		case !n.present:
 		case !reached[n]:
 			return c, errors.New("development_packages_installed")
-		case !n.complete():
+		case !n.required(legacy, installed):
 			return c, errors.New("incomplete_production_packages")
 		}
 	}

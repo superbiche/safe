@@ -100,3 +100,33 @@ func TestOptionalTargetMustBeMeasuredAtItsLocation(t *testing.T) {
 		})
 	}
 }
+
+func TestAffectedRequiredCopyWithAnUnchangedUninstalledSibling(t *testing.T) {
+	e := setup(t)
+	candidate := func(version string) map[string]any {
+		lock := lockWithOptionalResident(version)
+		pkgs := lock["packages"].(map[string]any)
+		pkgs["node_modules/resident"].(map[string]any)["dependencies"] = map[string]string{"fix": "1.0.0"}
+		pkgs["node_modules/resident/node_modules/fix"] = map[string]any{"version": "1.0.0", "optional": true, "resolved": archive("fix", "1.0.0"), "integrity": sri("1.0.0")}
+		return lock
+	}
+	install := func(dir, version string) any {
+		lock := candidate(version)
+		e.write(dir+"/package-lock.json", lock)
+		e.write(dir+"/node_modules/fix/package.json", map[string]string{"name": "fix", "version": version})
+		e.write(dir+"/node_modules/fix/index.js", "// installed bytes")
+		return e.run("relais inventory", "--project", e.dir+"/"+dir, "--ecosystem", "npm")
+	}
+	e.args["project"] = e.dir + "/old"
+	e.args["baseline"] = e.write("deployment.json", install("old", "1.0.0"))
+	e.args["head"] = e.write("candidate.lock", candidate("1.1.0"))
+	if got := e.selectCandidates(); len(got.Candidates) != 1 || got.Candidates[0].Status != relais.NeedsDelta {
+		t.Fatal(got)
+	}
+	if got := e.expect(relais.StatusReady); len(got.Changes) != 1 || got.Changes[0].Path != "node_modules/fix" {
+		t.Fatal(got)
+	}
+	e.args["service"] = e.dir + "/new"
+	e.args["smoke"] = e.write("smoke.json", map[string]any{"schema_version": 1, "outcome": "passed", "verified_at": e.now.Format(time.RFC3339), "inventory": install("new", "1.1.0")})
+	e.expect(relais.StatusEffective)
+}

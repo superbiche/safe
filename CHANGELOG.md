@@ -6,7 +6,10 @@
   `--omit=dev` and Composer `--no-dev` installations. Relais checks the
   recorded archive origins and compares deployed packages while checking
   both complete locks for malware, blocks and integrity. An absent package
-  becoming required counts as new even at an unchanged version.
+  becoming required counts as new even at an unchanged version. A
+  measured optional absence can carry forward until service verification.
+  For npm deployments built with `--omit=dev --legacy-peer-deps`, record
+  `--profile production-legacy-peers` on both inventories.
 
 - Relais keeps mitigation active when an advisory affects a different
   package or another copy in the project, even if the named package is

@@ -6,9 +6,9 @@ import (
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
-// Deployment says which locked occurrences are physically installed on each
-// side. The absence maps hold exact npm lock paths and come only from measured
-// trees, never from lockfile flags or caller claims.
+// Deployment selects exact lock paths. AbsentBase is measured. Before rollout
+// AbsentHead can project unchanged optional absences from that measurement.
+// Service verification always supplies fresh measurements for the head.
 type Deployment struct {
 	Production             bool
 	AbsentBase, AbsentHead map[string]bool

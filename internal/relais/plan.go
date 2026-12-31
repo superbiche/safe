@@ -909,7 +909,20 @@ func (p *planner) mitigation(target Target, timing Timing, pr Prepared, ef Effec
 	case StatusIncomplete:
 		m.Reasons = append(m.Reasons, "fix_not_verifiable")
 	}
+	unaffected := ""
 	if pr.Status == StatusUnavailable && contains(pr.Reasons, "baseline_not_affected") {
+		unaffected = "baseline_not_affected"
+	}
+	// A measured deployment can omit a development-only target. An
+	// incomplete audit, a different gap or an unmeasured tree cannot
+	// establish that the deployment is unaffected.
+	if pr.Status == StatusIncomplete && p.presence != nil &&
+		!p.presence.Base[projectlane.Identity{Name: p.pol.name, Version: p.pol.From}] &&
+		contains(pr.Reasons, "target_not_installed") &&
+		(len(pr.Reasons) == 1 || len(pr.Reasons) == 2 && contains(pr.Reasons, "target_not_in_deployment")) {
+		unaffected = "target_not_installed"
+	}
+	if unaffected != "" {
 		// The named predecessor is only one part of the deployment. Check
 		// both inventories here. A proposed removal is not a verified removal
 		// in service, and one removed copy can have a resident sibling.
@@ -926,7 +939,7 @@ func (p *planner) mitigation(target Target, timing Timing, pr Prepared, ef Effec
 			}
 		}
 		if !other {
-			m.Status, m.Reasons = MitigationNotApplicable, []string{"baseline_not_affected"}
+			m.Status, m.Reasons = MitigationNotApplicable, []string{unaffected}
 			return m
 		}
 		m.Reasons = append(m.Reasons, "verify_other_exposure")

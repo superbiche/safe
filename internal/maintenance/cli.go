@@ -36,7 +36,7 @@ per-candidate coverage gaps even when the command succeeds.
 For npm only, --socket prefetch uses the shared daily Socket budget.
 Without that option, collection reads cached Socket results only.
 `
-const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosystem <npm|composer> [--profile production]
+const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosystem <npm|composer> [--profile <production|production-legacy-peers>]
        safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>] [--known-public <trusted-npm-watch>]
        safe audit relais select --project <dir> --policy <policy.json>
            [--baseline <trusted-inventory.json>] [--bundle <signed.json> --trust <trusted-public.pem>]
@@ -51,6 +51,8 @@ const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosyst
 Offline observation only. Retain the inventory with the deployment record.
 For npm --omit=dev or Composer --no-dev, use --profile production on
 inventory and pass that inventory as --baseline to select and plan.
+Use production-legacy-peers only for npm --omit=dev --legacy-peer-deps.
+Record the same profile for the tested service.
 For in-place updates keep predeployment from the first plan in the trusted
 smoke result. Use --baseline-lock to use a retained copy outside the cache.
 With no fix or missing evidence, the response clock and mitigation still apply.

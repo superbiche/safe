@@ -42,7 +42,7 @@ type Installation struct {
 }
 
 func ObserveInstallation(data, dir, eco, profile string, lock []byte, requiredNPM ...string) (Installation, error) {
-	if profile != "" && profile != Production {
+	if !ValidProfile(eco, profile) {
 		return Installation{}, errors.New("unsupported_inventory_profile")
 	}
 	var current Installation
@@ -97,13 +97,13 @@ func observe(data, dir, eco, profile string, lock []byte, requiredNPM []string, 
 	// Relais v1 compares npm package-locks and Composer, including nested
 	// packages. Workspace/link layouts are rejected by the archive adapter.
 	var c contents
-	if profile == Production {
-		if c, err = p.inspectProduction(lock, installed); err != nil {
+	if profile != "" {
+		if c, err = p.inspectProduction(lock, installed, profile); err != nil {
 			return zero, false, err
 		}
 	} else {
 		if eco == "npm" && installed != nil {
-			if _, _, err := p.verifyRecordedNPM(lock, installed, false); err != nil {
+			if _, _, err := p.verifyRecordedNPM(lock, installed, profile); err != nil {
 				return zero, false, err
 			}
 		}
@@ -152,7 +152,7 @@ func observe(data, dir, eco, profile string, lock []byte, requiredNPM []string, 
 		return zero, false, errors.New("installed_lockfile_changed")
 	}
 	result := Resident{SchemaVersion: 1, Ecosystem: eco, LockSHA256: expected, ManifestSHA256: m.sum(), Packages: c.packages, Files: len(m.lines), Profile: profile}
-	if profile == Production {
+	if profile != "" {
 		// A receipt of reuse does not say which profile it measured. Only an
 		// explicit deployment baseline vouches for a partial tree.
 		return result, false, nil

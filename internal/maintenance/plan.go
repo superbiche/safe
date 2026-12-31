@@ -36,8 +36,8 @@ func (r Runner) inventory(dir, eco string) (reuse.Resident, error) {
 }
 
 func (r Runner) inventoryForProfile(dir, eco, profile string) (reuse.Resident, error) {
-	if profile != "" && profile != reuse.Production {
-		return reuse.Resident{}, errors.New("use --profile production for an installation without development packages")
+	if !reuse.ValidProfile(eco, profile) {
+		return reuse.Resident{}, errors.New("use --profile production or, for npm with --legacy-peer-deps, production-legacy-peers")
 	}
 	raw, err := lock(dir, eco)
 	if err != nil {
@@ -93,17 +93,24 @@ func (r Runner) responsePolicy(path string, requireScripts bool) (relais.Policy,
 	return p, nil
 }
 
-// Lock membership is insufficient for optional dependencies. Ask reuse for
-// every copy of the exact scoped identity, including nested and aliased ones.
-func targetLocations(entries []cidelta.Archive, p relais.Policy, version, profile string) []string {
+// A required baseline copy proves exposure independently of an optional
+// sibling. Without such an anchor keep requiring every optional target.
+// Service verification always measures every occurrence of the proposed fix.
+func targetLocations(entries []cidelta.Archive, p relais.Policy, version, profile string, baseline bool) []string {
 	if p.Ecosystem != cidelta.EcosystemNPM || p.Name == "" || version == "" {
 		return nil
 	}
-	var paths []string
+	var paths, required []string
 	for _, entry := range entries {
-		if entry.Name == p.Name && entry.Version == version && (profile != reuse.Production || !entry.Dev) {
+		if entry.Name == p.Name && entry.Version == version && (profile == "" || !entry.Dev) {
 			paths = append(paths, entry.Path)
+			if !entry.Optional {
+				required = append(required, entry.Path)
+			}
 		}
+	}
+	if baseline && len(required) > 0 {
+		return required
 	}
 	return paths
 }
@@ -116,7 +123,7 @@ func absentLocations(current reuse.Installation, entries []cidelta.Archive) map[
 	}
 	var absent map[string]bool
 	for _, entry := range entries {
-		if current.Locations[entry.Path] || current.Profile == reuse.Production && entry.Dev {
+		if current.Locations[entry.Path] || current.Profile != "" && entry.Dev {
 			continue
 		}
 		if absent == nil {
@@ -132,7 +139,7 @@ func deploymentInventory(path, eco string) (reuse.Resident, error) {
 	raw, err := read(path, sas.MaxDocument, false)
 	if err != nil || sas.Decode(raw, &previous) != nil || previous.SchemaVersion != 1 || previous.Ecosystem != eco || previous.Files <= 0 ||
 		!inventoryDigest.MatchString(previous.LockSHA256) || !inventoryDigest.MatchString(previous.ManifestSHA256) ||
-		previous.Profile != "" && previous.Profile != reuse.Production {
+		!reuse.ValidProfile(eco, previous.Profile) {
 		return reuse.Resident{}, errors.New("invalid_predeployment_inventory")
 	}
 	return previous, nil
@@ -147,7 +154,7 @@ func (r Runner) baseline(o options, p relais.Policy, base []byte, entries []cide
 			return reuse.Installation{}, "unmeasured", errors.New("resident_inventory_mismatch")
 		}
 	}
-	current, err := reuse.ObserveInstallation(r.Host.Roots.Data, o["project"], p.Ecosystem, previous.Profile, base, targetLocations(entries, p, p.From, previous.Profile)...)
+	current, err := reuse.ObserveInstallation(r.Host.Roots.Data, o["project"], p.Ecosystem, previous.Profile, base, targetLocations(entries, p, p.From, previous.Profile, true)...)
 	if err != nil {
 		return current, "unmeasured", err
 	}
@@ -200,7 +207,7 @@ func (r Runner) service(o options, p *relais.Policy, head []byte, result smoke, 
 	if err != nil {
 		return errors.New("unsupported_inventory")
 	}
-	paths := targetLocations(entries, *p, p.To, profile)
+	paths := targetLocations(entries, *p, p.To, profile, false)
 	if p.Ecosystem == cidelta.EcosystemNPM && len(paths) == 0 {
 		return errors.New("service_target_not_installed")
 	}
@@ -316,7 +323,7 @@ func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events 
 		d.Baseline = provenance
 		deployment.AbsentBase = absentLocations(current, entries)
 	}
-	deployment.Production = d.Resident.Profile == reuse.Production
+	deployment.Production = d.Resident.Profile != ""
 	if o["bundle"] == "" {
 		return incomplete("missing_sas_observation")
 	}
@@ -327,6 +334,22 @@ func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events 
 	d.KeyID, d.Snapshot = verified.KeyID(), verified.Digest()
 	if err := r.service(o, &p, head, result, d.Resident.Profile, &deployment); err != nil {
 		return incomplete(err.Error())
+	}
+	var projectionGap string
+	if o["service"] == "" && p.Ecosystem == cidelta.EcosystemNPM {
+		if o["head"] == "" {
+			deployment.AbsentHead = deployment.AbsentBase
+		} else {
+			deployment.AbsentHead, err = reuse.ProjectNPMOmissions(base, head, d.Resident.Profile, deployment.AbsentBase)
+			if err != nil {
+				// Check both complete locks for malice and integrity even when
+				// the candidate cannot describe a consistent installation.
+				projectionGap = "inconsistent_npm_graph"
+				if deployment.Production {
+					projectionGap = "inconsistent_production_graph"
+				}
+			}
+		}
 	}
 	if restoring {
 		if before.KeyID != d.KeyID {
@@ -348,6 +371,9 @@ func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events 
 	d.Coverage = append(d.Coverage, binding.Delta.Reasons...)
 	input := relais.Input{Policy: p, Delta: binding.Delta, Evidence: binding.Evidence, Now: now, Presence: &binding.Presence,
 		SocketDisabled: r.SocketDisabled != nil && r.SocketDisabled(p.Ecosystem)}
+	if projectionGap != "" {
+		input.LocalGaps = append(input.LocalGaps, projectionGap)
+	}
 	if p.Name != "" {
 		name := p.Name
 		if p.Ecosystem == cidelta.EcosystemComposer {
@@ -359,8 +385,8 @@ func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events 
 		if p.To != "" && !binding.Presence.Head[projectlane.Identity{Name: name, Version: p.To}] {
 			input.LocalGaps = append(input.LocalGaps, "target_not_in_deployment")
 		}
-		d.Coverage = append(d.Coverage, input.LocalGaps...)
 	}
+	d.Coverage = append(d.Coverage, input.LocalGaps...)
 	d.Report, err = relais.Plan(input)
 	if err != nil {
 		return incomplete("unmeasured_comparison")

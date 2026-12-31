@@ -45,7 +45,7 @@ _safe() {
                 if [[ ${COMP_WORDS[2]} == sas ]]; then words="collect keygen sign verify"
                 else words="inventory watch select plan"; fi
               elif [[ $prev == --ecosystem ]]; then words="npm composer"
-              elif [[ $prev == --profile ]]; then words="production"
+              elif [[ $prev == --profile ]]; then words="production production-legacy-peers"
               elif [[ $prev == --socket ]]; then words="prefetch"
               elif [[ $prev == --deployment ]]; then words="in-place"
               elif [[ $prev == --* ]]; then files=1

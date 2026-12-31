@@ -25,7 +25,7 @@ func installationRecord(tree, eco, profile string) (string, []byte, error) {
 	}
 	info, err := os.Lstat(file)
 	if eco == "npm" && errors.Is(err, os.ErrNotExist) {
-		if profile == Production {
+		if profile != "" {
 			return "", nil, errors.New("missing_npm_install_record")
 		}
 		return rel, nil, nil
