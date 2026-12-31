@@ -130,6 +130,8 @@ For split collection, check `sas.supplement` on the scanner as well.
 Check `sas.pack` on the Linux host preparing a disposable collector.
 The `sas.npm-optionals` capability means the host understands companion
 packages in an npm watch. It is a watch format feature.
+Check `sas.installed` for offline comparison of installed manifests
+against a signed npm group.
 
 ```bash
 safe audit help              # also --help or -h
@@ -149,6 +151,7 @@ safe audit sas keygen --out <new-directory>
 safe audit sas sign --watch <public-list> --input <observation> --key <private.pem> [--out-dir <private-directory>]
 safe audit sas verify --bundle <signed-observation> --trust <public.pem>
 safe audit sas verify --feed <mirror-dir> --watch <trusted-public-list> --trust <public.pem>
+safe audit sas installed --tool <name@version> --node-modules <dir> (--bundle <signed-observation> | --feed <mirror-dir> --watch <trusted-public-list>) --trust <public.pem>
 safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>] [--known-public <trusted-npm-watch>]
 safe audit relais inventory --project <dir> --ecosystem npm|composer [--profile <production|production-legacy-peers>]
 safe audit relais select --project <dir> --policy <file> [--baseline <inventory>] [(--bundle <file> | --feed <mirror-dir> --watch <trusted-public-list>) --trust <public.pem>]

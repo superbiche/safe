@@ -53,6 +53,8 @@ completes audit sas sign --watch || fail "completion omits sas sign --watch"
 completes audit sas sign --out-dir || fail "completion omits sas sign --out-dir"
 completes audit relais watch --head || fail "completion omits relais watch --head"
 completes audit sas collect --archives || fail "completion omits sas collect --archives"
+completes audit sas installed --tool || fail "completion omits sas installed --tool"
+completes audit sas installed --node-modules || fail "completion omits sas installed --node-modules"
 completes audit sas collect --socket || fail "completion omits sas collect --socket"
 grep -qx prefetch <<<"$(completed audit sas collect --socket "")" || fail "completion omits sas collect --socket prefetch"
 completes audit relais select --policy || fail "completion omits relais select --policy"
@@ -136,7 +138,8 @@ jq -e --arg version "$audit_version" '
     "relais": true,
     "sas.supplement": true,
     "sas.npm-optionals": true,
-    "sas.pack": true
+    "sas.pack": true,
+    "sas.installed": true
   }
   and .versions == {}
   and .groups == {
@@ -162,7 +165,8 @@ jq -e --arg version "$audit_version" '
     "sas": {
       "supplement": true,
       "npm-optionals": true,
-      "pack": true
+      "pack": true,
+      "installed": true
     }
   }
 ' <<<"$capabilities_json" >/dev/null || fail "capabilities json contract changed"
