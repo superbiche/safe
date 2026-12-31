@@ -1380,6 +1380,9 @@ Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
   under the same local lock before a batch, updating the day's total and Sas
   counts atomically in `socket-prefetch.json` (which remains readable by older
   releases) and releasing a reservation if the hourly quota check denies it.
+  An older writer preserves the total but drops the Sas share. After a
+  downgrade, ordinary prefetch can therefore hold back the reserve again
+  until the next day. The daily limit still applies.
   If another run is still busy or the spending record cannot be read or
   saved, the summary identifies the interruption. No unaccounted scoring
   call is made. Check the cache directory and preserve the day's count

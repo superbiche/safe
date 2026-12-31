@@ -25,7 +25,7 @@ func TestProbeWatchChangeAndPrivacy(t *testing.T) {
 	observe := func() Change {
 		t.Helper()
 		calls = 0
-		change, err := o.probe(t.Context(), w, read)
+		change, err := o.probe(t.Context(), w, probeBudget, read)
 		if err != nil || change.Status != "observed" || !sha256Hex.MatchString(change.Fingerprint) || calls != 1 {
 			t.Fatalf("got %v, %d calls, %v", change, calls, err)
 		}
@@ -48,7 +48,7 @@ func TestProbeWatchChangeAndPrivacy(t *testing.T) {
 	}
 	calls = 0
 	o.Public = func(_, name string) bool { return name != nativeKey }
-	if _, err := o.probe(t.Context(), w, read); err == nil || calls != 0 {
+	if _, err := o.probe(t.Context(), w, probeBudget, read); err == nil || calls != 0 {
 		t.Error("queried registry before checking a protected install key")
 	}
 	if _, err := o.Unavailable(w); err == nil {
@@ -56,7 +56,7 @@ func TestProbeWatchChangeAndPrivacy(t *testing.T) {
 	}
 	o.Public = allowed
 	w.Public[2].DisclosedAt = timestamp(instant.Add(time.Second))
-	if _, err := o.probe(t.Context(), w, read); err == nil || calls != 0 {
+	if _, err := o.probe(t.Context(), w, probeBudget, read); err == nil || calls != 0 {
 		t.Error("queried registry before checking a later entry")
 	}
 }
@@ -75,15 +75,56 @@ func TestProbeStopsWithoutPartialFingerprint(t *testing.T) {
 			calls++
 			return catalog.Hint{RetryAfter: 120}, tc.err
 		}
-		res, err := testOrigin().probe(t.Context(), w, read)
+		res, err := testOrigin().probe(t.Context(), w, probeBudget, read)
 		if err != nil || calls != 1 || res != (Change{SchemaVersion: Schema, Status: tc.status, RetryAfter: 120}) {
 			t.Errorf("bad failure report %v %v, %d requests", res, err, calls)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if _, err = testOrigin().probe(ctx, w, read); !errors.Is(err, context.Canceled) || calls != 1 {
+		if _, err = testOrigin().probe(ctx, w, probeBudget, read); !errors.Is(err, context.Canceled) || calls != 1 {
 			t.Error("ignored caller cancellation")
 		}
+	}
+}
+
+func TestAbsentNameDoesNotHideAnotherPublication(t *testing.T) {
+	w, _ := feedExample(t)
+	missing := true
+	var tag byte
+	get := func() Change {
+		t.Helper()
+		calls := 0
+		got, err := testOrigin().probe(t.Context(), w, probeBudget, func(_ context.Context, _, name string) (catalog.Hint, error) {
+			calls++
+			if name == launcher && missing {
+				return catalog.Hint{}, catalog.ErrUnlisted
+			}
+			return catalog.Hint{Validator: [32]byte{tag}}, nil
+		})
+		if err != nil || calls != 2 || got.Status != "observed" || !sha256Hex.MatchString(got.Fingerprint) {
+			t.Fatalf("absent name stopped detection %v %d %v", got, calls, err)
+		}
+		if missing && got.NotListed != 1 || !missing && got.NotListed != 0 {
+			t.Fatal("incorrect missing name count")
+		}
+		return got
+	}
+	first := get()
+	tag++
+	second := get()
+	missing = false
+	if first.Fingerprint == second.Fingerprint || get().Fingerprint == second.Fingerprint {
+		t.Fatal("missed a publication or reappearance")
+	}
+}
+
+func TestProbeBatchBudgetIsNotAPartialResult(t *testing.T) {
+	w, _ := feedExample(t)
+	res, err := testOrigin().probe(t.Context(), w, 0, func(ctx context.Context, _, _ string) (catalog.Hint, error) {
+		return catalog.Hint{}, ctx.Err()
+	})
+	if err != nil || res != (Change{SchemaVersion: Schema, Status: "unavailable", Reason: "batch_timeout"}) {
+		t.Fatal(res, err)
 	}
 }
 

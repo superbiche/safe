@@ -36,11 +36,11 @@ const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json
        safe audit sas installed --tool <name@version> --node-modules <dir>
            (--bundle <signed.json> | --feed <mirror-dir> --watch <trusted-public-list.json>) --trust <trusted-public.pem>
 
-Probe reads public metadata headers for change detection. Check status
-even on exit 0. Only collect measures releases. Unavailable prepares an
-offline observation of a failed batch with no artifacts or signals.
-Supplement can add a missing Grype batch
-and cached Socket checks before signing. Protect the collector handoff.
+Probe reads public headers sequentially within 30 seconds for the whole
+list. Check status and the not_listed count even on exit 0. Only collect
+measures releases. Unavailable records a failed batch offline with no
+artifacts or signals. Supplement can add a missing Grype batch and
+cached Socket checks before signing. Protect the collector handoff.
 Pack prepares an offline transfer for a disposable Linux collector. Use a
 trusted static build and check the archive digest before extracting it.
 Keep the signer separate and pin the public key independently.

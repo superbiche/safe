@@ -49,6 +49,12 @@ func TestProbeFixedMetadataOnly(t *testing.T) {
 func TestProbeMissingOrAmbiguous(t *testing.T) {
 	f := newFixture(t)
 	c := newCollector(f)
+	for _, status := range []int{404, 410} {
+		f.body(codexPackument, status, []byte("absent name"))
+		if got, err := c.probe(t.Context(), "npm", "@openai/codex"); !errors.Is(err, ErrUnlisted) || got != (Hint{}) {
+			t.Errorf("missing package lost in a general outage %d %v %v", status, got, err)
+		}
+	}
 	for _, h := range []http.Header{
 		nil, {"Etag": {""}}, {"Etag": {"untagged"}}, {"Etag": {`"x", "y"`}}, {"Etag": {`"x"`, `"y"`}},
 		{"Etag": {`"` + strings.Repeat("x", 1024) + `"`}}, {"Last-Modified": {"bad"}},

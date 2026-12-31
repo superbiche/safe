@@ -306,6 +306,12 @@ validators. A change tells the producer to collect. It establishes no
 version, freshness, verdict or permission. Keep a periodic full collection
 even when the fingerprint is unchanged. Caches can delay a change.
 
+Use a small list for priority detection. The sequential requests share a
+30-second limit. If the batch runs out of time, `reason` is `batch_timeout`
+and there is no fingerprint. HTTP 404 and 410 contribute an absence
+marker and increment `not_listed` (omitted at zero). Other names can still
+trigger collection, as can the absent name appearing later.
+
 Read `status` even on exit 0. Only `observed` carries a fingerprint.
 `unavailable` and `rate_limited` stop the batch without a partial result.
 Respect `retry_after_seconds` when present (bounded to one day). A missing

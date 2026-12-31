@@ -52,6 +52,9 @@ func (c collector) probe(ctx context.Context, ecosystem, name string) (Hint, err
 		return Hint{}, ErrUnavailable
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return Hint{}, ErrUnlisted
+	}
 	if resp.StatusCode != http.StatusOK {
 		return Hint{RetryAfter: retrySeconds(resp.Header.Get("Retry-After"), time.Now())}, responseError(resp, "registry")
 	}
