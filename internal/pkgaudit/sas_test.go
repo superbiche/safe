@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,20 @@ import (
 
 	"github.com/superbiche/safe/internal/cidelta"
 )
+
+func TestSasResponseOverLimitFailsEvenWhenStreamed(t *testing.T) {
+	var dst bytes.Buffer
+	source := bytes.NewReader(make([]byte, maxSasResponse+1))
+	if _, err := io.Copy(sasOutput{&dst}, source); err == nil || dst.Len() > maxSasResponse {
+		t.Fatal("oversized response accepted")
+	}
+	d := newDesk(t)
+	d.lists("{}")
+	d.sas("npm", "fine@1.0.0")
+	if d.publicObservation {
+		t.Fatal("collection changed subsequent requests")
+	}
+}
 
 const sasAt = "2026-12-20T10:00:00Z"
 

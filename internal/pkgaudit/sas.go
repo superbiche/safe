@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -97,9 +98,9 @@ func (a *Auditor) SasSignals(ctx context.Context, ecosystem string, items []cide
 	defer cancel()
 	stopRun := context.AfterFunc(a.ctx, cancel)
 	defer stopRun()
-	saved, savedBody := a.ctx, a.bodyInFile
-	a.ctx, a.bodyInFile = runCtx, true
-	defer func() { a.ctx, a.bodyInFile = saved, savedBody }()
+	saved, savedBody, savedPublic := a.ctx, a.bodyInFile, a.publicObservation
+	a.ctx, a.bodyInFile, a.publicObservation = runCtx, true, true
+	defer func() { a.ctx, a.bodyInFile, a.publicObservation = saved, savedBody, savedPublic }()
 
 	b := &batch{Auditor: a, lane: eco.Name, ecosystem: eco.Receipts, evidence: true, stamps: map[string][]string{}}
 	for _, item := range items {
@@ -448,4 +449,17 @@ func sasCheck(ecosystem string, items []cidelta.IdentityReading, readings []cide
 		rows[i].Signals = readings[i]
 	}
 	return cidelta.ValidateReadings(ecosystem, rows)
+}
+
+// Bound chunked responses even with older curl versions. Do not embed the
+// buffer, as its ReaderFrom method would skip this limit.
+const maxSasResponse = 16 << 20
+
+type sasOutput struct{ buf *bytes.Buffer }
+
+func (w sasOutput) Write(p []byte) (int, error) {
+	if len(p) > maxSasResponse-w.buf.Len() {
+		return 0, errors.New("oversized public advisory response")
+	}
+	return w.buf.Write(p)
 }

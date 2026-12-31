@@ -81,6 +81,9 @@ var (
 	// ErrMetadata: the registry's answer is malformed, ambiguous, for another
 	// package, or does not establish the release (unlisted, no time, future).
 	ErrMetadata = errors.New("registry metadata refused")
+	// ErrUnlisted is a successful metadata lookup with the requested
+	// version still absent, distinct from a network or parsing failure.
+	ErrUnlisted = fmt.Errorf("%w: release not listed", ErrMetadata)
 	// ErrUnsupported: the release exists but the collector does not handle it
 	// (no eligible stable release, a deprecated version, an unsupported source
 	// or digest kind).
@@ -181,7 +184,7 @@ func (c collector) lookup(ctx context.Context, req Request, now time.Time) (Rele
 func choose(doc releases.Document, eco projectlane.Ecosystem, asked string, now time.Time, opts projectlane.LatestOptions) (string, error) {
 	if asked != "" {
 		if !doc.Listed[asked] {
-			return "", fail(ErrMetadata, "the registry does not list %s", asked)
+			return "", fail(ErrUnlisted, "the registry does not list %s", asked)
 		}
 		if doc.Withdrawn[asked] {
 			return "", fail(ErrUnsupported, "%s is deprecated by its author", asked)
@@ -529,8 +532,16 @@ func (c collector) digest(ctx context.Context, source string, policy redirectPol
 			if c.stage != nil {
 				writers = append(writers, c.stage)
 			}
-			if err := copyBounded(io.MultiWriter(writers...), resp.Body, maxArchive); err != nil {
+			limited := &io.LimitedReader{R: resp.Body, N: maxArchive + 1}
+			n, err := io.Copy(io.MultiWriter(writers...), limited)
+			if err != nil {
 				return sums{}, bodyFailure(actx, err, "archive")
+			}
+			if n > maxArchive {
+				return sums{}, bodyFailure(actx, errTooLarge, "archive")
+			}
+			if n == 0 {
+				return sums{}, fail(ErrIntegrity, "empty archive")
 			}
 			return sums{h1.Sum(nil), h256.Sum(nil), h512.Sum(nil)}, nil
 		case resp.StatusCode >= 300 && resp.StatusCode < 400:

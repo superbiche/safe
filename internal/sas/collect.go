@@ -46,6 +46,26 @@ func priority(t Target) int {
 	}
 }
 
+// Keep registry responses and local filenames out of public evidence.
+func releaseGap(err error) string {
+	switch {
+	case errors.Is(err, catalog.ErrUnlisted):
+		return "release_not_listed"
+	case errors.Is(err, catalog.ErrUnavailable):
+		return "registry_or_archive_unavailable"
+	case errors.Is(err, catalog.ErrIntegrity):
+		return "archive_integrity_mismatch"
+	case errors.Is(err, catalog.ErrUnsupported):
+		return "unsupported_release"
+	case errors.Is(err, catalog.ErrMetadata):
+		return "unverified_registry_metadata"
+	case errors.Is(err, catalog.ErrStage):
+		return "unverified_staged_archive"
+	default:
+		return "release_unavailable_or_unverified"
+	}
+}
+
 func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 	start := o.Clock().UTC()
 	if err := w.Check(start, o.Public); err != nil {
@@ -75,7 +95,7 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 				r := &s.Results[i]
 				a, err := o.lookup(ctx, w.Ecosystem, r.Request, start)
 				if err != nil || !a.valid(w.Ecosystem, r.Request, start) {
-					r.Gap = "release_unavailable_or_unverified"
+					r.Gap = releaseGap(err)
 					continue
 				}
 				r.Artifact = &a

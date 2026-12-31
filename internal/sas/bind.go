@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/superbiche/safe/internal/cidelta"
@@ -164,7 +165,16 @@ func (v Verified) Report(policy projectlane.ReleasePolicy, blocked LocalBlock) (
 	if v.digest == "" || blocked == nil || policy.CooldownDays < 0 || policy.CooldownDays > projectlane.MaxCooldownDays {
 		return Report{}, errors.New("invalid observation or policy")
 	}
-	report := Report{SchemaVersion: Schema, Mode: "observer", KeyID: v.keyID, Digest: v.digest, HostPolicy: policy, Snapshot: v.snapshot}
+	// A consumer may annotate a report. Never share mutable fields of
+	// the verified statement with code that can later bind a project.
+	body, err := canonical(v.snapshot)
+	if err != nil || Digest(body) != v.digest {
+		return Report{}, errors.New("changed verified observation")
+	}
+	report := Report{SchemaVersion: Schema, Mode: "observer", KeyID: v.keyID, Digest: v.digest, HostPolicy: policy}
+	if err := json.Unmarshal(body, &report.Snapshot); err != nil {
+		return Report{}, err
+	}
 	for _, r := range v.snapshot.Results {
 		c := Candidate{Name: r.Request.Name, Version: r.Request.Version, Checks: r.Gap}
 		if a := r.Artifact; a != nil {
@@ -184,8 +194,13 @@ func (v Verified) Report(policy projectlane.ReleasePolicy, blocked LocalBlock) (
 }
 
 func coverage(s cidelta.SignalReadings, blocked bool) string {
+	for _, advisories := range [][]cidelta.AdvisoryHit{s.OSV.Advisories, s.Grype.Advisories} {
+		if slices.ContainsFunc(advisories, func(hit cidelta.AdvisoryHit) bool { return hit.Malware }) {
+			return "blocked"
+		}
+	}
 	switch {
-	case blocked || s.Blocklist.Matched:
+	case blocked || s.Blocklist.Matched || slices.Contains(s.Socket.Reasons, cidelta.SocketKnownMalware):
 		return "blocked"
 	case s.OSV.Status != cidelta.CoverageComplete || s.Grype.Status != cidelta.CoverageComplete || s.Socket.Status != cidelta.CoverageComplete || s.Blocklist.Status != cidelta.CoverageComplete:
 		return "incomplete"

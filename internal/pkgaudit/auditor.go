@@ -69,7 +69,8 @@ type Auditor struct {
 	ownHelper bool
 	// bodyInFile keeps what is asked out of the arguments of curl, whatever
 	// its size.
-	bodyInFile bool
+	bodyInFile        bool
+	publicObservation bool // limit public advisory responses read for Sas
 
 	// request is curl, unless a test answers in its place.
 	request func(stderr io.Writer, args ...string) ([]byte, error)
@@ -213,9 +214,15 @@ func (a *Auditor) downloadURL(address string, args ...string) ([]byte, error) {
 
 // curl runs one request and gives what the server answered.
 func (a *Auditor) curl(stderr io.Writer, args ...string) ([]byte, error) {
+	if a.publicObservation {
+		args = append([]string{"-q", "--proto", "=https", "--max-filesize", strconv.Itoa(maxSasResponse)}, args...)
+	}
 	cmd := a.host.Command(a.ctx, "curl", args...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, stderr
+	if a.publicObservation {
+		cmd.Stdout = sasOutput{&out}
+	}
 	err := cmd.Run()
 	return out.Bytes(), err
 }

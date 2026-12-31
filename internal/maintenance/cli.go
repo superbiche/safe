@@ -168,9 +168,9 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		if err != nil {
 			return nil, err
 		}
-		var w sas.Watch
 		raw, err := read(o["watch"], sas.MaxDocument, false)
-		if err != nil || sas.Decode(raw, &w) != nil {
+		w, parseErr := sas.ParseWatch(raw)
+		if err != nil || parseErr != nil {
 			return nil, errors.New("invalid public watchlist")
 		}
 		if err = w.Check(r.Origin.Clock(), r.Origin.Public); err != nil {

@@ -26,7 +26,7 @@ const (
 	Policy      = "public-archive-v1"
 	Lifetime    = 6 * time.Hour
 	MaxDocument = 8 << 20
-	maxTargets  = 256
+	maxTargets  = 1024
 )
 
 // Watch is an origin's explicit public list. An empty version asks for the
@@ -36,6 +36,30 @@ type Watch struct {
 	Ecosystem     string   `json:"ecosystem"`
 	Platform      string   `json:"platform"`
 	Public        []Target `json:"public"`
+}
+
+// ParseWatch accepts an explicit false from watchlist generators. Use a
+// pointer only on input to distinguish absence from null. The canonical
+// signed representation continues to omit a false priority.
+func ParseWatch(raw []byte) (Watch, error) {
+	var input struct {
+		SchemaVersion int    `json:"schema_version"`
+		Ecosystem     string `json:"ecosystem"`
+		Platform      string `json:"platform"`
+		Public        []struct {
+			Target
+			Priority *bool `json:"priority,omitempty"`
+		} `json:"public"`
+	}
+	if err := Decode(raw, &input); err != nil {
+		return Watch{}, err
+	}
+	w := Watch{SchemaVersion: input.SchemaVersion, Ecosystem: input.Ecosystem, Platform: input.Platform}
+	for _, entry := range input.Public {
+		entry.Target.Priority = entry.Priority != nil && *entry.Priority
+		w.Public = append(w.Public, entry.Target)
+	}
+	return w, nil
 }
 
 type Target struct {
@@ -193,7 +217,13 @@ func (s Snapshot) Validate(now time.Time, public Public) error {
 	var readings []cidelta.IdentityReading
 	seen := map[projectlane.Identity]Result{}
 	for _, r := range s.Results {
-		if r.Gap == "release_unavailable_or_unverified" && r.Artifact == nil && r.Signals == nil {
+		if r.Artifact == nil && r.Signals == nil {
+			switch r.Gap {
+			case "release_not_listed", "registry_or_archive_unavailable", "archive_integrity_mismatch",
+				"unsupported_release", "unverified_registry_metadata", "unverified_staged_archive", "release_unavailable_or_unverified":
+			default:
+				return errors.New("unknown release gap")
+			}
 			continue
 		}
 		if r.Gap != "" || r.Artifact == nil || r.Signals == nil || !r.Artifact.valid(s.Ecosystem, r.Request, checked) {
