@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/superbiche/safe/internal/strictjson"
@@ -19,6 +20,8 @@ type Resident struct {
 	ManifestSHA256 string `json:"manifest_sha256"`
 	Packages       int    `json:"packages"`
 	Files          int    `json:"files"`
+	// Profile is empty for a full tree. The two never compare equal.
+	Profile string `json:"profile,omitempty"`
 }
 
 // ObserveResident inspects the installed tree using reuse's inventory and
@@ -28,6 +31,10 @@ type Resident struct {
 // Optional dependencies may legitimately be absent from an otherwise valid
 // tree. Reuse itself has no such location requirement.
 func ObserveResident(data, dir, eco string, lock []byte, requiredNPM ...string) (Resident, bool, error) {
+	return observe(data, dir, eco, "", lock, requiredNPM)
+}
+
+func observe(data, dir, eco, profile string, lock []byte, requiredNPM []string) (Resident, bool, error) {
 	var zero Resident
 	dir, err := filepath.Abs(dir)
 	if err == nil {
@@ -75,7 +82,14 @@ func ObserveResident(data, dir, eco string, lock []byte, requiredNPM ...string) 
 	}
 	// Relais v1 compares npm package-locks and Composer, including nested
 	// packages. Workspace/link layouts are rejected by the archive adapter.
-	c := p.inspect([]string{p.tree})
+	var c contents
+	if profile == Production {
+		if c, err = p.inspectProduction(lock); err != nil {
+			return zero, false, err
+		}
+	} else {
+		c = p.inspect([]string{p.tree})
+	}
 	if c.problem != "" {
 		return zero, false, errors.New("installed_inventory_mismatch")
 	}
@@ -85,7 +99,11 @@ func ObserveResident(data, dir, eco string, lock []byte, requiredNPM ...string) 
 	required := requiredNPM
 	if eco == "composer" {
 		var parsed composerLock
-		if readJSON(lockPath, &parsed) != nil || len(parsed.Dev) > 0 && !c.dev || len(parsed.Packages)+len(parsed.Dev) != c.packages {
+		err := readJSON(lockPath, &parsed)
+		if profile == Production {
+			parsed.Dev = nil // inspectProduction refused every one that is installed
+		}
+		if err != nil || len(parsed.Dev) > 0 && !c.dev || len(parsed.Packages)+len(parsed.Dev) != c.packages {
 			return zero, false, errors.New("incomplete_composer_inventory")
 		}
 		if len(c.skipped) != 0 {
@@ -94,10 +112,8 @@ func ObserveResident(data, dir, eco string, lock []byte, requiredNPM ...string) 
 		// The public archive observer covers standard vendor/name packages.
 		// A lock plus generated files in vendor/composer cannot establish
 		// that a package directory still contains any of its own bytes.
-		for _, group := range [][]composerPackage{parsed.Packages, parsed.Dev} {
-			for _, pkg := range group {
-				required = append(required, pkg.Name)
-			}
+		for _, pkg := range slices.Concat(parsed.Packages, parsed.Dev) {
+			required = append(required, pkg.Name)
 		}
 	}
 	m, err := readManifest(c.base, c.items, c.caches)
@@ -110,7 +126,12 @@ func ObserveResident(data, dir, eco string, lock []byte, requiredNPM ...string) 
 	if sum, err := hashFile(lockPath); err != nil || sum != expected {
 		return zero, false, errors.New("installed_lockfile_changed")
 	}
-	result := Resident{SchemaVersion: 1, Ecosystem: eco, LockSHA256: expected, ManifestSHA256: m.sum(), Packages: c.packages, Files: len(m.lines)}
+	result := Resident{SchemaVersion: 1, Ecosystem: eco, LockSHA256: expected, ManifestSHA256: m.sum(), Packages: c.packages, Files: len(m.lines), Profile: profile}
+	if profile == Production {
+		// A receipt of reuse does not say which profile it measured. Only an
+		// explicit deployment baseline vouches for a partial tree.
+		return result, false, nil
+	}
 	state, record, _ := compare(baselinePath(data+"/install/reuse", dir, p.ecosystem), m, expected, c.caches)
 	return result, state == matched && record.Source == dir, nil
 }
