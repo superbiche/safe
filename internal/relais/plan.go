@@ -865,8 +865,23 @@ func (p *planner) mitigation(target Target, timing Timing, pr Prepared, ef Effec
 		m.Reasons = append(m.Reasons, "fix_not_verifiable")
 	}
 	if pr.Status == StatusUnavailable && contains(pr.Reasons, "baseline_not_affected") {
-		m.Status, m.Reasons = MitigationNotApplicable, []string{"baseline_not_affected"}
-		return m
+		// The named predecessor is only one part of the deployment. Check
+		// both inventories here. A proposed removal is not a verified removal
+		// in service, and one removed copy can have a resident sibling.
+		root, known := p.ac.classOf(p.pol.Advisory)
+		candidate := identity{p.pol.name, p.pol.To}
+		other := false
+		for id, reading := range p.idx {
+			if id != candidate && known && p.carries(reading, root) {
+				other = true
+				break
+			}
+		}
+		if !other {
+			m.Status, m.Reasons = MitigationNotApplicable, []string{"baseline_not_affected"}
+			return m
+		}
+		m.Reasons = append(m.Reasons, "verify_other_exposure")
 	}
 	if target.Status != TargetPresent || pr.Status == StatusUnavailable {
 		m.Reasons = append(m.Reasons, "fix_unavailable")

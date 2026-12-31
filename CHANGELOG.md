@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Relais keeps mitigation active when an advisory affects a different
+  package or another copy in the project, even if the named package is
+  unaffected.
+
 - Relais checks the actual npm locations of optional dependencies and
   requires measured files in each Composer package directory. A missing
   package cannot satisfy a service check through a matching lockfile.

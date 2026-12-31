@@ -301,7 +301,10 @@ A successful process exit means a report was written. Inspect `status`,
 Right after disclosure a database may still lack the advisory. A report of
 `advisory_not_observed` keeps the response open. Collect again when the
 record is available. If the proposed version is still affected, keep
-mitigation in place and look for another fix. A ready proposal leaves
+mitigation in place and look for another fix. A named predecessor can
+be unaffected while another package carries the same advisory under an
+alias. In that case `verify_other_exposure` recommends mitigation pending
+a check of the deployment. A ready proposal leaves
 the response open. Missing or expired evidence never changes the ordinary
 local install path. Invalid arguments or unusable inputs to the verification
 command return a nonzero exit.

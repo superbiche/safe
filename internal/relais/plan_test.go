@@ -265,6 +265,46 @@ func TestOtherYoungChangeWaitsIndependently(t *testing.T) {
 	has(t, "mitigation", rep.Mitigation.Reasons, "fix_not_before_deadline")
 }
 
+func TestMitigationCoversAnAdvisoryBeyondTheNamedPackage(t *testing.T) {
+	for _, tier := range []string{TierImmediate, TierEmergency} {
+		for _, removeCopy := range []bool{false, true} {
+			name := tier
+			if removeCopy {
+				name += "/one_of_two_copies_removed"
+			}
+			t.Run(name, func(t *testing.T) {
+				s := fixScenario()
+				if tier == TierImmediate {
+					s = immediateScenario("", "2026-01-08T06:00:00Z")
+				}
+				s.policy.Advisory = "DEMO-2026-9999"
+				other := "demo-fork@1.0.0"
+				s.resident("node_modules/demo-fork", other, hit("DEMO-2026-9998", "high", s.policy.Advisory))
+				if removeCopy {
+					s.base["node_modules/demo-parent/node_modules/demo-fork"] = other
+				}
+				rep := s.plan(t)
+				eq(t, "state", rep.State, StateOpen)
+				eq(t, "status", rep.Status, StatusUnavailable)
+				has(t, "reason", rep.Prepared.Reasons, "baseline_not_affected")
+				eq(t, "exception", rep.Exception.Status, ExceptionIneligible)
+				eq(t, "mitigation", rep.Mitigation.Status, MitigationRecommended)
+				has(t, "mitigation reason", rep.Mitigation.Reasons, "verify_other_exposure")
+			})
+		}
+	}
+}
+
+func TestAdvisoryOnlyOnANewCandidateDoesNotClaimExistingExposure(t *testing.T) {
+	s := fixScenario()
+	s.policy.Advisory = "DEMO-2026-9999"
+	s.reading("demo-child@2.0.1", youngPub, hit(s.policy.Advisory, "low"))
+	rep := s.plan(t)
+	eq(t, "state", rep.State, StateOpen)
+	eq(t, "mitigation", rep.Mitigation.Status, MitigationNotApplicable)
+	eq(t, "exception", rep.Exception.Status, ExceptionIneligible)
+}
+
 func TestExceptionRefused(t *testing.T) {
 	cases := map[string]struct {
 		edit   func(*scenario)
