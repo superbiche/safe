@@ -156,3 +156,25 @@ func TestOfflineFailureSupersedesSuccess(t *testing.T) {
 		t.Fatal("outage masked by older success", err)
 	}
 }
+
+// The same registry validator can stand for distinct package names. Keep
+// both the position and the distinction between presence and absence.
+func TestProbeAbsenceIsBoundToTheName(t *testing.T) {
+	w, _ := feedExample(t)
+	fingerprint := func(absent string) string {
+		t.Helper()
+		change, err := testOrigin().probe(t.Context(), w, probeBudget, func(_ context.Context, _, name string) (catalog.Hint, error) {
+			if name == absent {
+				return catalog.Hint{}, catalog.ErrUnlisted
+			}
+			return catalog.Hint{}, nil
+		})
+		if err != nil || change.NotListed != 1 || change.Status != "observed" {
+			t.Fatalf("probe = %#v, %v", change, err)
+		}
+		return change.Fingerprint
+	}
+	if fingerprint(w.Public[0].Name) == fingerprint(w.Public[1].Name) {
+		t.Error("moving an absence between names did not trigger a new collection")
+	}
+}
