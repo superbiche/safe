@@ -25,6 +25,12 @@ func Observe(opts Options) (Report, error) {
 // against a signed snapshot. The standalone observer has no such input. The
 // original locks, their digests and their change keys are never rewritten.
 func ObserveWithArchives(opts Options, measured map[Archive]string) (Report, error) {
+	return observe(opts, measured, nil)
+}
+
+// observe checks the full locks. A deployment narrows only the comparison
+// that follows; nil compares every locked occurrence.
+func observe(opts Options, measured map[Archive]string, deployment *Deployment) (Report, error) {
 	evalTime, err := ParseUTCInstant(opts.EvaluatedAt)
 	if err != nil {
 		return Report{}, fmt.Errorf("evaluated_at: %w", err)
@@ -162,8 +168,17 @@ func ObserveWithArchives(opts Options, measured map[Archive]string) (Report, err
 		}
 	}
 
+	baseCompared, headCompared := baseParsed, headParsed
+	if deployment != nil {
+		if err := deployment.check(baseParsed, headParsed); err != nil {
+			return Report{}, err
+		}
+		baseCompared = baseParsed.deployed(*deployment, false)
+		headCompared = headParsed.deployed(*deployment, true)
+	}
+
 	// Compute deterministic occurrence diff.
-	changes, removed := diffOccurrences(baseParsed, headParsed)
+	changes, removed := diffOccurrences(baseCompared, headCompared)
 	report.Removed = removed
 
 	// Bind optional trusted CI evidence.
@@ -205,6 +220,9 @@ func ObserveWithArchives(opts Options, measured map[Archive]string) (Report, err
 				id := projectlane.Identity{Name: ev.Identities[i].Name, Version: ev.Identities[i].Version}
 				evidenceIndex[id] = &ev.Identities[i]
 			}
+			if deployment != nil && (omittedUnread(baseParsed, baseCompared, evidenceIndex) || omittedUnread(headParsed, headCompared, evidenceIndex)) {
+				topUnmeasured = append(topUnmeasured, "omitted_identity_missing_from_evidence")
+			}
 			if !snapshotComparable {
 				report.Evidence.Reasons = []string{"advisory_snapshot_mismatch"}
 				topUnmeasured = append(topUnmeasured, "advisory_snapshot_mismatch")
@@ -215,7 +233,7 @@ func ObserveWithArchives(opts Options, measured map[Archive]string) (Report, err
 	// Evaluate every introduced occurrence deterministically.
 	for _, ch := range changes {
 		row, rowUnmeasured, rowAdverse := evaluateOccurrence(
-			ch, evalTime, baseParsed, headParsed, opts.EvidenceProvided, evidenceBound, snapshotComparable, evidenceIndex,
+			ch, evalTime, baseCompared, headCompared, opts.EvidenceProvided, evidenceBound, snapshotComparable, evidenceIndex,
 		)
 		report.Introduced = append(report.Introduced, row)
 		topUnmeasured = append(topUnmeasured, rowUnmeasured...)

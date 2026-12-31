@@ -10,10 +10,12 @@ import (
 // Its key is the location, never just the package name.
 type Archive struct {
 	Path, Name, Version, Source, Integrity string
+	// Dev is the lockfile's own development-only flag for this location.
+	Dev bool
 }
 
 func (o lockOccurrence) archive() Archive {
-	return Archive{Path: o.Path, Name: o.Name, Version: o.Version, Source: o.SafeSource, Integrity: o.Integrity}
+	return Archive{Path: o.Path, Name: o.Name, Version: o.Version, Source: o.SafeSource, Integrity: o.Integrity, Dev: o.Dev}
 }
 
 func (p parsedLockfile) attachDigests(measured map[Archive]string) {
