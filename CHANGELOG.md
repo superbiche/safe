@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `safe audit sas collect` can query OSV in a minimal worker without
+  `curl`. A separate trusted scanner can run `safe audit sas supplement`
+  before signing to fill a missing Grype batch, read local Socket scores
+  and check its blocklist. The original archive identities, OSV readings
+  and expiry stay fixed. Only explicit npm `--socket prefetch` can spend
+  Socket quota.
+
 - `safe audit sas verify` and `safe audit relais select` and `plan` accept
   `--feed DIR --watch FILE --trust KEY`. Hosts read the newest signed
   observation for their exact watch from a local mirror. A newer outage

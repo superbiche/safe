@@ -105,6 +105,47 @@ the same operation when a late artifact becomes public. A dedicated list
 for the response keeps routine work off its critical path. These commands
 run once per invocation. They install no background watcher.
 
+### Split collection and scanning
+
+A minimal cluster worker can run `sas collect` with the public list and
+the system's trusted CA certificates. It reads the registry, archive and
+OSV over HTTPS without `curl`. The registry and archive connections are
+direct. OSV uses the operator's `install.network` proxy settings. On Linux
+the Go certificate loader also reads system certificate directories when a
+custom CA file is configured. Give the worker no signing key, deployment credentials
+or client files. A worker without Grype or a Socket score reports those gaps.
+Keep the large Grype database and any Socket credentials on a trusted scanner.
+
+Transfer the unsigned observation directly to the scanner through an
+authenticated channel that protects its integrity. Use the same independently
+approved public list there. **An unsigned file from the mirror or a project
+is unsafe input.** The scanner checks scope and freshness and relies on the
+collector for what it measured.
+
+```bash
+# On the collector
+safe audit sas collect --watch public.json > collected.json
+
+# After protected transfer to the scanner
+safe audit sas supplement --watch public.json --input collected.json > observation.json
+```
+
+The second step works offline with a local Grype database and Socket cache.
+If the whole Grype batch is missing and contains no findings, it checks
+the resolved releases together. A partial batch stays intact so a comparison
+never mixes two databases. The scanner can add blocklist or Socket findings.
+It preserves previous adverse signals. A Socket check skipped by the
+collector stays skipped only when the scanner also disables it. A required
+check without a result stays missing. For npm only, add `--socket prefetch`
+on the scanner to request missing or skipped scores within its shared daily budget.
+Use one scanner for that budget. Other hosts have separate counters.
+
+Archive identities, OSV results, collection start and expiry stay fixed.
+Only a change in evidence updates the evaluation time. Repeat collection
+for an absent archive, an OSV gap or an expired report. Pass **only the final
+observation** to the offline signer through the same protected handoff.
+Publish only the signed output. Consumers still need the trusted public key.
+
 ### Composer archives
 
 Many Composer locks leave `dist.shasum` empty. A commit identifies a

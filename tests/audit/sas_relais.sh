@@ -75,9 +75,19 @@ jq 'del(.packages[0]["notification-url"])' 1.1.0/composer.lock > ambiguous.lock
 reject relais watch --project 1.0.0 --ecosystem composer --head ambiguous.lock
 echo "ok - local watch draft from both locks contains only the two exact public releases"
 sas keygen --out signing > key-info.json
+sas supplement --watch watch.json --input observation.json > supplemented.json
+jq -e --slurpfile first observation.json '. == $first[0]' supplemented.json >/dev/null
+reject sas supplement --watch draft.json --input observation.json
+jq '.public |= reverse' watch.json > other-watch.json
+reject sas supplement --watch other-watch.json --input observation.json
+reject sas supplement --watch watch.json --input observation.json --key signing/private.pem
+reject sas supplement --watch watch.json --input observation.json --socket prefetch
+jq '.unexpected=true' observation.json > malformed.json
+reject sas supplement --watch watch.json --input malformed.json
+echo "ok - offline supplement preserves complete evidence and rejects mismatched scope, key and quota requests"
 reject sas sign --input observation.json --key signing/private.pem --watch draft.json
 reject sas keygen --out signing
-sas sign --input observation.json --key signing/private.pem --watch watch.json > snapshot.json
+sas sign --input supplemented.json --key signing/private.pem --watch watch.json > snapshot.json
 publish=(--key signing/private.pem --watch watch.json --out-dir results)
 sas sign --input observation.json "${publish[@]}" > first.json
 jq -e '.availability=="all" and .requested==2 and .observed==2' first.json >/dev/null

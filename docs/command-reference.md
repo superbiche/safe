@@ -139,6 +139,7 @@ safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [
 safe audit tools-scan [--publish [--out <file>]] [--host <name>]
 safe audit socket-prefetch [<project>...]
 safe audit sas collect --watch <public-list> [--archives <composer-dir>] [--socket prefetch]
+safe audit sas supplement --watch <public-list> --input <trusted-observation> [--socket prefetch]
 safe audit sas keygen --out <new-directory>
 safe audit sas sign --watch <public-list> --input <observation> --key <private.pem> [--out-dir <private-directory>]
 safe audit sas verify --bundle <signed-observation> --trust <public.pem>

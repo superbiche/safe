@@ -25,19 +25,23 @@ import (
 )
 
 const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json> [--archives <private-composer-dir>] [--socket prefetch]
+       safe audit sas supplement --watch <trusted-public-list.json> --input <trusted-observation.json> [--socket prefetch]
        safe audit sas keygen --out <new-private-directory>
        safe audit sas sign --watch <trusted-public-list.json> --input <observation.json> --key <private.pem> [--out-dir <private-directory>]
        safe audit sas verify --bundle <signed.json> --trust <trusted-public.pem>
        safe audit sas verify --feed <mirror-dir> --watch <trusted-public-list.json> --trust <trusted-public.pem>
 
-Only collect contacts public services. Keep the signer separate and pin
-the public key independently. These observations grant no install permission.
+Collect reads public releases. Supplement can add a missing Grype batch
+and cached Socket checks before signing. Protect the collector handoff.
+Keep the signer separate and pin the public key independently.
+These observations grant no install permission.
 Use --out-dir to retain distinct signed results. Check availability and the
 per-candidate coverage gaps even when the command succeeds.
 With --feed use a local mirror of --out-dir and an independent watchlist.
 The newest signed observation wins even when it reports an outage.
 For npm only, --socket prefetch uses the shared daily Socket budget.
-Without that option, collection reads cached Socket results only.
+Without that option, supplement is offline and both commands read cached
+Socket results only.
 `
 const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosystem <npm|composer> [--profile <production|production-legacy-peers>]
        safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>] [--known-public <trusted-npm-watch>]
@@ -67,6 +71,8 @@ type Runner struct {
 	Blocked        sas.LocalBlock
 	SocketDisabled func(string) bool
 	Prefetch       func(context.Context, string, []cidelta.IdentityReading) (string, error)
+	Grype          func(context.Context, []cidelta.IdentityReading) []cidelta.AdvisorySignal
+	CachedSocket   func(string, string, string) cidelta.SocketSignal
 }
 
 type options map[string]string
@@ -207,11 +213,14 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 			return nil, errors.New("could not create a new private Sas key directory")
 		}
 		return json.RawMessage(`{"schema_version":1,"private_key":"private.pem","public_key":"public.pem"}`), nil
-	case "sas collect", "sas sign":
+	case "sas collect", "sas supplement", "sas sign":
 		required, optional := "watch", "archives socket"
 		if command == "sas sign" {
 			required += " input key"
 			optional = "out-dir"
+		} else if command == "sas supplement" {
+			required += " input"
+			optional = "socket"
 		}
 		o, err := parse(args, required, optional)
 		if err != nil {
@@ -221,18 +230,27 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		if err != nil {
 			return nil, err
 		}
-		if command == "sas collect" {
-			if mode := o["socket"]; mode != "" {
-				if mode != "prefetch" || w.Ecosystem != cidelta.EcosystemNPM || r.Prefetch == nil {
-					return nil, errors.New("use --socket prefetch only with an npm watchlist")
+		var prefetch func(context.Context, string, []cidelta.IdentityReading) error
+		if mode := o["socket"]; mode != "" {
+			if mode != "prefetch" || w.Ecosystem != cidelta.EcosystemNPM || r.Prefetch == nil {
+				return nil, errors.New("use --socket prefetch only with an npm watchlist")
+			}
+			prefetch = func(ctx context.Context, eco string, items []cidelta.IdentityReading) error {
+				summary, err := r.Prefetch(ctx, eco, items)
+				if err != nil {
+					return err
 				}
+				r.Host.Errorf("safe audit sas: %s", summary)
+				return nil
+			}
+		}
+		if command == "sas collect" {
+			if prefetch != nil {
 				read := r.Origin.Signals
 				r.Origin.Signals = func(ctx context.Context, eco string, items []cidelta.IdentityReading) ([]cidelta.SignalReadings, error) {
-					summary, err := r.Prefetch(ctx, eco, items)
-					if err != nil {
+					if err := prefetch(ctx, eco, items); err != nil {
 						return nil, err
 					}
-					r.Host.Errorf("safe audit sas: %s", summary)
 					return read(ctx, eco, items)
 				}
 			}
@@ -252,6 +270,11 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		raw, err := read(o["input"], sas.MaxDocument, false)
 		if err != nil || sas.Decode(raw, &s) != nil {
 			return nil, errors.New("invalid observation")
+		}
+		if command == "sas supplement" {
+			return r.Origin.Supplement(ctx, w, s, sas.LocalChecks{
+				Blocked: r.Blocked, Grype: r.Grype, Socket: r.CachedSocket, Prefetch: prefetch,
+			})
 		}
 		key, err := read(o["key"], 8192, true)
 		if err != nil {

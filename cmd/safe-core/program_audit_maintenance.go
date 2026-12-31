@@ -21,9 +21,12 @@ func init() {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			defer stop()
 			a := pkgaudit.New(h, auditEntry, pkgaudit.Peers{})
+			localGrype := func(ctx context.Context, items []cidelta.IdentityReading) []cidelta.AdvisorySignal {
+				return treescan.SasGrype(ctx, h, items)
+			}
 			runner := maintenance.Runner{
 				Host: h, Blocked: a.LocalBlock, SocketDisabled: a.SocketDisabled,
-				Prefetch: a.SasPrefetch,
+				Prefetch: a.SasPrefetch, Grype: localGrype, CachedSocket: a.SasCachedSocket,
 				Origin: sas.Origin{
 					Clock: time.Now,
 					Signals: func(ctx context.Context, eco string, items []cidelta.IdentityReading) ([]cidelta.SignalReadings, error) {
@@ -31,7 +34,7 @@ func init() {
 						if err != nil {
 							return nil, err
 						}
-						for i, grype := range treescan.SasGrype(ctx, h, items) {
+						for i, grype := range localGrype(ctx, items) {
 							signals[i].Grype = grype
 						}
 						// Grype reports its own gaps. A scanner deadline must not

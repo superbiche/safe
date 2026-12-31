@@ -54,6 +54,40 @@ func priority(t Target) int {
 	}
 }
 
+func (w Watch) priorityOrder() []int {
+	order := make([]int, len(w.Public))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(i, j int) int { return cmp.Compare(priority(w.Public[i]), priority(w.Public[j])) })
+	return order
+}
+
+func releaseID(a *Artifact) projectlane.Identity {
+	return projectlane.Identity{Name: a.Name, Version: a.Version}
+}
+
+// A moving watch and a pin can resolve to the same identity. Submit the
+// identity once, at its highest priority, then copy its reading to both.
+func (s Snapshot) batch(order []int) (map[projectlane.Identity]int, []cidelta.IdentityReading) {
+	indices := map[projectlane.Identity]int{}
+	var batch []cidelta.IdentityReading
+	for _, i := range order {
+		a := s.Results[i].Artifact
+		if a == nil {
+			continue
+		}
+		key := releaseID(a)
+		if _, exists := indices[key]; exists {
+			continue
+		}
+		indices[key] = len(batch)
+		published := a.PublishedAt
+		batch = append(batch, cidelta.IdentityReading{Ecosystem: a.Ecosystem, Name: a.Name, Version: a.Version, PublishedAt: &published})
+	}
+	return indices, batch
+}
+
 // Keep registry responses and local filenames out of public evidence.
 func releaseGap(err error) string {
 	switch {
@@ -87,12 +121,10 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 	defer cancelRun()
 	lookups, cancelLookups := context.WithTimeout(run, lookupBudget)
 	defer cancelLookups()
-	order := make([]int, len(w.Public))
+	order := w.priorityOrder()
 	for i, r := range w.Public {
-		order[i] = i
 		s.Results[i].Request = r
 	}
-	slices.SortStableFunc(order, func(i, j int) int { return cmp.Compare(priority(w.Public[i]), priority(w.Public[j])) })
 	// One bounded queue. No eligibility or scheduled-time filter on collection.
 	jobs := make(chan int, len(order))
 	for _, i := range order {
@@ -129,27 +161,16 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
-	indices := map[projectlane.Identity]int{}
-	var batch []cidelta.IdentityReading
-	for _, i := range order {
-		a := s.Results[i].Artifact
-		if a == nil {
-			// Stopped and queued lookups must have an explicit gap.
-			if s.Results[i].Gap == "" {
-				s.Results[i].Gap = "release_lookup_timeout"
-				if limited.Load() {
-					s.Results[i].Gap = releaseGap(catalog.ErrRateLimited)
-				}
+	for i, r := range s.Results {
+		// Stopped and queued lookups must have an explicit gap.
+		if r.Artifact == nil && r.Gap == "" {
+			s.Results[i].Gap = "release_lookup_timeout"
+			if limited.Load() {
+				s.Results[i].Gap = releaseGap(catalog.ErrRateLimited)
 			}
-			continue
 		}
-		key := projectlane.Identity{Name: a.Name, Version: a.Version}
-		if _, exists := indices[key]; exists {
-			continue
-		}
-		indices[key] = len(batch)
-		batch = append(batch, cidelta.IdentityReading{Ecosystem: a.Ecosystem, Name: a.Name, Version: a.Version, PublishedAt: &a.PublishedAt})
 	}
+	indices, batch := s.batch(order)
 	if len(batch) > 0 {
 		signals, err := o.Signals(run, w.Ecosystem, batch)
 		if ctx.Err() != nil {
@@ -168,7 +189,7 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 		for i := range s.Results {
 			a := s.Results[i].Artifact
 			if a != nil {
-				s.Results[i].Signals = &signals[indices[projectlane.Identity{Name: a.Name, Version: a.Version}]]
+				s.Results[i].Signals = &signals[indices[releaseID(a)]]
 			}
 		}
 	}

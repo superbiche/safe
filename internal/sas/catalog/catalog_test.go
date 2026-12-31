@@ -200,6 +200,35 @@ func TestNPMRefusals(t *testing.T) {
 				return answer(http.StatusOK, tarballBytes, http.Header{"Content-Encoding": {"gzip"}})
 			}
 		}, ErrUnsupported},
+		{"duplicate encoding", func(f *fixture) {
+			f.routes[codexTarball] = func(*http.Request) *http.Response {
+				return answer(http.StatusOK, tarballBytes, http.Header{"Content-Encoding": {"", "gzip"}})
+			}
+		}, ErrUnsupported},
+		{"unsolicited range on tarball", func(f *fixture) {
+			f.routes[codexTarball] = func(*http.Request) *http.Response {
+				return answer(http.StatusOK, tarballBytes, http.Header{"Content-Range": {"bytes 0-35/100"}})
+			}
+		}, ErrUnavailable},
+		{"unsolicited range on manifest", func(f *fixture) {
+			path := codexPackument + "/0.9.0"
+			serve := f.routes[path]
+			f.routes[path] = func(r *http.Request) *http.Response {
+				resp := serve(r)
+				resp.Header.Set("Content-Range", "bytes 0-345/1000")
+				return resp
+			}
+		}, ErrUnavailable},
+		{"duplicate encoding on manifest", func(f *fixture) {
+			path := codexPackument + "/0.9.0"
+			serve := f.routes[path]
+			f.routes[path] = func(r *http.Request) *http.Response {
+				resp := serve(r)
+				resp.Header.Add("Content-Encoding", "identity")
+				resp.Header.Add("Content-Encoding", "gzip")
+				return resp
+			}
+		}, ErrUnavailable},
 		{"packument repeats a hostile key", func(f *fixture) {
 			f.body(codexPackument, http.StatusOK, []byte(`{"name":"@openai/codex","time":{"SECRET":"a","SECRET":"b"}}`))
 		}, ErrUnavailable},

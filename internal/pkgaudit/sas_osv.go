@@ -98,7 +98,9 @@ func (a *Auditor) exchangeOSV(method, endpoint string, seconds int, body []byte)
 	defer response.Body.Close()
 	// A redirect, a partial answer and an encoding nobody asked for are no
 	// document.
-	if encoding := response.Header.Get("Content-Encoding"); response.StatusCode != http.StatusOK || encoding != "" && encoding != "identity" {
+	encodings := response.Header.Values("Content-Encoding")
+	if response.StatusCode != http.StatusOK || len(response.Header.Values("Content-Range")) != 0 ||
+		len(encodings) > 1 || len(encodings) == 1 && encodings[0] != "identity" {
 		return nil, errSasStatus
 	}
 	if response.ContentLength > maxSasResponse {

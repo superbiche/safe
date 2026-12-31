@@ -160,6 +160,15 @@ func TestSasTakesNoPartOfAnOSVAnswer(t *testing.T) {
 			io.WriteString(z, s)
 			z.Close()
 		},
+		"conflicting encodings": func(w http.ResponseWriter, s string) {
+			w.Header().Add("Content-Encoding", "identity")
+			w.Header().Add("Content-Encoding", "gzip")
+			io.WriteString(w, s)
+		},
+		"unsolicited range": func(w http.ResponseWriter, s string) {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(s)-1, len(s)+10))
+			io.WriteString(w, s)
+		},
 		"a short answer": func(w http.ResponseWriter, s string) {
 			w.Header().Set("Content-Length", fmt.Sprint(len(s)+1))
 			io.WriteString(w, s)

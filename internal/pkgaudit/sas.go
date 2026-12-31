@@ -353,6 +353,15 @@ func (a *Auditor) SocketDisabled(ecosystem string) bool {
 	return !a.install().asksSocket(ecosystem)
 }
 
+// SasCachedSocket uses the same local score policy as SasSignals when
+// completing a validated public observation on the scanner host.
+func (a *Auditor) SasCachedSocket(ecosystem, name, version string) cidelta.SocketSignal {
+	if ecosystem == "composer" {
+		ecosystem = "php"
+	}
+	return a.sasSocket(ecosystem, name, version)
+}
+
 // sasSocket reads this machine's own cache, and asks nobody.
 func (a *Auditor) sasSocket(ecosystem, name, version string) cidelta.SocketSignal {
 	signal := cidelta.SocketSignal{Finding: cidelta.SocketFindingNone, Reasons: []string{}}
