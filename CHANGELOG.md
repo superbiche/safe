@@ -9,7 +9,8 @@
   and expiry stay fixed. Only explicit npm `--socket prefetch` can spend
   Socket quota. Check `sas.supplement` in `safe audit capabilities --json`
   for scanner support. Sas dates shared advisory evidence from collection
-  start, including when a scanner finishes later.
+  start, including when a scanner finishes later. With an unavailable
+  KEV catalog, affected OSV ratings stay visible with a coverage gap.
 
 - `safe audit sas verify` and `safe audit relais select` and `plan` accept
   `--feed DIR --watch FILE --trust KEY`. Hosts read the newest signed

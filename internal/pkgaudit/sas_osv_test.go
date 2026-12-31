@@ -403,11 +403,11 @@ func TestSasUsesTheOperatorsProxyAndCertificates(t *testing.T) {
 	}))
 	defer proxy.Close()
 
-	run := func(environ ...string) string {
+	runVia := func(endpoint string, environ ...string) string {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSasUsesTheOperatorsProxyAndCertificates$", child)
-		cmd.Env = append([]string{"TMPDIR=" + t.TempDir(), "HTTPS_PROXY=" + proxy.URL}, environ...)
+		cmd.Env = append([]string{"TMPDIR=" + t.TempDir(), "HTTPS_PROXY=" + endpoint}, environ...)
 		var said bytes.Buffer
 		cmd.Stderr = &said
 		if out, err := cmd.Output(); err != nil {
@@ -415,6 +415,7 @@ func TestSasUsesTheOperatorsProxyAndCertificates(t *testing.T) {
 		}
 		return said.String()
 	}
+	run := func(environ ...string) string { return runVia(proxy.URL, environ...) }
 	if got := run("SSL_CERT_FILE=" + ca); !strings.Contains(got, `"status":"complete"`) || !strings.Contains(got, `"severity":"low"`) || tunnels.Load() == 0 {
 		t.Errorf("%d tunnels, %s", tunnels.Load(), got)
 	}
@@ -436,5 +437,22 @@ func TestSasUsesTheOperatorsProxyAndCertificates(t *testing.T) {
 		if got := run(dir, "SSL_CERT_FILE="+path); !strings.Contains(got, `"status":"missing"`) || strings.Contains(got, path) {
 			t.Errorf("accepted a directory certificate outside the configured bundle: %s", got)
 		}
+	}
+	// HTTPS proxies have a second TLS handshake with an independent root.
+	secure := httptest.NewUnstartedServer(proxy.Config.Handler)
+	secure.Config.ErrorLog = quiet
+	secure.StartTLS()
+	defer secure.Close()
+	if got := runVia(secure.URL, "SSL_CERT_FILE="+ca); !strings.Contains(got, `"status":"missing"`) || strings.Contains(got, secure.URL) {
+		t.Fatal("accepted an untrusted proxy or exposed its address", got)
+	}
+	both := t.TempDir() + "/proxy-and-osv.pem"
+	bundle := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: secure.Certificate().Raw})
+	bundle = append(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
+	if err := os.WriteFile(both, bundle, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := runVia(secure.URL, "SSL_CERT_FILE="+both); !strings.Contains(got, `"status":"complete"`) {
+		t.Fatal("could not use a trusted HTTPS proxy", got)
 	}
 }

@@ -48,6 +48,7 @@ const (
 	sasOSVNoStamp         = "OSV gave no single modification time for an advisory (snapshot not comparable)"
 	sasOSVRecordMalformed = "OSV advisory record malformed"
 	sasOSVNoSeverity      = "OSV advisory severity unreadable"
+	sasKEVUnavailable     = "KEV catalog unavailable for OSV severity"
 	sasOSVBadID           = "OSV advisory identifier not representable (too long, or repeated in another case)"
 	sasBlocklistBroken    = "local blocklist unreadable (audit-infrastructure breakage, not a package finding)"
 	sasBlocked            = "blocked by the local operator blocklist"
@@ -162,15 +163,6 @@ func sasValidate(ecosystem string, items []cidelta.IdentityReading) (projectlane
 	return eco, nil
 }
 
-// sasLocalKEV reads the KEV catalog on disk, and never fetches it: without a
-// recent one, every severity is the most severe of its sources.
-func (a *Auditor) sasLocalKEV() {
-	if !a.kevLoaded {
-		a.kevLoaded = true
-		a.catalog, a.kevNote = kev.Store{Dir: a.dataDir() + "/ioc/catalogs"}.Read(a.now())
-	}
-}
-
 // sasRecord is what one advisory record said, for every name that carries it.
 type sasRecord struct {
 	aliases   []string
@@ -188,7 +180,10 @@ func (b *batch) sasRecords() map[string]*sasRecord {
 			carriers[id] = append(carriers[id], p)
 		}
 	}
-	b.sasLocalKEV() // before the fetchers, which share it
+	// All records in this batch use the same local catalog. Check the
+	// stamp afresh on the next batch without refreshing the ordinary
+	// auditor's cache or making a catalog request.
+	catalog, _ := kev.Store{Dir: b.dataDir() + "/ioc/catalogs"}.Read(b.now())
 	ids := sortedKeys(carriers)
 	records := make([]*sasRecord, len(ids))
 	var next atomic.Int64
@@ -200,7 +195,7 @@ func (b *batch) sasRecords() map[string]*sasRecord {
 				if i >= len(ids) {
 					return
 				}
-				records[i] = b.sasRecord(ids[i], names(carriers[ids[i]]))
+				records[i] = b.sasRecord(ids[i], names(carriers[ids[i]]), catalog)
 			}
 		})
 	}
@@ -214,7 +209,7 @@ func (b *batch) sasRecords() map[string]*sasRecord {
 
 // sasRecord reads one record and holds it to the batch's snapshot. A record
 // with a gap still says what its identifier says.
-func (b *batch) sasRecord(id string, names []string) *sasRecord {
+func (b *batch) sasRecord(id string, names []string, catalog *kev.Catalog) *sasRecord {
 	r := &sasRecord{bands: map[string]string{}, aliases: []string{}, malware: malwareID(strings.ToUpper(id))}
 	lost := func(gap string) *sasRecord {
 		r.gap = gap
@@ -267,7 +262,11 @@ func (b *batch) sasRecord(id string, names []string) *sasRecord {
 	if r.malware {
 		return r // it needs no severity
 	}
-	catalog, _ := b.kev()
+	if catalog == nil && r.gap == "" {
+		// Still report every known advisory and the most severe available
+		// rating. We cannot prove that the KEV floor would not raise it.
+		r.gap = sasKEVUnavailable
+	}
 	alias := ""
 	for _, name := range names {
 		affected, err := affectedEntries(record, advisoryEcosystem(b.ecosystem), name)

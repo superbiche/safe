@@ -112,7 +112,11 @@ the system's trusted CA certificates. It reads the registry, archive and
 OSV over HTTPS without `curl`. The registry and archive connections are
 direct. OSV uses the operator's `install.network` proxy settings. When
 safe passes an explicit certificate bundle from `install.network.ca_file`,
-OSV trusts only roots in that bundle. An unusable bundle leaves a gap.
+OSV trusts only roots in that bundle, including for the connection to
+an HTTPS proxy. Include both sets of roots. A bundle passed to OSV that
+cannot be read or contains no trusted certificates leaves a gap. As for
+other commands, at startup safe warns and ignores a relative path, a
+missing file or a non-regular file. In that case OSV uses system roots.
 For registries and archives, the Go system certificate loader on Linux also
 reads the system certificate directories. Give the worker no signing key,
 deployment credentials or client files.
@@ -125,7 +129,10 @@ worker's safe data directory. Collection never refreshes them. With no
 usable catalog (including one fetched over seven days ago), the reader
 uses the most severe available rating, cannot apply the catalog's high
 severity floor, and leaves a missing severity unknown instead of looking
-up an alias rating. Supplying the files later requires a new collection.
+up an alias rating. For an active advisory that needs a severity, the
+signed OSV result then records a gap and retains the finding with its
+available rating. Malware and empty results do not depend on that catalog.
+Supply current files and repeat collection to restore the missing check.
 
 A worker without Grype or a Socket score reports those gaps.
 Keep the large Grype database and any Socket credentials on a trusted scanner.
