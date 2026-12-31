@@ -87,8 +87,12 @@ Only exact, resolved public npm releases reach the Socket CLI. This option
 shares the [ordinary prefetch budget and reserve](safe-audit.md) and
 respects local configuration. It checks disclosed releases first. A local
 score remains usable for at most 36 hours and never beyond the configured
-cache lifetime. If Socket returned no score, the existing retry interval
-still applies. A quota failure or outage leaves a gap. OSV, Grype and
+cache lifetime. If Socket returned no score, another explicit collection
+using `--socket prefetch` can ask again after 15 minutes or the configured
+cache lifetime, whichever is shorter. The summary gives the deferred
+count and next retry time. No retry runs on its own. The daily prefetch
+still waits a full cache lifetime after an empty response. Both callers
+share the daily budget. A quota failure or outage leaves a gap. OSV, Grype and
 blocklist checks continue. An expired malware signal still counts against
 the release. A missing required reading cannot justify a verified early
 proposal. Use the existing project lane for an authorized local decision.

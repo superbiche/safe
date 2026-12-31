@@ -13,7 +13,9 @@
 
 - The optional npm `safe audit sas collect --socket prefetch` checks
   newly observed releases within the daily prefetch budget. Concurrent
-  prefetches share a reservation. An unusable budget record stops new
+  prefetches share a reservation. After an empty answer an explicit Sas
+  request can retry after 15 minutes or the shorter configured cache
+  lifetime. The daily job keeps its existing interval. An unusable budget record stops new
   scoring calls and leaves a diagnostic. Installs keep their existing gate.
 - Sas reports known findings alongside missing coverage. Signing with
   `--out-dir` retains separate snapshots even during an outage. Relais

@@ -1343,7 +1343,11 @@ Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
   exact version and no score of this machine in the cache, or one that expires
   within 26 hours. Those of the lockfiles that changed last come first. A package
   Socket has no reading of is not asked about again until
-  `install.socket.cache_ttl_days` has passed. A score that another machine wrote
+  `install.socket.cache_ttl_days` has passed on this daily path. An explicit
+  `safe audit sas collect --socket prefetch` can request an unscored npm release
+  again after 15 minutes or the configured cache lifetime, whichever is shorter.
+  The summary names the earliest retry time. Both paths remember the last
+  empty response. A score that another machine wrote
   in a shared cache does not count: it can only make a verdict worse.
 - **What it costs.** One call scores up to 1,024 packages for 100 units of the
   quota, like a call for one package. `install.socket.prefetch_daily_units` limits
