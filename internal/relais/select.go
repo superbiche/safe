@@ -60,7 +60,11 @@ func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, soc
 		out.Status, out.Reasons = StatusBlocked, p.blocks
 	case len(p.gaps) > 0:
 		out.Status, out.Reasons = StatusIncomplete, p.gaps
-	case pol.Advisory != "" && (!known || !p.carries(&old, id)):
+	case pol.Advisory != "" && !known:
+		// During disclosure the public databases may not contain the
+		// incident yet. That cannot establish absence of exposure.
+		out.Status, out.Reasons = StatusIncomplete, []string{"advisory_not_observed"}
+	case pol.Advisory != "" && !p.carries(&old, id):
 		out.Status, out.Reasons = StatusUnavailable, []string{"baseline_not_affected"}
 	case pol.Advisory != "" && p.carries(&next, id):
 		out.Status, out.Reasons = StatusUnavailable, []string{"candidate_still_affected"}

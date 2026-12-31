@@ -21,13 +21,14 @@ var (
 )
 
 // ParsePolicy strictly decodes a policy document: one JSON object, no
-// repeated or unknown members, then the same validation as Plan.
+// repeated or unknown members, then the same validation as Plan. Errors are
+// shown to operators. Never include a supplied member name or value.
 func ParsePolicy(raw []byte) (Policy, error) {
 	if err := strictjson.RejectRepeatedMembers(raw); err != nil {
-		return Policy{}, fmt.Errorf("policy: %w", err)
+		return Policy{}, fmt.Errorf("policy: invalid JSON or repeated member")
 	}
 	if err := strictjson.ExactDocument(raw); err != nil {
-		return Policy{}, fmt.Errorf("policy: %w", err)
+		return Policy{}, fmt.Errorf("policy: expected one JSON document")
 	}
 	// encoding/json matches member names case-insensitively; the contract
 	// does not.
@@ -37,7 +38,7 @@ func ParsePolicy(raw []byte) (Policy, error) {
 	}
 	for key, value := range members {
 		if !memberPattern.MatchString(key) || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			return Policy{}, fmt.Errorf("policy: field %q is not part of the schema", key)
+			return Policy{}, fmt.Errorf("policy: unknown or null field")
 		}
 	}
 	var p Policy
@@ -74,13 +75,13 @@ func validatePolicy(p Policy) (policy, error) {
 	switch p.Tier {
 	case TierRoutine, TierEmergency, TierImmediate:
 	default:
-		return fail("unknown tier %q", p.Tier)
+		return fail("tier must be routine, emergency or immediate")
 	}
 	if p.CooldownDays < 0 || p.CooldownDays > MaxCooldownDays {
 		return fail("cooldown_days must be within 0..%d", MaxCooldownDays)
 	}
 	if p.Ecosystem != cidelta.EcosystemNPM && p.Ecosystem != cidelta.EcosystemComposer {
-		return fail("unsupported ecosystem %q", p.Ecosystem)
+		return fail("ecosystem must be npm or composer")
 	}
 
 	if p.Name == "" {
@@ -104,7 +105,7 @@ func validatePolicy(p Policy) (policy, error) {
 				return fail("to must be an exact version")
 			}
 			if p.To == p.From {
-				return fail("to must differ from from")
+				return fail("from and to must differ")
 			}
 		}
 		if p.Advisory == "" && p.Tier != TierRoutine {

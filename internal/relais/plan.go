@@ -379,6 +379,11 @@ func harmfulSeverity(s string) bool {
 func (p *planner) report() Report {
 	timing := p.timing()
 	target := p.target()
+	if target.Status == TargetPresent && p.pol.Advisory != "" {
+		if _, known := p.ac.classOf(p.pol.Advisory); !known {
+			p.gaps = append(p.gaps, "advisory_not_observed")
+		}
+	}
 	exception := p.exception(target, timing)
 	p.finishChanges(timing, exception)
 	prepared := p.prepared(target, timing)
@@ -739,14 +744,14 @@ func (p *planner) prepared(target Target, timing Timing) Prepared {
 	case timing.Phase == PhasePrepare:
 		pr.Status = StatusPreparing
 		pr.Reasons = append(pr.Reasons, "awaiting_public_disclosure")
-	case count[StatusWaiting] > 0:
-		pr.Status = StatusWaiting
-		pr.Reasons = append(pr.Reasons, "release_age_pending")
 	case len(missingFix) > 0:
 		// Elapsed release age can make an update routine. It cannot turn a
 		// still-affected version into a proposed remediation.
 		pr.Status = StatusUnavailable
 		pr.Reasons = append(pr.Reasons, missingFix...)
+	case count[StatusWaiting] > 0:
+		pr.Status = StatusWaiting
+		pr.Reasons = append(pr.Reasons, "release_age_pending")
 	case len(p.pol.scripts) > 0:
 		pr.Status = StatusNeedsReview
 	default:
@@ -859,7 +864,11 @@ func (p *planner) mitigation(target Target, timing Timing, pr Prepared, ef Effec
 	case StatusIncomplete:
 		m.Reasons = append(m.Reasons, "fix_not_verifiable")
 	}
-	if target.Status != TargetPresent {
+	if pr.Status == StatusUnavailable && contains(pr.Reasons, "baseline_not_affected") {
+		m.Status, m.Reasons = MitigationNotApplicable, []string{"baseline_not_affected"}
+		return m
+	}
+	if target.Status != TargetPresent || pr.Status == StatusUnavailable {
 		m.Reasons = append(m.Reasons, "fix_unavailable")
 	}
 	if p.pol.Tier == TierImmediate && (pr.Status == StatusWaiting || pr.Status == StatusNeedsReview) {

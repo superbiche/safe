@@ -55,7 +55,7 @@ func (r Runner) responsePolicy(path string, requireScripts bool) (relais.Policy,
 	}
 	p, err := relais.ParsePolicy(raw)
 	if err != nil {
-		return relais.Policy{}, errors.New("invalid Relais policy")
+		return relais.Policy{}, err
 	}
 	var members map[string]json.RawMessage
 	if json.Unmarshal(raw, &members) != nil || members["observed_version"] != nil || members["verified_at"] != nil {

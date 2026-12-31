@@ -15,7 +15,7 @@ func TestPreselectionChecksTheScopedFixBeforeAgeFiltering(t *testing.T) {
 		"advisory alias":               {func(p *Policy, _ *cidelta.IdentityReading) { p.Advisory = aliasID }, NeedsDelta},
 		"routine compatibility update": {func(p *Policy, _ *cidelta.IdentityReading) { p.Tier, p.Advisory, p.ExposureAt = TierRoutine, "", "" }, StatusWaiting},
 		"enforcement":                  {func(p *Policy, _ *cidelta.IdentityReading) { p.Enforce = true }, StatusWaiting},
-		"no proof of exposure":         {func(p *Policy, _ *cidelta.IdentityReading) { p.Advisory = "DEMO-other" }, StatusUnavailable},
+		"advisory not yet observed":    {func(p *Policy, _ *cidelta.IdentityReading) { p.Advisory = "DEMO-other" }, StatusIncomplete},
 		"unchanged advisory under alias": {func(_ *Policy, c *cidelta.IdentityReading) {
 			c.Signals.Grype.Advisories = []cidelta.AdvisoryHit{hit(aliasID, "high")}
 		}, StatusUnavailable},
@@ -59,4 +59,5 @@ func TestAgeDoesNotTurnAnAffectedReleaseIntoAFix(t *testing.T) {
 		t.Fatal("age alone qualified a still-affected version", d)
 	}
 	has(t, "removal", d.Prepared.Reasons, "candidate_still_affected")
+	eq(t, "mitigate while candidate remains affected", d.Mitigation.Status, MitigationRecommended)
 }

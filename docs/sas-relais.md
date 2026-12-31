@@ -253,7 +253,11 @@ is identified as such. Missing required evidence stays incomplete.
 ## Confirm the result
 
 A successful process exit means a report was written. Inspect `status`,
-`reasons`, `prepared`, `mitigation` and `state`. A ready proposal leaves
+`reasons`, `exception.reasons`, `prepared`, `mitigation` and `state`.
+Right after disclosure a database may still lack the advisory. A report of
+`advisory_not_observed` keeps the response open. Collect again when the
+record is available. If the proposed version is still affected, keep
+mitigation in place and look for another fix. A ready proposal leaves
 the response open. Missing or expired evidence never changes the ordinary
 local install path. Invalid arguments or unusable inputs to the verification
 command return a nonzero exit.
