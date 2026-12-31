@@ -2,11 +2,13 @@ package maintenance
 
 import (
 	"context"
+	"encoding/json"
 	"runtime"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/superbiche/safe/internal/cidelta"
 	"github.com/superbiche/safe/internal/relais"
 	"github.com/superbiche/safe/internal/sas"
 	"github.com/superbiche/safe/internal/sas/catalog"
@@ -69,6 +71,10 @@ func TestLauncherSelectionNeverOffersThePlatformBinary(t *testing.T) {
 	for _, test := range []struct{ label, want, reason string }{
 		{"observed", relais.NeedsDelta, "verify_complete_delta"},
 		{"late", relais.StatusIncomplete, "optional_package_incomplete"},
+		{"moving unavailable", relais.StatusIncomplete, "optional_package_incomplete"},
+		{"pin unavailable", relais.StatusIncomplete, "optional_package_incomplete"},
+		{"pin independent", relais.NeedsDelta, "verify_complete_delta"},
+		{"unrelated pin", relais.NeedsDelta, "verify_complete_delta"},
 		{"blocked", relais.StatusBlocked, "blocklist_match_in_evidence"},
 		{"local", relais.StatusBlocked, "blocklist_match_in_evidence"},
 	} {
@@ -81,12 +87,25 @@ func TestLauncherSelectionNeverOffersThePlatformBinary(t *testing.T) {
 				{Name: "fix", Version: "1.0.0"}, {Name: "fix", Version: "1.1.0"}, {Name: "fix", Priority: true},
 				{Name: "fix", NPMOptionalOf: "fix", NPMInstallAs: "payload"},
 			}
-			if test.label != "late" {
+			if test.label == "pin unavailable" {
+				public[3].NPMOptionalOf = "fix@1.1.0"
+			}
+			if test.label == "pin independent" {
+				public = append(public, sas.Target{Name: "fix", NPMOptionalOf: "fix@1.1.0", NPMInstallAs: "payload"})
+			}
+			if test.label == "unrelated pin" {
+				public = append(public, sas.Target{Name: "fix", Version: "1.2.0"}, sas.Target{Name: "other", NPMOptionalOf: "fix@1.2.0"})
+			}
+			if test.want != relais.StatusIncomplete {
 				public = append(public, sas.Target{Name: "fix", Version: binary})
 			}
 			o := &e.runner.Origin
 			lookup := o.Lookup
 			o.LookupOptionals = func(ctx context.Context, r sas.Target, _ []catalog.NPMOptional, now time.Time) (sas.Artifact, []string, error) {
+				if (test.label == "moving unavailable" || test.label == "pin independent") && r.Version == "" ||
+					test.label == "pin unavailable" && r.Version == "1.1.0" || r.Version == "1.2.0" {
+					return sas.Artifact{}, nil, catalog.ErrUnavailable
+				}
 				a, err := lookup(ctx, "npm", r, now)
 				return a, []string{binary}, err
 			}
@@ -113,10 +132,101 @@ func TestLauncherSelectionNeverOffersThePlatformBinary(t *testing.T) {
 				t.Fatalf("wrong replacement or lost platform checks: %+v", d)
 			}
 			c := d.Candidates[0]
+			raw, err := json.Marshal(c)
+			var fields map[string]any
+			if err != nil || json.Unmarshal(raw, &fields) != nil || test.want == relais.StatusIncomplete && fields["normal_age_at"] != nil {
+				t.Fatal("an incomplete date is not a timestamp", string(raw))
+			}
 			if c.NPMGroup == nil || c.NPMGroup.NormalAgeAt != c.NormalAgeAt ||
-				test.label == "late" && c.NormalAgeAt != "" ||
-				test.label != "late" && c.NormalAgeAt != "2027-01-06T09:49:00Z" {
+				test.want == relais.StatusIncomplete && c.NormalAgeAt != "" ||
+				test.want != relais.StatusIncomplete && c.NormalAgeAt != "2027-01-06T09:49:00Z" {
 				t.Fatal("age does not cover the requested releases", c)
+			}
+		})
+	}
+}
+
+func TestToolSelectionDistinguishesResidentAdvisories(t *testing.T) {
+	for _, tc := range []struct{ mode, want, reason string }{
+		{"existing", relais.NeedsDelta, "verify_complete_delta"},
+		{"same name", relais.NeedsDelta, "verify_complete_delta"},
+		{"absent optional", relais.StatusBlocked, "introduced_adverse_advisory"},
+		{"new high", relais.StatusBlocked, "introduced_adverse_advisory"},
+		{"different source", relais.StatusIncomplete, "companion_baseline_unverified"},
+		{"missing", relais.StatusIncomplete, "companion_baseline_unverified"},
+		{"malware", relais.StatusBlocked, "malware_in_evidence"},
+		// Moving a CVE from the launcher to a different package
+		// introduces a new (package, advisory) pair.
+		{"same CVE on different package", relais.StatusBlocked, "introduced_adverse_advisory"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			e := setup(t)
+			delete(e.policy, "scripts")
+			name, from := "resident", "1.0.0"
+			if tc.mode == "same name" || tc.mode == "absent optional" {
+				name, from = "fix", "1.0.0-linux-x64"
+				lock := npmLock("1.0.0")
+				pkgs := lock["packages"].(map[string]any)
+				pkgs["node_modules/fix"].(map[string]any)["optionalDependencies"] = map[string]string{"payload": "npm:fix@" + from}
+				pkgs["node_modules/payload"] = map[string]any{"name": "fix", "version": from, "optional": true, "resolved": archive("fix", from), "integrity": sri(from)}
+				e.write("installed/package-lock.json", lock)
+				if tc.mode != "absent optional" {
+					e.write("installed/node_modules/payload/package.json", map[string]string{"name": "fix", "version": from})
+				}
+				e.args["baseline"] = e.write("measured.json", e.run("relais inventory", "--project", e.args["project"], "--ecosystem", "npm"))
+			}
+			const to = "1.1.0-linux-x64"
+			watch := sas.Watch{SchemaVersion: 1, Platform: runtime.GOOS + "/" + runtime.GOARCH, Ecosystem: "npm", Public: []sas.Target{
+				{Name: "fix", Version: "1.0.0"}, {Name: "fix", Priority: true}, {Name: name, NPMOptionalOf: "fix", NPMInstallAs: "payload"},
+			}}
+			if tc.mode != "missing" {
+				watch.Public = append(watch.Public, sas.Target{Name: name, Version: from})
+			}
+			o := &e.runner.Origin
+			o.AliasBlocked = e.runner.Blocked
+			lookup := o.Lookup
+			o.LookupOptionals = func(ctx context.Context, r sas.Target, _ []catalog.NPMOptional, now time.Time) (sas.Artifact, []string, error) {
+				a, err := lookup(ctx, "npm", r, now)
+				return a, []string{to}, err
+			}
+			o.Lookup = func(ctx context.Context, eco string, r sas.Target, now time.Time) (sas.Artifact, error) {
+				a, err := lookup(ctx, eco, r, now)
+				if r.Name == name && r.Version == from && tc.mode == "different source" {
+					a.Integrity = sri("3.4.0")
+				}
+				return a, err
+			}
+			signals := o.Signals
+			o.Signals = func(ctx context.Context, eco string, b []cidelta.IdentityReading) ([]cidelta.SignalReadings, error) {
+				out, err := signals(ctx, eco, b)
+				for i, row := range b {
+					if row.Name != name || row.Version != from && row.Version != to {
+						continue
+					}
+					adv := cidelta.AdvisoryHit{ID: "CVE-2026-0001", Severity: "high", Aliases: []string{}}
+					if row.Version == to {
+						switch tc.mode {
+						case "new high":
+							adv.ID = "CVE-2026-0002"
+						case "malware":
+							adv.Malware = true
+						case "same CVE on different package":
+							adv.ID = "CVE-2026-1234"
+						default:
+							adv.ID = "GHSA-test"
+							adv.Aliases = []string{"CVE-2026-0001"}
+						}
+					}
+					out[i].OSV.Advisories = []cidelta.AdvisoryHit{adv}
+				}
+				return out, err
+			}
+			w := e.write("companions.json", watch)
+			obs := e.run("sas collect", "--watch", w)
+			e.args["bundle"] = e.write("release.json", e.run("sas sign", "--watch", w, "--input", e.write("obs.json", obs), "--key", e.dir+"/keys/private.pem"))
+			d := e.selectCandidates()
+			if len(d.Candidates) != 1 || d.Candidates[0].Status != tc.want || !slices.Contains(d.Candidates[0].Reasons, tc.reason) {
+				t.Fatalf("want %s, got %+v, reasons %v", tc.want, d.Candidates, d.Reasons)
 			}
 		})
 	}

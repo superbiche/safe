@@ -9,6 +9,7 @@ import (
 	"github.com/superbiche/safe/internal/cidelta"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/relais"
+	"github.com/superbiche/safe/internal/reuse"
 	"github.com/superbiche/safe/internal/sas"
 )
 
@@ -63,11 +64,63 @@ func payloadVersions(feed sas.Report, groups map[int][]int, name string) map[str
 	return versions
 }
 
-func companionChecks(feed sas.Report, members []int, disabled bool, old, next *sas.Artifact) relais.SelectionChecks {
+type companionBaseline struct {
+	readings []cidelta.IdentityReading
+	gap      bool
+}
+
+// Index only companion names. Require the measured location and an
+// exact match with this signed batch before crediting a resident finding.
+func installedCompanions(feed sas.Report, entries []cidelta.Archive, resident reuse.Installation) map[string]*companionBaseline {
+	prior := map[string]*companionBaseline{}
+	observed := map[projectlane.Identity]int{}
+	for i, r := range feed.Snapshot.Results {
+		if r.Request.NPMOptionalOf != "" {
+			prior[r.Request.Name] = &companionBaseline{}
+		}
+		if a := r.Artifact; a != nil {
+			observed[projectlane.Identity{Name: a.Name, Version: a.Version}] = i
+		}
+	}
+	if len(prior) == 0 {
+		return nil
+	}
+	seen := map[projectlane.Identity]bool{}
+	for _, entry := range entries {
+		b := prior[entry.Name]
+		if b == nil || resident.Profile != "" && entry.Dev || !resident.Locations[entry.Path] {
+			continue
+		}
+		id := projectlane.Identity{Name: entry.Name, Version: entry.Version}
+		idx, ok := observed[id]
+		if !ok {
+			b.gap = true
+			continue
+		}
+		r := feed.Snapshot.Results[idx]
+		if entry.Source != r.Artifact.Source || entry.Integrity == "" || entry.Integrity != r.Artifact.Integrity {
+			b.gap = true
+			continue
+		}
+		if !seen[id] {
+			b.readings = append(b.readings, r.LocalReading(feed.Candidates[idx].LocalBlock))
+			seen[id] = true
+		}
+	}
+	return prior
+}
+
+func companionChecks(feed sas.Report, members []int, disabled bool, old, next *sas.Artifact, prior map[string]*companionBaseline) relais.SelectionChecks {
 	checks := relais.SelectionChecks{SocketDisabled: disabled}
 	seen := map[projectlane.Identity]bool{{Name: old.Name, Version: old.Version}: true, {Name: next.Name, Version: next.Version}: true}
+	checks.Unmeasured = map[string]bool{}
 	for _, i := range members {
 		r := feed.Snapshot.Results[i]
+		name := r.Request.Name
+		if _, ok := checks.Unmeasured[name]; !ok && prior[name] != nil {
+			checks.Residents = append(checks.Residents, prior[name].readings...)
+			checks.Unmeasured[name] = prior[name].gap
+		}
 		if r.Artifact == nil {
 			checks.MissingCompanion = true
 			continue
@@ -202,6 +255,7 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 			out.RequiresArchives = true
 		}
 	}
+	prior := installedCompanions(feed, entries, resident)
 	seen := map[string]bool{}
 	for i, result := range feed.Snapshot.Results {
 		if !isLauncher(result) {
@@ -218,7 +272,7 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 			continue
 		}
 		seen[a.Version] = true
-		checks := companionChecks(feed, groups[i], disabled, old.Artifact, a)
+		checks := companionChecks(feed, groups[i], disabled, old.Artifact, a, prior)
 		assessment, err := relais.Screen(p, now, old.Reading(), result.Reading(), checks)
 		if err != nil {
 			return selection{}, err

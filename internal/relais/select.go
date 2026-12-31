@@ -14,7 +14,7 @@ const NeedsDelta = "needs_delta"
 type Screening struct {
 	Status         string   `json:"status"`
 	Reasons        []string `json:"reasons"`
-	NormalAgeAt    string   `json:"normal_age_at"`
+	NormalAgeAt    string   `json:"normal_age_at,omitempty"`
 	BeforeCooldown bool     `json:"before_cooldown"`
 }
 
@@ -55,6 +55,11 @@ type SelectionChecks struct {
 	SocketDisabled   bool
 	Companions       []cidelta.IdentityReading
 	MissingCompanion bool
+	// Residents belong to installed occurrences of the watched names
+	// and to the same signed advisory batch. A lock entry alone is not
+	// evidence that an advisory was already present.
+	Residents  []cidelta.IdentityReading
+	Unmeasured map[string]bool
 }
 
 // Screen compares an exact release with the affected installed identity
@@ -67,11 +72,25 @@ func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, che
 		return Screening{}, errors.New("invalid selection scope")
 	}
 	rows := append([]cidelta.IdentityReading{old, next}, checks.Companions...)
+	proposed := rows[1:]
+	seen := map[identity]bool{}
+	for _, r := range rows {
+		seen[identity{r.Name, r.Version}] = true
+	}
+	resident := map[identity]bool{{old.Name, old.Version}: true}
+	for _, r := range checks.Residents {
+		k := identity{r.Name, r.Version}
+		resident[k] = true
+		if !seen[k] {
+			rows = append(rows, r)
+			seen[k] = true
+		}
+	}
 	if err := cidelta.ValidateReadings(pol.Ecosystem, rows); err != nil {
 		return Screening{}, errors.New("invalid selection evidence")
 	}
 	var pub time.Time
-	for _, r := range rows[1:] {
+	for _, r := range proposed {
 		if r.PublishedAt == nil {
 			return Screening{}, errors.New("missing publication time")
 		}
@@ -99,23 +118,35 @@ func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, che
 		out.NormalAgeAt = ""
 	}
 	id, known := p.ac.classOf(pol.Advisory)
-	stillAffected := false
-	for i := 1; i < len(rows); i++ {
+	type finding struct{ name, advisory string }
+	present := map[finding]bool{}
+	for i := range rows {
 		r := &rows[i]
+		if !resident[identity{r.Name, r.Version}] {
+			continue
+		}
+		for _, hit := range hitsOf(r) {
+			alias, _ := p.ac.classOf(hit.ID)
+			present[finding{r.Name, alias}] = true
+		}
+	}
+	stillAffected := false
+	for i := range proposed {
+		r := &proposed[i]
 		if r.Signals.Socket.Finding == cidelta.SocketFindingAdverse {
 			p.blocks = append(p.blocks, "socket_adverse")
 		}
 		if known && p.carries(r, id) {
 			stillAffected = true
 		}
-		// Compare only versions of the affected package. A companion
-		// with its own name needs its own baseline in the actual delta.
-		if r.Name != old.Name {
-			continue
-		}
 		for _, hit := range hitsOf(r) {
 			alias, _ := p.ac.classOf(hit.ID)
-			if !p.carries(&old, alias) && harmfulSeverity(p.severity(r, hit.ID)) {
+			if present[finding{r.Name, alias}] || !harmfulSeverity(p.severity(r, hit.ID)) {
+				continue
+			}
+			if checks.Unmeasured[r.Name] {
+				p.gaps = append(p.gaps, "companion_baseline_unverified")
+			} else {
 				p.blocks = append(p.blocks, "introduced_adverse_advisory")
 			}
 		}

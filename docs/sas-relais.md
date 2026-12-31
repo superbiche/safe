@@ -90,7 +90,21 @@ runtime compatibility or the rest of the dependency graph.
 
 When `relais select` considers a launcher, it uses the group for age,
 coverage and blocking checks even if an exact request resolves to the same
-release. A platform version sharing the launcher's name cannot replace it.
+release. If the moving lookup failed, an exact request for that name needs
+the same companion checks. A failed exact lookup affects only that version.
+An independent lookup for the same key and registry name on the candidate
+can supply the check. Without the archive, the group and candidate omit
+`normal_age_at`. A platform version sharing the launcher's name cannot
+replace it.
+
+Preselection compares an advisory by package name and advisory identity
+across the installed occurrences of a watched companion. It needs a
+measured location, matching source and integrity, and readings from the
+same signed batch. A lock entry alone cannot establish that an advisory
+was already there. If that distinction matters and the evidence is missing,
+the comparison reports `companion_baseline_unverified`. Malware, blocks and
+coverage gaps remain visible. If an advisory still applies to the actual
+payload version, the launcher's version number cannot clear it.
 The actual lock, installed copies and script plan still decide the scope of
 `relais plan`. Priority gives no authority to install anything.
 

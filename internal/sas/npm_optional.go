@@ -244,17 +244,44 @@ func (s Snapshot) OptionalPackages() map[int][]int {
 		return nil
 	}
 	byID := make(map[projectlane.Identity][]int)
+	missing := make(map[projectlane.Identity][]int)
 	for i, r := range s.Results {
-		if r.Artifact != nil && len(groups[i]) > 0 {
+		if len(groups[i]) == 0 {
+			continue
+		}
+		if r.Artifact != nil {
 			key := releaseID(r.Artifact)
 			byID[key] = append(byID[key], groups[i]...)
+		} else {
+			missing[projectlane.Identity{Name: r.Request.Name, Version: r.Request.Version}] = groups[i]
 		}
 	}
 	for i, r := range s.Results {
-		if r.Artifact != nil && r.Request.NPMOptionalOf == "" {
-			if members := byID[releaseID(r.Artifact)]; len(members) > 0 {
-				groups[i] = members
+		if r.Artifact == nil || r.Request.NPMOptionalOf != "" {
+			continue
+		}
+		key := releaseID(r.Artifact)
+		members := byID[key]
+		// If a moving lookup failed, any exact request for this name
+		// could be that release. A failed pin concerns only its version.
+		// Inherit missing checks, never a pin or an archive from another
+		// release. An independent request for the same key suffices.
+		type pair struct{ name, installAs string }
+		covered := map[pair]bool{}
+		for _, j := range members {
+			t := s.Results[j].Request
+			covered[pair{t.Name, t.installKey()}] = true
+		}
+		for _, ref := range []projectlane.Identity{key, {Name: key.Name}} {
+			for _, j := range missing[ref] {
+				t := s.Results[j].Request
+				if !covered[pair{t.Name, t.installKey()}] {
+					members = append(members, j)
+				}
 			}
+		}
+		if len(members) > 0 {
+			groups[i] = members
 		}
 	}
 	return groups

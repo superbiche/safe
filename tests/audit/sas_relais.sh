@@ -98,6 +98,11 @@ jq --slurpfile watch tool-watch.json '
   ]' observation.json > tool.json
 tool_sign=(--watch tool-watch.json --key signing/private.pem)
 sas sign "${tool_sign[@]}" --input tool.json > tool.signed
+sas sign "${tool_sign[@]}" --input tool.json --out-dir tool-results > tool-receipt.json
+sas verify --feed tool-results --watch tool-watch.json --trust signing/public.pem | jq -e '
+  .candidates[0].npm_group.checks=="complete" and .candidates[1].npm_install_as=="launcher-linux-x64"' >/dev/null
+jq '.public[1].npm_install_as="other"' tool-watch.json > other-alias.json
+reject sas verify --feed tool-results --watch other-alias.json --trust signing/public.pem
 sas verify --bundle tool.signed --trust signing/public.pem | jq -e '
   .mode=="observer" and .availability=="all" and
   .candidates[1].npm_install_as=="launcher-linux-x64" and
