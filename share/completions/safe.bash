@@ -45,10 +45,11 @@ _safe() {
                 if [[ ${COMP_WORDS[2]} == sas ]]; then words="collect keygen sign verify"
                 else words="inventory watch select plan"; fi
               elif [[ $prev == --ecosystem ]]; then words="npm composer"
+              elif [[ $prev == --socket ]]; then words="prefetch"
               elif [[ $prev == --* ]]; then files=1
               else
                 case "${COMP_WORDS[3]}" in
-                  collect) words="--watch --archives" ;;
+                  collect) words="--watch --archives --socket" ;;
                   keygen) words="--out" ;;
                   sign) words="--watch --input --key --out-dir" ;;
                   verify) words="--bundle --trust" ;;

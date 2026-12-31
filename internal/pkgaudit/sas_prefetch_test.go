@@ -173,6 +173,19 @@ func TestNoPrefetchSpendsWhatItCannotRecord(t *testing.T) {
 	}
 }
 
+func TestSasPrefetchCannotResetADamagedSpendingRecord(t *testing.T) {
+	for _, bad := range []string{`{"day":`, `null`, `{"day":"2026-01-01","units":-100}`, `{"day":"2026-01-01","units":100,"units":0}`} {
+		d := newDesk(t)
+		d.configure(socketOn)
+		d.prefetches("500", rows(row("fix", "1.0.1", "0.9", 5)))
+		d.write("cache/socket-prefetch.json", bad)
+		line := d.sasPrefetch("fix@1.0.1")
+		if d.socketQuestions() != 0 || d.read("cache/socket-prefetch.json") != bad || !strings.Contains(line, "cannot be recorded") {
+			t.Errorf("spent on uncertain state: %q", line)
+		}
+	}
+}
+
 func TestSasPrefetchStopsWithItsCaller(t *testing.T) {
 	d := newDesk(t)
 	d.configure(socketOn)

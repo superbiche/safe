@@ -91,7 +91,10 @@ func (a *Auditor) Prefetch(args []string) int {
 	}
 
 	due := []cacheIdentity{}
-	for _, one := range a.duePackages(packages, a.prefetchState()) {
+	// This first reading only orders work. The locked reservation below
+	// requires a valid record before asking anything.
+	preview, _ := a.prefetchState()
+	for _, one := range a.duePackages(packages, preview) {
 		due = append(due, one.id)
 	}
 	have := len(packages) - len(due)
@@ -147,11 +150,17 @@ type prefetchSpending struct {
 // two runs never count on the same units or the same quota.
 func (a *Auditor) askDue(due []cacheIdentity, budget int, fresh time.Duration) (spent prefetchSpending) {
 	due = slices.Clone(due)
-	spent.units = a.prefetchState().Units
+	if len(due) == 0 {
+		state, _ := a.prefetchState()
+		spent.units = state.Units
+	}
 	for more := true; more && len(due) > 0; {
 		more = false
 		err := a.lockPrefetch(func() error {
-			state := a.prefetchState()
+			state, err := a.prefetchState()
+			if err != nil {
+				return err
+			}
 			spent.units = state.Units
 			due = slices.DeleteFunc(due, func(id cacheIdentity) bool { return !a.scoreDue(id, state, fresh) })
 			if len(due) == 0 || budget-state.Units < batchUnits {
@@ -368,11 +377,25 @@ func (a *Auditor) prefetchFile() string { return a.host.Roots.Cache + "/socket-p
 
 // prefetchState reads what the last run left, as of today. What is too old to
 // hold back a question is dropped.
-func (a *Auditor) prefetchState() prefetchState {
+func (a *Auditor) prefetchState() (prefetchState, error) {
 	var state prefetchState
 	raw, err := jsonfile.ReadRegular(a.prefetchFile())
-	if err != nil || json.Unmarshal(raw, &state) != nil {
-		state = prefetchState{}
+	if err == nil {
+		// Treating corruption as a new day would spend the budget twice.
+		var saved struct {
+			Day      string           `json:"day"`
+			Units    *int             `json:"units"`
+			Unscored map[string]int64 `json:"unscored"`
+		}
+		if strictjson.RejectRepeatedMembers(raw) != nil || json.Unmarshal(raw, &saved) != nil || saved.Units == nil || *saved.Units < 0 {
+			return prefetchState{}, errors.New("invalid Socket prefetch spending record")
+		}
+		if _, err := time.Parse(time.DateOnly, saved.Day); err != nil || saved.Day > a.now().Format(time.DateOnly) {
+			return prefetchState{}, errors.New("invalid Socket prefetch spending day")
+		}
+		state = prefetchState{Day: saved.Day, Units: *saved.Units, Unscored: saved.Unscored}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return prefetchState{}, err
 	}
 	if today := a.now().Format(time.DateOnly); state.Day != today {
 		state.Day, state.Units = today, 0
@@ -385,7 +408,7 @@ func (a *Auditor) prefetchState() prefetchState {
 	if state.Unscored == nil {
 		state.Unscored = map[string]int64{}
 	}
-	return state
+	return state, nil
 }
 
 func (a *Auditor) keepPrefetchState(state prefetchState) error {

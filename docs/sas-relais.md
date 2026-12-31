@@ -72,9 +72,26 @@ how many requests will count against it.
 
 The signal set covers OSV, Grype, Socket and the origin blocklist. Inspect
 each status. A cache miss or unavailable scanner is a missing check. The
-collector spends no Socket quota. A score from another host cannot supply a
+collector spends no Socket quota by default. A score from another host cannot supply a
 clean result. This static observation makes no claim about runtime behavior,
 publisher continuity, sandbox execution or deployment health.
+
+For a fresh npm fix or priority tool, the origin can request scores in
+the same run, before the next daily prefetch.
+
+```bash
+safe audit sas collect --watch public.json --socket prefetch > observation.json
+```
+
+Only exact, resolved public npm releases reach the Socket CLI. This option
+shares the [ordinary prefetch budget and reserve](safe-audit.md) and
+respects local configuration. It checks disclosed releases first. A local
+score remains usable for at most 36 hours and never beyond the configured
+cache lifetime. If Socket returned no score, the existing retry interval
+still applies. A quota failure or outage leaves a gap. OSV, Grype and
+blocklist checks continue. An expired malware signal still counts against
+the release. A missing required reading cannot justify a verified early
+proposal. Use the existing project lane for an authorized local decision.
 
 For a preannounced fix add `announced_for` to the public entry and replace
 it when the date moves. Times use whole UTC seconds, for example

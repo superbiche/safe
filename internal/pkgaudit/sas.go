@@ -370,22 +370,21 @@ func (a *Auditor) sasSocket(ecosystem, name, version string) cidelta.SocketSigna
 	}
 	// A score that is old, or that another machine wrote, can make a reading
 	// worse, never better: what it holds against the package is kept.
-	own, foreign := a.cachedScore(ecosystem, name, version)
-	reading := own
-	if own.Result == nil {
-		reading = foreign
+	cache := a.scores()
+	if cache.life <= 0 {
+		return missing(sasSocketNoScore)
 	}
-	if reading.Result != nil {
-		if reasons := sasSocketReasons(reading.Result); len(reasons) > 0 {
-			signal.Finding, signal.Reasons = cidelta.SocketFindingAdverse, reasons
-		}
+	result, age, own, err := cache.read(cacheIdentity{ecosystem, name, version}, a.now())
+	if err != nil {
+		return missing(sasSocketNoScore)
+	}
+	if reasons := sasSocketReasons(result); len(reasons) > 0 {
+		signal.Finding, signal.Reasons = cidelta.SocketFindingAdverse, reasons
 	}
 	switch {
-	case own.staleScore != "" || reading.Result != nil && reading.CacheAge > sasSocketMaxAge:
+	case age > min(cache.life, sasSocketMaxAge):
 		return missing(sasSocketStale)
-	case reading.Result == nil:
-		return missing(sasSocketNoScore)
-	case own.Result == nil:
+	case !own:
 		return missing(sasSocketForeign)
 	}
 	signal.Status = cidelta.CoverageComplete

@@ -138,7 +138,7 @@ safe audit private-python-project [--gate install] -- <requirement files>
 safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm] [--grype-local-db]
 safe audit tools-scan [--publish [--out <file>]] [--host <name>]
 safe audit socket-prefetch [<project>...]
-safe audit sas collect --watch <public-list> [--archives <composer-dir>]
+safe audit sas collect --watch <public-list> [--archives <composer-dir>] [--socket prefetch]
 safe audit sas keygen --out <new-directory>
 safe audit sas sign --watch <public-list> --input <observation> --key <private.pem> [--out-dir <private-directory>]
 safe audit sas verify --bundle <signed-observation> --trust <public.pem>

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The optional npm `safe audit sas collect --socket prefetch` checks
+  newly observed releases within the daily prefetch budget. Concurrent
+  prefetches share a reservation. An unusable budget record stops new
+  scoring calls and leaves a diagnostic. Installs keep their existing gate.
+- Sas reports known findings alongside missing coverage. Signing with
+  `--out-dir` retains separate snapshots even during an outage. Relais
+  can prepare a local public watch draft from both lockfiles and keeps
+  mitigation open when the advisory is still missing at disclosure.
+
 - Composer update advice now puts the exact version on each operand so
   the gate recognizes the named security fix when the command is retried.
   An unrelated young package still waits for its own cooldown.

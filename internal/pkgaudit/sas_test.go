@@ -287,6 +287,7 @@ func TestSasReadsOnlyTheSocketScoresOfThisMachine(t *testing.T) {
 		"old and clean":    {score: score("90"), age: 48 * time.Hour, status: "missing", finding: "none", reason: sasSocketStale},
 		"old and adverse":  {score: score("90", malware), age: 48 * time.Hour, status: "missing", finding: "adverse", reason: sasSocketStale},
 		"expired":          {score: score("90"), age: 30 * 24 * time.Hour, status: "missing", finding: "none", reason: sasSocketStale},
+		"expired malware":  {score: score("90", malware), age: 30 * 24 * time.Hour, status: "missing", finding: "adverse", reason: sasSocketStale},
 		"foreign":          {score: score("90"), foreign: true, status: "missing", finding: "none", reason: sasSocketForeign},
 		"foreign, adverse": {score: score("10"), foreign: true, status: "missing", finding: "adverse", reason: sasSocketForeign},
 		"none":             {status: "missing", finding: "none", reason: sasSocketNoScore},

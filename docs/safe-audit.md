@@ -1347,8 +1347,14 @@ Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
   in a shared cache does not count: it can only make a verdict worse.
 - **What it costs.** One call scores up to 1,024 packages for 100 units of the
   quota, like a call for one package. `install.socket.prefetch_daily_units` limits
-  a day ([configuration](configuration.md)). What does not fit waits for the next
-  runs.
+  a day ([configuration](configuration.md)). An explicit npm
+  `safe audit sas collect --socket prefetch` shares this limit. Both
+  prefetches reserve units under the same local lock before a batch.
+  If another run is still busy or the spending record cannot be read or
+  saved, the summary identifies the interruption. No unaccounted scoring
+  call is made. Check the cache directory and preserve the day's count
+  when repairing `socket-prefetch.json`. What does not fit waits for the
+  next runs.
 - **What never leaves.** A name under a registered private namespace, and a
   package that the lockfile does not take from npm's public registry or PyPI.
   pnpm, Yarn Berry and Bun leave the registry out of the lockfile when it comes

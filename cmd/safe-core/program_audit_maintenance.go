@@ -23,6 +23,7 @@ func init() {
 			a := pkgaudit.New(h, auditEntry, pkgaudit.Peers{})
 			runner := maintenance.Runner{
 				Host: h, Blocked: a.LocalBlock, SocketDisabled: a.SocketDisabled,
+				Prefetch: a.SasPrefetch,
 				Origin: sas.Origin{
 					Clock: time.Now,
 					Signals: func(ctx context.Context, eco string, items []cidelta.IdentityReading) ([]cidelta.SignalReadings, error) {
