@@ -1,7 +1,8 @@
 # safe
 
-`safe` checks package installs, runs tools and audits dependencies. Its Bash
-dispatcher and PATH wrappers call a version-matched Go binary, `safe-core`.
+`safe` checks package installs, runs tools and audits dependencies. Its
+PATH wrappers forward supported commands to a single static Go binary,
+`safe-core`.
 
 In an npm project, `install`, `update`, `ci`, `dedupe` and `prune` use the
 [project lane](docs/architecture.md#project-lane-the-binding-transaction)
@@ -12,7 +13,14 @@ across the graph. Use `safe doctor` to check readiness on this machine.
 
 ## Documentation
 
-Full documentation is published at <https://superbiche.github.io/safe/>.
+Read the [guide for this checkout](docs/index.md) or browse the
+[published versions](https://superbiche.github.io/safe/).
+
+Use [Sas and Relais](docs/sas-relais.md) to check a priority tool before
+its cooldown ends or assess a security fix for a deployed application.
+Sas shares signed checks on public releases. Relais compares the candidate
+with the installed version and verifies the result in service. Both run
+in observation mode. They grant no exceptions and install nothing.
 
 ## Quick Start
 

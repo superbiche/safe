@@ -119,8 +119,23 @@ The actual lock, installed copies and script plan still decide the scope of
 
 ### Hand a priority tool to the operator
 
-1. Verify the signed feed on the target as described [below](#read-a-local-mirror).
-   For a tool with a separate executable, check the platform, both exact
+On the target host, replace the example paths with the [local mirror
+and trusted inputs](#read-a-local-mirror). This records the mirror
+position and prints the exact versions, group result and missing checks.
+A successful command can report a blocked release.
+
+```bash
+(
+  set -o pipefail
+  safe audit sas verify --feed /var/lib/sas/mirror \
+    --watch /etc/sas/public.json --trust /etc/sas/public.pem |
+    jq '{platform: .snapshot.platform, expires_at: .snapshot.expires_at,
+         candidates: [.candidates[] | {name, version, npm_install_as,
+           checks, local_block, has_findings, coverage_gaps, npm_group}]}'
+)
+```
+
+1. For a tool with a separate executable, check the platform, both exact
    versions and the launcher's `npm_group`. The group is fully checked only
    when `checks` is `complete` and `observed` equals `requested`. Keep
    missing coverage visible. Use the existing local gate independently
@@ -876,6 +891,12 @@ the deployment system. It must contain `schema_version` 1, `outcome` set to
 `relais inventory` for the tested deployment. The observer remeasures the
 service tree and checks it against both the smoke result and the proposed
 lockfile. A version entered in a policy cannot close the response.
+
+Test the running service. A long-lived process may still use the old
+module after the files on disk have changed. If that check fails, keep
+the incident open. A smoke result with `outcome: "failed"` produces
+`unverified_smoke_result` even with the expected inventory. Repeat the
+test against the updated process and measure its installation again.
 
 ### Verify an in-place deployment
 

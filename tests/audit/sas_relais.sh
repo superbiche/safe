@@ -269,6 +269,12 @@ prod+=(--head production-1.1.0/composer.lock --archives archives --policy policy
 relais plan "${prod[@]}" > production.plan
 jq -e '.status=="ready" and .staged_occurrences==3 and (.changes|length)==1' production.plan >/dev/null
 jq '{schema_version:1,outcome:"passed",verified_at:(now|todateiso8601),inventory:.}' production-1.1.0.inventory > production.smoke
+# A running process can still serve the old version after a file update.
+jq '.outcome="failed"' production.smoke > failed.smoke
+relais plan "${prod[@]}" --service production-1.1.0 --smoke failed.smoke > failed.live
+jq -e '.status=="incomplete" and .state=="open" and (.reasons|index("unverified_smoke_result")) and
+  (.measurements | has("final_fix_seconds") and .final_fix_seconds==null and
+    has("first_protection_seconds") and .first_protection_seconds==null)' failed.live >/dev/null
 relais plan "${prod[@]}" --service production-1.1.0 --smoke production.smoke > production.live
 jq -e '.status=="effective" and .state=="closed" and .observer_prompts==0' production.live >/dev/null
 jq '.packages[0]."installation-source"="source"' production-1.1.0/vendor/composer/installed.json > cloned.json
