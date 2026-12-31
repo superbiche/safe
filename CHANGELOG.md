@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Package audits now say when a Socket check has not run for lack of
+  consent. A cooldown warning can take precedence over the Socket prompt.
+  The local decisions, prompts and exit codes are unchanged.
+
 - `safe audit sas pack` prepares a disposable Linux collector from the
   running static binary, an approved public list and the current public
   KEV identifiers if available. The archive has a fixed layout and a

@@ -87,6 +87,10 @@ type SocketSibling struct {
 	AgeDays int `json:"age_days"`
 }
 
+// SocketConsentNote describes the reading regardless of which gate path
+// wins. Only an otherwise clean check can lead to the Socket prompt.
+const SocketConsentNote = "Socket check not run, consent required"
+
 // SocketConsentVersion is one resolved version whose live Socket check awaits
 // the operator's consent at the install gate. AgeDays is nil when unknown.
 type SocketConsentVersion struct {
@@ -308,8 +312,8 @@ func socketStage(ev Evidence, d *decision, res *Result) {
 		res.SocketConsent.WindowDays = s.WindowDays
 		res.SocketConsent.Versions = append(res.SocketConsent.Versions,
 			primaryConsentVersion(ev))
-		res.Lines.Socket = fmt.Sprintf("CONSENT (%s)", s.Note)
-		res.SocketDetail = orDefault(s.Note, "Socket check proposed")
+		res.SocketDetail = orDefault(s.Note, SocketConsentNote)
+		res.Lines.Socket = fmt.Sprintf("CONSENT (%s)", res.SocketDetail)
 
 	case !s.Available:
 		res.Lines.Socket = "SKIP (socket CLI not available)"
@@ -421,7 +425,7 @@ func socketSiblingStage(ev Evidence, d *decision, res *Result) {
 				cv.AgeDays = &age
 			}
 			res.SocketConsent.Versions = append(res.SocketConsent.Versions, cv)
-			res.Lines.Socket += fmt.Sprintf("; %s pending Socket consent", sib.Version)
+			res.Lines.Socket += fmt.Sprintf("; %s %s", sib.Version, SocketConsentNote)
 			continue
 		}
 		if sib.Status != "ok" {

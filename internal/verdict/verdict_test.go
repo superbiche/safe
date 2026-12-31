@@ -425,13 +425,15 @@ func TestConsentWithUnknownAgeCarriesNilAge(t *testing.T) {
 // The consent metadata is inert: adverse evidence elsewhere still decides.
 func TestConsentDoesNotMaskAdverseEvidence(t *testing.T) {
 	ev := clean()
-	ev.Socket = Socket{Status: "consent_required", Available: false,
-		Note: "fresh release", WindowDays: 7}
+	ev.Socket = Socket{Status: "consent_required", Available: false, WindowDays: 7}
 	ev.OSV = OSV{Status: "ok", Affecting: []Advisory{
 		{ID: "GHSA-xxxx", Severity: "high", Malware: false}}, TotalCount: 1}
 	got := Decide(ev)
 	if got.Verdict != WARN || !hasCause(got.Causes, "osv_affecting") {
 		t.Fatalf("verdict=%q causes=%v, want WARN on osv_affecting", got.Verdict, got.Causes)
+	}
+	if !strings.Contains(got.SocketDetail, "check not run") || !strings.Contains(got.Lines.Socket, got.SocketDetail) {
+		t.Errorf("missing check without a supplied note: %q, %q", got.SocketDetail, got.Lines.Socket)
 	}
 	for _, c := range got.Causes {
 		if strings.HasPrefix(c, "socket_") {
@@ -466,7 +468,8 @@ func TestSiblingScopeStatesMirrorPrimary(t *testing.T) {
 		t.Fatalf("second consent version = %+v, want 2.2.0 with unknown age", cv)
 	}
 	if !strings.Contains(got.Lines.Socket, "2.0.0 outside Socket scope (release age)") ||
-		!strings.Contains(got.Lines.Socket, "2.1.0 pending Socket consent") {
+		!strings.Contains(got.Lines.Socket, "2.1.0 Socket check not run") ||
+		!strings.Contains(got.Lines.Socket, "2.2.0 Socket check not run") {
 		t.Errorf("socket line = %q, want both sibling states disclosed", got.Lines.Socket)
 	}
 }

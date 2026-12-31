@@ -3547,6 +3547,11 @@ if jq -e '.socket.status == "consent_required"' "$OUT_FILE" >/dev/null 2>&1; the
 else
   fail "unknown age lands in the consent branch (fail-closed)"
 fi
+if jq -e '[.socket.note, .checks.socket] | all(contains("release age unknown") and contains("check not run") and (contains("proposed") | not))' "$OUT_FILE" >/dev/null 2>&1; then
+  pass "unknown age discloses the missing check without promising a prompt"
+else
+  fail "unknown age discloses the missing check without promising a prompt"
+fi
 
 # ---------------------------------------------------------------------------
 # 36. PEP 440 local version segments (Fibery #467): a python exact pin with a
