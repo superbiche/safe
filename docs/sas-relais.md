@@ -271,6 +271,10 @@ and replace it when the date moves. Times use whole UTC seconds, for example
 collection immediately, even for an early or unannounced disclosure. Retry
 the same operation when a late artifact becomes public. The collector,
 scanner and signer must use the same list with those exact times.
+When updating a notice, edit only those times. Leave `priority`, the
+requested packages and their order unchanged. A disclosed package
+already goes ahead of priority tools. Changing a priority flag creates a
+different feed and consumers on the previous list may see an older report.
 Consumers can keep their [approved mirror list](#read-a-local-mirror).
 A short list for the response keeps routine lookups from delaying it.
 These commands run once per invocation. They install no background watcher.
@@ -620,12 +624,17 @@ falls back to an earlier success. Each complete read of a valid feed,
 including `sas verify`, records the latest matching signed timestamps and
 snapshot digest under `sas-feeds/` in safe's private data directory.
 All directories used with the same signing key and approved requests
-share that history across notice changes. An earlier build may have
-recorded a separate position for a dated watch. The first authenticated
-comparison with that local list carries its position forward, including
-when the mirror is behind. The reader cannot infer a discarded list
-from its stored hash. Inspecting the signer's output this way
+share that history across notice changes. Inspecting the signer's output this way
 can put a lagging mirror behind. For a single file use `--bundle`.
+
+If you ran an earlier development build that kept separate histories for
+dated lists, keep each original local list through the upgrade. The first
+comparison with an authenticated matching observation carries its position
+forward, even if the mirror is behind. An empty, unreadable or conflicting
+mirror cannot complete that comparison. Retry with the same list when it
+recovers. The reader cannot infer a discarded list from its stored hash.
+Use the updated reader on each consumer. Older builds can miss both new
+notices and the shared history after a downgrade.
 
 The host cannot use a report from the future (`sas_mirror_ahead_of_clock`)
 or an expired one (`sas_mirror_expired`). If all other checks pass, the

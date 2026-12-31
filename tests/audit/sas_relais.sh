@@ -227,6 +227,7 @@ relais select "${base[@]}" "${mirror[@]}" --policy response.json |
 mv "results/$(jq -r '.file' second.json)" removed.dsse.json
 reject sas verify "${mirror[@]}"
 reject sas verify --feed results --watch notice.json --trust signing/public.pem
+grep -Fq 'Sas mirror is older than its last local observation or conflicts with it' reason
 relais plan "${base[@]}" "${mirror[@]}" --policy policy.json --head 1.1.0/composer.lock --archives archives |
   jq -e '.status=="incomplete" and .state=="open" and (.reasons|index("sas_mirror_rollback_or_conflict"))' >/dev/null
 jq '(.started_at,.evaluated_at,.expires_at) |= (fromdateiso8601 + 2 | todateiso8601)' observation.json > fresh.json
