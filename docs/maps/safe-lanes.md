@@ -76,9 +76,9 @@ exists today, and what each lane builds on:
 **Four lanes** (proposed 2026-11-17, settled in the tickets: see Decisions so
 far).
 
-1. Habitual tooling on workstations and agent VMs. A pull model: an isolated
-   origin watches releases, waits the cooldown, runs the full battery, and
-   signs what passed. Hosts update only to validated versions, with no prompt.
+1. Habitual tooling on workstations and agent VMs. Sas checks releases ahead
+   of demand. Hosts pull signed evidence and apply their own update policy.
+   The [timing decision](#sas-and-relais) also covers urgent project fixes.
 2. Project update. The command is projected to a lockfile first; findings are
    compared before and after. The report shows what was fixed and what remains.
 3. Project add. The advisory decision examines what the new dependency
@@ -369,6 +369,46 @@ Exercise the real wrapper without an operator terminal.
   This replaces the most-severe-of-all-sources ladder for labelled records;
   it is compatible with the risk-context ruling above (KEV lowers nothing)
   and adds a floor to it.
+
+## Sas and Relais
+
+Operator decision, 2026-12-31. This is the design for the next work after
+2.1.0. It refines the November decisions on when checks can start, when a
+version becomes eligible and which updates run automatically.
+
+[Sas](https://superbiche.fibery.io/Superbiche/Tasks/4414) qualifies exact
+artifacts centrally. It can start checks as soon as a release is available
+and sign the results before the cooldown ends. Evidence identifies the
+source, version, digest, platform, check time and any gaps. Adding a tool to
+the priority watchlist starts checks early. It grants no age exception and
+never triggers an install. For example, an operator can request a new Codex
+CLI for a model launch without enrolling it in automatic updates.
+
+[Relais](https://superbiche.fibery.io/Superbiche/Tasks/4415) uses that
+evidence for Preventive Maintenance for Technology (PMT). It considers a
+candidate before the resolver filters out young versions. For each affected
+project it checks the installed baseline, the exact replacement, the
+advisory it removes and what else would change or run.
+
+| Response | Timing |
+| --- | --- |
+| Routine | Apply the project's release age at selection. The seven-day maintenance profile and safe's three-day default are distinct. |
+| Emergency | Start when exposure is identified. Verify the fix in service within 72 hours, or verify mitigation within that window if a fix is unavailable. The 72 hours are a ceiling. |
+| Immediate on disclosure | Act as soon as the disclosure is public. For the affected scope, proceed with the verified fix without waiting for release age, a maintenance window or the 72-hour deadline. |
+
+For an announced disclosure requiring immediate action, use the notice
+period to identify affected deployments, prepare tests, mitigation and
+rollback, and watch the publisher's release channel. Follow changes to
+the announced time. The notice alone authorizes no release. If disclosure
+comes early or without notice, start immediately.
+
+At disclosure, Sas prioritizes verification of the actual published bytes.
+Relais starts the authorized rollout as soon as the exact fix passes its
+checks. If the fix is unavailable or cannot yet be verified or deployed,
+start mitigation immediately and keep the fix open. Verify the result in
+service. An age exception covers only the verified replacement in scope.
+Other dependencies keep their own checks. Neither a signed result nor
+urgency grants script execution, merge or deployment authority.
 
 ## Not yet specified
 
