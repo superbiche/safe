@@ -191,6 +191,8 @@ run once per invocation. They install no background watcher.
 On a trusted host with a static Linux build that supports `sas.pack`,
 pack a reviewed public list before sending anything to the worker. Start
 in a fresh private directory outside the project for each collection.
+The capability advertises the command. Packing also requires access to
+the running static executable through `/proc/self/exe` on Linux.
 Packing runs offline. It cannot provision a cluster, publish an observation
 or authorize an install.
 
@@ -205,16 +207,25 @@ program. Choose a matching worker. `target_platform` is the consumer in
 the watch and may differ. The archive contains only `bin/safe-audit`
 (the running executable), a fresh `bin/safe-roots` for `/work`,
 `watch.json` and, when available, the sorted public KEV identifiers and
-their original fetch timestamp. The receipt says `kev: omitted` when the
-catalog could not be transferred. Refresh the catalog on the trusted host
-and pack again, or proceed with the visible coverage gap. No settings,
-blocklists, credentials or other stores are copied. Complete checks on
-the trusted scanner and apply local policy on each consumer.
+their original fetch timestamp. A missing, invalid, changing, stale or
+future-dated catalog can give `kev: omitted`. Check `kev_fetched_at` even
+when included. The seven-day lifetime starts at the original fetch and
+the worker checks it again. Refresh on the trusted host and repack, or
+keep the coverage gap visible.
+
+The worker receives no settings, blocklists, credentials or other stores.
+The sender enforces private registry policy. Use only its packed watch.
+A complete worker blocklist reading covers the empty worker list. Run
+`sas supplement` on the trusted scanner with its own policy before signing.
+Keep the independent checks on each consumer.
 
 The archive contains executable code. Keep the receipt on the sender.
 Transfer through an authenticated channel to an empty worker you control.
 Check the sender's `archive_sha256` there **before** extraction. Never
 take an archive or a receipt from a project or a public mirror.
+The Kubernetes channel carries both the digest and the archive. The
+comparison detects corruption and a wrong file. It relies on the integrity
+of that channel and the worker.
 
 The [example pod](examples/sas/collector-pod.yaml) is for a short watch on
 Linux amd64. It requires a reviewed image already present on the node
@@ -223,25 +234,43 @@ registry, archive and OSV access. Use an existing trusted Kubernetes context
 and authorized namespace without injected credentials or sidecars. Do not
 grant a service account token. The example allows 216 seconds for startup
 and collection, with a four-minute lifetime limit. Use a prepared host or
-size the worker for the full collection budget for longer lists.
+size the worker for the full collection budget for longer lists. Even one
+stalled lookup can outlast this pod and leave no observation. Restrict
+scheduling to matching nodes with the image already present.
+
+Run the following as a standalone Bash script. For a small Composer watch
+set `keep_zips=yes` to transfer each [staged archive](#composer-archives)
+once before cleanup. Allow space for both the worker and the ZIPs on the
+volume and time for transfer. Otherwise leave `keep_zips=no`.
 
 ```bash
 # From the private directory, with a reviewed copy of collector-pod.yaml.
 (
   set -euo pipefail
+  umask 077
+  keep_zips=no
   digest=$(jq -er '.archive_sha256 | select(test("^[a-f0-9]{64}$"))' worker.json)
-  pod=$(kubectl create -f collector-pod.yaml -o name)
-  pod_uid() { kubectl get "$pod" -o jsonpath='{.metadata.uid}'; }
-  uid=$(pod_uid)
-  test -n "$uid"
-  cleanup() {
-    test "$(pod_uid)" = "$uid" || return 1
-    kubectl delete "$pod" --wait=true --timeout=45s >&2
+  same_pod() {
+    local found
+    [[ -n "$uid" && "$uid" != "$created" && "$pod" == pod/safe-sas-trial-?* ]] &&
+      found=$(kubectl get "$pod" -o jsonpath='{.metadata.uid}') &&
+      [[ "$found" == "$uid" ]]
   }
+  cleanup() {
+    trap - EXIT
+    if ! same_pod || ! kubectl delete "$pod" --wait=true --timeout=45s >&2; then
+      printf 'Check cleanup of %s with UID %s before retrying\n' "$pod" "$uid" >&2
+      return 1
+    fi
+  }
+  created=$(kubectl create -f collector-pod.yaml -o 'jsonpath={.metadata.name}/{.metadata.uid}')
+  pod="pod/${created%/*}"
+  uid=${created#*/}
   trap cleanup EXIT
+  same_pod
   kubectl wait --for=condition=Ready --timeout=40s "$pod" >&2
-  test "$(pod_uid)" = "$uid"
-  kubectl exec -i "$pod" -c collector -- /bin/sh -c '
+  same_pod
+  worker=$(cat <<'COLLECTOR'
     set -eu
     umask 077
     cd /work
@@ -253,16 +282,39 @@ size the worker for the full collection budget for longer lists.
     cat > input/worker.tar
     printf "%s  input/worker.tar\n" "$1" | sha256sum -c - >&2
     tar --no-same-owner -xf input/worker.tar
-    exec /work/bin/safe-audit sas collect --watch /work/watch.json
-  ' sh "$digest" < "transfer/$digest.worker.tar" > collected.partial
-  test "$(pod_uid)" = "$uid"
+    if [ "$2" = yes ]; then set -- --archives /work/archives; else set --; fi
+    exec /work/bin/safe-audit sas collect --watch /work/watch.json "$@"
+COLLECTOR
+  )
+  kubectl exec -i "$pod" -c collector -- /bin/sh -c "$worker" sh \
+    "$digest" "$keep_zips" < "transfer/$digest.worker.tar" > collected.partial
+  same_pod
+  jq -e '(.results | type) == "array"' collected.partial >/dev/null
+  if [[ "$keep_zips" == yes ]]; then
+    mkdir archives
+    jq -r '[.results[].artifact | select(. != null) | .sha256] | unique[]' collected.partial > digests
+    mapfile -t hashes < digests
+    for hash in "${hashes[@]}"; do
+      [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
+      same_pod
+      kubectl exec "$pod" -c collector -- cat "/work/archives/$hash.zip" > "archives/$hash.partial"
+      printf '%s  archives/%s.partial\n' "$hash" "$hash" | sha256sum -c - >&2
+      mv "archives/$hash.partial" "archives/$hash.zip"
+    done
+  fi
+  cleanup
   mv collected.partial collected.json
 )
 ```
 
 Only send the observation on successful completion and only to a trusted
-scanner with the independent public list. If the run failed, discard partial
-output and use a new worker. The collector opens no listening socket.
+scanner with the independent public list. Use only `collected.json` from
+that run. The transfer digest check precedes verification against signed
+evidence in `relais plan`. If the run failed, discard partial output and
+use a new worker. If the creation response was lost or cleanup failed,
+check the namespace for the original pod. Never delete a replacement by
+name. The lifetime limit stops the container but can leave a pod object.
+The collector opens no listening socket.
 The [next step](#split-collection-and-scanning) keeps the scanner and
 signing key separate.
 
