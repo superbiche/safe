@@ -38,13 +38,15 @@ The capability response has four groups.
 - `top_level` includes package-audit, repo-audit, machine-audit, tools-scan, diff, status, sas and relais.
 - `ioc` covers lookup, list scanning and updates.
 - `setup` covers machine setup and scanner bundle creation.
-- `sas` includes `supplement` on hosts that can complete a collector's
-  observation and `npm-optionals` for watches with explicit platform packages.
+- `sas` includes `pack` to prepare a Linux collector, `supplement` to
+  complete its observation and `npm-optionals` for watches with explicit
+  platform packages.
 
 ## Public qualification and local maintenance
 
 Use [Sas and Relais](sas-relais.md) to prepare a public release before its
 normal age and check what a proposed change would do on a particular host.
+On Linux, `safe audit sas pack` can prepare a disposable worker offline.
 `safe audit sas collect` reads a trusted list of public names. A cluster
 worker can read public archives and OSV without `curl` and pass its
 observation to `safe audit sas supplement` on a trusted scanner with

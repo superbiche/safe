@@ -1,0 +1,60 @@
+# Small public watch, one run. Use a preloaded, reviewed image with
+# /bin/sh, tar, sha256sum and trusted public HTTPS roots. No image pulls.
+apiVersion: v1
+kind: Pod
+metadata:
+  generateName: safe-sas-trial-
+  labels:
+    app.kubernetes.io/name: safe-sas-trial
+spec:
+  activeDeadlineSeconds: 240
+  terminationGracePeriodSeconds: 3
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  nodeSelector:
+    kubernetes.io/os: linux
+    kubernetes.io/arch: amd64
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    fsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
+  volumes:
+    - name: work
+      emptyDir:
+        sizeLimit: 128Mi
+  containers:
+    - name: collector
+      image: docker.io/library/python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+      imagePullPolicy: Never
+      workingDir: /work
+      command: ["/bin/sleep", "216"]
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 50m
+          memory: 48Mi
+          ephemeral-storage: 32Mi
+        limits:
+          cpu: 500m
+          memory: 240Mi
+          ephemeral-storage: 128Mi
+      env:
+        - name: HOME
+          value: /work/home
+        - name: TMPDIR
+          value: /work/tmp
+        - name: GOMEMLIMIT
+          value: 144MiB
+        - name: GOMAXPROCS
+          value: "2"
+      volumeMounts:
+        - name: work
+          mountPath: /work

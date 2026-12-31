@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `safe audit sas pack` prepares a disposable Linux collector from the
+  running static binary, an approved public list and the current public
+  KEV identifiers if available. The archive has a fixed layout and a
+  digest. Packing runs offline and leaves signing keys on the host.
+
 - Sas can check a priority npm tool and its separately published platform
   packages together. Explicit `npm_optional_of` and `npm_install_as` entries
   follow only exact pins for approved names. A late or blocked executable

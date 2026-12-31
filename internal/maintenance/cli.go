@@ -25,6 +25,7 @@ import (
 )
 
 const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json> [--archives <private-composer-dir>] [--socket prefetch]
+       safe audit sas pack --watch <trusted-public-list.json> --out-dir <private-directory>
        safe audit sas supplement --watch <trusted-public-list.json> --input <trusted-observation.json> [--socket prefetch]
        safe audit sas keygen --out <new-private-directory>
        safe audit sas sign --watch <trusted-public-list.json> --input <observation.json> --key <private.pem> [--out-dir <private-directory>]
@@ -33,6 +34,8 @@ const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json
 
 Collect reads public releases. Supplement can add a missing Grype batch
 and cached Socket checks before signing. Protect the collector handoff.
+Pack prepares an offline transfer for a disposable Linux collector. Use a
+trusted static build and check the archive digest before extracting it.
 Keep the signer separate and pin the public key independently.
 These observations grant no install permission.
 Use --out-dir to retain distinct signed results. Check availability and the
@@ -206,6 +209,16 @@ func readWatch(file string) (sas.Watch, error) {
 
 func (r Runner) execute(ctx context.Context, command string, args []string) (any, error) {
 	switch command {
+	case "sas pack":
+		o, err := parse(args, "watch out-dir", "")
+		if err != nil {
+			return nil, err
+		}
+		w, err := r.publicList(o["watch"])
+		if err != nil {
+			return nil, err
+		}
+		return r.pack(ctx, w, o["out-dir"])
 	case "sas keygen":
 		o, err := parse(args, "out", "")
 		if err != nil {
