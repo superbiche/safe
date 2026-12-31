@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Added an opt-in Packagist advisory check for public Composer releases
+  with `safe audit sas collect --packagist advisories`. All versions of a
+  package use the same response. Missing evidence remains visible.
+- Added `safe audit relais compare` for Composer projects with local
+  dependencies. It compares installed files with signed distribution
+  archives, screens possible fixes before age filtering and reports the
+  advisory changes for a proposed lock. The project stays open. This
+  read-only comparison grants no exception or deployment approval.
+- Fixed `relais select` to check for another affected installed package
+  before withdrawing a mitigation recommendation on a clean target.
+
 ## 2.3.0 - 2026-12-31
 
 - Added `safe audit sas probe` for change detection on an approved public

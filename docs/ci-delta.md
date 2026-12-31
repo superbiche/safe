@@ -62,7 +62,7 @@ Unsupported lockfile entries (npm `link: true`, `inBundle: true`, `hasShrinkwrap
 
 Both inventories are checked before the diff. Even an unchanged or removed unsupported entry makes the report unmeasured. Changes to `inBundle` or `hasShrinkwrap` alone produce a row. Composer needs a 40-digit hexadecimal `dist.shasum` for archive integrity. A Git reference is a comparison key only. Without the checksum the report says `missing_integrity`. No archive bytes are downloaded or verified.
 
-The separate [Relais observer](sas-relais.md) can also measure staged Composer ZIP files against a signed Sas observation. That input is confined to `safe audit relais plan --archives`. It never rewrites lockfiles or changes the evidence accepted by `safe-core ci-delta`.
+The [Relais observer](sas-relais.md) can measure staged Composer ZIP files against a signed Sas observation. Use `safe audit relais plan --archives` for a deployment or `safe audit relais compare --archives` for a limited local comparison. Both keep the original lockfiles intact. The standalone `ci-delta` command never imports these archives.
 
 ## Trusted CI Evidence Contract (`schema_version: 1`)
 
@@ -125,13 +125,13 @@ The CI adapter assembles the evidence file from its trusted audit run (never fro
 2. **Snapshot capture time:** `advisory_snapshot.captured_at` must be `<= evaluated_at`.
 3. **Identity binding:** every entry in `identities` must match an identity present in `base` or `head` (foreign identities mark evidence `"unbound"`). Duplicate `(ecosystem, name, version)` entries are rejected.
 4. **Shared advisory snapshot:** `advisory_snapshot.base_id` must equal `advisory_snapshot.head_id` for comparable advisory deltas. A mismatch marks `advisory_snapshot.comparable: false`, emits `advisory_snapshot_mismatch`, blocks all `fixed` claims, and sets `status: "unmeasured"`.
-5. **Signal coverage enum:** every signal (`osv`, `socket`, `grype`, `blocklist`) uses one of four distinct states:
+5. **Signal coverage enum**. The four required signals are `osv`, `socket`, `grype` and `blocklist`. Composer batches may include `packagist` in `signals` on every identity. When present it follows the same contract as `osv` and contributes to coverage. Each signal uses one of four states.
    - `"complete"` (`reason` must be `""`)
    - `"missing"` (`reason` required)
    - `"unsupported"` (`reason` required)
    - `"skipped"` (`reason` required)
    Any required non-`"complete"` signal leaves the comparison `status: "unmeasured"` (never `"clear"`), while preserving the exact state and reason.
-6. **Advisory hits:** each item in `osv.advisories` and `grype.advisories` requires `id`, `aliases` (array of strings), `severity` (`critical`, `high`, `moderate`, `low`, `unknown`), and `malware` (`true` mandatory for any `MAL-*` id or alias).
+6. **Advisory hits**. Each item in `osv.advisories`, `grype.advisories` or `packagist.advisories` requires `id`, `aliases` (array of strings), `severity` (`critical`, `high`, `moderate`, `low`, `unknown`), and `malware` (`true` mandatory for any `MAL-*` id or alias).
 7. **Publication time:** `published_at` is nullable (`YYYY-MM-DDTHH:MM:SSZ` or `null`). For introduced occurrences, `null` or a timestamp after `evaluated_at` yields `age_seconds: null` and `status: "unmeasured"`.
 
 ## Advisory Delta Semantics
@@ -139,7 +139,7 @@ The CI adapter assembles the evidence file from its trusted audit run (never fro
 - **Never taken on faith:** `fixed` and `introduced_advisories` are always computed by `ci-delta` from comparable per-identity baseline and candidate readings.
 - **Alias equivalence:** advisories across baseline, candidate, and other `head` occurrences are grouped via Union-Find over case-normalized `{id} ∪ aliases` (handling direct aliases, transitive chains, case variants, and cross-OSV/Grype duplicates). A renamed advisory is neither fixed nor introduced — it stays in `remaining_advisories` with `finding: "adverse"`.
 - **No transitive neighbor credit:** an occurrence may claim a fix only for advisories affecting its own same-name predecessor at that path when the version changed. A move between Composer sections earns no fix credit. Bumping a sibling or adding a new package never inherits another package's fix.
-- **Complete comparable readings required:** claiming a fix requires `advisory_snapshot.base_id == head_id` and `complete` coverage for both `osv` and `grype` on the baseline predecessor, the candidate, and every other occurrence of the same package name in `head`.
+- **Complete comparable readings required**. Claiming a fix requires `advisory_snapshot.base_id == head_id` and `complete` coverage for all included advisory sources on the predecessor, the candidate and every other occurrence of the same package name in `head`.
 - **Other affected occurrences:** an advisory is not credited as `fixed` if any other occurrence of the package (including nested `node_modules` copies or npm aliases) or any other scanned occurrence in `head` still carries that advisory equivalence class, or if another occurrence of the package in `head` lacks complete coverage.
 - **Same-version source/integrity changes:** changing `resolved`/`dist`/`source` or `integrity`/`shasum`/`reference` while keeping the same version emits an introduced row with `fixed: []` and `finding: "adverse"`.
 

@@ -57,6 +57,22 @@ func (v Verified) BindStaged(base, head []byte, now time.Time, disclosedAt strin
 // installed locations for the comparison. Omission never grants an exception
 // from an archive, source, digest, blocklist or signal check.
 func (v Verified) BindDeployment(base, head []byte, now time.Time, disclosedAt string, blocked LocalBlock, dir string, deployment cidelta.Deployment) (Binding, error) {
+	var root *os.Root
+	if dir != "" {
+		if v.snapshot.Ecosystem != cidelta.EcosystemComposer {
+			return Binding{}, errors.New("archives_require_composer")
+		}
+		var err error
+		root, err = os.OpenRoot(dir)
+		if err != nil {
+			return Binding{}, errors.New("unavailable_archive_directory")
+		}
+		defer root.Close()
+	}
+	return v.bind(base, head, now, disclosedAt, blocked, root, deployment, nil)
+}
+
+func (v Verified) bind(base, head []byte, now time.Time, disclosedAt string, blocked LocalBlock, root *os.Root, deployment cidelta.Deployment, subset *ComposerSubset) (Binding, error) {
 	if err := v.CheckTime(now, disclosedAt); err != nil {
 		return Binding{}, err
 	}
@@ -83,24 +99,18 @@ func (v Verified) BindDeployment(base, head []byte, now time.Time, disclosedAt s
 	seen := map[projectlane.Identity]bool{}
 	presence := cidelta.Presence{Base: map[projectlane.Identity]bool{}, Head: map[projectlane.Identity]bool{}}
 	measured := map[cidelta.Archive]string{}
-	var root *os.Root
-	if dir != "" {
-		if s.Ecosystem != cidelta.EcosystemComposer {
-			return Binding{}, errors.New("archives_require_composer")
-		}
-		var err error
-		root, err = os.OpenRoot(dir)
-		if err != nil {
-			return Binding{}, errors.New("unavailable_archive_directory")
-		}
-		defer root.Close()
-	}
 	for i, raw := range [][]byte{base, head} {
 		present := presence.Base
 		if i == 1 {
 			present = presence.Head
 		}
-		archives, err := cidelta.Archives(raw, s.Ecosystem)
+		var archives []cidelta.Archive
+		var err error
+		if subset != nil {
+			archives, err = subset.entries(i, raw, byID, blocked)
+		} else {
+			archives, err = cidelta.Archives(raw, s.Ecosystem)
+		}
 		if err != nil {
 			return Binding{}, fmt.Errorf("inventory_%d: %w", i, err)
 		}
@@ -232,9 +242,13 @@ func (c *Candidate) summarize(s cidelta.SignalReadings) {
 		}
 	}
 	malware := func(hit cidelta.AdvisoryHit) bool { return hit.Malware }
+	if db := s.Packagist; db != nil && db.Status != cidelta.CoverageComplete {
+		c.CoverageGaps = append(c.CoverageGaps, cidelta.SignalPackagist+":"+db.Status)
+	}
+	hits := s.Advisories()
 	blocked := c.LocalBlock || s.Blocklist.Matched || slices.Contains(s.Socket.Reasons, cidelta.SocketKnownMalware) ||
-		slices.ContainsFunc(s.OSV.Advisories, malware) || slices.ContainsFunc(s.Grype.Advisories, malware)
-	c.HasFindings = blocked || len(s.OSV.Advisories)+len(s.Grype.Advisories) > 0 || s.Socket.Finding == cidelta.SocketFindingAdverse
+		slices.ContainsFunc(hits, malware)
+	c.HasFindings = blocked || len(hits) > 0 || s.Socket.Finding == cidelta.SocketFindingAdverse
 	switch {
 	case blocked:
 		c.Checks = "blocked"

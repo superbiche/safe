@@ -43,15 +43,16 @@ _safe() {
             sas|relais)
               if (( COMP_CWORD == 3 )); then
                 if [[ ${COMP_WORDS[2]} == sas ]]; then words="collect probe unavailable pack supplement keygen sign verify installed"
-                else words="inventory watch select plan"; fi
+                else words="inventory watch select compare plan"; fi
               elif [[ $prev == --ecosystem ]]; then words="npm composer"
               elif [[ $prev == --profile ]]; then words="production production-legacy-peers"
               elif [[ $prev == --socket ]]; then words="prefetch"
+              elif [[ $prev == --packagist ]]; then words="advisories"
               elif [[ $prev == --deployment ]]; then words="in-place"
               elif [[ $prev == --* ]]; then files=1
               else
                 case "${COMP_WORDS[3]}" in
-                  collect) words="--watch --archives --socket" ;;
+                  collect) words="--watch --archives --socket --packagist" ;;
                   probe|unavailable) words="--watch" ;;
                   pack) words="--watch --out-dir" ;;
                   supplement) words="--watch --input --socket" ;;
@@ -62,6 +63,7 @@ _safe() {
                   inventory) words="--project --ecosystem --profile" ;;
                   watch) words="--project --ecosystem --head --known-public" ;;
                   select) words="--project --policy --baseline --bundle --feed --watch --trust" ;;
+                  compare) words="--project --policy --archives --head --bundle --feed --watch --trust --events --mitigation" ;;
                   plan) words="--project --policy --head --baseline --bundle --feed --watch --trust --service --smoke --archives --events --mitigation --deployment --baseline-lock" ;;
                 esac
               fi

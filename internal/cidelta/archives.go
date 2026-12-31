@@ -51,6 +51,37 @@ func DraftArchives(raw []byte, ecosystem string) ([]Archive, error) {
 	return archives(raw, ecosystem, true)
 }
 
+// ComposerOccurrence keeps unsupported entries in a local comparison. A
+// nonempty Gap forbids binding this occurrence to a public observation.
+// Never derive a public watch from these names.
+type ComposerOccurrence struct {
+	Archive
+	Gap string
+}
+
+func ComposerOccurrences(raw []byte) ([]ComposerOccurrence, error) {
+	parsed, _, why := parseLockfile(raw, "project", EcosystemComposer, nil)
+	if why != "" {
+		return nil, errors.New(why)
+	}
+	result := make([]ComposerOccurrence, 0, len(parsed.Occurrences))
+	for _, o := range parsed.Occurrences {
+		result = append(result, ComposerOccurrence{o.archive(), archiveGap(o, EcosystemComposer)})
+	}
+	slices.SortFunc(result, func(a, b ComposerOccurrence) int { return strings.Compare(a.Path, b.Path) })
+	return result, nil
+}
+
+func archiveGap(o lockOccurrence, ecosystem string) string {
+	if reason := o.structuralGap(); reason != "" && reason != "missing_integrity" {
+		return reason
+	}
+	if ecosystem == EcosystemComposer && !sameRevision(o) {
+		return "unbound_composer_source"
+	}
+	return ""
+}
+
 func archives(raw []byte, ecosystem string, draft bool) ([]Archive, error) {
 	parsed, _, why := parseLockfile(raw, "project", ecosystem, nil)
 	if why != "" {
@@ -61,11 +92,8 @@ func archives(raw []byte, ecosystem string, draft bool) ([]Archive, error) {
 	}
 	result := make([]Archive, 0, len(parsed.Occurrences))
 	for _, o := range parsed.Occurrences {
-		if reason := o.structuralGap(); reason != "" && reason != "missing_integrity" {
+		if reason := archiveGap(o, ecosystem); reason != "" {
 			return nil, errors.New(reason)
-		}
-		if ecosystem == EcosystemComposer && !sameRevision(o) {
-			return nil, errors.New("unbound_composer_source")
 		}
 		if draft && ecosystem == EcosystemComposer && !o.packagist {
 			return nil, errors.New("unconfirmed_composer_registry")

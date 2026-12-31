@@ -53,6 +53,8 @@ completes audit sas sign --watch || fail "completion omits sas sign --watch"
 completes audit sas sign --out-dir || fail "completion omits sas sign --out-dir"
 completes audit relais watch --head || fail "completion omits relais watch --head"
 completes audit sas collect --archives || fail "completion omits sas collect --archives"
+completes audit sas collect --packagist || fail "completion omits sas collect --packagist"
+grep -qx advisories <<<"$(completed audit sas collect --packagist "")" || fail "completion omits Packagist advisories"
 completes audit sas probe --watch || fail "completion omits sas probe --watch"
 completes audit sas unavailable --watch || fail "completion omits sas unavailable --watch"
 completes audit sas installed --tool || fail "completion omits sas installed --tool"
@@ -60,6 +62,7 @@ completes audit sas installed --node-modules || fail "completion omits sas insta
 completes audit sas collect --socket || fail "completion omits sas collect --socket"
 grep -qx prefetch <<<"$(completed audit sas collect --socket "")" || fail "completion omits sas collect --socket prefetch"
 completes audit relais select --policy || fail "completion omits relais select --policy"
+completes audit relais compare --archives || fail "completion omits relais compare --archives"
 completes audit relais plan --mitigation || fail "completion omits relais plan --mitigation"
 grep -qx in-place <<<"$(completed audit relais plan --deployment "")" || fail "completion omits in-place deployments"
 completes audit relais plan --baseline || fail "completion omits relais plan --baseline"
@@ -143,7 +146,9 @@ jq -e --arg version "$audit_version" '
     "sas.pack": true,
     "sas.installed": true,
     "sas.probe": true,
-    "sas.unavailable": true
+    "sas.unavailable": true,
+    "sas.packagist": true,
+    "relais.compare": true
   }
   and .versions == {}
   and .groups == {
@@ -166,13 +171,15 @@ jq -e --arg version "$audit_version" '
       "machine": true,
       "create-bundle": true
     },
+    "relais": {"compare": true},
     "sas": {
       "supplement": true,
       "npm-optionals": true,
       "pack": true,
       "installed": true,
       "probe": true,
-      "unavailable": true
+      "unavailable": true,
+      "packagist": true
     }
   }
 ' <<<"$capabilities_json" >/dev/null || fail "capabilities json contract changed"

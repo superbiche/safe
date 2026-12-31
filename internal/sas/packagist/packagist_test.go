@@ -214,6 +214,11 @@ func TestReadOperatorsAndPreReleaseBoundBoundaries(t *testing.T) {
 		{"double pipe OR with spaces", ">=1.0.0, <1.2.0 || >=2.0.0, <=2.1.0", "2.1.0", true},
 		{"double pipe OR miss", ">=1.0.0, <1.2.0 || >=2.0.0, <=2.1.0", "1.2.0", false},
 		{"space after operator", ">= 1.0, < 2.0", "1.5", true},
+		{"space AND first branch", ">=3.0.0 <3.8.4|<2.72.6", "3.8.3", true},
+		{"space AND upper boundary", ">=3.0.0 <3.8.4|<2.72.6", "3.8.4", false},
+		{"space AND gap", ">=3.0.0 <3.8.4|<2.72.6", "2.72.6", false},
+		{"space AND second branch", ">=3.0.0 <3.8.4|<2.72.6", "2.72.5", true},
+		{"mixed separators", ">= 1.0   < 4.0, <= 2.0", "2.1", false},
 		{"impossible interval", ">=2.0.0,<1.0.0", "1.5.0", false},
 
 		// Pre-release bounds against stable releases
@@ -525,7 +530,10 @@ func TestReadRejectsUnknownConstraints(t *testing.T) {
 		"!=1.2.3",
 		"<>1.2.3",
 		"1.0.0 - 2.0.0",
-		">=1.0.0 <2.0.0",
+		">=1.0.0 <",
+		">=1.0.0 < 2.0.0 >",
+		"> = 1.0.0 <2.0.0",
+		"1.0 2.0",
 		">=1.0.0@dev",
 		"1.0.0@beta",
 		"dev-main",

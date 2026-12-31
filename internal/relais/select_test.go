@@ -65,6 +65,34 @@ func TestMissingBaselineCannotEstablishIntroduction(t *testing.T) {
 	}
 }
 
+func TestExposureIsScopedToKnownVersionsOfTheSamePackage(t *testing.T) {
+	s := fixScenario()
+	old, fixed := *s.readings["demo-child@2.0.0"], *s.readings["demo-child@2.0.1"]
+	check := func(want string, row cidelta.IdentityReading, others ...cidelta.IdentityReading) {
+		t.Helper()
+		if got := PackageExposure(aliasID, row, others); got != want {
+			t.Fatalf("want %s, got %s", want, got)
+		}
+	}
+	check("affected", old)
+	check("unverified", fixed)
+	check("not_affected", fixed, old)
+	other := old
+	other.Name = "other"
+	check("unverified", fixed, other)
+	other = old
+	other.Ecosystem = "other"
+	check("unverified", fixed, other)
+	gap := &cidelta.AdvisorySignal{Status: cidelta.CoverageMissing, Reason: "unavailable", Advisories: []cidelta.AdvisoryHit{}}
+	fixed.Signals.Packagist = gap
+	old.Signals.Packagist = gap
+	check("unverified", fixed, old)
+	check("affected", old)
+	if PackageExposure("", fixed, nil) != "not_applicable" {
+		t.Fatal("no scoped advisory")
+	}
+}
+
 func TestAgeDoesNotTurnAnAffectedReleaseIntoAFix(t *testing.T) {
 	s := fixScenario()
 	s.reading("demo-child@2.0.1", oldPub, hit(aliasID, "critical"))

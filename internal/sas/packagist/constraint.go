@@ -61,13 +61,13 @@ func parseStableRelease(raw string) (stableRelease, bool) {
 
 // parseConstraint parses the supported simple Composer interval subset:
 //   - OR branches separated by single | or double ||
-//   - AND comparators within each branch separated by ,
+//   - AND comparators separated by commas or spaces before an operator
 //   - operators >, >=, <, <=, =, ==, or bare equality
 //   - bounds of 1-4 numeric components (optional lowercase v) with optional
 //     -alpha, -beta, or -RC pre-release suffix (e.g. -alpha1, -beta.1, -RC1)
 //
 // Any other Composer syntax (caret, tilde, wildcard, !=, hyphen ranges,
-// space-separated AND, stability flags, dev/patch/build suffixes) is rejected.
+// stability flags, dev/patch/build suffixes) is rejected.
 func parseConstraint(expr string) (constraint, bool) {
 	if expr == "" || len(expr) > maxConstraintLen {
 		return constraint{}, false
@@ -90,11 +90,21 @@ func parseConstraint(expr string) (constraint, bool) {
 			if token == "" {
 				return constraint{}, false
 			}
-			c, ok := parseComparator(token)
-			if !ok {
-				return constraint{}, false
+			// A space can separate an operator from its bound. Split
+			// only before the next explicit comparator, preserving
+			// malformed bounds and hyphen ranges for rejection.
+			start := 0
+			for i := 1; i <= len(token); i++ {
+				if i != len(token) && (token[i-1] != ' ' || !strings.ContainsRune("<>=", rune(token[i]))) {
+					continue
+				}
+				c, ok := parseComparator(strings.TrimSpace(token[start:i]))
+				if !ok {
+					return constraint{}, false
+				}
+				conj = append(conj, c)
+				start = i
 			}
-			conj = append(conj, c)
 		}
 		branches = append(branches, conj)
 	}

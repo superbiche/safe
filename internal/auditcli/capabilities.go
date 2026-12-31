@@ -33,10 +33,11 @@ func (f features) MarshalJSON() ([]byte, error) {
 }
 
 type groups struct {
-	Top   features `json:"top_level"`
-	IOC   features `json:"ioc"`
-	Setup features `json:"setup"`
-	Sas   features `json:"sas"`
+	Top    features `json:"top_level"`
+	IOC    features `json:"ioc"`
+	Setup  features `json:"setup"`
+	Sas    features `json:"sas"`
+	Relais features `json:"relais"`
 }
 
 func Capabilities(version string, asJSON bool) string {
@@ -52,6 +53,8 @@ func Capabilities(version string, asJSON bool) string {
 			g.Setup = append(g.Setup, short)
 		case group == "sas" && short != "":
 			g.Sas = append(g.Sas, short)
+		case group == "relais" && short != "":
+			g.Relais = append(g.Relais, short)
 		default:
 			g.Top = append(g.Top, name)
 		}
@@ -84,6 +87,7 @@ func Capabilities(version string, asJSON bool) string {
 		group("ioc", g.IOC)
 		group("setup", g.Setup)
 		group("sas", g.Sas)
+		group("relais", g.Relais)
 	}
 	return b.String()
 }

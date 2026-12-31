@@ -541,12 +541,12 @@ func (c *treeComparator) compareFile(dir *os.Root, name, rel string, info fs.Fil
 	if err != nil {
 		return ErrArchive
 	}
-	defer rc.Close()
-
-	if err := c.compareStreams(rc, f); err != nil {
-		return err
+	compareErr := c.compareStreams(rc, f)
+	closeErr := rc.Close()
+	if compareErr != nil {
+		return compareErr
 	}
-	if err := rc.Close(); err != nil {
+	if closeErr != nil {
 		return ErrArchive
 	}
 	c.matched[rel] = struct{}{}

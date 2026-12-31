@@ -242,7 +242,7 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 		return stop("missing_installed_release")
 	}
 	disabled := r.SocketDisabled != nil && r.SocketDisabled(p.Ecosystem)
-	if len(occurrences) == 0 {
+	confirmAbsence := func(witnesses ...cidelta.IdentityReading) (selection, error) {
 		absent := absentLocations(resident, entries)
 		scope := cidelta.Deployment{Production: resident.Profile != "", AbsentBase: absent, AbsentHead: absent}
 		binding, err := verified.BindDeployment(base, base, now, p.DisclosedAt, r.Blocked, "", scope)
@@ -255,11 +255,14 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 				installed = append(installed, item)
 			}
 		}
-		if !relais.UnaffectedInstallation(p, old.Reading(), installed, disabled) {
+		if !relais.UnaffectedInstallation(p, old.Reading(), installed, disabled, witnesses...) {
 			return stop("verify_other_exposure")
 		}
 		out.Mitigation = relais.MitigationNotApplicable
 		return out, nil
+	}
+	if len(occurrences) == 0 {
+		return confirmAbsence()
 	}
 	for _, entry := range occurrences {
 		if entry.Source != old.Artifact.Source || entry.Integrity != "" && entry.Integrity != old.Artifact.Integrity {
@@ -274,6 +277,7 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 	}
 	prior := installedCompanions(feed, entries, resident)
 	seen := map[string]bool{}
+	var witnesses []cidelta.IdentityReading
 	for i, result := range feed.Snapshot.Results {
 		if !isLauncher(result) {
 			continue
@@ -289,6 +293,7 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 			continue
 		}
 		seen[a.Version] = true
+		witnesses = append(witnesses, result.Reading())
 		checks := companionChecks(feed, groups[i], disabled, old.Artifact, a, prior)
 		assessment, err := relais.Screen(p, now, old.Reading(), result.Reading(), checks)
 		if err != nil {
@@ -304,7 +309,7 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 	if !slices.ContainsFunc(out.Candidates, func(c candidate) bool {
 		return !slices.Contains(c.Reasons, "baseline_not_affected")
 	}) {
-		out.Mitigation = relais.MitigationNotApplicable
+		return confirmAbsence(witnesses...)
 	}
 	return out, nil
 }

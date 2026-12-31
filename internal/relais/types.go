@@ -137,6 +137,9 @@ type Input struct {
 	// LocalGaps are additional missing deployment observations on the host.
 	// A gap can only hold a plan back. Keep the underlying comparison visible.
 	LocalGaps []string
+	// LocalBlock includes blocklist hits on entries outside a signed
+	// public subset. A partial observation must still report the block.
+	LocalBlock bool
 	// Presence separates the deployment from other locked artifacts. Nil
 	// denotes a comparison of the entire lock without a measured selection.
 	Presence *cidelta.Presence

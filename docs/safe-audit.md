@@ -33,7 +33,7 @@ Use the machine-readable capability command when integrating with other scripts:
 safe audit capabilities --json
 ```
 
-The capability response has four groups.
+The capability response has five groups.
 
 - `top_level` includes package-audit, repo-audit, machine-audit, tools-scan, diff, status, sas and relais.
 - `ioc` covers lookup, list scanning and updates.
@@ -43,6 +43,9 @@ The capability response has four groups.
   platform packages. `installed` compares those packages with local npm
   manifests without starting the tool. `probe` checks public metadata for
   changes and `unavailable` records a failed collection offline.
+  `packagist` adds an optional Composer advisory source.
+- `relais` includes `compare` for local comparisons of installed Composer
+  files with signed archives in projects with partial public coverage.
 
 ## Public qualification and local maintenance
 
@@ -59,8 +62,12 @@ registry and publishes nothing. Its private draft cannot serve directly
 as an origin watchlist. Scoped npm names require a separate trusted
 list via `--known-public`. `safe audit relais select`
 lists possible replacements before age filtering. `safe audit relais plan`
-uses the local project, a trusted inventory and a proposed lockfile. These
-observers grant no installations and run no package scripts. The normal
+uses the local project, a trusted inventory and a proposed lockfile.
+For a mixed Composer project, collect with `--packagist advisories` and
+`--archives` on an approved list. Then use
+[`safe audit relais compare`](sas-relais.md#compare-public-distributions-in-a-mixed-composer-project)
+to examine the measured packages while leaving the deployment open.
+These observers grant no installations and run no package scripts. The normal
 install gate stays available when the origin is offline.
 
 ## Scanner Setup

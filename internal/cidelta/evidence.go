@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -115,12 +116,16 @@ func requireEvidenceShape(raw []byte) error {
 			return fmt.Errorf("%ssignals must be an object", prefix)
 		}
 		sigPrefix := prefix + "signals."
-		if err := requireExactKeys(signals, sigPrefix, nil,
-			SignalOSV, SignalSocket, SignalGrype, SignalBlocklist,
-		); err != nil {
+		required := AllSignals
+		databases := []string{SignalOSV, SignalGrype}
+		if _, ok := signals[SignalPackagist]; ok {
+			required = append(slices.Clone(required), SignalPackagist)
+			databases = append(databases, SignalPackagist)
+		}
+		if err := requireExactKeys(signals, sigPrefix, nil, required...); err != nil {
 			return err
 		}
-		for _, advSig := range []string{SignalOSV, SignalGrype} {
+		for _, advSig := range databases {
 			advObj, ok := signals[advSig].(map[string]any)
 			if !ok {
 				return fmt.Errorf("%s%s must be an object", sigPrefix, advSig)
@@ -270,7 +275,16 @@ func ValidateReadings(ecosystem string, identities []IdentityReading) error {
 		if id.Signals.Socket.Reasons == nil || id.Signals.Blocklist.Reasons == nil {
 			return fmt.Errorf("%s: missing signal reasons", prefix)
 		}
-		for _, signal := range []AdvisorySignal{id.Signals.OSV, id.Signals.Grype} {
+		supplement := id.Signals.Packagist
+		if (supplement != nil) != (identities[0].Signals.Packagist != nil) || supplement != nil && ecosystem != EcosystemComposer {
+			return fmt.Errorf("%s: Packagist requires one complete Composer batch", prefix)
+		}
+		if supplement != nil {
+			if err := validateAdvisorySignal(prefix+".signals.packagist", *supplement); err != nil {
+				return err
+			}
+		}
+		for _, signal := range id.Signals.advisoryDatabases() {
 			if signal.Advisories == nil {
 				return fmt.Errorf("%s: missing advisory list", prefix)
 			}

@@ -54,18 +54,41 @@ func (u *aliasUF) addHit(hit AdvisoryHit) {
 	}
 }
 
-func allAdvisories(r *IdentityReading) []AdvisoryHit {
+func (s SignalReadings) advisoryDatabases() []AdvisorySignal {
+	dbs := []AdvisorySignal{s.OSV, s.Grype}
+	if s.Packagist != nil {
+		dbs = append(dbs, *s.Packagist)
+	}
+	return dbs
+}
+
+// Advisories retains every source's hits and aliases, even with partial
+// coverage. The reader decides whether the evidence is comparable.
+func (r *IdentityReading) Advisories() []AdvisoryHit {
 	if r == nil {
 		return nil
 	}
-	out := make([]AdvisoryHit, 0, len(r.Signals.OSV.Advisories)+len(r.Signals.Grype.Advisories))
-	out = append(out, r.Signals.OSV.Advisories...)
-	out = append(out, r.Signals.Grype.Advisories...)
+	return r.Signals.Advisories()
+}
+
+func (s SignalReadings) Advisories() []AdvisoryHit {
+	var out []AdvisoryHit
+	for _, db := range s.advisoryDatabases() {
+		out = append(out, db.Advisories...)
+	}
 	return out
 }
 
-func advisoriesComplete(r *IdentityReading) bool {
-	return r != nil && r.Signals.OSV.Status == CoverageComplete && r.Signals.Grype.Status == CoverageComplete
+func (r *IdentityReading) AdvisoriesComplete() bool {
+	if r == nil {
+		return false
+	}
+	for _, db := range r.Signals.advisoryDatabases() {
+		if db.Status != CoverageComplete {
+			return false
+		}
+	}
+	return true
 }
 
 func classRepresentatives(hits []AdvisoryHit, uf *aliasUF) map[string]string {
@@ -112,7 +135,7 @@ func computeAdvisoryDelta(in advisoryDeltaInput) advisoryDeltaResult {
 	}
 
 	uf := newAliasUF()
-	candHits := allAdvisories(in.candReading)
+	candHits := in.candReading.Advisories()
 	for _, h := range candHits {
 		uf.addHit(h)
 		if h.Malware {
@@ -122,13 +145,13 @@ func computeAdvisoryDelta(in advisoryDeltaInput) advisoryDeltaResult {
 
 	var predHits []AdvisoryHit
 	if in.hasSameNamePred {
-		predHits = allAdvisories(in.predReading)
+		predHits = in.predReading.Advisories()
 		for _, h := range predHits {
 			uf.addHit(h)
 		}
 	} else {
 		for _, r := range in.beforeSameNameReadings {
-			for _, h := range allAdvisories(r) {
+			for _, h := range r.Advisories() {
 				uf.addHit(h)
 				predHits = append(predHits, h)
 			}
@@ -137,7 +160,7 @@ func computeAdvisoryDelta(in advisoryDeltaInput) advisoryDeltaResult {
 
 	var afterOtherHits []AdvisoryHit
 	for _, r := range in.afterOtherReadings {
-		for _, h := range allAdvisories(r) {
+		for _, h := range r.Advisories() {
 			uf.addHit(h)
 			afterOtherHits = append(afterOtherHits, h)
 		}
@@ -156,7 +179,7 @@ func computeAdvisoryDelta(in advisoryDeltaInput) advisoryDeltaResult {
 		res.hasAdverse = true
 	}
 
-	candComplete := advisoriesComplete(in.candReading)
+	candComplete := in.candReading.AdvisoriesComplete()
 
 	if !in.hasSameNamePred {
 		// Newly added occurrence or replaced package name: never credited with fixes.
@@ -182,7 +205,7 @@ func computeAdvisoryDelta(in advisoryDeltaInput) advisoryDeltaResult {
 	}
 
 	// Same-name predecessor exists at this occurrence.
-	predComplete := advisoriesComplete(in.predReading)
+	predComplete := in.predReading.AdvisoriesComplete()
 	comparablePair := in.snapshotComparable && predComplete && candComplete
 
 	if !comparablePair {

@@ -31,6 +31,7 @@ type Origin struct {
 	Lookup          func(context.Context, string, Target, time.Time) (Artifact, error)
 	LookupOptionals func(context.Context, Target, []catalog.NPMOptional, time.Time) (Artifact, []string, error)
 	Signals         func(context.Context, string, []cidelta.IdentityReading) ([]cidelta.SignalReadings, error)
+	Packagist       func(context.Context, []string) ([]byte, error)
 	Clock           func() time.Time
 }
 
@@ -129,6 +130,9 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 	if err := w.Check(start, o.Public); err != nil {
 		return Snapshot{}, err
 	}
+	if o.Packagist != nil && w.Ecosystem != cidelta.EcosystemComposer {
+		return Snapshot{}, errors.New("Packagist requires a Composer watchlist")
+	}
 	s := Snapshot{SchemaVersion: Schema, PolicyVersion: Policy, Ecosystem: w.Ecosystem, Platform: w.Platform,
 		StartedAt: timestamp(start), ExpiresAt: timestamp(start.Add(Lifetime)), Results: make([]Result, len(w.Public))}
 	run, cancelRun := context.WithTimeout(ctx, collectionBudget)
@@ -194,6 +198,16 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 			signals = make([]cidelta.SignalReadings, len(batch))
 			for i := range signals {
 				signals[i] = missingSignals(reason)
+				if o.Packagist != nil {
+					signals[i].Packagist = &cidelta.AdvisorySignal{Status: cidelta.CoverageMissing, Reason: reason, Advisories: []cidelta.AdvisoryHit{}}
+				}
+			}
+		} else if o.Packagist != nil {
+			if err := o.packagistChecks(run, batch, signals); err != nil {
+				return Snapshot{}, err
+			}
+			if err := ctx.Err(); err != nil {
+				return Snapshot{}, err
 			}
 		}
 		s.checkAliasBlocks(o.AliasBlocked, indices, signals)
