@@ -19,8 +19,10 @@ client inventories and registry credentials. The origin only needs the public
 coordinates. All names in a batch must pass the private namespace check before
 any lookup. A malformed private policy stops collection.
 
-This example watches the newest stable Codex CLI before age filtering. An
-exact version can coexist with a watch for the next release.
+The [Linux x64 watch](examples/sas/codex-linux-amd64.json) checks the
+newest stable Codex CLI and its platform package before age filtering.
+Save a reviewed list as `public.json`. This example adds an exact
+release alongside the moving watch.
 
 ```json
 {
@@ -29,6 +31,11 @@ exact version can coexist with a watch for the next release.
   "ecosystem": "npm",
   "public": [
     {"name": "@openai/codex", "priority": true},
+    {
+      "name": "@openai/codex",
+      "npm_optional_of": "@openai/codex",
+      "npm_install_as": "@openai/codex-linux-x64"
+    },
     {"name": "is-number", "version": "7.0.0"}
   ]
 }
@@ -37,6 +44,80 @@ exact version can coexist with a watch for the next release.
 ```bash
 safe audit sas collect --watch public.json > observation.json
 ```
+
+### Tools with a separate npm executable
+
+Check `.capabilities["sas.npm-optionals"]` on every participant before
+using this watch format. Older strict readers reject the additional
+fields. Keep their feeds separate during a rollout.
+
+The Codex launcher at `0.180.0` illustrates the distinction. The registry
+manifest names `@openai/codex-linux-x64` in `optionalDependencies` with
+the value `npm:@openai/codex@0.180.0-linux-x64`. Its registry name is
+`@openai/codex`, the same as the launcher. Its version, digest and
+publication time are independent.
+
+* Put the real public registry name in `name`. Use `npm_install_as` for
+  the exact manifest key when it differs. Both names must pass the
+  public registry policy before collection. Local blocks on either name
+  apply to the observed release.
+* `npm_optional_of` identifies a parent request in this list. Use its name
+  for a moving watch, or its full exact reference (for example
+  `@openai/codex@0.180.0`) for a pinned watch. Omit the child's `version`.
+  Sas reads the requested key from the same registry version manifest
+  used to verify the parent archive. It accepts an exact version or an
+  exact npm alias for the approved name. The launcher cannot be its own
+  companion. No other dependency is discovered and no package code runs.
+* Sas checks the registry manifest's `os` and `cpu` constraints on each
+  member against the watch platform before fetching its archive. It never
+  infers the target from an alias or the collector. A conflicting or
+  unreadable constraint gives `npm_platform_unverified`. So does a Linux
+  `libc` restriction because the watch does not establish the target C
+  library. Use a matching target or keep the gap and check the package on
+  the target through the local gate.
+* If the launcher is unavailable, the child reports `npm_parent_unavailable`.
+  A missing key, a range, a tag or an alias for any other name gives
+  `npm_optional_not_exact`. When the pin is known but its archive is late,
+  `npm_optional_version` retains the exact request. Repeat collection
+  when the archive becomes available.
+
+Read `candidates[].npm_group` on the launcher in `sas verify`. It counts
+the launcher and the companion requests, distinguishes findings from
+missing checks and gives `normal_age_at` for the last release to age in.
+That time is absent until all requested archives are observed. Group
+coverage describes only those public archives. It says nothing about
+runtime compatibility or the rest of the dependency graph.
+
+When `relais select` considers a launcher, it uses the group for age,
+coverage and blocking checks even if an exact request resolves to the same
+release. If the moving lookup failed, an exact request for that name needs
+the same companion checks. A failed exact lookup affects only that version.
+If the moving watch resolves to a different release, the pinned launcher
+needs its own `npm_optional_of` entry for each companion. For example, use
+`@openai/codex@0.180.0` as its parent reference. Without `npm_group`,
+only the launcher was checked.
+An independent lookup for the same key and registry name on the candidate
+can supply the check. Without the archive, the group and candidate omit
+`normal_age_at`. Relais excludes the launcher's same-name platform pins
+from its possible replacements. A lock draft lists plain versions. Relais
+recovers optional aliases and the watched install keys from the local lock
+so the old platform versions also stay out of this list, even if absent
+on this machine. Only a measured installation can establish prior exposure.
+
+Preselection compares an advisory by package name and advisory identity
+across the installed occurrences of a watched companion. It needs a
+measured location, matching source and integrity, and readings from the
+same signed batch. A lock entry alone cannot establish that an advisory
+was already there. If that distinction matters and the evidence is missing,
+the comparison reports `companion_baseline_unverified`. If a scanner missed
+an installed copy, `evidence_coverage_gap` records that its advisories cannot
+be compared reliably. Malware, blocks and
+coverage gaps remain visible. If an advisory still applies to the actual
+payload version, the launcher's version number cannot clear it.
+The actual lock, installed copies and script plan still decide the scope of
+`relais plan`. Priority gives no authority to install anything.
+
+### Public list and archive requirements
 
 Use a separate list for Composer. Pin the releases used by the baseline and
 candidate, including indirect dependencies. A list covers one platform and

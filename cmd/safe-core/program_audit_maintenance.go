@@ -28,7 +28,8 @@ func init() {
 				Host: h, Blocked: a.LocalBlock, SocketDisabled: a.SocketDisabled,
 				Prefetch: a.SasPrefetch, Grype: localGrype, CachedSocket: a.SasCachedSocket,
 				Origin: sas.Origin{
-					Clock: time.Now,
+					Clock:        time.Now,
+					AliasBlocked: a.LocalBlock,
 					Signals: func(ctx context.Context, eco string, items []cidelta.IdentityReading) ([]cidelta.SignalReadings, error) {
 						signals, err := a.SasSignals(ctx, eco, items)
 						if err != nil {

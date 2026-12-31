@@ -14,7 +14,7 @@ const NeedsDelta = "needs_delta"
 type Screening struct {
 	Status         string   `json:"status"`
 	Reasons        []string `json:"reasons"`
-	NormalAgeAt    string   `json:"normal_age_at"`
+	NormalAgeAt    string   `json:"normal_age_at,omitempty"`
 	BeforeCooldown bool     `json:"before_cooldown"`
 }
 
@@ -49,26 +49,62 @@ func UnaffectedInstallation(policy Policy, old cidelta.IdentityReading, installe
 	return true
 }
 
+// SelectionChecks includes only explicitly requested companion packages.
+// The actual dependency closure is still unknown before resolution.
+type SelectionChecks struct {
+	SocketDisabled   bool
+	Companions       []cidelta.IdentityReading
+	MissingCompanion bool
+	// Residents belong to installed occurrences of the watched names
+	// and to the same signed advisory batch. A lock entry alone is not
+	// evidence that an advisory was already present.
+	Residents  []cidelta.IdentityReading
+	Unmeasured map[string]bool
+}
+
 // Screen compares an exact release with the affected installed identity
-// before an age-based resolver can hide it. Both inputs must be from the
+// before an age-based resolver can hide it. All readings must be from the
 // same verified snapshot. Plan will check every occurrence of the real delta.
-func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, socketDisabled bool) (Screening, error) {
+func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, checks SelectionChecks) (Screening, error) {
 	pol, err := validatePolicy(policy)
 	if err != nil || now.IsZero() || old.Name != pol.name || next.Name != pol.name || old.Version != pol.From ||
 		old.Version == next.Version || pol.To != "" && next.Version != pol.To || next.PublishedAt == nil {
 		return Screening{}, errors.New("invalid selection scope")
 	}
-	rows := []cidelta.IdentityReading{old, next}
+	rows := append([]cidelta.IdentityReading{old, next}, checks.Companions...)
+	proposed := rows[1:]
+	seen := map[identity]bool{}
+	for _, r := range rows {
+		seen[identity{r.Name, r.Version}] = true
+	}
+	resident := map[identity]bool{{old.Name, old.Version}: true}
+	for _, r := range checks.Residents {
+		k := identity{r.Name, r.Version}
+		resident[k] = true
+		if !seen[k] {
+			rows = append(rows, r)
+			seen[k] = true
+		}
+	}
 	if err := cidelta.ValidateReadings(pol.Ecosystem, rows); err != nil {
 		return Screening{}, errors.New("invalid selection evidence")
 	}
-	pub, err := cidelta.ParseUTCInstant(*next.PublishedAt)
-	if err != nil || pub.After(now) {
-		return Screening{}, errors.New("invalid publication time")
+	var pub time.Time
+	for _, r := range proposed {
+		if r.PublishedAt == nil {
+			return Screening{}, errors.New("missing publication time")
+		}
+		at, err := cidelta.ParseUTCInstant(*r.PublishedAt)
+		if err != nil || at.After(now) {
+			return Screening{}, errors.New("invalid publication time")
+		}
+		if at.After(pub) {
+			pub = at
+		}
 	}
 	due := pub.AddDate(0, 0, pol.CooldownDays)
 	out := Screening{Status: NeedsDelta, NormalAgeAt: formatTime(due), BeforeCooldown: now.Before(due), Reasons: []string{}}
-	p := planner{pol: pol, now: now, ac: newAliasClasses(), ev: cidelta.Evidence{Identities: rows}, socketDisabled: socketDisabled}
+	p := planner{pol: pol, now: now, ac: newAliasClasses(), ev: cidelta.Evidence{Identities: rows}, socketDisabled: checks.SocketDisabled}
 	for i := range rows {
 		for _, hit := range hitsOf(&rows[i]) {
 			p.ac.addHit(hit)
@@ -76,19 +112,54 @@ func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, soc
 	}
 	p.scanMalice()
 	clock := p.timing()
-	if next.Signals.Socket.Finding == cidelta.SocketFindingAdverse {
-		p.blocks = append(p.blocks, "socket_adverse")
-	}
-	for _, hit := range hitsOf(&next) {
-		id, _ := p.ac.classOf(hit.ID)
-		if !p.carries(&old, id) && harmfulSeverity(p.severity(&next, hit.ID)) {
-			p.blocks = append(p.blocks, "introduced_adverse_advisory")
-		}
+	if checks.MissingCompanion {
+		p.gaps = append(p.gaps, "optional_package_incomplete")
+		// The missing archive's publication date is unknown.
+		out.NormalAgeAt = ""
 	}
 	id, known := p.ac.classOf(pol.Advisory)
+	type finding struct{ name, advisory string }
+	present := map[finding]bool{}
+	missingAdvisories := map[string]bool{}
+	for i := range rows {
+		r := &rows[i]
+		if !resident[identity{r.Name, r.Version}] {
+			continue
+		}
+		if r.Signals.OSV.Status != cidelta.CoverageComplete || r.Signals.Grype.Status != cidelta.CoverageComplete {
+			// scanMalice already recorded the coverage gap. It prevents
+			// proving absence only for this package, never for a neighbor.
+			missingAdvisories[r.Name] = true
+		}
+		for _, hit := range hitsOf(r) {
+			alias, _ := p.ac.classOf(hit.ID)
+			present[finding{r.Name, alias}] = true
+		}
+	}
+	stillAffected := false
+	for i := range proposed {
+		r := &proposed[i]
+		if r.Signals.Socket.Finding == cidelta.SocketFindingAdverse {
+			p.blocks = append(p.blocks, "socket_adverse")
+		}
+		if known && p.carries(r, id) {
+			stillAffected = true
+		}
+		for _, hit := range hitsOf(r) {
+			alias, _ := p.ac.classOf(hit.ID)
+			if present[finding{r.Name, alias}] || missingAdvisories[r.Name] || !harmfulSeverity(p.severity(r, hit.ID)) {
+				continue
+			}
+			if checks.Unmeasured[r.Name] {
+				p.gaps = append(p.gaps, "companion_baseline_unverified")
+			} else {
+				p.blocks = append(p.blocks, "introduced_adverse_advisory")
+			}
+		}
+	}
 	switch {
 	case len(p.blocks) > 0:
-		out.Status, out.Reasons = StatusBlocked, p.blocks
+		out.Status, out.Reasons = StatusBlocked, append(p.blocks, p.gaps...)
 	case len(p.gaps) > 0:
 		out.Status, out.Reasons = StatusIncomplete, p.gaps
 	case pol.Advisory != "" && !known:
@@ -97,7 +168,7 @@ func Screen(policy Policy, now time.Time, old, next cidelta.IdentityReading, soc
 		out.Status, out.Reasons = StatusIncomplete, []string{"advisory_not_observed"}
 	case pol.Advisory != "" && !p.carries(&old, id):
 		out.Status, out.Reasons = StatusUnavailable, []string{"baseline_not_affected"}
-	case pol.Advisory != "" && p.carries(&next, id):
+	case pol.Advisory != "" && stillAffected:
 		out.Status, out.Reasons = StatusUnavailable, []string{"candidate_still_affected"}
 	case clock.Phase == PhasePrepare:
 		out.Status, out.Reasons = StatusPreparing, []string{"awaiting_public_disclosure"}

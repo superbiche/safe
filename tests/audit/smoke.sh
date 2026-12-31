@@ -134,7 +134,8 @@ jq -e --arg version "$audit_version" '
     "status": true,
     "sas": true,
     "relais": true,
-    "sas.supplement": true
+    "sas.supplement": true,
+    "sas.npm-optionals": true
   }
   and .versions == {}
   and .groups == {
@@ -158,7 +159,8 @@ jq -e --arg version "$audit_version" '
       "create-bundle": true
     },
     "sas": {
-      "supplement": true
+      "supplement": true,
+      "npm-optionals": true
     }
   }
 ' <<<"$capabilities_json" >/dev/null || fail "capabilities json contract changed"

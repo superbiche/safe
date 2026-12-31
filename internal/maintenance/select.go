@@ -9,6 +9,7 @@ import (
 	"github.com/superbiche/safe/internal/cidelta"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/relais"
+	"github.com/superbiche/safe/internal/reuse"
 	"github.com/superbiche/safe/internal/sas"
 )
 
@@ -38,10 +39,116 @@ type selection struct {
 
 type candidate struct {
 	relais.Screening
-	Version     string `json:"version"`
-	Source      string `json:"source"`
-	SHA256      string `json:"sha256"`
-	PublishedAt string `json:"published_at"`
+	NPMGroup    *sas.NPMGroup `json:"npm_group,omitempty"`
+	Version     string        `json:"version"`
+	Source      string        `json:"source"`
+	SHA256      string        `json:"sha256"`
+	PublishedAt string        `json:"published_at"`
+}
+
+// A release can be listed twice, once on its own and once under an
+// installation alias. Never offer the executable in place of its launcher.
+func payloadVersions(feed sas.Report, groups map[int][]int, entries []cidelta.Archive, name string) map[string]bool {
+	versions := make(map[string]bool)
+	keys := make(map[string]bool)
+	for root, members := range groups {
+		if feed.Snapshot.Results[root].Request.Name != name {
+			continue
+		}
+		for _, i := range members {
+			r := feed.Snapshot.Results[i]
+			if r.Request.Name != name {
+				continue
+			}
+			keys[r.Request.NPMInstallAs] = true
+			if r.NPMOptionalVersion != "" {
+				versions[r.NPMOptionalVersion] = true
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return versions
+	}
+	// A lock draft carries exact registry versions without local aliases.
+	// Recognize the old platform builds from the lock, including optional
+	// builds for other platforms. A shared package can lose its optional
+	// flag, so also match the actual install keys requested for this tool.
+	for _, entry := range entries {
+		if entry.Name == name && entry.Alias != "" && (entry.Optional || keys[entry.Alias]) {
+			versions[entry.Version] = true
+		}
+	}
+	return versions
+}
+
+type companionBaseline struct {
+	readings []cidelta.IdentityReading
+	gap      bool
+}
+
+// Index only companion names. Require the measured location and an
+// exact match with this signed batch before crediting a resident finding.
+func installedCompanions(feed sas.Report, entries []cidelta.Archive, resident reuse.Installation) map[string]*companionBaseline {
+	prior := map[string]*companionBaseline{}
+	observed := map[projectlane.Identity]int{}
+	for i, r := range feed.Snapshot.Results {
+		if r.Request.NPMOptionalOf != "" {
+			prior[r.Request.Name] = &companionBaseline{}
+		}
+		if a := r.Artifact; a != nil {
+			observed[projectlane.Identity{Name: a.Name, Version: a.Version}] = i
+		}
+	}
+	if len(prior) == 0 {
+		return nil
+	}
+	seen := map[projectlane.Identity]bool{}
+	for _, entry := range entries {
+		b := prior[entry.Name]
+		if b == nil || resident.Profile != "" && entry.Dev || !resident.Locations[entry.Path] {
+			continue
+		}
+		id := projectlane.Identity{Name: entry.Name, Version: entry.Version}
+		idx, ok := observed[id]
+		if !ok {
+			b.gap = true
+			continue
+		}
+		r := feed.Snapshot.Results[idx]
+		if entry.Source != r.Artifact.Source || entry.Integrity == "" || entry.Integrity != r.Artifact.Integrity {
+			b.gap = true
+			continue
+		}
+		if !seen[id] {
+			b.readings = append(b.readings, r.LocalReading(feed.Candidates[idx].LocalBlock))
+			seen[id] = true
+		}
+	}
+	return prior
+}
+
+func companionChecks(feed sas.Report, members []int, disabled bool, old, next *sas.Artifact, prior map[string]*companionBaseline) relais.SelectionChecks {
+	checks := relais.SelectionChecks{SocketDisabled: disabled}
+	seen := map[projectlane.Identity]bool{{Name: old.Name, Version: old.Version}: true, {Name: next.Name, Version: next.Version}: true}
+	checks.Unmeasured = map[string]bool{}
+	for _, i := range members {
+		r := feed.Snapshot.Results[i]
+		name := r.Request.Name
+		if _, ok := checks.Unmeasured[name]; !ok && prior[name] != nil {
+			checks.Residents = append(checks.Residents, prior[name].readings...)
+			checks.Unmeasured[name] = prior[name].gap
+		}
+		if r.Artifact == nil {
+			checks.MissingCompanion = true
+			continue
+		}
+		key := projectlane.Identity{Name: r.Artifact.Name, Version: r.Artifact.Version}
+		if !seen[key] {
+			checks.Companions = append(checks.Companions, r.LocalReading(feed.Candidates[i].LocalBlock))
+			seen[key] = true
+		}
+	}
+	return checks
 }
 
 func (r Runner) selectVersions(ctx context.Context, o options) (selection, error) {
@@ -114,9 +221,14 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 	if feed.Snapshot.Ecosystem != p.Ecosystem {
 		return stop("policy_ecosystem_mismatch")
 	}
+	groups := feed.Snapshot.OptionalPackages()
+	payloads := payloadVersions(feed, groups, entries, p.Name)
+	isLauncher := func(r sas.Result) bool {
+		return r.Request.Name == p.Name && r.Request.NPMOptionalOf == "" && (r.Artifact == nil || !payloads[r.Artifact.Version])
+	}
 	var old sas.Result
 	for i, result := range feed.Snapshot.Results {
-		if result.Request.Name != p.Name {
+		if !isLauncher(result) {
 			continue
 		}
 		if feed.Candidates[i].LocalBlock {
@@ -160,9 +272,10 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 			out.RequiresArchives = true
 		}
 	}
+	prior := installedCompanions(feed, entries, resident)
 	seen := map[string]bool{}
-	for _, result := range feed.Snapshot.Results {
-		if result.Request.Name != p.Name {
+	for i, result := range feed.Snapshot.Results {
+		if !isLauncher(result) {
 			continue
 		}
 		a := result.Artifact
@@ -176,11 +289,12 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 			continue
 		}
 		seen[a.Version] = true
-		assessment, err := relais.Screen(p, now, old.Reading(), result.Reading(), disabled)
+		checks := companionChecks(feed, groups[i], disabled, old.Artifact, a, prior)
+		assessment, err := relais.Screen(p, now, old.Reading(), result.Reading(), checks)
 		if err != nil {
 			return selection{}, err
 		}
-		out.Candidates = append(out.Candidates, candidate{Screening: assessment, Version: a.Version, Source: a.Source, SHA256: a.SHA256, PublishedAt: a.PublishedAt})
+		out.Candidates = append(out.Candidates, candidate{Screening: assessment, NPMGroup: feed.Candidates[i].NPMGroup, Version: a.Version, Source: a.Source, SHA256: a.SHA256, PublishedAt: a.PublishedAt})
 	}
 	if len(out.Candidates) == 0 {
 		return stop("no_fix_candidate")

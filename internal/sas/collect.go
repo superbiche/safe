@@ -25,18 +25,20 @@ const (
 // Origin uses a registry reader and a single, comparable advisory query for
 // all resolved identities. Neither has a key or a local project as input.
 type Origin struct {
-	Public   Public
-	Archives *os.Root
-	Lookup   func(context.Context, string, Target, time.Time) (Artifact, error)
-	Signals  func(context.Context, string, []cidelta.IdentityReading) ([]cidelta.SignalReadings, error)
-	Clock    func() time.Time
+	Public          Public
+	AliasBlocked    LocalBlock
+	Archives        *os.Root
+	Lookup          func(context.Context, string, Target, time.Time) (Artifact, error)
+	LookupOptionals func(context.Context, Target, []catalog.NPMOptional, time.Time) (Artifact, []string, error)
+	Signals         func(context.Context, string, []cidelta.IdentityReading) ([]cidelta.SignalReadings, error)
+	Clock           func() time.Time
 }
 
-func (o Origin) lookup(ctx context.Context, eco string, target Target, now time.Time) (Artifact, error) {
+func (o Origin) lookup(ctx context.Context, eco string, target Target, platform string, now time.Time) (Artifact, error) {
 	if o.Lookup != nil {
 		return o.Lookup(ctx, eco, target, now)
 	}
-	req := catalog.Request{Ecosystem: eco, Name: target.Name, Version: target.Version}
+	req := catalog.Request{Ecosystem: eco, Name: target.Name, Version: target.Version, NPMPlatform: platform}
 	release, err := catalog.LookupStaged(ctx, req, now, o.Archives)
 	return Artifact(release), err
 }
@@ -56,10 +58,20 @@ func priority(t Target) int {
 
 func (w Watch) priorityOrder() []int {
 	order := make([]int, len(w.Public))
+	rank := make([]int, len(w.Public))
 	for i := range order {
 		order[i] = i
+		rank[i] = priority(w.Public[i])
 	}
-	slices.SortStableFunc(order, func(i, j int) int { return cmp.Compare(priority(w.Public[i]), priority(w.Public[j])) })
+	for root, children := range w.optionals() {
+		for _, i := range children {
+			rank[root] = min(rank[root], rank[i])
+		}
+		for _, i := range children {
+			rank[i] = rank[root]
+		}
+	}
+	slices.SortStableFunc(order, func(i, j int) int { return cmp.Compare(rank[i], rank[j]) })
 	return order
 }
 
@@ -99,6 +111,8 @@ func releaseGap(err error) string {
 		return "registry_or_archive_unavailable"
 	case errors.Is(err, catalog.ErrIntegrity):
 		return "archive_integrity_mismatch"
+	case errors.Is(err, catalog.ErrPlatform):
+		return platformGap
 	case errors.Is(err, catalog.ErrUnsupported):
 		return "unsupported_release"
 	case errors.Is(err, catalog.ErrMetadata):
@@ -127,8 +141,13 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 	}
 	// One bounded queue. No eligibility or scheduled-time filter on collection.
 	jobs := make(chan int, len(order))
+	children := w.optionals()
 	for _, i := range order {
-		jobs <- i
+		if w.Public[i].NPMOptionalOf == "" {
+			jobs <- i
+		} else {
+			s.Results[i].Gap = noParent
+		}
 	}
 	close(jobs)
 	var workers sync.WaitGroup
@@ -139,20 +158,11 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 				if lookups.Err() != nil || limited.Load() {
 					return
 				}
-				r := &s.Results[i]
-				a, err := o.lookup(lookups, w.Ecosystem, r.Request, start)
+				err := o.lookupGroup(lookups, s, i, children[i], start, limited.Load)
 				if errors.Is(err, catalog.ErrRateLimited) {
 					// Keep other in-flight readings but stop the queue.
 					limited.Store(true)
 				}
-				if err != nil && lookups.Err() != nil {
-					return
-				}
-				if err != nil || !a.valid(w.Ecosystem, r.Request, start) {
-					r.Gap = releaseGap(err)
-					continue
-				}
-				r.Artifact = &a
 			}
 		})
 	}
@@ -186,6 +196,7 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 				signals[i] = missingSignals(reason)
 			}
 		}
+		s.checkAliasBlocks(o.AliasBlocked, indices, signals)
 		for i := range s.Results {
 			a := s.Results[i].Artifact
 			if a != nil {

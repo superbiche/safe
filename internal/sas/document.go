@@ -63,11 +63,13 @@ func ParseWatch(raw []byte) (Watch, error) {
 }
 
 type Target struct {
-	Name         string `json:"name"`
-	Version      string `json:"version,omitempty"`
-	Priority     bool   `json:"priority,omitempty"`
-	AnnouncedFor string `json:"announced_for,omitempty"`
-	DisclosedAt  string `json:"disclosed_at,omitempty"`
+	Name          string `json:"name"`
+	Version       string `json:"version,omitempty"`
+	NPMOptionalOf string `json:"npm_optional_of,omitempty"`
+	NPMInstallAs  string `json:"npm_install_as,omitempty"`
+	Priority      bool   `json:"priority,omitempty"`
+	AnnouncedFor  string `json:"announced_for,omitempty"`
+	DisclosedAt   string `json:"disclosed_at,omitempty"`
 }
 
 type Snapshot struct {
@@ -109,10 +111,11 @@ func (s Snapshot) Counts() ReleaseCounts {
 }
 
 type Result struct {
-	Request  Target                  `json:"request"`
-	Artifact *Artifact               `json:"artifact"`
-	Signals  *cidelta.SignalReadings `json:"signals"`
-	Gap      string                  `json:"gap"`
+	Request            Target                  `json:"request"`
+	NPMOptionalVersion string                  `json:"npm_optional_version,omitempty"`
+	Artifact           *Artifact               `json:"artifact"`
+	Signals            *cidelta.SignalReadings `json:"signals"`
+	Gap                string                  `json:"gap"`
 }
 
 type Artifact struct {
@@ -186,16 +189,36 @@ func (w Watch) check(collected *time.Time, public Public) error {
 	}
 	eco, _ := projectlane.EcosystemOf(w.Ecosystem)
 	seen := make(map[projectlane.Identity]bool)
+	parents := make(map[string]int)
+	for _, t := range w.Public {
+		if t.NPMOptionalOf == "" {
+			parents[t.watchRef()]++
+		}
+	}
+	optional := make(map[[2]string]bool)
 	for i, t := range w.Public {
 		id := projectlane.Identity{Name: t.Name, Version: t.Version}
 		ok := projectlane.ValidPackageName(t.Name) && t.Name == strings.ToLower(t.Name)
 		if w.Ecosystem == cidelta.EcosystemComposer {
 			ok = eco.ValidName(t.Name)
 		}
-		if !ok || seen[id] || (t.Version != "" && !validVersion(w.Ecosystem, t.Version)) || !public(w.Ecosystem, t.Name) {
+		if !ok || (t.Version != "" && !validVersion(w.Ecosystem, t.Version)) || !public(w.Ecosystem, t.Name) {
 			return fmt.Errorf("public entry %d is invalid, repeated or protected", i+1)
 		}
-		seen[id] = true
+		if t.NPMOptionalOf != "" {
+			key := [2]string{t.NPMOptionalOf, t.installKey()}
+			if w.Ecosystem != cidelta.EcosystemNPM || t.Version != "" || parents[t.NPMOptionalOf] != 1 ||
+				optional[key] || t.NPMInstallAs != "" && (!eco.ValidName(t.NPMInstallAs) || t.NPMInstallAs == t.Name ||
+				t.NPMInstallAs != strings.ToLower(t.NPMInstallAs) || !public(w.Ecosystem, t.NPMInstallAs)) {
+				return fmt.Errorf("public entry %d needs one npm parent and a distinct public install key", i+1)
+			}
+			optional[key] = true
+		} else {
+			if seen[id] || t.NPMInstallAs != "" {
+				return fmt.Errorf("public entry %d is repeated or has no npm parent", i+1)
+			}
+			seen[id] = true
+		}
 		if t.AnnouncedFor != "" {
 			if _, err := cidelta.ParseUTCInstant(t.AnnouncedFor); err != nil {
 				return errors.New("invalid announcement time")
@@ -239,6 +262,16 @@ func (r Result) Reading() cidelta.IdentityReading {
 	return cidelta.IdentityReading{Ecosystem: a.Ecosystem, Name: a.Name, Version: a.Version, PublishedAt: &a.PublishedAt, Signals: *r.Signals}
 }
 
+// LocalReading overlays a consumer block without changing signed evidence.
+func (r Result) LocalReading(blocked bool) cidelta.IdentityReading {
+	id := r.Reading()
+	if blocked {
+		id.Signals.Blocklist.Matched = true
+		id.Signals.Blocklist.Reasons = append([]string{"local_blocklist"}, id.Signals.Blocklist.Reasons...)
+	}
+	return id
+}
+
 // Validate also runs before signing. An unavailable release and each missing
 // signal remain evidence gaps in the signed record.
 func (s Snapshot) Validate(now time.Time, public Public) error {
@@ -259,13 +292,20 @@ func (s Snapshot) Validate(now time.Time, public Public) error {
 	if err := w.Check(started, public); err != nil {
 		return err
 	}
+	if err := s.checkOptionals(w); err != nil {
+		return err
+	}
 	var readings []cidelta.IdentityReading
 	seen := map[projectlane.Identity]Result{}
 	for _, r := range s.Results {
 		if r.Artifact == nil && r.Signals == nil {
 			switch r.Gap {
+			case platformGap:
+				if s.Ecosystem != cidelta.EcosystemNPM {
+					return errors.New("unexpected npm platform gap")
+				}
 			case "release_not_listed", "release_lookup_timeout", "registry_or_archive_rate_limited", "registry_or_archive_unavailable", "archive_integrity_mismatch",
-				"unsupported_release", "unverified_registry_metadata", "unverified_staged_archive", "release_unavailable_or_unverified":
+				"unsupported_release", "unverified_registry_metadata", "unverified_staged_archive", "release_unavailable_or_unverified", noParent, noOptionalPin:
 			default:
 				return errors.New("unknown release gap")
 			}

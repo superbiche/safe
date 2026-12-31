@@ -10,6 +10,8 @@ import (
 // Its key is the location, never just the package name.
 type Archive struct {
 	Path, Name, Version, Source, Integrity string
+	// Alias is npm's local install name. Keep it out of watch drafts.
+	Alias string `json:"-"`
 	// Dev is the lockfile's own development-only flag for this location.
 	Dev bool
 	// Optional is npm's optional flag for this physical occurrence.
@@ -17,7 +19,7 @@ type Archive struct {
 }
 
 func (o lockOccurrence) archive() Archive {
-	return Archive{Path: o.Path, Name: o.Name, Version: o.Version, Source: o.SafeSource, Integrity: o.Integrity, Dev: o.Dev, Optional: o.Optional}
+	return Archive{Path: o.Path, Name: o.Name, Alias: o.Alias, Version: o.Version, Source: o.SafeSource, Integrity: o.Integrity, Dev: o.Dev, Optional: o.Optional}
 }
 
 func (p parsedLockfile) attachDigests(measured map[Archive]string) {

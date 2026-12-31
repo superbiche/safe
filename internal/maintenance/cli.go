@@ -39,6 +39,8 @@ Use --out-dir to retain distinct signed results. Check availability and the
 per-candidate coverage gaps even when the command succeeds.
 With --feed use a local mirror of --out-dir and an independent watchlist.
 The newest signed observation wins even when it reports an outage.
+List an npm_optional_of parent and the public npm_install_as alias, if
+different, to check a tool's exact platform package with its launcher.
 For npm only, --socket prefetch uses the shared daily Socket budget.
 Without that option, supplement is offline and both commands read cached
 Socket results only.

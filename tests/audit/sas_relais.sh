@@ -75,6 +75,48 @@ jq 'del(.packages[0]["notification-url"])' 1.1.0/composer.lock > ambiguous.lock
 reject relais watch --project 1.0.0 --ecosystem composer --head ambiguous.lock
 echo "ok - local watch draft from both locks contains only the two exact public releases"
 sas keygen --out signing > key-info.json
+# Exercise the distributed watch shape with synthetic names and archives.
+jq -e --arg platform "$platform" '
+  select(.platform=="linux/amd64" and .public[0].name=="@openai/codex" and
+    .public[0].priority and .public[1].name==.public[0].name and
+    .public[1].npm_optional_of==.public[0].name and
+    .public[1].npm_install_as=="@openai/codex-linux-x64") |
+  .platform=$platform | .public[].name="launcher" |
+  .public[1].npm_optional_of="launcher" | .public[1].npm_install_as="launcher-linux-x64"
+' "$ROOT/docs/examples/sas/codex-linux-amd64.json" > tool-watch.json
+jq --slurpfile watch tool-watch.json '
+  def artifact($ver; $digit; $age): {
+    ecosystem:"npm",name:"launcher",version:$ver,
+    source:("https://registry.npmjs.org/launcher/-/launcher-"+$ver+".tgz"),
+    integrity:("sha512-"+(($digit*64)|@base64)),sha256:($digit*64),published_at:((now-$age)|todateiso8601)
+  };
+  (.results[1].signals | .socket={status:"complete",reason:"",finding:"clear",reasons:[]}) as $signals |
+  .ecosystem="npm" | .results=[
+    {request:$watch[0].public[0],artifact:artifact("2.0.0";"a";300),gap:"",signals:$signals},
+    {request:$watch[0].public[1],artifact:artifact("2.0.0-linux-x64";"b";120),gap:"",signals:$signals,
+     npm_optional_version:"2.0.0-linux-x64"}
+  ]' observation.json > tool.json
+tool_sign=(--watch tool-watch.json --key signing/private.pem)
+sas sign "${tool_sign[@]}" --input tool.json > tool.signed
+sas sign "${tool_sign[@]}" --input tool.json --out-dir tool-results > tool-receipt.json
+sas verify --feed tool-results --watch tool-watch.json --trust signing/public.pem | jq -e '
+  .candidates[0].npm_group.checks=="complete" and .candidates[1].npm_install_as=="launcher-linux-x64"' >/dev/null
+jq '.public[1].npm_install_as="other"' tool-watch.json > other-alias.json
+reject sas verify --feed tool-results --watch other-alias.json --trust signing/public.pem
+sas verify --bundle tool.signed --trust signing/public.pem | jq -e '
+  .mode=="observer" and .availability=="all" and
+  .candidates[1].npm_install_as=="launcher-linux-x64" and
+  .candidates[0].npm_group.normal_age_at==.candidates[1].normal_age_at and
+  .candidates[0].npm_group.normal_age_at>.candidates[0].normal_age_at and
+  (.candidates[0].npm_group | .checks=="complete" and .coverage_complete and .observed==2)' >/dev/null
+jq '.results[1].npm_optional_version="3.0.0"' tool.json > changed-pin.json
+reject sas sign "${tool_sign[@]}" --input changed-pin.json
+jq '.results[1]|=(.artifact=null|.signals=null|.gap="release_not_listed")' tool.json > late.json
+sas sign "${tool_sign[@]}" --input late.json > late.signed
+sas verify --bundle late.signed --trust signing/public.pem | jq -e '
+  .availability=="partial" and .candidates[1].version=="2.0.0-linux-x64" and
+  (.candidates[0].npm_group | .checks=="incomplete" and .observed==1 and (has("normal_age_at")|not))' >/dev/null
+echo "ok - public npm aliases carry exact pins, missing packages and independent publication times"
 sas supplement --watch watch.json --input observation.json > supplemented.json
 jq -e --slurpfile first observation.json '. == $first[0]' supplemented.json >/dev/null
 reject sas supplement --watch draft.json --input observation.json

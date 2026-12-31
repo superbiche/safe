@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Sas can check a priority npm tool and its separately published platform
+  packages together. Explicit `npm_optional_of` and `npm_install_as` entries
+  follow only exact pins for approved names. A late or blocked executable
+  is visible alongside its launcher. Relais preselection respects both
+  publication times and never proposes the binary in place of its launcher.
+  It checks for a matching installed copy before classifying a companion
+  advisory as already present. An incomplete reading of that copy is a
+  coverage gap and cannot establish that the update introduced a finding.
+
 - `safe audit sas collect` can query OSV in a minimal worker without
   `curl`. A separate trusted scanner can run `safe audit sas supplement`
   before signing to fill a missing Grype batch, read local Socket scores

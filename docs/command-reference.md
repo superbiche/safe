@@ -127,6 +127,8 @@ The Bash completion includes the [Sas and Relais](sas-relais.md)
 subcommands and their input flags. Check `capabilities --json` for `sas`
 and `relais` before using them on a machine that may run an older release.
 For split collection, check `sas.supplement` on the scanner as well.
+The `sas.npm-optionals` capability means the host understands companion
+packages in an npm watch. It is a watch format feature.
 
 ```bash
 safe audit help              # also --help or -h
