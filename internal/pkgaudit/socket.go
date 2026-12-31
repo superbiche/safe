@@ -187,7 +187,7 @@ func (p *policy) asksSocket(ecosystem string) bool {
 
 const (
 	unknownAge     = -1
-	unknownAgeNote = "release age unknown — Socket behavioral check proposed (fail-closed)"
+	unknownAgeNote = "release age unknown — " + verdict.SocketConsentNote
 )
 
 // readSocket is the reading of one exact version whose release is age days
@@ -212,7 +212,7 @@ func (a *Auditor) readSocket(ecosystem, name, version string, age int) socketRea
 	case age == unknownAge:
 		reading = consent(p.window, unknownAgeNote)
 	case age < p.window:
-		reading = consent(p.window, fmt.Sprintf("fresh release %dd old, inside the Socket fresh window — check proposed at the gate", age))
+		reading = consent(p.window, fmt.Sprintf("fresh release %dd old — %s", age, verdict.SocketConsentNote))
 	default:
 		reading = socketReading{Status: "out_of_scope", Note: fmt.Sprintf("outside Socket scope: release %dd old, beyond install.socket.fresh_window_days=%d", age, p.window)}
 	}

@@ -87,6 +87,10 @@ type SocketSibling struct {
 	AgeDays int `json:"age_days"`
 }
 
+// SocketConsentNote describes the reading regardless of which gate path
+// wins. Only an otherwise clean check can lead to the Socket prompt.
+const SocketConsentNote = "Socket check not run"
+
 // SocketConsentVersion is one resolved version whose live Socket check awaits
 // the operator's consent at the install gate. AgeDays is nil when unknown.
 type SocketConsentVersion struct {
@@ -239,6 +243,14 @@ func Decide(ev Evidence) Result {
 	pendingStage(ev, d, &res)
 
 	res.Verdict = d.verdict
+	if res.SocketConsent.Required {
+		switch res.Verdict {
+		case WARN:
+			res.Lines.Socket += ". Accepting the warning does not run a Socket check"
+		case BLOCK:
+			res.Lines.Socket += ". Overriding the block does not run a Socket check"
+		}
+	}
 	res.Causes = d.causes
 	if res.Causes == nil {
 		res.Causes = []string{}
@@ -308,8 +320,8 @@ func socketStage(ev Evidence, d *decision, res *Result) {
 		res.SocketConsent.WindowDays = s.WindowDays
 		res.SocketConsent.Versions = append(res.SocketConsent.Versions,
 			primaryConsentVersion(ev))
-		res.Lines.Socket = fmt.Sprintf("CONSENT (%s)", s.Note)
-		res.SocketDetail = orDefault(s.Note, "Socket check proposed")
+		res.SocketDetail = orDefault(s.Note, SocketConsentNote)
+		res.Lines.Socket = fmt.Sprintf("CONSENT (%s)", res.SocketDetail)
 
 	case !s.Available:
 		res.Lines.Socket = "SKIP (socket CLI not available)"
@@ -416,12 +428,14 @@ func socketSiblingStage(ev Evidence, d *decision, res *Result) {
 				res.SocketConsent.WindowDays = ev.Socket.WindowDays
 			}
 			cv := SocketConsentVersion{Version: sib.Version}
+			ageText := "age unknown"
 			if sib.AgeDays >= 0 {
 				age := sib.AgeDays
 				cv.AgeDays = &age
+				ageText = fmt.Sprintf("%dd old", age)
 			}
 			res.SocketConsent.Versions = append(res.SocketConsent.Versions, cv)
-			res.Lines.Socket += fmt.Sprintf("; %s pending Socket consent", sib.Version)
+			res.Lines.Socket += fmt.Sprintf("; %s %s (%s)", sib.Version, SocketConsentNote, ageText)
 			continue
 		}
 		if sib.Status != "ok" {

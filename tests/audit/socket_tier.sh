@@ -462,6 +462,16 @@ expect_json '.checks.socket | contains("SKIP")' 'the scope skip is disclosed in 
 tail -n 1 "$CASE_DATA/audit/audit-log.jsonl" 2>/dev/null | jq -e '.event == "package_audit" and .socket.status == "out_of_scope" and .verdict == "GO"' >/dev/null 2>&1 \
   && pass 'the verdict log records the scope skip' || fail 'the verdict log records the scope skip'
 
+# A cooldown warning takes precedence over the Socket question. The
+# operator needs to know which coverage is missing before deciding.
+prepare_case scope-fresh-warning
+printf '{"install":{"cooldown_days":7,"socket":{"mode":"auto"}}}\n' > "$CASE_RUN_CONFIG/config.json"
+run_check clean MOCK_RELEASE_FRESH=1 --gate install
+expect_rc 10 'a fresh release inside cooldown keeps the warning path'
+expect_json '.verdict == "WARN" and (.warn_causes | index("release_too_new") != null) and .socket.status == "consent_required"' 'a missing Socket check leaves the age warning intact'
+expect_json '(.socket.note | contains("check not run") and (contains("proposed") | not)) and (.checks.socket | contains("Accepting the warning does not run a Socket check"))' 'a warning override does not run the missing Socket check'
+[[ "$(socket_calls)" == "0" ]] && pass 'a warning spends no Socket call' || fail 'a warning spends no Socket call'
+
 # mode auto + a FRESH release: no call, no receipt — gate exit 13 hands the
 # consent ask to the install gate; the audit itself stays a decidable GO.
 # The mock age is 4d: outside the 3d cooldown (a younger release would WARN
@@ -482,6 +492,7 @@ printf '{"install":{"cooldown_days":3,"socket":{"mode":"auto","cache_ttl_days":7
 run_check clean MOCK_RELEASE_FRESH=1 MOCK_RELEASE_AGE="4 days ago"
 expect_rc 0 'a standalone audit of a fresh release stays decidable'
 expect_json '.socket.status == "consent_required"' 'the standalone audit discloses the consent state'
+expect_json '.socket.note | contains("check not run") and (contains("proposed") or contains("consent required") | not)' 'a standalone audit reports the missing check without promising a prompt'
 grep -q 'fresh release' "$CASE_OUT" && pass 'the standalone output names the fresh-release disclosure' || fail 'the standalone output names the fresh-release disclosure'
 
 # Consent (the gate's Y) re-run: the live call happens, a clean score GOes,

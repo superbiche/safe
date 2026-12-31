@@ -211,6 +211,30 @@ func (d *desk) gateNpm(spec string) (int, string) {
 	return code, errOut
 }
 
+func TestCapturedSocketDisclosure(t *testing.T) {
+	a := audit{q: &question{gate: true}}
+	a.SocketConsent.Required = true
+	a.Lines.Socket = "the outstanding Socket reading, including its override clarification"
+	if got := a.capturedSocketHint(true, false); got != a.Lines.Socket {
+		t.Fatalf("the terminal needs the same reading as the captured report, got %q", got)
+	}
+	if a.capturedSocketHint(true, true) != "" || a.capturedSocketHint(false, false) != "" {
+		t.Fatal("duplicate or unattended disclosure")
+	}
+	a.q.json = true
+	if a.capturedSocketHint(true, false) != "" {
+		t.Fatal("a JSON request should not mirror a human report")
+	}
+	a.q.json, a.q.gate = false, false
+	if a.capturedSocketHint(true, false) != "" {
+		t.Fatal("a standalone report is not an install decision")
+	}
+	a.q.gate, a.SocketConsent.Required = true, false
+	if a.capturedSocketHint(true, false) != "" {
+		t.Fatal("no expected Socket check to explain")
+	}
+}
+
 func TestTheVerdictIsTheExitStatusOfTheGate(t *testing.T) {
 	d := newDesk(t)
 	d.answers["left@1.0.0"] = highAdvisory

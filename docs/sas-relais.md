@@ -117,6 +117,33 @@ payload version, the launcher's version number cannot clear it.
 The actual lock, installed copies and script plan still decide the scope of
 `relais plan`. Priority gives no authority to install anything.
 
+### Hand a priority tool to the operator
+
+1. Verify the signed feed on the target as described [below](#read-a-local-mirror).
+   For a tool with a separate executable, check the platform, both exact
+   versions and the launcher's `npm_group`. The group is fully checked only
+   when `checks` is `complete` and `observed` equals `requested`. Keep
+   missing coverage visible. Use the existing local gate independently
+   when the feed is missing or incomplete.
+2. Compare the group's `normal_age_at` with the time the tool is needed.
+   For an early decision, hand over the exact launcher on the route that
+   manages the tool. For example, for the release above use
+   `mise use -g npm:@openai/codex@0.180.0` on a machine managed by mise,
+   or `npm install -g @openai/codex@0.180.0` on a machine managed by npm.
+   The launcher names the payload. Installing the payload separately
+   creates another global package.
+3. Read the local findings. If the gate offers an override for the age
+   warning, `y` accepts the exact install and `a` also requests standing
+   host execution trust. A local `consent_required` Socket status means
+   the check has not run. Accepting an age warning does not run it.
+   Neither a signed result nor an install decision authorizes scripts.
+4. Check the actual installation. The manager can enforce its own minimum
+   age or skip an optional package even on success. Compare both installed
+   manifests with the exact releases, including the package resolved under
+   `@openai/codex-linux-x64` for this example. An absent payload leaves
+   the update incomplete. Matching versions alone cannot establish file
+   integrity or that the tool is active on PATH.
+
 ### Public list and archive requirements
 
 Use a separate list for Composer. Pin the releases used by the baseline and

@@ -133,7 +133,7 @@ sig = "a56075ea6210eaf9"
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "internal/verdict/verdict.go#Decide"
-sig = "06592133c2df48cf"
+sig = "27c6848b5e66ab90"
 
 [[bindings]]
 doc = "docs/safe-run.md"

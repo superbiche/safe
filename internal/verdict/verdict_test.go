@@ -425,13 +425,16 @@ func TestConsentWithUnknownAgeCarriesNilAge(t *testing.T) {
 // The consent metadata is inert: adverse evidence elsewhere still decides.
 func TestConsentDoesNotMaskAdverseEvidence(t *testing.T) {
 	ev := clean()
-	ev.Socket = Socket{Status: "consent_required", Available: false,
-		Note: "fresh release", WindowDays: 7}
+	ev.Socket = Socket{Status: "consent_required", Available: false, WindowDays: 7}
 	ev.OSV = OSV{Status: "ok", Affecting: []Advisory{
 		{ID: "GHSA-xxxx", Severity: "high", Malware: false}}, TotalCount: 1}
 	got := Decide(ev)
 	if got.Verdict != WARN || !hasCause(got.Causes, "osv_affecting") {
 		t.Fatalf("verdict=%q causes=%v, want WARN on osv_affecting", got.Verdict, got.Causes)
+	}
+	if got.SocketDetail != "Socket check not run" || !strings.Contains(got.Lines.Socket, got.SocketDetail) ||
+		!strings.Contains(got.Lines.Socket, "Accepting the warning does not run a Socket check") {
+		t.Errorf("missing check without a supplied note: %q, %q", got.SocketDetail, got.Lines.Socket)
 	}
 	for _, c := range got.Causes {
 		if strings.HasPrefix(c, "socket_") {
@@ -466,8 +469,21 @@ func TestSiblingScopeStatesMirrorPrimary(t *testing.T) {
 		t.Fatalf("second consent version = %+v, want 2.2.0 with unknown age", cv)
 	}
 	if !strings.Contains(got.Lines.Socket, "2.0.0 outside Socket scope (release age)") ||
-		!strings.Contains(got.Lines.Socket, "2.1.0 pending Socket consent") {
+		!strings.Contains(got.Lines.Socket, "2.1.0 Socket check not run (1d old)") ||
+		!strings.Contains(got.Lines.Socket, "2.2.0 Socket check not run (age unknown)") ||
+		strings.Contains(got.Lines.Socket, "Accepting the warning") {
 		t.Errorf("socket line = %q, want both sibling states disclosed", got.Lines.Socket)
+	}
+	ev.OSV = OSV{Status: "ok", Affecting: []Advisory{{ID: "GHSA-xxxx", Severity: "high"}}, TotalCount: 1}
+	got = Decide(ev)
+	if got.Verdict != WARN || strings.Count(got.Lines.Socket, "Accepting the warning does not run a Socket check") != 1 {
+		t.Errorf("want one warning clarification for both siblings, got %q", got.Lines.Socket)
+	}
+	ev.OSV.Affecting[0].Severity = "critical"
+	got = Decide(ev)
+	if got.Verdict != BLOCK || strings.Count(got.Lines.Socket, "Overriding the block does not run a Socket check") != 1 ||
+		strings.Contains(got.Lines.Socket, "Accepting the warning") {
+		t.Errorf("want one block clarification for both siblings, got %q", got.Lines.Socket)
 	}
 }
 

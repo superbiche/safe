@@ -38,10 +38,22 @@ func (t *audit) pinCommand(version string) string {
 
 const malwareHint = "safe audit: known-malware record (OSV MAL-*) — do not install, do not pin around it; operator review only"
 
+// A parent may capture the text report while the operator still sees the
+// override question. Keep the missing check visible at the same terminal.
+func (t *audit) capturedSocketHint(operator, stdoutTerminal bool) string {
+	if operator && !stdoutTerminal && t.q.gate && !t.q.json && t.SocketConsent.Required {
+		return t.Lines.Socket
+	}
+	return ""
+}
+
 // hints prints what to do about each cause, the most urgent first. pin is the
 // one version a grant can cover, empty when the command brings in several. An
 // outage must never read as a finding.
 func (t *audit) hints(pin string, fixes []string) {
+	if line := t.capturedSocketHint(t.host.OperatorTerminal(), host.IsTerminal(t.host.Stdout)); line != "" {
+		t.host.Printf("Socket:      %s\n", line)
+	}
 	say := t.host.Errorf
 	has := func(causes ...string) bool {
 		return slices.ContainsFunc(causes, func(cause string) bool { return slices.Contains(t.Causes, cause) })

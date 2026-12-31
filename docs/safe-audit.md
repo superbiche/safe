@@ -1073,10 +1073,17 @@ status of its own.
 Socket is the primary behavioral tier, scoped by the 2026-09-22 operator
 ruling: under `install.socket.mode: auto` (the default) it is consulted only
 for **npm and Python** releases younger than `install.socket.fresh_window_days`
-(default 7), and even then no live call is spent automatically — the install
-gate asks the operator first (TTY prompt, default **Y** = run the check; `n`
-proceeds on advisories, blocklist and release age alone, the `n` being that
-confirmation). A release at or beyond the window, and any ecosystem outside
+(default 7). Without a cached score, `consent_required` means that the
+live check has not run. Only an otherwise GO verdict that reaches exit 13
+offers that check at the install gate. At the operator's terminal, **Y**
+(the default) runs it and `n` proceeds on advisories, blocklist and age
+alone. Any WARN takes precedence, including a cooldown warning or a
+high advisory. Neither accepting a warning nor overriding a BLOCK runs
+a Socket check. If a parent captures the text report, the install gate
+also shows the outstanding Socket reading at the operator's terminal
+alongside the override guidance. A standalone audit never prompts.
+
+A release at or beyond the window, and any ecosystem outside
 `install.socket.ecosystems`, skips the tier silently: the check line reads
 `SKIP (outside Socket scope: …)` with no WARN, and OSV, the blocklist and the
 release-age rule decide. An unknown release age fails closed into the consent
