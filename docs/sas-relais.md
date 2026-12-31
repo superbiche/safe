@@ -210,21 +210,24 @@ the newest pair of timestamps prevent selection. File order and modification
 times have no bearing on the result.
 
 An outage or a late publication can be the latest result. A host never
-falls back to an earlier success. Successful feed reads, including
-`sas verify`, record signed timestamps and a snapshot digest under `sas-feeds/` in
-safe's private data directory. All directories used with the same signing
+falls back to an earlier success. Each complete read of a valid feed,
+including `sas verify`, records the latest matching signed timestamps and
+snapshot digest under `sas-feeds/` in safe's private data directory.
+All directories used with the same signing
 key and watch share that history. Inspecting the signer's output this way
 can put a lagging mirror behind. For a single file use `--bundle`.
 
-A matching report dated ahead of the local clock is unusable
-(`sas_mirror_ahead_of_clock`). Once its
-signature, contents and scope check out, the reader remembers its position
-so removing it cannot restore an older success. Check both clocks and
-retry. If a broken signer dates the start more than six hours ahead, remove
-that report from the active mirror and publish a fresh one with the clock
-corrected. After a full six-hour lifetime, a valid collection started
-after the refusal and the last usable collection can recover the mirror.
-Reading the same future report again does not restart this interval.
+The host cannot use a report from the future (`sas_mirror_ahead_of_clock`)
+or an expired one (`sas_mirror_expired`). If all other checks pass, the
+reader remembers its position even when the host clock is behind disclosure.
+Removing the file or changing the clock cannot restore an older success.
+Check both clocks and retry with the same current report or a later one.
+
+If the signer dated a report far ahead, correct its clock and collect
+again. To resume before that timestamp, use a new dedicated Sas key,
+publish fresh observations in a separate mirror and provision the new
+public key independently. Never accept a key from the mirror or delete
+history to make a stale report pass. The local gate stays available.
 
 Relais reports `sas_mirror_rollback_or_conflict` for an older copy or
 different content at the same timestamps. Retry after sync if another

@@ -6,8 +6,8 @@
   `--feed DIR --watch FILE --trust KEY`. Hosts read the newest signed
   observation for their exact watch from a local mirror. A newer outage
   supersedes earlier results. The host remembers the latest authenticated
-  collection for each key and watch to detect rollback, even when clock
-  skew prevents immediate use of a newer result.
+  collection for each key and watch to detect rollback, including when
+  the host clock makes a newer report appear premature or expired.
 
 - `safe audit relais inventory --profile production` measures npm
   `--omit=dev` and Composer `--no-dev` installations. Relais checks the

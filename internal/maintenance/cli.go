@@ -180,12 +180,20 @@ func (r Runner) Run(ctx context.Context, name string, args []string) int {
 }
 
 func (r Runner) publicList(file string) (sas.Watch, error) {
+	w, err := readWatch(file)
+	if err != nil {
+		return sas.Watch{}, err
+	}
+	return w, w.Check(r.Origin.Clock(), r.Origin.Public)
+}
+
+func readWatch(file string) (sas.Watch, error) {
 	raw, err := read(file, sas.MaxDocument, false)
 	w, parseErr := sas.ParseWatch(raw)
 	if err != nil || parseErr != nil {
 		return sas.Watch{}, errors.New("invalid public watchlist")
 	}
-	return w, w.Check(r.Origin.Clock(), r.Origin.Public)
+	return w, nil
 }
 
 func (r Runner) execute(ctx context.Context, command string, args []string) (any, error) {

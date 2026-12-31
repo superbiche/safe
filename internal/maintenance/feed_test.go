@@ -165,7 +165,6 @@ func TestMirrorChecksEachFileAndTheSignedWatch(t *testing.T) {
 				e.t.Fatal(err)
 			}
 		},
-		"expired": func(e *example, path string) { e.now = e.now.Add(sas.Lifetime) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := setup(t)
@@ -327,7 +326,7 @@ func TestMirrorSkewCannotHideANewerOutage(t *testing.T) {
 	}
 }
 
-func TestMirrorBadSignerClockCannotPoisonTheNextWindow(t *testing.T) {
+func TestMirrorBadSignerClockRecoversWithIndependentTrust(t *testing.T) {
 	e := setup(t)
 	old, broken, corrected := e.dir+"/old", e.dir+"/broken", e.dir+"/corrected"
 	e.publishSnapshot(old, false)
@@ -355,9 +354,26 @@ func TestMirrorBadSignerClockCannotPoisonTheNextWindow(t *testing.T) {
 	if _, err := e.runner.execute(t.Context(), "sas verify", fixed); !errors.Is(err, errFeedOlder) {
 		t.Error("cleared a time barrier early", err)
 	}
-	// A repeat of the same bad timestamp cannot restart the wait.
+	// Elapsed wall time cannot establish that the signing clock was wrong.
 	e.now = seen.Add(sas.Lifetime)
-	e.run("sas verify", fixed...)
+	if _, err := e.runner.execute(t.Context(), "sas verify", fixed); !errors.Is(err, errFeedOlder) {
+		t.Fatal("elapsed time restored an older report", err)
+	}
+	// The signer can recover immediately on an independently provisioned key.
+	keys, renewed := e.dir+"/replacement", e.dir+"/renewed"
+	e.run("sas keygen", "--out", keys)
+	e.run("sas sign", "--input", e.dir+"/obs.json", "--key", keys+"/private.pem", "--watch", e.dir+"/public.json", "--out-dir", renewed)
+	newArgs := e.useMirror(renewed)
+	if _, err := e.runner.execute(t.Context(), "sas verify", newArgs); err == nil {
+		t.Fatal("mirror changed the trusted signer")
+	}
+	e.args["trust"] = keys + "/public.pem"
+	fresh := e.useMirror(renewed)
+	e.run("sas verify", fresh...)
+	e.expect(relais.StatusReady)
+	if _, err := e.runner.execute(t.Context(), "sas verify", fixed); !errors.Is(err, errFeedOlder) {
+		t.Fatal("new key reset the old key's history", err)
+	}
 }
 
 func TestMirrorPathAndGapDiagnostics(t *testing.T) {
@@ -409,7 +425,10 @@ func TestMirrorClockRepairCannotLowerAVerifiedPosition(t *testing.T) {
 	if _, err := e.runner.execute(t.Context(), "sas verify", old); !errors.Is(err, errFeedOlder) {
 		t.Fatalf("lowered verified position after a clock correction: %v", err)
 	}
-	e.run("sas verify", publish("current", seen.Add(31*time.Hour), false)...)
+	if _, err := e.runner.execute(t.Context(), "sas verify", publish("current", seen.Add(31*time.Hour), false)); !errors.Is(err, errFeedOlder) {
+		t.Fatalf("wall-clock time released an authenticated position: %v", err)
+	}
+	e.run("sas verify", publish("later", seen.Add(365*24*time.Hour+time.Minute), false)...)
 }
 
 func TestMirrorDistinguishesExpirationFromAnExpiredRollback(t *testing.T) {
@@ -428,5 +447,85 @@ func TestMirrorDistinguishesExpirationFromAnExpiredRollback(t *testing.T) {
 	}
 	if got := e.expect(relais.StatusIncomplete); !slices.Contains(got.Reasons, "sas_mirror_expired") {
 		t.Fatal(got.Reasons)
+	}
+}
+
+// A clock correction can jump by more than the mirror lifetime in either
+// direction. Neither side of that jump makes an earlier success current.
+func TestMirrorClockJumpCannotHideAnAuthenticatedOutage(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		offset time.Duration
+		want   error
+	}{
+		{"behind-by-seven-hours", -7 * time.Hour, errFeedFuture},
+		{"before-disclosure", -9 * time.Hour, errFeedFuture},
+		{"ahead-by-seven-hours", 7 * time.Hour, errFeedExpired},
+	} {
+		for _, seen := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/seen=%v", tc.name, seen), func(t *testing.T) {
+				e := setup(t)
+				e.now = e.now.Add(8 * time.Hour)
+				e.collect()
+				old, later := e.dir+"/good", e.dir+"/gap"
+				e.publishSnapshot(old, false)
+				earlier := e.useMirror(old)
+				if seen {
+					e.run("sas verify", earlier...)
+				}
+				e.now = e.now.Add(time.Minute)
+				e.collect()
+				e.publishSnapshot(later, true)
+				outage := e.useMirror(later)
+				correct := e.now
+				e.now = correct.Add(tc.offset)
+				if tc.name == "before-disclosure" {
+					if _, err := e.runner.execute(t.Context(), "sas collect", []string{"--watch", e.args["watch"]}); err == nil {
+						t.Error("collected on an unconfirmed disclosure")
+					}
+				}
+				if _, err := e.runner.execute(t.Context(), "sas verify", outage); !errors.Is(err, tc.want) {
+					t.Errorf("clock fault: %v, want %v", err, tc.want)
+				}
+				e.now = correct
+				e.useMirror(old)
+				if _, err := e.runner.execute(t.Context(), "sas verify", earlier); !errors.Is(err, errFeedOlder) {
+					t.Errorf("accepted older success: %v", err)
+				}
+				if got := e.plan(); got.Status != relais.StatusIncomplete || got.State != relais.StateOpen || !slices.Contains(got.Reasons, "sas_mirror_rollback_or_conflict") {
+					t.Errorf("withheld outage restored a proposal: %s %s %v", got.Status, got.State, got.Reasons)
+				}
+				e.useMirror(later)
+				if got := e.run("sas verify", outage...).(sas.Report); got.Observed != 3 {
+					t.Fatal("correcting the clock did not recover the gap", got.Observed)
+				}
+			})
+		}
+	}
+}
+
+func TestMirrorClockJumpCannotForgetAnIntermediateOutage(t *testing.T) {
+	e := setup(t)
+	started := e.now
+	publish := func(dir string, delta time.Duration, gap bool) []string {
+		e.now = started.Add(delta)
+		e.collect()
+		e.publishSnapshot(e.dir+"/"+dir, gap)
+		return e.useMirror(e.dir + "/" + dir)
+	}
+	skewed := publish("next-year", 365*24*time.Hour, true)
+	e.now = started
+	if _, err := e.runner.execute(t.Context(), "sas verify", skewed); !errors.Is(err, errFeedFuture) {
+		t.Fatal(err)
+	}
+	old := publish("complete", time.Hour, false)
+	newer := publish("outage", 2*time.Hour, true)
+	e.now = started.Add(150 * time.Minute)
+	if _, err := e.runner.execute(t.Context(), "sas verify", newer); !errors.Is(err, errFeedOlder) {
+		t.Fatal(err)
+	}
+	e.now = started.Add(sas.Lifetime + 2*time.Minute)
+	if _, err := e.runner.execute(t.Context(), "sas verify", old); !errors.Is(err, errFeedOlder) {
+		t.Errorf("restored a withheld outage predecessor: %v", err)
 	}
 }

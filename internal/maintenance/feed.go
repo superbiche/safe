@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/superbiche/safe/internal/auditfiles"
 	"github.com/superbiche/safe/internal/cidelta"
@@ -150,8 +149,11 @@ func readMirror(ctx context.Context, dir string, visit func([]byte) bool) error 
 }
 
 func (r Runner) fromFeed(ctx context.Context, o options, pub ed25519.PublicKey) (sas.Verified, error) {
-	w, err := r.publicList(o["watch"])
+	w, err := readWatch(o["watch"])
 	if err != nil {
+		return sas.Verified{}, err
+	}
+	if err := w.CheckScope(r.Origin.Public); err != nil {
 		return sas.Verified{}, err
 	}
 	var failure error
@@ -174,19 +176,15 @@ func (r Runner) fromFeed(ctx context.Context, o options, pub ed25519.PublicKey) 
 	next := feedObservation{SchemaVersion: 1, StartedAt: start, EvaluatedAt: end, Digest: v.Digest()}
 	if timing != nil {
 		next.StartedAt, next.EvaluatedAt, next.Digest = timing.StartedAt, timing.EvaluatedAt, timing.Digest
-		if timing.Future {
-			next.AheadAt = now.UTC().Format(time.RFC3339)
-		}
 	}
-	expired := timing != nil && !timing.Future
-	if err = r.remember(ctx, w, sas.Digest(pub), next, expired); err != nil {
+	if err = r.remember(ctx, w, sas.Digest(pub), next); err != nil {
 		return sas.Verified{}, err
 	}
-	if expired {
-		return sas.Verified{}, errFeedExpired
-	}
 	if timing != nil {
-		return sas.Verified{}, errFeedFuture
+		if timing.Future {
+			return sas.Verified{}, errFeedFuture
+		}
+		return sas.Verified{}, errFeedExpired
 	}
 	if err = v.CheckTime(r.Origin.Clock(), ""); err != nil {
 		return sas.Verified{}, err
@@ -194,62 +192,28 @@ func (r Runner) fromFeed(ctx context.Context, o options, pub ed25519.PublicKey) 
 	return v, nil
 }
 
-// The state remembers a lower bound, including reports of gaps. It cannot
-// establish freshness or authorize anything without the actual signed bytes.
+// Keep a single authenticated lower bound even for a gap or a clock fault.
+// Elapsed wall time cannot distinguish a bad signer clock from a host clock
+// correction. Never use it to lower the bound or infer freshness.
 type feedObservation struct {
 	SchemaVersion int    `json:"schema_version"`
 	Scope         string `json:"scope_sha256"`
 	StartedAt     string `json:"started_at"`
 	EvaluatedAt   string `json:"evaluated_at"`
 	Digest        string `json:"snapshot_sha256"`
-	AheadAt       string `json:"ahead_at,omitempty"`
 }
 
 func (m feedObservation) valid(scope string) bool {
 	started, e1 := cidelta.ParseUTCInstant(m.StartedAt)
 	checked, e2 := cidelta.ParseUTCInstant(m.EvaluatedAt)
-	if m.AheadAt != "" {
-		at, err := cidelta.ParseUTCInstant(m.AheadAt)
-		if err != nil || !at.Before(checked) {
-			return false
-		}
-	}
 	return m.SchemaVersion == 1 && m.Scope == scope && e1 == nil && e2 == nil && !started.After(checked) && checked.Before(started.Add(sas.Lifetime)) && inventoryDigest.MatchString(m.Digest)
-}
-
-// A badly dated report must not pin the mirror for years. Recovery needs
-// a genuinely new, current observation after everything that could have
-// been usable when we saw the future signature has expired. Never relax
-// a position that has supplied verified evidence.
-func (m feedObservation) clockRecovered(next feedObservation, now time.Time) bool {
-	if m.AheadAt == "" || next.AheadAt != "" || next.StartedAt <= m.AheadAt {
-		return false
-	}
-	seen, _ := cidelta.ParseUTCInstant(m.AheadAt)
-	until := seen.Add(sas.Lifetime)
-	ahead, _ := cidelta.ParseUTCInstant(m.StartedAt)
-	return ahead.After(until) && !now.Before(until) && next.current(now)
-}
-
-func (m feedObservation) current(now time.Time) bool {
-	started, err := cidelta.ParseUTCInstant(m.StartedAt)
-	return err == nil && now.Before(started.Add(sas.Lifetime)) && now.UTC().Format(time.RFC3339) >= m.EvaluatedAt
 }
 
 func (m feedObservation) newerThan(prior feedObservation) bool {
 	return m.StartedAt > prior.StartedAt || m.StartedAt == prior.StartedAt && m.EvaluatedAt > prior.EvaluatedAt
 }
 
-// Keep the start of the last usable collection as a lower bound even if
-// the reader's clock went backwards before it saw a future-dated report.
-func (m feedObservation) recoveryFloor() string {
-	if m.AheadAt != "" {
-		return min(m.AheadAt, m.StartedAt)
-	}
-	return m.StartedAt
-}
-
-func (r Runner) remember(ctx context.Context, w sas.Watch, key string, next feedObservation, expired bool) error {
+func (r Runner) remember(ctx context.Context, w sas.Watch, key string, next feedObservation) error {
 	data := r.Host.Roots.Data
 	if err := ctx.Err(); err != nil {
 		return err
@@ -262,13 +226,6 @@ func (r Runner) remember(ctx context.Context, w sas.Watch, key string, next feed
 		return errFeedHistory
 	}
 	path := filepath.Join(data, "sas-feeds")
-	if expired {
-		// Report a rollback even when the previous generation has expired.
-		// A first encounter with expired history creates no state.
-		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
-			return nil
-		}
-	}
 	if os.MkdirAll(data, 0700) != nil {
 		return errFeedHistory
 	}
@@ -288,7 +245,6 @@ func (r Runner) remember(ctx context.Context, w sas.Watch, key string, next feed
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	now := r.Origin.Clock()
 	next.Scope = sas.Digest(scope)
 	name := next.Scope + ".json"
 	if _, err = root.Lstat(name); !errors.Is(err, os.ErrNotExist) {
@@ -301,19 +257,11 @@ func (r Runner) remember(ctx context.Context, w sas.Watch, key string, next feed
 			if prior.StartedAt != next.StartedAt || prior.EvaluatedAt != next.EvaluatedAt {
 				return errFeedHistory
 			}
-			// Never extend a hold or turn a verified result into a temporary one.
-			if prior.AheadAt == "" || next.AheadAt != "" {
-				return nil
-			}
-		} else if !next.newerThan(prior) && (expired || !prior.clockRecovered(next, now)) {
+			return nil
+		}
+		if !next.newerThan(prior) {
 			return errFeedOlder
 		}
-		if next.AheadAt != "" {
-			next.AheadAt = max(next.AheadAt, prior.recoveryFloor())
-		}
-	}
-	if expired {
-		return nil
 	}
 	if !next.valid(next.Scope) {
 		return errFeedHistory
