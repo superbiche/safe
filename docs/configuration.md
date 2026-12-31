@@ -286,7 +286,8 @@ pass and warnings under `environment.release_follow`.
       "cache_dir": "~/.cache/safe/socket",
       "ecosystems": ["npm", "python"],
       "fresh_window_days": 7,
-      "prefetch_daily_units": 300
+      "prefetch_daily_units": 300,
+      "sas_reserve_units": 0
     }
   }
 }
@@ -1478,6 +1479,17 @@ pass and warnings under `environment.release_follow`.
   Socket gives 500 units and fills them up again in an hour, for all the
   machines of one account together: a run therefore also stops when a call would
   leave less than 200 units for the commands of that hour.
+- `socket.sas_reserve_units`: the part of `socket.prefetch_daily_units` that
+  ordinary `safe audit socket-prefetch` holds back for explicit Sas
+  `--socket prefetch` runs. Opt-in, default `0`: a nonnegative JSON integer,
+  bounded by `socket.prefetch_daily_units` (a larger integer clamps to the
+  daily limit; negative, fractional or non-numeric values fall back to `0`).
+  It adds no extra daily quota and does not double-reserve units Sas has
+  already spent: with a daily limit of `300` and a reserve of `100`, ordinary
+  `socket-prefetch` can take 2 calls whether it runs before Sas or after Sas
+  has already taken 1 call, while explicit Sas prefetch can still use any
+  unused units of the `300` daily total. Both still respect the 200-unit hourly
+  quota reserve.
 
 Common sandbox settings include:
 
