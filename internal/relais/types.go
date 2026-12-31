@@ -141,9 +141,8 @@ type Input struct {
 type Policy struct {
 	Tier         string `json:"tier"`
 	CooldownDays int    `json:"cooldown_days"`
-	// Enforce records whether the caller intends to enforce the plan. It is
-	// echoed in Report.Enforcement and changes no recommendation: the
-	// planner never enforces anything.
+	// Enforce keeps the normal age requirement for security fixes too.
+	// Only the recommendation changes. The observer never grants an install.
 	Enforce   bool   `json:"enforce"`
 	Ecosystem string `json:"ecosystem"`
 	// Name, From, To and Advisory scope the response: the affected
@@ -170,7 +169,7 @@ type Report struct {
 	SchemaVersion int    `json:"schema_version"`
 	Mode          string `json:"mode"`        // always "observer"
 	Authority     string `json:"authority"`   // always "none"
-	Enforcement   string `json:"enforcement"` // "requested" or "shadow"
+	Enforcement   string `json:"enforcement"` // "enforce" or "exempt"
 	Tier          string `json:"tier"`
 	EvaluatedAt   string `json:"evaluated_at"`
 	// Status summarizes the plan; State stays open until the fix is

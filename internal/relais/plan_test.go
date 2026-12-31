@@ -646,10 +646,10 @@ func TestReportContract(t *testing.T) {
 
 	in.Policy.Enforce = true
 	enforced := mustPlan(t, in)
-	eq(t, "enforcement", enforced.Enforcement, "requested")
-	enforced.Enforcement = "shadow"
-	raw, _ := json.Marshal(enforced)
-	eq(t, "enforce changes no recommendation", string(raw), string(first))
+	eq(t, "enforcement", enforced.Enforcement, "enforce")
+	eq(t, "enforced fix", change(t, enforced, "demo-child").Action, ActionWait)
+	eq(t, "enforced mitigation", enforced.Mitigation.Status, MitigationRecommended)
+	has(t, "enforced reason", enforced.Exception.Reasons, "security_fix_cooldown_enforced")
 
 	var doc any
 	if err := json.Unmarshal(first, &doc); err != nil {

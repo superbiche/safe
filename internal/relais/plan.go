@@ -350,7 +350,7 @@ func (p *planner) report() Report {
 		SchemaVersion: SchemaVersion,
 		Mode:          "observer",
 		Authority:     "none",
-		Enforcement:   "shadow",
+		Enforcement:   "exempt",
 		Tier:          p.pol.Tier,
 		EvaluatedAt:   formatTime(p.now),
 		Status:        prepared.Status,
@@ -365,7 +365,7 @@ func (p *planner) report() Report {
 		ScriptReviews: append([]string{}, p.pol.scripts...),
 	}
 	if p.pol.Enforce {
-		rep.Enforcement = "requested"
+		rep.Enforcement = "enforce"
 	}
 	if effective.Status == EffectiveVerified {
 		rep.Status, rep.State = StatusEffective, StateClosed
@@ -475,6 +475,9 @@ func (p *planner) exception(target Target, timing Timing) Exception {
 
 	var reasons []string
 	add := func(r string) { reasons = append(reasons, r) }
+	if p.pol.Enforce {
+		add("security_fix_cooldown_enforced")
+	}
 	if len(p.gaps) > 0 {
 		add("evidence_incomplete")
 	}
@@ -615,7 +618,9 @@ func (p *planner) finishChanges(timing Timing, ex Exception) {
 		if rs.target {
 			switch ex.Status {
 			case ExceptionEligible:
-				c.AgeException = ExceptionApplied
+				if rs.due != nil && rs.due.After(p.now) {
+					c.AgeException = ExceptionApplied
+				}
 			case ExceptionPendingDisclosure, ExceptionIneligible:
 				c.AgeException = ex.Status
 			}
