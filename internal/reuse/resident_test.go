@@ -1,8 +1,10 @@
 package reuse
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -105,5 +107,44 @@ func TestResidentRequiresBytesAndRechecksThem(t *testing.T) {
 				t.Fatal("an in-place change went unnoticed", err)
 			}
 		})
+	}
+}
+
+// An installation without development packages stays outside the full profile,
+// and a full observation says nothing of a profile.
+func TestResidentIsUnchangedByTheProductionProfile(t *testing.T) {
+	for eco, files := range map[string]map[string]string{"npm": productionModules(t), "composer": productionVendor()} {
+		lock := files["package-lock.json"] + files["composer.lock"]
+		_, _, err := ObserveResident(t.TempDir(), tree(t, files), eco, []byte(lock))
+		want := map[string]string{"npm": "installed_inventory_mismatch", "composer": "incomplete_composer_inventory"}[eco]
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: %v, want %s", eco, err, want)
+		}
+	}
+	const lock = `{"packages":[{"name":"acme/lib","version":"1.0.0"}],"packages-dev":[]}`
+	root, data := tree(t, map[string]string{
+		"composer.lock":                     lock,
+		"vendor/composer/installed.json":    `{"packages":[{"name":"acme/lib","version":"1.0.0","install-path":"../acme/lib"}],"dev":false}`,
+		"vendor/autoload.php":               "generated",
+		"vendor/composer/autoload_real.php": "generated",
+		"vendor/acme/lib/file":              "lib",
+	}), t.TempDir()
+	full, _, err := ObserveResident(data, root, "composer", []byte(lock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeBaseline(t, data, root, "composer", full)
+	if again, known, err := ObserveResident(data, root, "composer", []byte(lock)); err != nil || !known || again != full {
+		t.Fatalf("full: %+v, known %v, %v", again, known, err)
+	}
+	production, known, err := ObserveProduction(data, root, "composer", []byte(lock))
+	if err != nil || known || production == full {
+		t.Fatalf("production: %+v, known %v, %v", production, known, err)
+	}
+	if raw, err := json.Marshal(full); err != nil || strings.Contains(string(raw), "profile") {
+		t.Fatalf("full document %s, %v", raw, err)
+	}
+	if raw, err := json.Marshal(production); err != nil || !strings.Contains(string(raw), `"profile":"production"`) {
+		t.Fatalf("production document %s, %v", raw, err)
 	}
 }
