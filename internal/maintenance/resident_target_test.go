@@ -80,7 +80,7 @@ func TestOptionalTargetMustBeMeasuredAtItsLocation(t *testing.T) {
 				e.args["deployment"] = "in-place"
 				dir = "installed"
 			}
-			e.expect(relais.StatusReady)
+			before := e.expect(relais.StatusReady)
 			e.now = e.now.Add(time.Minute)
 			e.args["service"] = e.optionalProject(dir, "1.1.0", tc.nested, tc.serviceMissing)
 			// Even a fresh, matching smoke result cannot stand in for the missing bytes.
@@ -88,7 +88,7 @@ func TestOptionalTargetMustBeMeasuredAtItsLocation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			e.args["smoke"] = e.write("smoke.json", smoke{SchemaVersion: 1, Outcome: "passed", VerifiedAt: e.now.Format(time.RFC3339), Inventory: inv})
+			e.args["smoke"] = e.write("smoke.json", smoke{SchemaVersion: 1, Outcome: "passed", VerifiedAt: e.now.Format(time.RFC3339), Inventory: inv, Predeployment: before.Predeployment})
 			if tc.serviceMissing == "" {
 				e.expect(relais.StatusEffective)
 				return

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"regexp"
 
 	"github.com/superbiche/safe/internal/cidelta"
 	"github.com/superbiche/safe/internal/projectlane"
@@ -15,8 +16,14 @@ import (
 
 const maxLock = 32 << 20
 
+var inventoryDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func lockName(eco string) string {
+	return map[string]string{"npm": "package-lock.json", "composer": "composer.lock"}[eco]
+}
+
 func lock(dir, eco string) ([]byte, error) {
-	file := map[string]string{"npm": "package-lock.json", "composer": "composer.lock"}[eco]
+	file := lockName(eco)
 	if file == "" {
 		return nil, errors.New("expected npm or composer")
 	}
@@ -37,18 +44,19 @@ func (r Runner) inventory(dir, eco string) (reuse.Resident, error) {
 
 type decision struct {
 	relais.Report
-	Resident     *reuse.Resident     `json:"resident,omitempty"`
-	Baseline     string              `json:"baseline"`
-	RetainedAt   string              `json:"baseline_retained_at,omitempty"`
-	KeyID        string              `json:"key_id,omitempty"`
-	Snapshot     string              `json:"snapshot_sha256,omitempty"`
-	BaseSHA256   string              `json:"base_sha256,omitempty"`
-	HeadSHA256   string              `json:"head_sha256,omitempty"`
-	Coverage     []string            `json:"coverage_gaps"`
-	Missing      []sas.Target        `json:"missing_observations,omitempty"`
-	Prompts      int                 `json:"observer_prompts"`
-	Staged       int                 `json:"staged_occurrences"`
-	Measurements relais.Measurements `json:"measurements"`
+	Resident      *reuse.Resident     `json:"resident,omitempty"`
+	Baseline      string              `json:"baseline"`
+	RetainedAt    string              `json:"baseline_retained_at,omitempty"`
+	Predeployment *beforeDeployment   `json:"predeployment,omitempty"`
+	KeyID         string              `json:"key_id,omitempty"`
+	Snapshot      string              `json:"snapshot_sha256,omitempty"`
+	BaseSHA256    string              `json:"base_sha256,omitempty"`
+	HeadSHA256    string              `json:"head_sha256,omitempty"`
+	Coverage      []string            `json:"coverage_gaps"`
+	Missing       []sas.Target        `json:"missing_observations,omitempty"`
+	Prompts       int                 `json:"observer_prompts"`
+	Staged        int                 `json:"staged_occurrences"`
+	Measurements  relais.Measurements `json:"measurements"`
 }
 
 func (r Runner) responsePolicy(path string, requireScripts bool) (relais.Policy, error) {
@@ -92,6 +100,16 @@ func targetLocations(entries []cidelta.Archive, p relais.Policy, version string)
 	return paths
 }
 
+func deploymentInventory(path, eco string) (reuse.Resident, error) {
+	var previous reuse.Resident
+	raw, err := read(path, sas.MaxDocument, false)
+	if err != nil || sas.Decode(raw, &previous) != nil || previous.SchemaVersion != 1 || previous.Ecosystem != eco || previous.Files <= 0 ||
+		!inventoryDigest.MatchString(previous.LockSHA256) || !inventoryDigest.MatchString(previous.ManifestSHA256) {
+		return reuse.Resident{}, errors.New("invalid_predeployment_inventory")
+	}
+	return previous, nil
+}
+
 func (r Runner) baseline(o options, p relais.Policy, base []byte, entries []cidelta.Archive) (reuse.Resident, string, error) {
 	current, known, err := reuse.ObserveResident(r.Host.Roots.Data, o["project"], p.Ecosystem, base, targetLocations(entries, p, p.From)...)
 	if err != nil {
@@ -103,9 +121,8 @@ func (r Runner) baseline(o options, p relais.Policy, base []byte, entries []cide
 		}
 		return current, "unmeasured", errors.New("missing_trusted_inventory")
 	}
-	var previous reuse.Resident
-	raw, err := read(o["baseline"], sas.MaxDocument, false)
-	if err != nil || sas.Decode(raw, &previous) != nil || current != previous {
+	previous, err := deploymentInventory(o["baseline"], p.Ecosystem)
+	if err != nil || current != previous {
 		return current, "unmeasured", errors.New("resident_inventory_mismatch")
 	}
 	return current, "deployment", nil
@@ -115,20 +132,34 @@ func (r Runner) baseline(o options, p relais.Policy, base []byte, entries []cide
 // system. A policy or a proposed lockfile cannot claim a rollout. Compare
 // the measured live bytes with the exact deployment that passed smoke tests.
 type smoke struct {
-	SchemaVersion int            `json:"schema_version"`
-	Outcome       string         `json:"outcome"`
-	VerifiedAt    string         `json:"verified_at"`
-	Inventory     reuse.Resident `json:"inventory"`
+	SchemaVersion int               `json:"schema_version"`
+	Outcome       string            `json:"outcome"`
+	VerifiedAt    string            `json:"verified_at"`
+	Inventory     reuse.Resident    `json:"inventory"`
+	Predeployment *beforeDeployment `json:"predeployment,omitempty"`
 }
 
-func (r Runner) service(o options, p *relais.Policy, head []byte) error {
+func (r Runner) readSmoke(o options, p relais.Policy) (smoke, error) {
 	if o["service"] == "" {
-		return nil
+		return smoke{}, nil
 	}
 	var result smoke
 	raw, err := read(o["smoke"], sas.MaxDocument, false)
-	if err != nil || sas.Decode(raw, &result) != nil || result.SchemaVersion != 1 || result.Outcome != "passed" || p.To == "" {
-		return errors.New("unverified_smoke_result")
+	if err != nil || sas.Decode(raw, &result) != nil || result.SchemaVersion != 1 || result.Outcome != "passed" || p.To == "" ||
+		(o["deployment"] != "in-place" && result.Predeployment != nil) {
+		return smoke{}, errors.New("unverified_smoke_result")
+	}
+	at, err := cidelta.ParseUTCInstant(result.VerifiedAt)
+	now := r.Origin.Clock()
+	if err != nil || at.After(now) || now.Sub(at) > relais.MaxEvidenceAge {
+		return smoke{}, errors.New("invalid_service_observation_time")
+	}
+	return result, nil
+}
+
+func (r Runner) service(o options, p *relais.Policy, head []byte, result smoke) error {
+	if o["service"] == "" {
+		return nil
 	}
 	entries, err := cidelta.Archives(head, p.Ecosystem)
 	if err != nil {
@@ -142,10 +173,6 @@ func (r Runner) service(o options, p *relais.Policy, head []byte) error {
 	if err != nil || observed != result.Inventory {
 		return errors.New("service_inventory_mismatch")
 	}
-	at, err := cidelta.ParseUTCInstant(result.VerifiedAt)
-	if err != nil || at.After(r.Origin.Clock()) || r.Origin.Clock().Sub(at) > relais.MaxEvidenceAge {
-		return errors.New("invalid_service_observation_time")
-	}
 	// The complete candidate lock and every installed package matched. Verify
 	// that the selected version was actually observed at all target locations.
 	p.ObservedVersion, p.VerifiedAt = p.To, result.VerifiedAt
@@ -154,10 +181,6 @@ func (r Runner) service(o options, p *relais.Policy, head []byte) error {
 
 func (r Runner) plan(ctx context.Context, o options) (decision, error) {
 	p, err := r.responsePolicy(o["policy"], true)
-	if err != nil {
-		return decision{}, err
-	}
-	d, err := r.compare(o, p)
 	if err != nil {
 		return decision{}, err
 	}
@@ -177,30 +200,25 @@ func (r Runner) plan(ctx context.Context, o options) (decision, error) {
 			}
 		}
 	}
-	d.Measurements, err = relais.Measure(d.Report, d.BaseSHA256, events)
-	if err != nil {
-		return decision{}, err
-	}
-	if o["deployment"] == "in-place" && o["service"] == "" && (d.Status == relais.StatusReady || d.Status == relais.StatusNeedsReview) {
-		if err := r.retain(ctx, o, p, d); err != nil {
-			if ctx.Err() != nil {
-				return decision{}, ctx.Err()
-			}
-			return decision{}, errors.New("cannot retain predeployment measurement, check the installed lock and private cache")
-		}
-		d.RetainedAt = d.EvaluatedAt
-	}
-	return d, nil
+	return r.compare(ctx, o, p, events)
 }
 
-func (r Runner) compare(o options, p relais.Policy) (decision, error) {
+func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events *relais.Events) (decision, error) {
 	var err error
 	d := decision{Baseline: "unmeasured", Coverage: []string{}}
+	measure := func() (decision, error) {
+		m, err := relais.Measure(d.Report, d.BaseSHA256, events)
+		d.Measurements = m
+		return d, err
+	}
 	incomplete := func(reason string) (decision, error) {
 		d.Coverage = append(d.Coverage, reason)
 		report, err := relais.Incomplete(p, r.Origin.Clock(), reason)
+		if err != nil {
+			return decision{}, err
+		}
 		d.Report = report
-		return d, err
+		return measure()
 	}
 	inPlace := o["deployment"] == "in-place"
 	restoring := inPlace && o["service"] != ""
@@ -208,7 +226,16 @@ func (r Runner) compare(o options, p relais.Policy) (decision, error) {
 		return decision{}, errors.New("in-place verification requires an exact target name, from and to")
 	}
 	var base []byte
-	if !restoring {
+	var resident reuse.Resident
+	if restoring {
+		resident, err = deploymentInventory(o["baseline"], p.Ecosystem)
+		if err != nil {
+			return incomplete(err.Error())
+		}
+		// The trusted inventory still identifies this incident if the lock
+		// backup or smoke result goes missing. Keep its response clock.
+		d.BaseSHA256 = resident.LockSHA256
+	} else {
 		base, err = lock(o["project"], p.Ecosystem)
 		if err != nil {
 			return incomplete("installed_lock_unavailable")
@@ -225,15 +252,17 @@ func (r Runner) compare(o options, p relais.Policy) (decision, error) {
 		return incomplete("missing_candidate_lock")
 	}
 	d.HeadSHA256 = sas.Digest(head)
-	var before beforeDeployment
+	result, err := r.readSmoke(o, p)
+	if err != nil {
+		return incomplete(err.Error())
+	}
+	before := result.Predeployment
 	if restoring {
-		var resident reuse.Resident
-		before, resident, err = r.restore(o, p, d.HeadSHA256)
+		base, err = r.restore(o, &p, resident, d.HeadSHA256, before)
 		if err != nil {
 			return incomplete(err.Error())
 		}
-		base = before.Lock
-		d.BaseSHA256, d.Baseline, d.Resident, d.RetainedAt = resident.LockSHA256, "retained", &resident, before.MeasuredAt
+		d.Baseline, d.Resident, d.RetainedAt = "retained", &resident, before.MeasuredAt
 	} else {
 		entries, err := cidelta.Archives(base, p.Ecosystem)
 		if err != nil {
@@ -256,7 +285,7 @@ func (r Runner) compare(o options, p relais.Policy) (decision, error) {
 		return incomplete("unverified_or_expired_sas_observation")
 	}
 	d.KeyID, d.Snapshot = verified.KeyID(), verified.Digest()
-	if err := r.service(o, &p, head); err != nil {
+	if err := r.service(o, &p, head, result); err != nil {
 		return incomplete(err.Error())
 	}
 	if restoring {
@@ -277,11 +306,33 @@ func (r Runner) compare(o options, p relais.Policy) (decision, error) {
 	}
 	d.Staged = binding.Staged
 	d.Coverage = append(d.Coverage, binding.Delta.Reasons...)
-	report, err := relais.Plan(relais.Input{Policy: p, Delta: binding.Delta, Evidence: binding.Evidence, Now: now,
-		SocketDisabled: r.SocketDisabled != nil && r.SocketDisabled(p.Ecosystem)})
+	input := relais.Input{Policy: p, Delta: binding.Delta, Evidence: binding.Evidence, Now: now,
+		SocketDisabled: r.SocketDisabled != nil && r.SocketDisabled(p.Ecosystem)}
+	d.Report, err = relais.Plan(input)
 	if err != nil {
 		return incomplete("unmeasured_comparison")
 	}
-	d.Report = report
+	if !inPlace || restoring || (d.Status != relais.StatusReady && d.Status != relais.StatusNeedsReview) {
+		return measure()
+	}
+	// A rejected event record must leave no retained lock or measurement.
+	if _, err := measure(); err != nil {
+		return decision{}, err
+	}
+	record, err := r.retain(ctx, o, p, d)
+	if err != nil {
+		if ctx.Err() != nil {
+			return decision{}, ctx.Err()
+		}
+		const gap = "baseline_not_retained"
+		d.Coverage = append(d.Coverage, gap)
+		input.LocalGaps = []string{gap}
+		d.Report, err = relais.Plan(input)
+		if err != nil {
+			return decision{}, err
+		}
+		return measure()
+	}
+	d.Predeployment, d.RetainedAt = record, record.MeasuredAt
 	return d, nil
 }

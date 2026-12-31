@@ -57,7 +57,7 @@ _safe() {
                   inventory) words="--project --ecosystem" ;;
                   watch) words="--project --ecosystem --head --known-public" ;;
                   select) words="--project --policy --baseline --bundle --trust" ;;
-                  plan) words="--project --policy --head --baseline --bundle --trust --service --smoke --archives --events --mitigation --deployment" ;;
+                  plan) words="--project --policy --head --baseline --bundle --trust --service --smoke --archives --events --mitigation --deployment --baseline-lock" ;;
                 esac
               fi
               ;;

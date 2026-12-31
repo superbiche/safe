@@ -134,6 +134,9 @@ type Input struct {
 	Evidence cidelta.Evidence
 	Now      time.Time
 	Policy   Policy
+	// LocalGaps are additional missing deployment observations on the host.
+	// A gap can only hold a plan back. Keep the underlying comparison visible.
+	LocalGaps []string
 	// SocketDisabled is read from the consumer's operator configuration,
 	// never from a project or a signed statement. A skipped signal stays
 	// visible and is out of scope only when both sides opted out.

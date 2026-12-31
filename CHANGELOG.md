@@ -23,9 +23,10 @@
   private draft from both locks. It requires the Packagist marker or,
   for scoped npm names, a trusted `--known-public` list. A draft cannot
   serve directly as a collector watchlist.
-- For in-place deployments, `safe audit relais plan --deployment in-place`
-  can retain the measured baseline and original lock privately on the
-  same machine. Verification still requires the live tree and smoke test.
+- For in-place deployments, retain `predeployment` from the first Relais
+  plan with the trusted smoke result. The host can cache the original
+  lockfile or use `--baseline-lock`. A missing backup leaves the response
+  open. Relais checks the service under the stricter cooldown of both calls.
 
 - Composer update advice now puts the exact version on each operand so
   the gate recognizes the named security fix when the command is retried.

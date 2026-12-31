@@ -9,7 +9,7 @@ import (
 	"github.com/superbiche/safe/internal/relais"
 )
 
-func (e *example) deployInPlace() {
+func (e *example) deployInPlace(before decision) {
 	e.t.Helper()
 	e.now = e.now.Add(time.Minute)
 	e.args["service"] = e.project("installed", "1.1.0")
@@ -17,14 +17,14 @@ func (e *example) deployInPlace() {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	e.args["smoke"] = e.write("smoke.json", smoke{SchemaVersion: 1, Outcome: "passed", VerifiedAt: e.now.Format(time.RFC3339), Inventory: current})
+	e.args["smoke"] = e.write("smoke.json", smoke{SchemaVersion: 1, Outcome: "passed", VerifiedAt: e.now.Format(time.RFC3339), Inventory: current, Predeployment: before.Predeployment})
 }
 
 func TestInPlaceUsesAnObservedBaselineAndRechecksLiveBytes(t *testing.T) {
 	e := setup(t)
 	e.args["deployment"] = "in-place"
 	before := e.expect(relais.StatusReady)
-	e.deployInPlace()
+	e.deployInPlace(before)
 	after := e.expect(relais.StatusEffective)
 	if after.State != relais.StateClosed || after.Baseline != "retained" || before.BaseSHA256 != after.BaseSHA256 || before.HeadSHA256 != after.HeadSHA256 || *before.Resident != *after.Resident {
 		t.Fatal("wrong deployment binding", after)
@@ -52,13 +52,17 @@ func TestInPlaceCannotInventOrReuseAWrongDeployment(t *testing.T) {
 			e.args["trust"] = e.dir + "/other-key/public.pem"
 		},
 		"smoke predates measurement": func(e *example) {
-			inv, _ := e.runner.inventory(e.args["service"], "npm")
-			e.write("smoke.json", smoke{SchemaVersion: 1, Outcome: "passed", VerifiedAt: "2026-12-30T09:59:00Z", Inventory: inv})
+			result, err := e.runner.readSmoke(e.args, relais.Policy{To: "1.1.0"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result.VerifiedAt = "2026-12-30T09:59:00Z"
+			e.write("smoke.json", result)
 		},
 		"stale snapshot":  func(e *example) { e.now = e.now.Add(7 * time.Hour) },
 		"new local block": func(e *example) { e.runner.Blocked = func(string, string) (bool, error) { return true, nil } },
 		"changed cache": func(e *example) {
-			files, err := filepath.Glob(e.runner.Host.Roots.Cache + "/relais/*.json")
+			files, err := filepath.Glob(e.runner.Host.Roots.Cache + "/relais/*.lock")
 			if err != nil || len(files) != 1 {
 				t.Fatal(files, err)
 			}
@@ -71,8 +75,7 @@ func TestInPlaceCannotInventOrReuseAWrongDeployment(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := setup(t)
 			e.args["deployment"] = "in-place"
-			e.expect(relais.StatusReady)
-			e.deployInPlace()
+			e.deployInPlace(e.expect(relais.StatusReady))
 			edit(e)
 			d := e.plan()
 			if d.State != relais.StateOpen || d.Status == relais.StatusReady || d.Status == relais.StatusEffective {
@@ -84,8 +87,7 @@ func TestInPlaceCannotInventOrReuseAWrongDeployment(t *testing.T) {
 
 func TestInPlaceNeedsThePreDeploymentMeasurement(t *testing.T) {
 	e := setup(t)
-	e.expect(relais.StatusReady)
-	e.deployInPlace()
+	e.deployInPlace(e.expect(relais.StatusReady))
 	e.args["deployment"] = "in-place"
 	e.expect(relais.StatusIncomplete)
 }
@@ -99,6 +101,9 @@ func TestInPlaceRejectedEventLeavesNoRecord(t *testing.T) {
 		t.Fatal("accepted invalid events")
 	}
 	delete(e.args, "events")
-	e.deployInPlace()
+	if _, err := os.Stat(e.runner.Host.Roots.Cache + "/relais"); !os.IsNotExist(err) {
+		t.Fatal("retained a lock for invalid events", err)
+	}
+	e.deployInPlace(decision{})
 	e.expect(relais.StatusIncomplete)
 }

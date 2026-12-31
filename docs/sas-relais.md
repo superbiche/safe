@@ -337,30 +337,47 @@ lockfile. A version entered in a policy cannot close the response.
 
 When the deployment overwrites the original tree, use `--deployment in-place`
 on both calls. Supply the original trusted `--baseline`, `--head` and an
-exact target. Keep the candidate lock and inventory outside the project.
+exact target. Keep the candidate lock, inventory and first plan in the
+deployment system, outside the project and any writable package cache.
+An actor who can replace the deployment records can misrepresent a rollout.
+The scope digest detects mismatched records and grants no trust.
 
 ```bash
 comparison=(--deployment in-place --project /srv/app --policy policy.json
   --baseline deployed.json --head candidate.lock --bundle snapshot.dsse.json
   --trust /etc/sas/public.pem)
-safe audit relais plan "${comparison[@]}"
-# After the separately authorized deployment and smoke test
-safe audit relais plan "${comparison[@]}" --service /srv/app --smoke smoke.json
+safe audit relais plan "${comparison[@]}" > before.json
+# After separate authorization, deployment and a passing service smoke test
+jq --slurpfile before before.json \
+  '. + {predeployment: $before[0].predeployment}' smoke.json > verified.json
+safe audit relais plan "${comparison[@]}" --service /srv/app --smoke verified.json
 ```
 
-The first call still checks the installed tree. A ready plan or a plan
-awaiting script review records `baseline_retained_at`. Keep the private
-`relais/` directory under safe's local cache until verification. It holds
-the original lockfile and scope of the comparison. Never publish this
-directory. A review requirement remains in force.
+Before updating, check the plan. A `ready` or `needs_review` result
+includes `predeployment` and `baseline_retained_at`. Complete any script
+review separately. The deployment system must keep the original
+`predeployment` object and include it unchanged in the smoke result.
+A later smoke test alone cannot establish what ran before deployment.
 
-The second call requires the same machine, project path, effective policy,
-signer, candidate and original inventory. Recollect expired observations.
-Relais rechecks both locks against fresh evidence and reads the service
-tree at the original location. A missing record, a smoke test predating
-the original measurement or any subsequent drift keeps the response open.
-Without `--deployment in-place` the original installation must remain
-available and the observer saves no deployment records.
+The local `relais/` cache holds only the original lock, once per digest,
+in `<base_sha256>.lock`. Keep this directory private. Remove a backup
+after every deployment using that digest has been verified. A deployment
+system that keeps a separate copy can pass `--baseline-lock original.lock`
+on both calls to avoid the cache, or on the second call to recover after
+eviction. Relais checks the bytes against the original inventory. If the
+first call reports `baseline_not_retained`, the comparison remains visible.
+Fix the private cache or supply the backup and repeat before deployment.
+
+For verification, keep the same host name, resolved project path, original
+inventory, signer, candidate, incident and planned scripts. A changed scope
+returns `predeployment_scope_mismatch`. Check the original records and
+deployment location. The longer release age and any explicit enforcement
+from either call apply. The `prepared` field can show that a release would
+have to wait while `effective` confirms that it is already in service.
+Recollect expired observations. Relais rechecks both locks and remeasures
+the service. A missing record, earlier smoke test or subsequent drift keeps
+the response open. Without `--deployment in-place` keep the original tree
+available. Relais saves no backup in that mode.
 
 ### Measure time to protection
 

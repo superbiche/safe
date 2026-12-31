@@ -45,10 +45,12 @@ const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosyst
            [--bundle <signed.json> --trust <trusted-public.pem>]
            [--archives <local-composer-dir>]
            [--service <deployed-dir> --smoke <trusted-smoke.json>]
-           [--deployment in-place]
+           [--deployment in-place [--baseline-lock <original-lock>]]
            [--events <response.json> [--mitigation <evidence-file>]]
 
 Offline observation only. Retain the inventory with the deployment record.
+For in-place updates keep predeployment from the first plan in the trusted
+smoke result. Use --baseline-lock to use a retained copy outside the cache.
 With no fix or missing evidence, the response clock and mitigation still apply.
 `
 
@@ -88,18 +90,29 @@ func parse(args []string, required, optional string) (options, error) {
 // Read a bounded regular file from one descriptor. A pipe must never make
 // the offline observer hang. Error messages do not quote document contents.
 func read(path string, max int64, private bool) ([]byte, error) {
+	return readAt(nil, path, max, private)
+}
+
+func readAt(root *os.Root, path string, max int64, private bool) ([]byte, error) {
 	bad := errors.New("unreadable, oversized or non-regular input")
-	pre, err := os.Lstat(path)
+	stat, open := os.Lstat, os.OpenFile
+	if root != nil {
+		stat, open = root.Lstat, root.OpenFile
+	}
+	pre, err := stat(path)
 	if err != nil || !pre.Mode().IsRegular() {
 		return nil, bad
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := open(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, bad
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || !os.SameFile(pre, info) || info.Size() > max {
+		return nil, bad
+	}
+	if private && root != nil && !privateToCaller(info) {
 		return nil, bad
 	}
 	if private && info.Mode().Perm()&0077 != 0 {
@@ -293,7 +306,7 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 	case "relais select", "relais plan":
 		optional := "baseline bundle trust"
 		if command == "relais plan" {
-			optional += " head service smoke archives events mitigation deployment"
+			optional += " head service smoke archives events mitigation deployment baseline-lock"
 		}
 		o, err := parse(args, "project policy", optional)
 		if err != nil {
@@ -308,6 +321,9 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		if mode := o["deployment"]; mode != "" && (mode != "in-place" || o["baseline"] == "" || o["head"] == "") {
 			return nil, errors.New("use --deployment in-place with an explicit baseline and candidate lock")
 		}
+		if o["baseline-lock"] != "" && o["deployment"] != "in-place" {
+			return nil, errors.New("use --baseline-lock only with --deployment in-place")
+		}
 		if command == "relais select" {
 			return r.selectVersions(o)
 		}
@@ -317,10 +333,19 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 }
 
 func privateDirectory(dir, purpose string) (*os.Root, error) {
-	bad := errors.New("choose a private directory for " + purpose)
 	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, bad
+		return nil, errors.New("choose a private directory for " + purpose)
 	}
+	return openPrivateDirectory(dir, purpose)
+}
+
+func privateToCaller(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(stat.Uid) == os.Geteuid() && info.Mode().Perm()&0077 == 0
+}
+
+func openPrivateDirectory(dir, purpose string) (*os.Root, error) {
+	bad := errors.New("choose a private directory for " + purpose)
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return nil, bad
@@ -330,7 +355,7 @@ func privateDirectory(dir, purpose string) (*os.Root, error) {
 		return nil, bad
 	}
 	opened, err := root.Stat(".")
-	if err != nil || !os.SameFile(info, opened) || opened.Mode().Perm()&0077 != 0 {
+	if err != nil || !os.SameFile(info, opened) || !privateToCaller(opened) {
 		root.Close()
 		return nil, bad
 	}

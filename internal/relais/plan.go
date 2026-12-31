@@ -51,6 +51,7 @@ func Plan(in Input) (Report, error) {
 		pol:            pol,
 		now:            in.Now.UTC().Truncate(time.Second),
 		delta:          in.Delta,
+		gaps:           append([]string(nil), in.LocalGaps...),
 		ev:             ev,
 		idx:            make(map[identity]*cidelta.IdentityReading, len(ev.Identities)),
 		ac:             newAliasClasses(),

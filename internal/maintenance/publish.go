@@ -5,9 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"io"
 	"os"
-	"syscall"
 
 	"github.com/superbiche/safe/internal/sas"
 )
@@ -32,10 +30,7 @@ func storeBundle(ctx context.Context, dir string, signed []byte, s sas.Snapshot)
 	bad := errors.New("cannot store the signed result, check the private directory and existing file")
 	digest := sas.Digest(signed)
 	name := digest + ".dsse.json"
-	err = publishFile(ctx, root, signed, func(tmp string) error {
-		return root.Link(tmp, name)
-	})
-	if err != nil && !(errors.Is(err, os.ErrExist) && sameBundle(root, name, signed)) {
+	if err := publishFile(ctx, root, name, signed); err != nil {
 		if ctx.Err() != nil {
 			return zero, ctx.Err()
 		}
@@ -44,8 +39,9 @@ func storeBundle(ctx context.Context, dir string, signed []byte, s sas.Snapshot)
 	return publication{SchemaVersion: sas.Schema, File: name, BundleSHA256: digest, ExpiresAt: s.ExpiresAt, ReleaseCounts: s.Counts()}, nil
 }
 
-// Keep the temporary file and the final link or rename under one open root.
-func publishFile(ctx context.Context, root *os.Root, content []byte, commit func(string) error) error {
+// Publish once per digest. Retries may reuse identical private bytes.
+// Neither a symlink nor a partial file may replace a complete result.
+func publishFile(ctx context.Context, root *os.Root, name string, content []byte) error {
 	tmp := ".partial-" + rand.Text()
 	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -61,25 +57,12 @@ func publishFile(ctx context.Context, root *os.Root, content []byte, commit func
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	return commit(tmp)
-}
-
-// Re-signing identical input is idempotent. A collision, link or incomplete
-// file never stands in for the expected envelope.
-func sameBundle(root *os.Root, name string, signed []byte) bool {
-	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(signed)) {
-		return false
+	err = root.Link(tmp, name)
+	if errors.Is(err, os.ErrExist) {
+		got, readErr := readAt(root, name, int64(len(content)), true)
+		if readErr == nil && bytes.Equal(got, content) {
+			return ctx.Err()
+		}
 	}
-	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(opened, info) || !opened.Mode().IsRegular() {
-		return false
-	}
-	b, err := io.ReadAll(io.LimitReader(f, int64(len(signed))+1))
-	return err == nil && bytes.Equal(b, signed)
+	return err
 }
