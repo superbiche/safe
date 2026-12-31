@@ -1,11 +1,10 @@
 package pkgaudit
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -13,20 +12,6 @@ import (
 
 	"github.com/superbiche/safe/internal/cidelta"
 )
-
-func TestSasResponseOverLimitFailsEvenWhenStreamed(t *testing.T) {
-	var dst bytes.Buffer
-	source := bytes.NewReader(make([]byte, maxSasResponse+1))
-	if _, err := io.Copy(sasOutput{&dst}, source); err == nil || dst.Len() > maxSasResponse {
-		t.Fatal("oversized response accepted")
-	}
-	d := newDesk(t)
-	d.lists("{}")
-	d.sas("npm", "fine@1.0.0")
-	if d.publicObservation {
-		t.Fatal("collection changed subsequent requests")
-	}
-}
 
 const sasAt = "2026-12-20T10:00:00Z"
 
@@ -134,14 +119,13 @@ func TestSasSaysEveryGapOfOSV(t *testing.T) {
 			if c.page != "" {
 				d.answers["left@1.0.0"] = c.page
 			}
-			request := d.request
-			d.request = func(stderr io.Writer, args ...string) ([]byte, error) {
-				raw, err := request(stderr, args...)
-				if string(raw) == "-" {
+			d.sasTransport = roundTrip(func(request *http.Request) (*http.Response, error) {
+				response, err := deskTransport{d}.RoundTrip(request)
+				if err == nil && response.ContentLength == 1 { // "-"
 					return nil, errors.New("offline")
 				}
-				return raw, err
-			}
+				return response, err
+			})
 			osv := d.sas("npm", "left@1.0.0")[0].OSV
 			if osv.Status != "missing" || !strings.Contains(osv.Reason, c.reason) || len(osv.Advisories) != c.hits {
 				t.Errorf("%+v", osv)
@@ -243,7 +227,7 @@ func TestSasRefusesABatchBeforeAnyQuestion(t *testing.T) {
 func TestSasStopsWithItsCaller(t *testing.T) {
 	d := newDesk(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	d.request = func(io.Writer, ...string) ([]byte, error) { cancel(); return nil, errors.New("stopped") }
+	d.sasTransport = roundTrip(func(*http.Request) (*http.Response, error) { cancel(); return nil, errors.New("stopped") })
 	if out, err := d.SasSignals(ctx, "npm", sasItems("npm", "left@1.0.0")); !errors.Is(err, context.Canceled) || out != nil {
 		t.Errorf("%v, %v", out, err)
 	}
@@ -338,7 +322,7 @@ func TestSasNeverRefreshesACatalogAndSaysItsGaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := d.sas("npm", "left@1.0.0")[0]
-	if out.OSV.Advisories[0].Severity != "critical" || len(d.asked) != 2 {
+	if out.OSV.Advisories[0].Severity != "critical" || len(d.asked) != 2 || out.OSV.Status != "missing" || !strings.Contains(out.OSV.Reason, "KEV") {
 		t.Errorf("%+v, asked %q", out.OSV, d.asked)
 	}
 	if out.Grype.Status != "unsupported" || out.Grype.Reason == "" {
@@ -349,5 +333,36 @@ func TestSasNeverRefreshesACatalogAndSaysItsGaps(t *testing.T) {
 	}
 	if out, err := d.SasSignals(context.Background(), "npm", nil); err != nil || out == nil || len(out) != 0 {
 		t.Errorf("no identity: %v, %v", out, err)
+	}
+}
+
+func TestSasNamesMissingSeverityContextAndKeepsEveryHit(t *testing.T) {
+	const stamp = "data/audit/ioc/catalogs/cisa-kev-fetched"
+	for _, initial := range []string{"fresh", "lapsed"} {
+		t.Run(initial, func(t *testing.T) {
+			d := newDesk(t)
+			d.lists(listed("GHSA-1"), listed("MAL-1"), `{}`)
+			d.record("GHSA-1", `,"aliases":["CVE-2020-0001"],"database_specific":{"severity":"LOW"}`)
+			d.record("MAL-1", "")
+			for _, state := range []string{initial, "future", "lapsed", "fresh"} {
+				d.write(stamp, map[string]string{"fresh": "1798113600\n", "future": "1798114000\n", "lapsed": "1790000000\n"}[state])
+				start := len(d.asked)
+				readings := d.sas("npm", "left@1.0.0", "right@1.0.0", "third@1.0.0")
+				left, right, third := readings[0].OSV, readings[1].OSV, readings[2].OSV
+				if len(d.asked)-start != 3 || len(left.Advisories) != 1 || left.Advisories[0].ID != "GHSA-1" || strings.Join(left.Advisories[0].Aliases, ",") != "CVE-2020-0001" {
+					t.Fatalf("%s: lost a finding or fetched the catalog: %+v %v", state, left, d.asked[start:])
+				}
+				if state == "fresh" {
+					if left.Status != "complete" || left.Reason != "" || left.Advisories[0].Severity != "high" {
+						t.Errorf("fresh catalog missed its floor: %+v", left)
+					}
+				} else if left.Status != "missing" || left.Reason != "KEV catalog unavailable for OSV severity" || left.Advisories[0].Severity != "low" {
+					t.Errorf("%s: missing context hidden or fallback lost: %+v", state, left)
+				}
+				if right.Status != "complete" || len(right.Advisories) != 1 || !right.Advisories[0].Malware || third.Status != "complete" || len(third.Advisories) != 0 {
+					t.Fatal("catalog outage changed an independent result", right, third)
+				}
+			}
+		})
 	}
 }

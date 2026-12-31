@@ -73,8 +73,10 @@ func (v Verified) BindDeployment(base, head []byte, now time.Time, disclosedAt s
 	ev := cidelta.Evidence{
 		SchemaVersion: cidelta.EvidenceSchemaVersion, Ecosystem: s.Ecosystem,
 		BaseSHA256: Digest(base), HeadSHA256: Digest(head), EvaluatedAt: timestamp(now),
-		Producer:         cidelta.Producer{Name: "sas-" + v.keyID, RunID: v.digest},
-		AdvisorySnapshot: cidelta.AdvisorySnapshot{BaseID: v.digest, HeadID: v.digest, CapturedAt: s.EvaluatedAt},
+		Producer: cidelta.Producer{Name: "sas-" + v.keyID, RunID: v.digest},
+		// The scanner may have completed later without repeating OSV.
+		// Date shared evidence from the earliest part of the batch.
+		AdvisorySnapshot: cidelta.AdvisorySnapshot{BaseID: v.digest, HeadID: v.digest, CapturedAt: s.StartedAt},
 		Identities:       []cidelta.IdentityReading{},
 	}
 	seen := map[projectlane.Identity]bool{}

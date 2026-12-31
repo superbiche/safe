@@ -496,6 +496,14 @@ func (c collector) fetch(ctx context.Context, endpoint, what string) ([]byte, er
 	if resp.StatusCode != http.StatusOK {
 		return nil, responseError(resp, what)
 	}
+	if len(resp.Header.Values("Content-Range")) != 0 {
+		return nil, fail(ErrUnavailable, "the %s served a range instead of a whole document", what)
+	}
+	// Go already removes the encoding field after decoding requested gzip.
+	encodings := resp.Header.Values("Content-Encoding")
+	if len(encodings) > 1 || len(encodings) == 1 && encodings[0] != "identity" {
+		return nil, fail(ErrUnavailable, "the %s served an unexpected encoding", what)
+	}
 	raw, err := readBounded(resp, maxManifest)
 	if err != nil {
 		return nil, bodyFailure(ctx, err, what)
@@ -532,7 +540,10 @@ func (c collector) digest(ctx context.Context, source string, policy redirectPol
 		switch {
 		case resp.StatusCode == http.StatusOK:
 			defer resp.Body.Close()
-			if resp.Header.Get("Content-Encoding") != "" {
+			if len(resp.Header.Values("Content-Range")) != 0 {
+				return sums{}, fail(ErrUnavailable, "the archive host served a range instead of a whole archive")
+			}
+			if len(resp.Header.Values("Content-Encoding")) != 0 {
 				return sums{}, fail(ErrUnsupported, "the archive host served an encoded copy of the archive")
 			}
 			if resp.ContentLength > maxArchive {

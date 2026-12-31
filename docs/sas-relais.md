@@ -105,6 +105,78 @@ the same operation when a late artifact becomes public. A dedicated list
 for the response keeps routine work off its critical path. These commands
 run once per invocation. They install no background watcher.
 
+### Split collection and scanning
+
+A minimal cluster worker can run `sas collect` with the public list and
+the system's trusted CA certificates. It reads the registry, archive and
+OSV over HTTPS without `curl`. The registry and archive connections are
+direct. OSV uses the operator's `install.network` proxy settings. When
+safe passes an explicit certificate bundle from `install.network.ca_file`,
+OSV trusts only roots in that bundle, including for the connection to
+an HTTPS proxy. Include both sets of roots. A bundle passed to OSV that
+cannot be read or contains no trusted certificates leaves a gap. As for
+other commands, at startup safe warns and ignores a relative path, a
+missing file or a non-regular file. In that case OSV uses system roots.
+For registries and archives, the Go system certificate loader on Linux also
+reads the system certificate directories. Give the worker no signing key,
+deployment credentials or client files.
+
+Supply a current copy of CISA's Known Exploited Vulnerabilities (KEV)
+catalog **on the collector**. A trusted host can fetch it with
+`safe audit ioc --update`. Transfer only `cisa-kev.json` and the original
+`cisa-kev-fetched` time together under `audit/ioc/catalogs/` in the
+worker's safe data directory. Collection never refreshes them. With no
+usable catalog (including one fetched over seven days ago), the reader
+uses the most severe available rating, cannot apply the catalog's high
+severity floor, and leaves a missing severity unknown instead of looking
+up an alias rating. For an active advisory that needs a severity, the
+signed OSV result then records a gap and retains the finding with its
+available rating. Malware and empty results do not depend on that catalog.
+Supply current files and repeat collection to restore the missing check.
+
+A worker without Grype or a Socket score reports those gaps.
+Keep the large Grype database and any Socket credentials on a trusted scanner.
+Check the scanner before handing it the observation.
+
+```bash
+safe audit capabilities --json | jq -e '.capabilities["sas.supplement"]'
+```
+
+Transfer the unsigned observation directly to the scanner through an
+authenticated channel that protects its integrity. Use the same independently
+approved public list there. **An unsigned file from the mirror or a project
+is unsafe input.** The scanner checks scope and freshness and relies on the
+collector for what it measured.
+
+```bash
+# On the collector
+safe audit sas collect --watch public.json > collected.json
+
+# After protected transfer to the scanner
+safe audit sas supplement --watch public.json --input collected.json > observation.json
+```
+
+The second step works offline with a local Grype database and Socket cache.
+If the whole Grype batch is missing and contains no findings, it checks
+the resolved releases together. If that check fails, the gap names the
+scanner's failure. A partial batch stays intact so a comparison
+never mixes two databases. The scanner can add blocklist or Socket findings.
+It preserves previous adverse signals. A Socket check skipped by the
+collector stays skipped only when the scanner also disables it. A required
+check without a result stays missing. For npm only, add `--socket prefetch`
+on the scanner to request missing or skipped scores within its shared daily budget.
+Use one scanner for that budget. Other hosts have separate counters.
+
+Archive identities, OSV results, collection start and expiry stay fixed.
+Only a change in evidence updates the evaluation time. Relais dates the
+advisory batch from collection start. Repeat collection for an absent
+archive, a collector blocklist gap, an OSV gap or an expired report.
+Pass **only the final observation** through the same protected handoff.
+Sign once per collection. Do not send parallel copies of the input to
+independent scanners for publication. A later copy can omit findings
+present in another copy.
+Publish only the signed output. Consumers still need the trusted public key.
+
 ### Composer archives
 
 Many Composer locks leave `dist.shasum` empty. A commit identifies a

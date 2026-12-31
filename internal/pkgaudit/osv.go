@@ -62,7 +62,7 @@ func (a *Auditor) queryOSV(query osvQuery) osvAnswer {
 	}
 	seen := map[string]bool{}
 	for range maxPages {
-		raw, err := a.post(osvAPI+"query", 8, query)
+		raw, err := a.askOSV("query", 8, query)
 		if err != nil {
 			if missingCurl(err) {
 				return fail("curl not available")

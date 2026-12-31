@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"io"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -226,7 +225,7 @@ func (a *Auditor) aliasBand(stderr io.Writer, record map[string]any, catalog *ke
 		if !strings.HasPrefix(id, "GHSA-") || id == record["id"] || !advisoryName.MatchString(id) {
 			continue
 		}
-		raw, err := a.getSaying(stderr, osvAPI+"vulns/"+url.PathEscape(id), 8)
+		raw, err := a.readOSV(stderr, id)
 		if err != nil {
 			return "unknown"
 		}

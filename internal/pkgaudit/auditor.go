@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -69,11 +70,14 @@ type Auditor struct {
 	ownHelper bool
 	// bodyInFile keeps what is asked out of the arguments of curl, whatever
 	// its size.
-	bodyInFile        bool
-	publicObservation bool // limit public advisory responses read for Sas
+	bodyInFile bool
 
 	// request is curl, unless a test answers in its place.
 	request func(stderr io.Writer, args ...string) ([]byte, error)
+	// sasOSV asks OSV in place of curl while SasSignals reads, and is nil
+	// outside it. sasTransport is its transport, nil but in a test.
+	sasOSV       *http.Client
+	sasTransport http.RoundTripper
 
 	ctx     context.Context
 	stop    context.CancelFunc
@@ -214,15 +218,9 @@ func (a *Auditor) downloadURL(address string, args ...string) ([]byte, error) {
 
 // curl runs one request and gives what the server answered.
 func (a *Auditor) curl(stderr io.Writer, args ...string) ([]byte, error) {
-	if a.publicObservation {
-		args = append([]string{"-q", "--proto", "=https", "--max-filesize", strconv.Itoa(maxSasResponse)}, args...)
-	}
 	cmd := a.host.Command(a.ctx, "curl", args...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, stderr
-	if a.publicObservation {
-		cmd.Stdout = sasOutput{&out}
-	}
 	err := cmd.Run()
 	return out.Bytes(), err
 }

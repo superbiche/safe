@@ -33,18 +33,22 @@ Use the machine-readable capability command when integrating with other scripts:
 safe audit capabilities --json
 ```
 
-The capability response has three groups.
+The capability response has four groups.
 
 - `top_level` includes package-audit, repo-audit, machine-audit, tools-scan, diff, status, sas and relais.
 - `ioc` covers lookup, list scanning and updates.
 - `setup` covers machine setup and scanner bundle creation.
+- `sas` includes `supplement` on hosts that can complete a collector's observation.
 
 ## Public qualification and local maintenance
 
 Use [Sas and Relais](sas-relais.md) to prepare a public release before its
 normal age and check what a proposed change would do on a particular host.
-`safe audit sas collect` reads a trusted list of public names. Separate
-commands sign and verify the resulting snapshot. `safe audit relais watch`
+`safe audit sas collect` reads a trusted list of public names. A cluster
+worker can read public archives and OSV without `curl` and pass its
+observation to `safe audit sas supplement` on a trusted scanner with
+a local Grype database. Separate commands sign and verify the resulting
+snapshot. `safe audit relais watch`
 drafts exact requests from local locks for review. It contacts no
 registry and publishes nothing. Its private draft cannot serve directly
 as an origin watchlist. Scoped npm names require a separate trusted
@@ -1346,16 +1350,17 @@ Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
   within 26 hours. Those of the lockfiles that changed last come first. A package
   Socket has no reading of is not asked about again until
   `install.socket.cache_ttl_days` has passed on this daily path. An explicit
-  `safe audit sas collect --socket prefetch` can request an unscored npm release
+  `--socket prefetch` on `safe audit sas collect` or `safe audit sas supplement`
+  can request an unscored npm release
   again after 15 minutes or the configured cache lifetime, whichever is shorter.
   The summary names the earliest retry time. Both paths remember the last
   empty response. A score that another machine wrote
   in a shared cache does not count: it can only make a verdict worse.
 - **What it costs.** One call scores up to 1,024 packages for 100 units of the
   quota, like a call for one package. `install.socket.prefetch_daily_units` limits
-  a day ([configuration](configuration.md)). An explicit npm
-  `safe audit sas collect --socket prefetch` shares this limit. Both
-  prefetches reserve units under the same local lock before a batch.
+  a day ([configuration](configuration.md)). Both Sas commands share
+  this limit with the daily job on the same host. Each reserves units
+  under the same local lock before a batch.
   If another run is still busy or the spending record cannot be read or
   saved, the summary identifies the interruption. No unaccounted scoring
   call is made. Check the cache directory and preserve the day's count

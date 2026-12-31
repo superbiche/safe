@@ -13,7 +13,7 @@ safe is one static program. It starts, reports, keeps its stores and removes its
 | Tool | What needs it |
 | --- | --- |
 | `bash` | the PATH wrappers, and the installer of a release. The installer refuses without it |
-| `curl` | the Socket, OSV, KEV and registry checks. Without it an audit has no answer, and says so |
+| `curl` | the Socket, OSV, KEV and registry checks that use it report missing evidence without it. Sas reads public registries, archives and OSV directly over HTTPS |
 | `git` | the project lane, `safe install --reuse`, `safe ref`, `safe release follow` |
 | `gpg` | signed releases and signed statements |
 | `tar` | `safe release follow` |
