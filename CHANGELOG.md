@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Composer update advice now puts the exact version on each operand so
+  the gate recognizes the named security fix when the command is retried.
+  An unrelated young package still waits for its own cooldown.
 - `safe audit sas` collects observations about explicitly listed public npm
   and Composer archives before age filtering. A separate offline step signs
   them. Hosts verify the signature, source, digest, platform, policy and

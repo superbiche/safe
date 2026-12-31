@@ -147,11 +147,10 @@ func (c *command) Again(r *lane.Run, picks []lane.Pick) []string {
 	}
 	if !beyond {
 		words = append(words, "update")
+		// Put the exact constraint on each partial-update operand. A --with
+		// solver constraint does not name a version for the cooldown gate.
 		for _, pick := range picks {
-			words = append(words, pick.Name)
-		}
-		for _, pick := range picks {
-			words = append(words, "--with="+pick.Name+":"+pick.Version)
+			words = append(words, pick.Name+":"+pick.Version)
 		}
 		return append(words, "--with-dependencies")
 	}

@@ -358,6 +358,10 @@ case_a_young_security_fix_under_a_seven_day_window() {
 
   # The name alone does not take it. A Composer with a release-age filter finds nothing to do; an older one plans the fix, and the lane has it wait.
   lane update guzzlehttp/guzzle
+  if [[ "${RC}" == 100 ]]; then
+    [[ "${OUT}" == *"composer update guzzlehttp/guzzle:7.16.3 --with-dependencies"* ]] \
+      && pass "the suggested partial update names the exact fix" || fail "missing exact fix in advice: ${OUT}"
+  fi
   [[ "${RC}" == 0 || "${RC}" == 100 && "${OUT}" == *"guzzlehttp/guzzle@7.16.3 was published"*"inside the 7-day cooldown"* ]] && locked guzzlehttp/guzzle 7.16.2 && installed guzzlehttp/guzzle 7.16.2 \
     && pass "a fix that the command does not name by its version is not taken" || fail "the fix without its version: ${RC}: ${OUT}"
   before="$(project_hash)"
@@ -372,7 +376,7 @@ case_a_young_security_fix_under_a_seven_day_window() {
   holds "the enforced wait changed nothing" test "${before}" == "$(project_hash)"
 
   printf '{"install":{"cooldown_days":7,"cooldown_security_fix":"exempt"}}\n' > "${CONFIG}"
-  lane update guzzlehttp/guzzle:7.16.3
+  lane update guzzlehttp/guzzle:7.16.3 --with-dependencies
   expect "the named fix alone installs inside the window" 0 "1 changed" "1 fixed" "waived as the security fix it names: guzzlehttp/guzzle@7.16.3 (fixes CVE-2026-0005)" "composer run-script post-update-cmd" || return
   holds "the fix is in the tree" installed guzzlehttp/guzzle 7.16.3
   holds "the unrelated package stays where it was" installed acme/other 1.0.0
