@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -136,7 +135,7 @@ func (a *Auditor) Prefetch(args []string) int {
 
 	line := fmt.Sprintf("socket-prefetch: %d public package(s) in %d lockfile(s): %d had a score or none to expect, %d scored now", len(packages), lockfiles, have, spent.scored)
 	if quota.sasReserve > 0 {
-		line += fmt.Sprintf(" (%d of today's %d units used, %d reserved for Sas)", spent.units, quota.daily, quota.sasReserve)
+		line += fmt.Sprintf(" (%d of today's %d units used, %d configured as the Sas reserve)", spent.units, quota.daily, quota.sasReserve)
 	} else {
 		line += fmt.Sprintf(" (%d of today's %d units used)", spent.units, quota.daily)
 	}
@@ -174,28 +173,14 @@ func (a *Auditor) prefetchSasReserve(budget int) int {
 		return 0
 	}
 	number, ok := member(a.install().install, "socket", "sas_reserve_units").(json.Number)
-	if !ok {
+	if !ok || !digits.MatchString(number.String()) {
 		return 0
 	}
-	raw := number.String()
-	if strings.HasPrefix(raw, "-") {
-		return 0
-	}
-	if digits.MatchString(raw) {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n > budget {
-			return budget
-		}
-		return n
-	}
-	f, err := number.Float64()
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f != math.Floor(f) {
-		return 0
-	}
-	if f >= float64(budget) {
+	n, err := strconv.Atoi(number.String())
+	if err != nil || n > budget { // a digit-only overflow also exceeds the daily limit
 		return budget
 	}
-	return int(f)
+	return n
 }
 
 // prefetchOff says why this machine prefetches nothing, empty when it does.

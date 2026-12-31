@@ -53,6 +53,8 @@ completes audit sas sign --watch || fail "completion omits sas sign --watch"
 completes audit sas sign --out-dir || fail "completion omits sas sign --out-dir"
 completes audit relais watch --head || fail "completion omits relais watch --head"
 completes audit sas collect --archives || fail "completion omits sas collect --archives"
+completes audit sas probe --watch || fail "completion omits sas probe --watch"
+completes audit sas unavailable --watch || fail "completion omits sas unavailable --watch"
 completes audit sas installed --tool || fail "completion omits sas installed --tool"
 completes audit sas installed --node-modules || fail "completion omits sas installed --node-modules"
 completes audit sas collect --socket || fail "completion omits sas collect --socket"
@@ -139,7 +141,9 @@ jq -e --arg version "$audit_version" '
     "sas.supplement": true,
     "sas.npm-optionals": true,
     "sas.pack": true,
-    "sas.installed": true
+    "sas.installed": true,
+    "sas.probe": true,
+    "sas.unavailable": true
   }
   and .versions == {}
   and .groups == {
@@ -166,7 +170,9 @@ jq -e --arg version "$audit_version" '
       "supplement": true,
       "npm-optionals": true,
       "pack": true,
-      "installed": true
+      "installed": true,
+      "probe": true,
+      "unavailable": true
     }
   }
 ' <<<"$capabilities_json" >/dev/null || fail "capabilities json contract changed"

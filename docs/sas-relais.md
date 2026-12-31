@@ -275,7 +275,9 @@ using `--socket prefetch` can ask again after 15 minutes or the configured
 cache lifetime, whichever is shorter. The summary gives the deferred
 count and next retry time. No retry runs on its own. The daily prefetch
 still waits a full cache lifetime after an empty response. Both callers
-share the daily budget. A quota failure or outage leaves a gap. OSV, Grype and
+share the daily budget. To leave room for a priority release, set
+`install.socket.sas_reserve_units` on the scanner to a multiple of the
+100-unit batch cost. A quota failure or outage leaves a gap. OSV, Grype and
 blocklist checks continue. An expired malware signal still counts against
 the release. A missing required reading cannot justify a verified early
 proposal. Use the existing project lane for an authorized local decision.
@@ -293,6 +295,30 @@ different feed and consumers on the previous list may see an older report.
 Consumers can keep their [approved mirror list](#read-a-local-mirror).
 A short list for the response keeps routine lookups from delaying it.
 These commands run once per invocation. They install no background watcher.
+
+### Detect a change at the origin
+
+`safe audit sas probe --watch public.json` checks the entire approved list,
+then asks the public registries for headers only (one HEAD per distinct
+registry name, never an install alias). Its unsigned `fingerprint` covers
+the list, including notice and actual disclosure times, and the registry
+validators. A change tells the producer to collect. It establishes no
+version, freshness, verdict or permission. Keep a periodic full collection
+even when the fingerprint is unchanged. Caches can delay a change.
+
+Read `status` even on exit 0. Only `observed` carries a fingerprint.
+`unavailable` and `rate_limited` stop the batch without a partial result.
+Respect `retry_after_seconds` when present (bounded to one day). A missing
+validator cannot establish that the feed is current. Do not let a failed
+probe postpone a disclosure or a due refresh indefinitely.
+
+If the worker cannot deliver a usable batch, run
+`safe audit sas unavailable --watch public.json` offline, then sign and
+publish it through the same independent path. This records the current
+failure with no archive or scanner readings. Keep any partial observations
+the collector did return, including an absent executable. A failed
+publisher cannot signal through its own mirror. Check the producer and
+local freshness independently.
 
 ### Prepare a disposable Linux collector
 

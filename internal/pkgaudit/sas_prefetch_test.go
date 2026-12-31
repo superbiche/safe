@@ -514,13 +514,13 @@ func TestSasReserveOrdinaryBeforeSas(t *testing.T) {
 	// Ordinary takes 2 calls (200 units) and stops before the 3rd, holding 100 for Sas.
 	for i, pkg := range []string{"a", "b"} {
 		code, _, said := d.run(d.Prefetch, d.path(pkg))
-		want := "(" + strconv.Itoa((i+1)*100) + " of today's 300 units used, 100 reserved for Sas)"
+		want := "(" + strconv.Itoa((i+1)*100) + " of today's 300 units used, 100 configured as the Sas reserve)"
 		if code != 0 || !strings.Contains(said, want) {
 			t.Fatalf("ordinary %s: exit %d, %s", pkg, code, said)
 		}
 	}
 	code, _, said := d.run(d.Prefetch, d.path("c"))
-	if code != 0 || len(d.batches()) != 2 || !strings.Contains(said, "(200 of today's 300 units used, 100 reserved for Sas); 1 wait for the next runs") {
+	if code != 0 || len(d.batches()) != 2 || !strings.Contains(said, "(200 of today's 300 units used, 100 configured as the Sas reserve); 1 wait for the next runs") {
 		t.Fatalf("ordinary 3rd call: exit %d, %d calls, %s", code, len(d.batches()), said)
 	}
 	if rec := d.prefetchRecord(); rec.Units != 200 || rec.SasUnits != 0 {
@@ -560,7 +560,7 @@ func TestSasReserveSingleMultiBatchOrdinaryLeavesRoomForSas(t *testing.T) {
 	d.write("p/package-lock.json", npmLock(entries...))
 	code, _, said := d.run(d.Prefetch, d.path("p"))
 	if code != 0 || len(d.batches()) != 2 ||
-		!strings.Contains(said, "(200 of today's 300 units used, 100 reserved for Sas); 1 wait for the next runs") {
+		!strings.Contains(said, "(200 of today's 300 units used, 100 configured as the Sas reserve); 1 wait for the next runs") {
 		t.Fatalf("multi-batch ordinary: exit %d, %d calls, %s", code, len(d.batches()), said)
 	}
 	if rec := d.prefetchRecord(); rec.Units != 200 || rec.SasUnits != 0 {
@@ -595,13 +595,13 @@ func TestSasReserveSasBeforeOrdinaryHasNoDoubleReservation(t *testing.T) {
 		// Sas already used its 100 reserve, so ordinary still gets 2 calls (total 300).
 		for i, pkg := range []string{"a", "b"} {
 			code, _, said := d.run(d.Prefetch, d.path(pkg))
-			want := "(" + strconv.Itoa((i+2)*100) + " of today's 300 units used, 100 reserved for Sas)"
+			want := "(" + strconv.Itoa((i+2)*100) + " of today's 300 units used, 100 configured as the Sas reserve)"
 			if code != 0 || !strings.Contains(said, want) {
 				t.Fatalf("ordinary %s: exit %d, %s", pkg, code, said)
 			}
 		}
 		code, _, said := d.run(d.Prefetch, d.path("c"))
-		if code != 0 || len(d.batches()) != 3 || !strings.Contains(said, "(300 of today's 300 units used, 100 reserved for Sas); 1 wait for the next runs") {
+		if code != 0 || len(d.batches()) != 3 || !strings.Contains(said, "(300 of today's 300 units used, 100 configured as the Sas reserve); 1 wait for the next runs") {
 			t.Fatalf("ordinary 3rd call: exit %d, %d calls, %s", code, len(d.batches()), said)
 		}
 		if rec := d.prefetchRecord(); rec.Units != 300 || rec.SasUnits != 100 {
@@ -702,7 +702,7 @@ func TestSasReserveOptOutAllowsOrdinaryToSpendAll(t *testing.T) {
 			for _, pkg := range []string{"a", "b", "c"} {
 				d.write(pkg+"/package-lock.json", npmLock(npmjs(pkg, "1.0.0")))
 				code, _, said := d.run(d.Prefetch, d.path(pkg))
-				if code != 0 || strings.Contains(said, "reserved for Sas") {
+				if code != 0 || strings.Contains(said, "configured as the Sas reserve") {
 					t.Fatalf("ordinary %s: exit %d, %s", pkg, code, said)
 				}
 			}
@@ -945,7 +945,7 @@ func TestSasReserveRolloverAndRetries(t *testing.T) {
 	d.prefetches("900", rows(row("o1", "1.0.0", "0.9", 5), row("o2", "1.0.0", "0.9", 5), unknownRow("fix", "1.0.1")))
 	d.write("o1/package-lock.json", npmLock(npmjs("o1", "1.0.0")))
 	d.write("o2/package-lock.json", npmLock(npmjs("o2", "1.0.0")))
-	// Day 1: ordinary gets 1 call (100 of 300, 200 reserved for Sas).
+	// Day 1: ordinary gets 1 call (100 of 300, 200 configured as the Sas reserve).
 	d.run(d.Prefetch, d.path("o1"))
 	d.run(d.Prefetch, d.path("o2"))
 	if rec := d.prefetchRecord(); len(d.batches()) != 1 || rec.Units != 100 || rec.SasUnits != 0 {

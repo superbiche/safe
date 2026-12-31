@@ -41,7 +41,8 @@ The capability response has four groups.
 - `sas` includes `pack` to prepare a Linux collector, `supplement` to
   complete its observation and `npm-optionals` for watches with explicit
   platform packages. `installed` compares those packages with local npm
-  manifests without starting the tool.
+  manifests without starting the tool. `probe` checks public metadata for
+  changes and `unavailable` records a failed collection offline.
 
 ## Public qualification and local maintenance
 
@@ -1373,10 +1374,9 @@ Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
   this limit with the daily job on the same host. Opt-in
   `install.socket.sas_reserve_units` (default `0`, bounded by
   `prefetch_daily_units`) holds back unspent reserved units from ordinary
-  `socket-prefetch` for explicit Sas `--socket prefetch` runs without adding
-  extra quota or double-reserving units Sas has already spent; explicit Sas
-  prefetch may still spend any unused daily units, and both still keep the
-  200-unit hourly quota reserve. Each reserves units
+  `socket-prefetch` for explicit Sas `--socket prefetch` runs. Once Sas has
+  spent the reserve it can still use any remaining daily units. Both keep
+  the 200-unit hourly quota reserve. Each reserves units
   under the same local lock before a batch, updating the day's total and Sas
   counts atomically in `socket-prefetch.json` (which remains readable by older
   releases) and releasing a reservation if the hourly quota check denies it.
