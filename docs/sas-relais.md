@@ -226,6 +226,8 @@ take an archive or a receipt from a project or a public mirror.
 The Kubernetes channel carries both the digest and the archive. The
 comparison detects corruption and a wrong file. It relies on the integrity
 of that channel and the worker.
+Use a trusted namespace where nobody will replace the generated pod
+between the UID check and deletion by name.
 
 The [example pod](examples/sas/collector-pod.yaml) is for a short watch on
 Linux amd64. It requires a reviewed image already present on the node
@@ -249,26 +251,40 @@ volume and time for transfer. Otherwise leave `keep_zips=no`.
   set -euo pipefail
   umask 077
   keep_zips=no
+  for path in collected.json collected.partial archives digests; do
+    if [[ -e "$path" || -L "$path" ]]; then
+      printf 'Use a fresh private directory for this collection\n' >&2
+      exit 1
+    fi
+  done
   digest=$(jq -er '.archive_sha256 | select(test("^[a-f0-9]{64}$"))' worker.json)
+  podctl() { kubectl --namespace="$namespace" "$@"; }
   same_pod() {
     local found
-    [[ -n "$uid" && "$uid" != "$created" && "$pod" == pod/safe-sas-trial-?* ]] &&
-      found=$(kubectl get "$pod" -o jsonpath='{.metadata.uid}') &&
+    [[ -n "$namespace" && -n "$uid" && "$pod" == pod/safe-sas-trial-?* &&
+       "$created" == "$namespace/${pod#pod/}/$uid" ]] &&
+      found=$(podctl get "$pod" -o jsonpath='{.metadata.uid}') &&
       [[ "$found" == "$uid" ]]
   }
   cleanup() {
     trap - EXIT
-    if ! same_pod || ! kubectl delete "$pod" --wait=true --timeout=45s >&2; then
-      printf 'Check cleanup of %s with UID %s before retrying\n' "$pod" "$uid" >&2
+    if ! same_pod || ! podctl delete "$pod" --wait=true --timeout=45s >&2; then
+      printf 'Check cleanup of %s in %s with UID %s before retrying\n' "$pod" "$namespace" "$uid" >&2
       return 1
     fi
   }
-  created=$(kubectl create -f collector-pod.yaml -o 'jsonpath={.metadata.name}/{.metadata.uid}')
-  pod="pod/${created%/*}"
-  uid=${created#*/}
+  if ! created=$(kubectl create -f collector-pod.yaml \
+      -o 'jsonpath={.metadata.namespace}/{.metadata.name}/{.metadata.uid}'); then
+    printf 'Check for pods labelled app.kubernetes.io/name=safe-sas-trial before retrying\n' >&2
+    exit 1
+  fi
+  namespace=${created%%/*}
+  identity=${created#*/}
+  pod="pod/${identity%/*}"
+  uid=${identity#*/}
   trap cleanup EXIT
   same_pod
-  kubectl wait --for=condition=Ready --timeout=40s "$pod" >&2
+  podctl wait --for=condition=Ready --timeout=40s "$pod" >&2
   same_pod
   worker=$(cat <<'COLLECTOR'
     set -eu
@@ -286,7 +302,7 @@ volume and time for transfer. Otherwise leave `keep_zips=no`.
     exec /work/bin/safe-audit sas collect --watch /work/watch.json "$@"
 COLLECTOR
   )
-  kubectl exec -i "$pod" -c collector -- /bin/sh -c "$worker" sh \
+  podctl exec -i "$pod" -c collector -- /bin/sh -c "$worker" sh \
     "$digest" "$keep_zips" < "transfer/$digest.worker.tar" > collected.partial
   same_pod
   jq -e '(.results | type) == "array"' collected.partial >/dev/null
@@ -297,7 +313,7 @@ COLLECTOR
     for hash in "${hashes[@]}"; do
       [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
       same_pod
-      kubectl exec "$pod" -c collector -- cat "/work/archives/$hash.zip" > "archives/$hash.partial"
+      podctl exec "$pod" -c collector -- cat "/work/archives/$hash.zip" > "archives/$hash.partial"
       printf '%s  archives/%s.partial\n' "$hash" "$hash" | sha256sum -c - >&2
       mv "archives/$hash.partial" "archives/$hash.zip"
     done
@@ -312,8 +328,10 @@ scanner with the independent public list. Use only `collected.json` from
 that run. The transfer digest check precedes verification against signed
 evidence in `relais plan`. If the run failed, discard partial output and
 use a new worker. If the creation response was lost or cleanup failed,
-check the namespace for the original pod. Never delete a replacement by
-name. The lifetime limit stops the container but can leave a pod object.
+check the manifest's namespace (otherwise the current namespace) for the
+label `app.kubernetes.io/name=safe-sas-trial` and the creation time.
+Do not delete a pod on these hints alone. The lifetime limit stops the
+container but can leave a pod object.
 The collector opens no listening socket.
 The [next step](#split-collection-and-scanning) keeps the scanner and
 signing key separate.
