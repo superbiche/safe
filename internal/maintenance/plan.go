@@ -43,6 +43,7 @@ type decision struct {
 	BaseSHA256   string              `json:"base_sha256,omitempty"`
 	HeadSHA256   string              `json:"head_sha256,omitempty"`
 	Coverage     []string            `json:"coverage_gaps"`
+	Missing      []sas.Target        `json:"missing_observations,omitempty"`
 	Prompts      int                 `json:"observer_prompts"`
 	Staged       int                 `json:"staged_occurrences"`
 	Measurements relais.Measurements `json:"measurements"`
@@ -203,6 +204,9 @@ func (r Runner) compare(o options) (decision, error) {
 	now := r.Origin.Clock()
 	binding, err := verified.BindStaged(base, head, now, p.DisclosedAt, r.Blocked, o["archives"])
 	if err != nil {
+		if errors.Is(err, sas.ErrMissingObservation) {
+			d.Missing = verified.Missing(r.Origin.Public, base, head)
+		}
 		return incomplete(err.Error())
 	}
 	d.Staged = binding.Staged

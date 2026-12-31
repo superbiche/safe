@@ -34,6 +34,7 @@ Use --out-dir to retain distinct signed results. Check availability and the
 per-candidate coverage gaps even when the command succeeds.
 `
 const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosystem <npm|composer>
+       safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>]
        safe audit relais select --project <dir> --policy <policy.json>
            [--baseline <trusted-inventory.json>] [--bundle <signed.json> --trust <trusted-public.pem>]
        safe audit relais plan --project <dir> --policy <policy.json>
@@ -226,6 +227,28 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 			return nil, err
 		}
 		return v.Report(p, r.Blocked)
+	case "relais watch":
+		o, err := parse(args, "project ecosystem", "head")
+		if err != nil {
+			return nil, err
+		}
+		base, err := lock(o["project"], o["ecosystem"])
+		if err != nil {
+			return nil, err
+		}
+		locks := [][]byte{base}
+		if o["head"] != "" {
+			head, err := read(o["head"], maxLock, false)
+			if err != nil {
+				return nil, err
+			}
+			locks = append(locks, head)
+		}
+		w, err := sas.WatchForLocks(o["ecosystem"], runtime.GOOS+"/"+runtime.GOARCH, r.Origin.Public, locks...)
+		if err != nil {
+			return nil, err
+		}
+		return w, nil
 	case "relais inventory":
 		o, err := parse(args, "project ecosystem", "")
 		if err != nil {

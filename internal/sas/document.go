@@ -206,7 +206,11 @@ func (a Artifact) valid(eco string, t Target, checked time.Time) bool {
 		t.Version != "" && t.Version != a.Version || !sha256Hex.MatchString(a.SHA256) {
 		return false
 	}
-	if eco == cidelta.EcosystemComposer {
+	return a.publicArchive()
+}
+
+func (a Artifact) publicArchive() bool {
+	if a.Ecosystem == cidelta.EcosystemComposer {
 		return githubArchive.MatchString(a.Source) && distSHA1.MatchString(a.Integrity)
 	}
 	_, bare, scoped := strings.Cut(a.Name, "/")

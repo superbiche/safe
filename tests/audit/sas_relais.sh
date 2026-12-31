@@ -69,6 +69,9 @@ jq --slurpfile before 1.0.0/artifact.json --slurpfile after 1.1.0/artifact.json 
         blocklist:{status:"complete",reason:"",matched:false,reasons:[]}
       }
     }]} | del(.public)' watch.json > observation.json
+relais watch --project 1.0.0 --ecosystem composer --head 1.1.0/composer.lock > draft.json
+jq -e --slurpfile original watch.json '.public==($original[0].public|map({name,version}))' draft.json >/dev/null
+echo "ok - local watch draft from both locks contains only the two exact public releases"
 sas keygen --out signing > key-info.json
 reject sas keygen --out signing
 sas sign --input observation.json --key signing/private.pem --watch watch.json > snapshot.json

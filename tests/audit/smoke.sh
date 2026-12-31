@@ -50,6 +50,8 @@ completes() { grep -qxF -- "${!#}" <<<"$(completed "${@:1:$#-1}" --)"; }   # <wo
 grep -qx capabilities <<<"$(completed audit "")" || fail "completion omits capabilities"
 completes audit capabilities --json || fail "completion omits capabilities --json"
 completes audit sas sign --watch || fail "completion omits sas sign --watch"
+completes audit sas sign --out-dir || fail "completion omits sas sign --out-dir"
+completes audit relais watch --head || fail "completion omits relais watch --head"
 completes audit sas collect --archives || fail "completion omits sas collect --archives"
 completes audit relais select --policy || fail "completion omits relais select --policy"
 completes audit relais plan --mitigation || fail "completion omits relais plan --mitigation"

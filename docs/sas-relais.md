@@ -177,6 +177,25 @@ inventory, a changed tree or an unmatched occurrence prevents a verified
 proposal. No client names, deployment policy, smoke result or local lockfile
 go to the origin.
 
+To prepare a public watchlist locally, read the current lock and optionally
+the candidate lock. This step makes no network requests and emits no
+project paths, dependency edges or root project name.
+
+```bash
+safe audit relais watch --project /srv/current --ecosystem npm \
+  --head /srv/candidate/package-lock.json > draft.json
+```
+
+The draft is local inventory. Keep it private. Review the exact public
+coordinates as a batch before incorporating them into the origin's shared
+watchlist. A checkout cannot approve its own watchlist. Protected names,
+unknown sources, conflicting archives or an oversized set prevent the
+entire draft. Collect the union in a single run to get a comparable
+advisory snapshot. Independent snapshots cannot be spliced together.
+When a plan lacks a reading, `missing_observations` lists the exact
+requests only if the entire local draft passes the same checks.
+Use the ordinary local gate for private or unsupported projects.
+
 For Preventive Maintenance for Technology (PMT), use the project's actual
 response policy and execution plan. The following example is synthetic.
 

@@ -92,7 +92,7 @@ func (v Verified) BindStaged(base, head []byte, now time.Time, disclosedAt strin
 			key := projectlane.Identity{Name: entry.Name, Version: entry.Version}
 			r, ok := byID[key]
 			if !ok {
-				return Binding{}, errors.New("missing_artifact_observation")
+				return Binding{}, ErrMissingObservation
 			}
 			// An alias or a nested copy can refer to a different source. Check each
 			// occurrence before deduplicating the identity's advisory readings.

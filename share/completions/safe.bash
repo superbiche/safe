@@ -43,7 +43,7 @@ _safe() {
             sas|relais)
               if (( COMP_CWORD == 3 )); then
                 if [[ ${COMP_WORDS[2]} == sas ]]; then words="collect keygen sign verify"
-                else words="inventory select plan"; fi
+                else words="inventory watch select plan"; fi
               elif [[ $prev == --ecosystem ]]; then words="npm composer"
               elif [[ $prev == --* ]]; then files=1
               else
@@ -53,6 +53,7 @@ _safe() {
                   sign) words="--watch --input --key --out-dir" ;;
                   verify) words="--bundle --trust" ;;
                   inventory) words="--project --ecosystem" ;;
+                  watch) words="--project --ecosystem --head" ;;
                   select) words="--project --policy --baseline --bundle --trust" ;;
                   plan) words="--project --policy --head --baseline --bundle --trust --service --smoke --archives --events --mitigation" ;;
                 esac
