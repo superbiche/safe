@@ -48,6 +48,17 @@ func evalDir(t *testing.T) string {
 	return dir
 }
 
+// A TempDir subdirectory inherits the caller's umask. The normal state
+// fixture must be private even when the caller uses a shared group.
+func privateStateDir(t *testing.T) string {
+	t.Helper()
+	dir := evalDir(t)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func put(t *testing.T, name, content string, mode os.FileMode) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
@@ -95,7 +106,7 @@ func newBindFx(t *testing.T) *bindFx {
 
 	f.req = BindRequest{
 		Project:     f.project,
-		StateDir:    evalDir(t),
+		StateDir:    privateStateDir(t),
 		Publish:     []File{{Rel: "package.json", Content: f.manifest}, {Rel: "package-lock.json", Content: f.lockfile}},
 		Copy:        []File{{Rel: ".npmrc", Content: []byte("ignore-scripts=true\n")}},
 		Argv:        []string{"/bin/sh", "-c", `echo ran > "$MARK"; cp -a "$FAKE_TREE/node_modules" node_modules`},
@@ -1352,8 +1363,9 @@ func TestBindNewFileHonoursTheCreationMaskAndSetIdRefuses(t *testing.T) {
 	}
 	f.judge()
 	old := syscall.Umask(0o027)
-	wantOutcome(t, f.bind(), OutcomePublished, ExitPublished)
+	report := f.bind()
 	syscall.Umask(old)
+	wantOutcome(t, report, OutcomePublished, ExitPublished)
 	if info, _ := os.Stat(filepath.Join(f.project, "package-lock.json")); info.Mode().Perm() != 0o640 {
 		t.Fatalf("mode = %v, want 0666 minus the mask 027", info.Mode())
 	}

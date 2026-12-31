@@ -25,7 +25,7 @@ type wsBindFx struct {
 
 func newWsBindFx(t *testing.T, withOldTrees bool) *wsBindFx {
 	t.Helper()
-	f := &wsBindFx{t: t, project: evalDir(t), stateDir: evalDir(t)}
+	f := &wsBindFx{t: t, project: evalDir(t), stateDir: privateStateDir(t)}
 
 	rootManifest := `{"name":"ws-root","version":"1.0.0","workspaces":["packages/*"],"dependencies":{"root-only":"1.0.0"}}`
 	alphaOldManifest := `{"name":"@ws/alpha","version":"1.0.0","bin":{"alpha-cli":"bin/cli.js"}}`

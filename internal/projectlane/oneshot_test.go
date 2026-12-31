@@ -16,10 +16,7 @@ import (
 
 func oneShotHome(t *testing.T) (OneShotStore, string) {
 	t.Helper()
-	home, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	home := privateStateDir(t)
 	if err := os.MkdirAll(filepath.Join(home, ".config", "safe", "run"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -768,7 +765,7 @@ func TestOneShotRemovalCommitsWhatWasShown(t *testing.T) {
 }
 
 func TestCheckDirIsOneDirectoryAndNoOther(t *testing.T) {
-	root := t.TempDir()
+	root := privateStateDir(t)
 	store := OneShotStore{Home: root, Config: filepath.Join(root, "config")}
 	project := filepath.Join(root, "project")
 	for _, dir := range []string{store.Config, project, project + "/below"} {

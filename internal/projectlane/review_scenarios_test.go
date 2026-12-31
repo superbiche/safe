@@ -121,7 +121,11 @@ func rsNew(t *testing.T) *rsProject {
 	}
 	// The state directory exists on heads that take one.
 	if field := reflect.ValueOf(&p.req).Elem().FieldByName("StateDir"); field.IsValid() {
-		field.SetString(rsDir(t))
+		state := rsDir(t)
+		if err := os.Chmod(state, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		field.SetString(state)
 	}
 	return p
 }

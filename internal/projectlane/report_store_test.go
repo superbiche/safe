@@ -16,10 +16,7 @@ import (
 
 func reportData(t *testing.T) (ReportStore, string) {
 	t.Helper()
-	data, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := privateStateDir(t)
 	if err := os.MkdirAll(filepath.Join(data, "project-lane", "reports"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +174,7 @@ func TestReportStoreRefusesALinkOnTheWayAndAnOpenDirectory(t *testing.T) {
 		t.Fatalf("something was written elsewhere: %v", entries)
 	}
 	// a data directory that is itself missing the lane's directory is not created
-	store2 := ReportStore{Data: t.TempDir()}
+	store2 := ReportStore{Data: privateStateDir(t)}
 	if _, err := store2.Write("/work/p", []byte("{}\n"), reportTime); err == nil {
 		t.Fatal("the lane's directory was made by the writer")
 	}
