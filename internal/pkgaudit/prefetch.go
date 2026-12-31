@@ -34,6 +34,14 @@ const (
 	prefetchAhead = 26 * time.Hour
 )
 
+// prefetchPace says when a prefetch asks again.
+type prefetchPace struct {
+	fresh time.Duration // the age at which a score is read again
+	// retry is how long after an answer without a score the package is asked
+	// about again; 0 waits as long as the state keeps that answer.
+	retry time.Duration
+}
+
 // prefetchState is what a run leaves to the next one.
 type prefetchState struct {
 	Day   string `json:"day"`
@@ -98,7 +106,7 @@ func (a *Auditor) Prefetch(args []string) int {
 		due = append(due, one.id)
 	}
 	have := len(packages) - len(due)
-	spent := a.askDue(due, budget, a.prefetchFresh())
+	spent := a.askDue(due, budget, a.dailyPace())
 	if spent.err != nil {
 		audittool.Warnf(a.host, "socket-prefetch: %v", spent.err)
 	}
@@ -148,7 +156,7 @@ type prefetchSpending struct {
 // of the day. Every prefetch of this machine spends through it. The lock is
 // held over a whole call: another run then finds the scores of this one, and
 // two runs never count on the same units or the same quota.
-func (a *Auditor) askDue(due []cacheIdentity, budget int, fresh time.Duration) (spent prefetchSpending) {
+func (a *Auditor) askDue(due []cacheIdentity, budget int, pace prefetchPace) (spent prefetchSpending) {
 	due = slices.Clone(due)
 	if len(due) == 0 {
 		state, _ := a.prefetchState()
@@ -162,7 +170,7 @@ func (a *Auditor) askDue(due []cacheIdentity, budget int, fresh time.Duration) (
 				return err
 			}
 			spent.units = state.Units
-			due = slices.DeleteFunc(due, func(id cacheIdentity) bool { return !a.scoreDue(id, state, fresh) })
+			due = slices.DeleteFunc(due, func(id cacheIdentity) bool { return !a.scoreDue(id, state, pace) })
 			if len(due) == 0 || budget-state.Units < batchUnits {
 				return nil
 			}
@@ -187,6 +195,8 @@ func (a *Auditor) askDue(due []cacheIdentity, budget int, fresh time.Duration) (
 			for _, id := range some {
 				if read[id] == nil {
 					state.Unscored[id.key()] = a.now().Unix()
+				} else {
+					delete(state.Unscored, id.key())
 				}
 			}
 			due, more = due[len(some):], true
@@ -200,6 +210,8 @@ func (a *Auditor) askDue(due []cacheIdentity, budget int, fresh time.Duration) (
 				spent.stopped = "it was interrupted"
 			case errors.Is(err, errPrefetchBusy):
 				spent.stopped = "another prefetch is still running"
+			case errors.Is(err, errPrefetchRecord):
+				spent.stopped = "the units used cannot be recorded: check socket-prefetch.json in safe's cache directory, and preserve the day's count when you repair it"
 			default:
 				spent.stopped = "the units used cannot be recorded"
 			}
@@ -212,7 +224,11 @@ func (a *Auditor) askDue(due []cacheIdentity, budget int, fresh time.Duration) (
 	return spent
 }
 
-var errPrefetchBusy = errors.New("another prefetch is still running")
+var (
+	errPrefetchBusy = errors.New("another prefetch is still running")
+	// errPrefetchRecord is a record that is there and cannot be relied on.
+	errPrefetchRecord = errors.New("the Socket prefetch spending record cannot be used")
+)
 
 // prefetchWait is how long a run waits for another one: a little more than the
 // question about the quota and one call can take.
@@ -352,7 +368,7 @@ func (a *Auditor) lockedUnder(roots []string) (packages []*lockedPackage, lockfi
 // score another machine wrote does not count, as it clears nothing here.
 func (a *Auditor) duePackages(packages []*lockedPackage, state prefetchState) (due []*lockedPackage) {
 	for _, one := range packages {
-		if a.scoreDue(one.id, state, a.prefetchFresh()) {
+		if a.scoreDue(one.id, state, a.dailyPace()) {
 			due = append(due, one)
 		}
 	}
@@ -360,17 +376,37 @@ func (a *Auditor) duePackages(packages []*lockedPackage, state prefetchState) (d
 	return due
 }
 
-// prefetchFresh is the age at which the daily run reads a score again.
-func (a *Auditor) prefetchFresh() time.Duration { return a.scores().life - prefetchAhead }
+// dailyPace is that of the daily run.
+func (a *Auditor) dailyPace() prefetchPace {
+	return prefetchPace{fresh: a.scores().life - prefetchAhead}
+}
 
-// scoreDue reports whether a package has no score of this machine younger than
+// scoreDue reports whether a package has no score of this machine that is
 // fresh, and Socket was not found to have none lately.
-func (a *Auditor) scoreDue(id cacheIdentity, state prefetchState, fresh time.Duration) bool {
-	if _, asked := state.Unscored[id.key()]; asked {
-		return false
-	}
+func (a *Auditor) scoreDue(id cacheIdentity, state prefetchState, pace prefetchPace) bool {
+	return a.unscoredUntil(id, state, pace).IsZero() && !a.scoreFresh(id, pace)
+}
+
+// scoreFresh reports whether this machine read a score lately.
+func (a *Auditor) scoreFresh(id cacheIdentity, pace prefetchPace) bool {
 	_, age, own, err := a.scores().read(id, a.now())
-	return err != nil || !own || age >= fresh
+	return err == nil && own && age < pace.fresh
+}
+
+// unscoredUntil says until when a package Socket had no score of is not asked
+// about, the zero time when nothing holds it back.
+func (a *Auditor) unscoredUntil(id cacheIdentity, state prefetchState, pace prefetchPace) time.Time {
+	asked, held := state.Unscored[id.key()]
+	if !held {
+		return time.Time{}
+	}
+	if pace.retry <= 0 {
+		return time.Unix(asked, 0).Add(a.scores().life)
+	}
+	if until := time.Unix(asked, 0).Add(pace.retry); a.now().Before(until) {
+		return until
+	}
+	return time.Time{}
 }
 
 func (a *Auditor) prefetchFile() string { return a.host.Roots.Cache + "/socket-prefetch.json" }
@@ -388,14 +424,14 @@ func (a *Auditor) prefetchState() (prefetchState, error) {
 			Unscored map[string]int64 `json:"unscored"`
 		}
 		if strictjson.RejectRepeatedMembers(raw) != nil || json.Unmarshal(raw, &saved) != nil || saved.Units == nil || *saved.Units < 0 {
-			return prefetchState{}, errors.New("invalid Socket prefetch spending record")
+			return prefetchState{}, fmt.Errorf("%w: it is damaged", errPrefetchRecord)
 		}
 		if _, err := time.Parse(time.DateOnly, saved.Day); err != nil || saved.Day > a.now().Format(time.DateOnly) {
-			return prefetchState{}, errors.New("invalid Socket prefetch spending day")
+			return prefetchState{}, fmt.Errorf("%w: its day is not one it can have", errPrefetchRecord)
 		}
 		state = prefetchState{Day: saved.Day, Units: *saved.Units, Unscored: saved.Unscored}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return prefetchState{}, err
+		return prefetchState{}, fmt.Errorf("%w: %w", errPrefetchRecord, err)
 	}
 	if today := a.now().Format(time.DateOnly); state.Day != today {
 		state.Day, state.Units = today, 0

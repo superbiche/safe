@@ -250,3 +250,34 @@ func TestThePrefetchStartsWithTheProjectsInUse(t *testing.T) {
 		t.Errorf("asked in the order %q", got)
 	}
 }
+
+func TestTheDailyPrefetchWaitsAsLongAsAScoreLives(t *testing.T) {
+	d := newDesk(t)
+	d.configure(socketOn)
+	d.write("p/package-lock.json", npmLock(npmjs("gone", "1.0.0")))
+	d.prefetches("900", rows(unknownRow("gone", "1.0.0")))
+	life := d.scores().life
+	for _, one := range []struct {
+		age   time.Duration
+		calls int
+	}{{0, 1}, {sasUnscoredRetry, 1}, {36 * time.Hour, 1}, {life, 1}, {life + time.Second, 2}} {
+		d.now = func() time.Time { return noon.Add(one.age) }
+		if code, _, said := d.run(d.Prefetch, d.path("p")); code != 0 || len(d.batches()) != one.calls {
+			t.Errorf("after %s: exit %d, %d calls, %s", one.age, code, len(d.batches()), said)
+		}
+	}
+}
+
+func TestADamagedPrefetchRecordSaysWhatToCheck(t *testing.T) {
+	const bad = `{"day":"2026-12-24","units":-1}`
+	d := newDesk(t)
+	d.configure(socketOn)
+	d.write("p/package-lock.json", npmLock(npmjs("a", "1.0.0")))
+	d.prefetches("900", rows(row("a", "1.0.0", "0.9", 5)))
+	d.write("cache/socket-prefetch.json", bad)
+	code, _, said := d.run(d.Prefetch, d.path("p"))
+	if code != 0 || d.socketQuestions() != 0 || d.read("cache/socket-prefetch.json") != bad ||
+		!strings.Contains(said, "check socket-prefetch.json in safe's cache directory, and preserve the day's count") || strings.Contains(said, d.path("cache")) {
+		t.Errorf("exit %d, %s", code, said)
+	}
+}

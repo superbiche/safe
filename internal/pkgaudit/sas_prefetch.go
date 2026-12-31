@@ -6,9 +6,15 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/superbiche/safe/internal/cidelta"
 )
+
+// sasUnscoredRetry is how long after Socket had no score of a package a caller
+// can have it asked again: a release can be too new for Socket to have scored it.
+// The daily prefetch waits as long as a score lives.
+const sasUnscoredRetry = 15 * time.Minute
 
 // SasPrefetch scores exact public npm identities with Socket ahead of
 // SasSignals, which itself reads the local cache and asks nothing. It is for a
@@ -16,7 +22,9 @@ import (
 // of the daily prefetch, with the same budget, reserve and state.
 //
 // The identities come first to last in the order of items. A score of this
-// machine that SasSignals would still accept is not read again. A malformed or
+// machine that SasSignals would still accept is not read again, and a package
+// Socket had no score of is asked about again only by a call that comes
+// sasUnscoredRetry later: nothing asks by itself. A malformed or
 // private identity, or an unreadable private-registry store, refuses the whole
 // batch before any question, and a run that is cancelled gives its context's
 // error. Whatever Socket or its quota answers is no error: SasSignals says
@@ -63,7 +71,9 @@ func (a *Auditor) SasPrefetch(ctx context.Context, ecosystem string, items []cid
 		return "socket prefetch: nothing asked: " + off, nil
 	}
 	budget := a.prefetchBudget()
-	spent := a.askDue(due, budget, min(sasSocketMaxAge, a.scores().life))
+	life := a.scores().life
+	pace := prefetchPace{fresh: min(sasSocketMaxAge, life), retry: min(sasUnscoredRetry, life)}
+	spent := a.askDue(due, budget, pace)
 	if err := runCtx.Err(); err != nil {
 		return "", err
 	}
@@ -86,5 +96,28 @@ func (a *Auditor) SasPrefetch(ctx context.Context, ecosystem string, items []cid
 	} else if spent.left > 0 {
 		line += fmt.Sprintf("; %d not asked: today's units are used", spent.left)
 	}
+	if held, next := a.sasDeferred(due, pace); held > 0 {
+		line += fmt.Sprintf("; %d unscored deferred by the retry interval, the next is due at %s", held, next.Format(time.RFC3339))
+	}
 	return line, nil
+}
+
+// sasDeferred counts the packages without a recent score that the retry
+// interval holds back, and says when the first of them can be asked about. An
+// unusable state counts none: the summary already says so.
+func (a *Auditor) sasDeferred(ids []cacheIdentity, pace prefetchPace) (held int, next time.Time) {
+	state, err := a.prefetchState()
+	if err != nil {
+		return 0, next
+	}
+	for _, id := range ids {
+		until := a.unscoredUntil(id, state, pace)
+		if until.IsZero() || a.scoreFresh(id, pace) {
+			continue
+		}
+		if held++; held == 1 || until.Before(next) {
+			next = until
+		}
+	}
+	return held, next.In(a.now().Location())
 }
