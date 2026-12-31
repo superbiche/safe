@@ -40,13 +40,17 @@ safe audit sas collect --watch public.json > observation.json
 
 Use a separate list for Composer. Pin the releases used by the baseline and
 candidate, including indirect dependencies. A list covers one platform and
-ecosystem and up to 256 requests. The platform identifies the target of this
+ecosystem and up to 1,024 requests. The platform identifies the target of this
 observation. It does not claim that a platform-specific binary was tested.
 Each run reads current registry metadata and streams the exact archive for
 hashing. No extraction, package manager or lifecycle script is involved.
 npm requires the public registry URL and SHA-512 integrity. Composer supports
 Packagist distributions pinned to a GitHub zipball. An absent archive or a
-digest mismatch is a gap. All archives carry a SHA-256 digest.
+digest mismatch is a gap. All archives carry a SHA-256 digest. If an exact
+release is absent from a successful registry listing, `release_not_listed`
+distinguishes a late publication from `registry_or_archive_unavailable` or
+`archive_integrity_mismatch`. The signed envelope is limited to 8 MiB.
+Keep an urgent list small so a routine batch cannot delay its results.
 
 The signal set covers OSV, Grype, Socket and the origin blocklist. Inspect
 each status. A cache miss or unavailable scanner is a missing check. The
@@ -61,6 +65,31 @@ collection immediately, even for an early or unannounced disclosure. Retry
 the same operation when a late artifact becomes public. A dedicated list
 for the response keeps routine work off its critical path. These commands
 run once per invocation. They install no background watcher.
+
+### Composer archives
+
+Many Composer locks leave `dist.shasum` empty. A commit identifies a
+revision. [GitHub can regenerate an archive with different compression](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives).
+To compare exact bytes, explicitly stage the files at collection time.
+
+```bash
+safe audit sas collect --watch composer-public.json --archives ./archives > observation.json
+```
+
+Use a private directory outside the project. The collector creates it if
+necessary. It stores each complete file as `<sha256>.zip`, never overwrites
+an existing file and checks an existing copy before reuse. Without this
+option the collector retains no archives. Keep the signer separate from
+these files. Transfer the archives as untrusted binary data if needed.
+
+On the consumer add `--archives ./archives` to `relais plan`. This checks
+every referenced Composer archive in both locks against its signed SHA-256
+and Composer checksum, including unchanged entries. The source URL and
+revision still have to match. A conflicting lock checksum, missing file,
+symlink or changed archive prevents a proposal. Without staged files, a
+missing checksum stays `missing_integrity`. The observer never extracts the
+archives or has a package manager install them. Check the installed files
+separately after deployment.
 
 ## Sign and consume independently
 
@@ -132,6 +161,35 @@ response policy and execution plan. The following example is synthetic.
 }
 ```
 
+### Select before resolution
+
+Run the selection step before filtering releases by age. Supply the actual
+affected package and version, even when it is an indirect dependency.
+Omit `to` to consider all watched versions of the same package. The
+execution plan (`scripts`) can first be supplied after resolution.
+
+```bash
+safe audit relais select --project /srv/current --baseline deployed.json \
+  --policy policy.json --bundle snapshot.dsse.json --trust /etc/sas/public.pem
+```
+
+Read `candidates[]`, including `normal_age_at`, `before_cooldown`,
+`status` and `reasons`. Selection compares the exact resident identity
+with a possible replacement. A young candidate may reach `needs_delta`
+only for a named advisory affecting the installed version, after disclosure
+or exposure and where policy permits. Other candidates can be `waiting`,
+`preparing`, `blocked`, `unavailable` or `incomplete`. An empty list
+has its explanation in the top-level `reasons`. A value of `true` for
+`requires_archives` means the installed entry lacks a Composer checksum.
+
+Pass the chosen exact version to a resolver in an isolated candidate
+checkout. Keep the original deployment untouched. Carry the version in
+`to` and require a new comparison of the actual graph. A watch for a
+priority tool or a blocking incompatibility has no security exception.
+Use `routine` for a compatibility update. Its review stays separate.
+
+### Check the proposed delta
+
 ```bash
 safe audit relais plan --project /srv/current --baseline deployed.json \
   --policy policy.json --head /srv/candidate/package-lock.json \
@@ -173,3 +231,26 @@ the deployment system. It must contain `schema_version` 1, `outcome` set to
 `relais inventory` for the tested deployment. The observer remeasures the
 service tree and checks it against both the smoke result and the proposed
 lockfile. A version entered in a policy cannot close the response.
+
+### Measure time to protection
+
+The `measurements` object reports elapsed seconds from the actual response
+start. Missing observations stay null. Only the emergency tier has a
+`protection_objective` with a 72-hour deadline. Immediate response has no
+grace period. To add earlier actions, supply `--events events.json` from
+the trusted deployment system. Bind it to the same incident with
+`schema_version` 1, `base_sha256`, `ecosystem`, `name`, `from`,
+`advisory` and `started_at`. The last field must match `timing.started_at`.
+
+Include `first_action_at` when known. A verified mitigation requires both
+`mitigation_verified_at` and `mitigation_evidence_sha256` plus the matching
+nonempty evidence file via `--mitigation <file>`. The deployment system
+attests to the outcome. Relais checks the digest and chronology. Optional
+`operator_prompts` and `repeated_decisions` record observed counts from
+that system. `observer_prompts` counts only the observer's own prompts.
+
+`first_protection_seconds` is the earlier of verified mitigation and a fix
+verified in service. `final_fix_seconds` stays null until service verification
+succeeds. Run `bash tests/audit/sas_relais.sh` for a complete offline example
+with synthetic artifacts, an independent signing step and a deployment that
+changes after its smoke test.

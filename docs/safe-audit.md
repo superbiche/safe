@@ -44,9 +44,10 @@ The capability response has three groups.
 Use [Sas and Relais](sas-relais.md) to prepare a public release before its
 normal age and check what a proposed change would do on a particular host.
 `safe audit sas collect` reads a trusted list of public names. Separate
-commands sign and verify the resulting snapshot. `safe audit relais plan`
-uses the local project, a trusted inventory and a proposed lockfile. Neither
-command grants an installation or runs a package's scripts. The normal
+commands sign and verify the resulting snapshot. `safe audit relais select`
+lists possible replacements before age filtering. `safe audit relais plan`
+uses the local project, a trusted inventory and a proposed lockfile. These
+observers grant no installations and run no package scripts. The normal
 install gate stays available when the origin is offline.
 
 ## Scanner Setup

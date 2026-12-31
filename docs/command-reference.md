@@ -138,12 +138,13 @@ safe audit private-python-project [--gate install] -- <requirement files>
 safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm] [--grype-local-db]
 safe audit tools-scan [--publish [--out <file>]] [--host <name>]
 safe audit socket-prefetch [<project>...]
-safe audit sas collect --watch <public-list>
+safe audit sas collect --watch <public-list> [--archives <composer-dir>]
 safe audit sas keygen --out <new-directory>
 safe audit sas sign --watch <public-list> --input <observation> --key <private.pem>
 safe audit sas verify --bundle <signed-observation> --trust <public.pem>
 safe audit relais inventory --project <dir> --ecosystem npm|composer
-safe audit relais plan --project <dir> --policy <file> [--head <lock>] [--baseline <inventory>] [--bundle <file> --trust <public.pem>] [--service <dir> --smoke <file>]
+safe audit relais select --project <dir> --policy <file> [--baseline <inventory>] [--bundle <file> --trust <public.pem>]
+safe audit relais plan --project <dir> --policy <file> [--head <lock>] [--baseline <inventory>] [--bundle <file> --trust <public.pem>] [--archives <composer-dir>] [--service <dir> --smoke <file>] [--events <file> [--mitigation <evidence>]]
 safe audit ioc <identifier> [--all | --machine <csv>]
 safe audit ioc --list <ioc.json> [--all | --machine <csv>]
 safe audit ioc --update [--since <duration>] [--all | --machine <csv>]

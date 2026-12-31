@@ -50,6 +50,9 @@ completes() { grep -qxF -- "${!#}" <<<"$(completed "${@:1:$#-1}" --)"; }   # <wo
 grep -qx capabilities <<<"$(completed audit "")" || fail "completion omits capabilities"
 completes audit capabilities --json || fail "completion omits capabilities --json"
 completes audit sas sign --watch || fail "completion omits sas sign --watch"
+completes audit sas collect --archives || fail "completion omits sas collect --archives"
+completes audit relais select --policy || fail "completion omits relais select --policy"
+completes audit relais plan --mitigation || fail "completion omits relais plan --mitigation"
 completes audit relais plan --baseline || fail "completion omits relais plan --baseline"
 # Every option the help advertises must be offered: the help is the list, so a new flag that is not offered is seen.
 for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit machine-audit .*' | grep -oE -- '--[a-z-]+' | sort -u); do

@@ -59,6 +59,7 @@ SUITES=(
   tests/audit/evidence_only.sh
   tests/audit/tools_scan.sh
   tests/audit/smoke.sh
+  tests/audit/sas_relais.sh
   tests/audit/ecosystem_audits.sh
   tests/audit/scan_cache.sh
   tests/audit/tool_resolution.sh
