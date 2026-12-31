@@ -77,8 +77,23 @@ func (r Runner) responsePolicy(path string, requireScripts bool) (relais.Policy,
 	return p, nil
 }
 
-func (r Runner) baseline(o options, eco string, base []byte) (reuse.Resident, string, error) {
-	current, known, err := reuse.ObserveResident(r.Host.Roots.Data, o["project"], eco, base)
+// Lock membership is insufficient for optional dependencies. Ask reuse for
+// every copy of the exact scoped identity, including nested and aliased ones.
+func targetLocations(entries []cidelta.Archive, p relais.Policy, version string) []string {
+	if p.Ecosystem != cidelta.EcosystemNPM || p.Name == "" || version == "" {
+		return nil
+	}
+	var paths []string
+	for _, entry := range entries {
+		if entry.Name == p.Name && entry.Version == version {
+			paths = append(paths, entry.Path)
+		}
+	}
+	return paths
+}
+
+func (r Runner) baseline(o options, p relais.Policy, base []byte, entries []cidelta.Archive) (reuse.Resident, string, error) {
+	current, known, err := reuse.ObserveResident(r.Host.Roots.Data, o["project"], p.Ecosystem, base, targetLocations(entries, p, p.From)...)
 	if err != nil {
 		return current, "unmeasured", err
 	}
@@ -106,7 +121,7 @@ type smoke struct {
 	Inventory     reuse.Resident `json:"inventory"`
 }
 
-func (r Runner) service(o options, p *relais.Policy, head string) error {
+func (r Runner) service(o options, p *relais.Policy, head []byte) error {
 	if o["service"] == "" {
 		return nil
 	}
@@ -115,8 +130,16 @@ func (r Runner) service(o options, p *relais.Policy, head string) error {
 	if err != nil || sas.Decode(raw, &result) != nil || result.SchemaVersion != 1 || result.Outcome != "passed" || p.To == "" {
 		return errors.New("unverified_smoke_result")
 	}
-	observed, err := r.inventory(o["service"], p.Ecosystem)
-	if err != nil || observed != result.Inventory || observed.LockSHA256 != head {
+	entries, err := cidelta.Archives(head, p.Ecosystem)
+	if err != nil {
+		return errors.New("unsupported_inventory")
+	}
+	paths := targetLocations(entries, *p, p.To)
+	if p.Ecosystem == cidelta.EcosystemNPM && len(paths) == 0 {
+		return errors.New("service_target_not_installed")
+	}
+	observed, _, err := reuse.ObserveResident(r.Host.Roots.Data, o["service"], p.Ecosystem, head, paths...)
+	if err != nil || observed != result.Inventory {
 		return errors.New("service_inventory_mismatch")
 	}
 	at, err := cidelta.ParseUTCInstant(result.VerifiedAt)
@@ -212,7 +235,11 @@ func (r Runner) compare(o options, p relais.Policy) (decision, error) {
 		base = before.Lock
 		d.BaseSHA256, d.Baseline, d.Resident, d.RetainedAt = resident.LockSHA256, "retained", &resident, before.MeasuredAt
 	} else {
-		current, provenance, err := r.baseline(o, p.Ecosystem, base)
+		entries, err := cidelta.Archives(base, p.Ecosystem)
+		if err != nil {
+			return incomplete("unsupported_inventory")
+		}
+		current, provenance, err := r.baseline(o, p, base, entries)
 		if current.SchemaVersion != 0 {
 			d.Resident = &current
 		}
@@ -229,7 +256,7 @@ func (r Runner) compare(o options, p relais.Policy) (decision, error) {
 		return incomplete("unverified_or_expired_sas_observation")
 	}
 	d.KeyID, d.Snapshot = verified.KeyID(), verified.Digest()
-	if err := r.service(o, &p, d.HeadSHA256); err != nil {
+	if err := r.service(o, &p, head); err != nil {
 		return incomplete(err.Error())
 	}
 	if restoring {

@@ -70,7 +70,7 @@ func (r Runner) selectVersions(o options) (selection, error) {
 	if err != nil {
 		return stop("unsupported_inventory")
 	}
-	_, out.Baseline, err = r.baseline(o, p.Ecosystem, base)
+	_, out.Baseline, err = r.baseline(o, p, base, entries)
 	if err != nil {
 		return stop(err.Error())
 	}

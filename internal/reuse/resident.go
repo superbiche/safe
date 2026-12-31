@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/superbiche/safe/internal/strictjson"
 )
@@ -23,7 +24,10 @@ type Resident struct {
 // ObserveResident inspects the installed tree using reuse's inventory and
 // file set. No source discovery, git, copy, new trust, or prompt. The second
 // result also identifies a matching baseline already held by safe.
-func ObserveResident(data, dir, eco string, lock []byte) (Resident, bool, error) {
+// A caller relying on an npm occurrence must supply its lockfile location.
+// Optional dependencies may legitimately be absent from an otherwise valid
+// tree. Reuse itself has no such location requirement.
+func ObserveResident(data, dir, eco string, lock []byte, requiredNPM ...string) (Resident, bool, error) {
 	var zero Resident
 	dir, err := filepath.Abs(dir)
 	if err == nil {
@@ -75,6 +79,10 @@ func ObserveResident(data, dir, eco string, lock []byte) (Resident, bool, error)
 	if c.problem != "" {
 		return zero, false, errors.New("installed_inventory_mismatch")
 	}
+	if eco != "npm" && len(requiredNPM) != 0 {
+		return zero, false, errors.New("invalid_npm_target")
+	}
+	required := requiredNPM
 	if eco == "composer" {
 		var parsed composerLock
 		if readJSON(lockPath, &parsed) != nil || len(parsed.Dev) > 0 && !c.dev || len(parsed.Packages)+len(parsed.Dev) != c.packages {
@@ -83,10 +91,21 @@ func ObserveResident(data, dir, eco string, lock []byte) (Resident, bool, error)
 		if len(c.skipped) != 0 {
 			return zero, false, errors.New("extra_vendor_entries")
 		}
+		// The public archive observer covers standard vendor/name packages.
+		// A lock plus generated files in vendor/composer cannot establish
+		// that a package directory still contains any of its own bytes.
+		for _, group := range [][]composerPackage{parsed.Packages, parsed.Dev} {
+			for _, pkg := range group {
+				required = append(required, pkg.Name)
+			}
+		}
 	}
 	m, err := readManifest(c.base, c.items, c.caches)
 	if err != nil || len(m.lines) == 0 {
 		return zero, false, errors.New("unmeasured_resident_bytes")
+	}
+	if len(required) != 0 && !m.measuredPackages(eco, required) {
+		return zero, false, errors.New("unmeasured_target_occurrence")
 	}
 	if sum, err := hashFile(lockPath); err != nil || sum != expected {
 		return zero, false, errors.New("installed_lockfile_changed")
@@ -94,4 +113,37 @@ func ObserveResident(data, dir, eco string, lock []byte) (Resident, bool, error)
 	result := Resident{SchemaVersion: 1, Ecosystem: eco, LockSHA256: expected, ManifestSHA256: m.sum(), Packages: c.packages, Files: len(m.lines)}
 	state, record, _ := compare(baselinePath(data+"/install/reuse", dir, p.ecosystem), m, expected, c.caches)
 	return result, state == matched && record.Source == dir, nil
+}
+
+// Match only regular files in this measurement. A link or another copy of the
+// same release cannot stand in for the expected file. The tree check already
+// compared each installed package's identity with the lock.
+func (m manifest) measuredPackages(eco string, locations []string) bool {
+	missing := make(map[string]bool, len(locations))
+	for _, path := range locations {
+		missing[path] = true
+	}
+	for _, line := range m.lines {
+		if strings.HasPrefix(line, "link ") {
+			continue
+		}
+		_, rel, ok := strings.Cut(line, "  ./")
+		if !ok {
+			continue
+		}
+		if eco == "npm" {
+			if dir, ok := strings.CutSuffix(rel, "/package.json"); ok {
+				delete(missing, dir)
+			}
+		} else {
+			vendor, rest, _ := strings.Cut(rel, "/")
+			if name, _, ok := strings.Cut(rest, "/"); ok {
+				delete(missing, vendor+"/"+name)
+			}
+		}
+		if len(missing) == 0 {
+			return true
+		}
+	}
+	return len(missing) == 0
 }

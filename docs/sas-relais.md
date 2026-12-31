@@ -194,6 +194,14 @@ inventory, a changed tree or an unmatched occurrence prevents a verified
 proposal. No client names, deployment policy, smoke result or local lockfile
 go to the origin.
 
+A dependency listed as optional in an npm lockfile can be absent on disk.
+Relais requires a measured package manifest at every scoped location, even
+when another parent has the same version installed. A Composer installation
+must have regular files in each standard package directory. Generated
+autoload files, empty directories and symbolic links alone do not count.
+The installed inventory measures the files present. It does not prove that
+the package manager extracted those files from a particular archive.
+
 To prepare a public watchlist locally, read the current lock and optionally
 the candidate lock. This step makes no network requests and emits no
 project paths, dependency edges or root project name.

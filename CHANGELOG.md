@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Relais checks the actual npm locations of optional dependencies and
+  requires measured files in each Composer package directory. A missing
+  package cannot satisfy a service check through a matching lockfile.
+  An incomplete comparison no longer claims there were no changes.
+
 - The optional npm `safe audit sas collect --socket prefetch` checks
   newly observed releases within the daily prefetch budget. Concurrent
   prefetches share a reservation. An unusable budget record stops new

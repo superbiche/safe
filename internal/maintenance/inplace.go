@@ -26,6 +26,10 @@ type beforeDeployment struct {
 	Lock          []byte `json:"lock"`
 }
 
+// Version 2 also proves that the scoped baseline npm occurrences were
+// physically present. An older measurement cannot establish that fact.
+const deploymentRecordVersion = 2
+
 func deploymentScope(o options, p relais.Policy, baseline reuse.Resident, head string) (string, error) {
 	dir, err := filepath.Abs(o["project"])
 	if err != nil {
@@ -76,7 +80,7 @@ func (r Runner) retain(ctx context.Context, o options, p relais.Policy, d decisi
 		return err
 	}
 	defer root.Close()
-	record := beforeDeployment{SchemaVersion: 1, Scope: scope, MeasuredAt: d.EvaluatedAt, KeyID: d.KeyID, Lock: base}
+	record := beforeDeployment{SchemaVersion: deploymentRecordVersion, Scope: scope, MeasuredAt: d.EvaluatedAt, KeyID: d.KeyID, Lock: base}
 	data, err := jsonfile.Encode(record)
 	if err != nil {
 		return err
@@ -104,7 +108,7 @@ func (r Runner) restore(o options, p relais.Policy, head string) (beforeDeployme
 	// Allow the original lock in base64 and the small record header.
 	raw, err = read(filepath.Join(dir, scope+".json"), 4*((maxLock+2)/3)+4096, true)
 	var record beforeDeployment
-	if err != nil || json.Unmarshal(raw, &record) != nil || record.SchemaVersion != 1 || record.Scope != scope ||
+	if err != nil || json.Unmarshal(raw, &record) != nil || record.SchemaVersion != deploymentRecordVersion || record.Scope != scope ||
 		len(record.Lock) > maxLock || sas.Digest(record.Lock) != baseline.LockSHA256 {
 		return zero, baseline, bad
 	}

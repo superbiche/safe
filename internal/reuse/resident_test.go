@@ -6,6 +6,48 @@ import (
 	"testing"
 )
 
+func TestComposerRequiresEveryArchiveToHaveMeasuredBytes(t *testing.T) {
+	const lock = `{"packages":[{"name":"acme/lib","version":"1.0.0"},{"name":"psr/log","version":"3.0.0"}],"packages-dev":[]}`
+	for _, tc := range []struct {
+		name, install   string
+		empty, link, ok bool
+	}{
+		{"both installed", `"install-path":"../acme/lib"`, false, false, true},
+		{"empty package", `"install-path":"../acme/lib"`, true, false, false},
+		{"symlink only", `"install-path":"../acme/lib"`, true, true, false},
+		{"listed as metapackage", `"type":"metapackage"`, true, false, false},
+		{"same directory used twice", `"install-path":"../psr/log"`, true, false, false},
+		{"generated code only", `"install-path":"."`, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := tree(t, map[string]string{
+				"composer.lock":                     lock,
+				"vendor/composer/installed.json":    `{"packages":[{"name":"acme/lib","version":"1.0.0",` + tc.install + `},{"name":"psr/log","version":"3.0.0","install-path":"../psr/log"}],"dev":true}`,
+				"vendor/autoload.php":               "generated",
+				"vendor/composer/autoload_real.php": "generated",
+				"vendor/psr/log/file":               "other package",
+			})
+			if err := os.MkdirAll(dir+"/vendor/acme/lib", 0700); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.empty {
+				if err := os.WriteFile(dir+"/vendor/acme/lib/file", []byte("actual package"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.link {
+				if err := os.Symlink("../../psr/log/file", dir+"/vendor/acme/lib/file"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, _, err := ObserveResident(t.TempDir(), dir, "composer", []byte(lock))
+			if (err == nil) != tc.ok {
+				t.Fatalf("expected measured=%v, got %v", tc.ok, err)
+			}
+		})
+	}
+}
+
 func TestResidentRequiresBytesAndRechecksThem(t *testing.T) {
 	for eco, files := range map[string]map[string]string{
 		"npm": {

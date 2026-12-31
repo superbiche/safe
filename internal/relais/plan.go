@@ -757,7 +757,7 @@ func (p *planner) prepared(target Target, timing Timing) Prepared {
 	default:
 		pr.Status = StatusReady
 	}
-	if len(p.rows) == 0 {
+	if len(p.rows) == 0 && p.delta.SchemaVersion == cidelta.SchemaVersion && pr.Status != StatusIncomplete {
 		pr.Reasons = append(pr.Reasons, "no_changes")
 	}
 	switch pr.Status {
