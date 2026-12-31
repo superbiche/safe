@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -44,11 +46,31 @@ type prefetchPace struct {
 
 // prefetchState is what a run leaves to the next one.
 type prefetchState struct {
-	Day   string `json:"day"`
-	Units int    `json:"units"` // spent on that day
+	Day      string `json:"day"`
+	Units    int    `json:"units"`               // spent on that day across ordinary and Sas prefetches
+	SasUnits int    `json:"sas_units,omitempty"` // portion of Units spent by explicit Sas prefetches
 	// Unscored are the packages Socket had no usable reading of, by the key of
 	// their cache entry, with the time it was asked.
 	Unscored map[string]int64 `json:"unscored"`
+}
+
+// prefetchQuota is today's spending limit for one prefetch run.
+type prefetchQuota struct {
+	daily      int  // install.socket.prefetch_daily_units
+	sasReserve int  // install.socket.sas_reserve_units, bounded by daily
+	sas        bool // explicit Sas prefetch, which may spend the reserve
+}
+
+// available reports how many units of today's budget remain for q. Ordinary
+// socket-prefetch holds back any unspent portion of sasReserve without
+// double-reserving units Sas has already spent. Explicit Sas prefetch may spend
+// any remaining unit of daily.
+func (q prefetchQuota) available(state prefetchState) int {
+	remaining := q.daily - state.Units
+	if !q.sas {
+		remaining -= max(0, q.sasReserve-state.SasUnits)
+	}
+	return max(0, remaining)
 }
 
 // lockedPackage is a package with the lockfiles that hold it.
@@ -68,7 +90,7 @@ func (a *Auditor) Prefetch(args []string) int {
 		}
 		roots = append(roots, root)
 	}
-	budget := a.prefetchBudget()
+	quota := a.prefetchQuota(false)
 	if off := a.prefetchOff(); off != "" {
 		audittool.Infof(a.host, "socket-prefetch: nothing to do: %s", off)
 		return 0
@@ -106,13 +128,17 @@ func (a *Auditor) Prefetch(args []string) int {
 		due = append(due, one.id)
 	}
 	have := len(packages) - len(due)
-	spent := a.askDue(due, budget, a.dailyPace())
+	spent := a.askDue(due, quota, a.dailyPace())
 	if spent.err != nil {
 		audittool.Warnf(a.host, "socket-prefetch: %v", spent.err)
 	}
 
 	line := fmt.Sprintf("socket-prefetch: %d public package(s) in %d lockfile(s): %d had a score or none to expect, %d scored now", len(packages), lockfiles, have, spent.scored)
-	line += fmt.Sprintf(" (%d of today's %d units used)", spent.units, budget)
+	if quota.sasReserve > 0 {
+		line += fmt.Sprintf(" (%d of today's %d units used, %d configured as the Sas reserve)", spent.units, quota.daily, quota.sasReserve)
+	} else {
+		line += fmt.Sprintf(" (%d of today's %d units used)", spent.units, quota.daily)
+	}
 	if spent.stopped != "" {
 		line += "; it stopped, and the next run goes on from there: " + spent.stopped
 	} else if spent.left > 0 {
@@ -122,12 +148,39 @@ func (a *Auditor) Prefetch(args []string) int {
 	return a.sayMalware(packages)
 }
 
+// prefetchQuota is today's spending limit for ordinary or explicit Sas prefetch.
+func (a *Auditor) prefetchQuota(sas bool) prefetchQuota {
+	daily := a.prefetchBudget()
+	return prefetchQuota{
+		daily:      daily,
+		sasReserve: a.prefetchSasReserve(daily),
+		sas:        sas,
+	}
+}
+
 // prefetchBudget is how many units the prefetches of a day may take.
 func (a *Auditor) prefetchBudget() int {
 	if set := member(a.install().install, "socket", "prefetch_daily_units"); set != nil {
 		return days(set, prefetchUnits)
 	}
 	return prefetchUnits
+}
+
+// prefetchSasReserve is how many of today's prefetch units ordinary
+// socket-prefetch holds back for explicit Sas prefetch.
+func (a *Auditor) prefetchSasReserve(budget int) int {
+	if budget <= 0 {
+		return 0
+	}
+	number, ok := member(a.install().install, "socket", "sas_reserve_units").(json.Number)
+	if !ok || !digits.MatchString(number.String()) {
+		return 0
+	}
+	n, err := strconv.Atoi(number.String())
+	if err != nil || n > budget { // a digit-only overflow also exceeds the daily limit
+		return budget
+	}
+	return n
 }
 
 // prefetchOff says why this machine prefetches nothing, empty when it does.
@@ -156,7 +209,7 @@ type prefetchSpending struct {
 // of the day. Every prefetch of this machine spends through it. The lock is
 // held over a whole call: another run then finds the scores of this one, and
 // two runs never count on the same units or the same quota.
-func (a *Auditor) askDue(due []cacheIdentity, budget int, pace prefetchPace) (spent prefetchSpending) {
+func (a *Auditor) askDue(due []cacheIdentity, quota prefetchQuota, pace prefetchPace) (spent prefetchSpending) {
 	due = slices.Clone(due)
 	if len(due) == 0 {
 		state, _ := a.prefetchState()
@@ -171,7 +224,7 @@ func (a *Auditor) askDue(due []cacheIdentity, budget int, pace prefetchPace) (sp
 			}
 			spent.units = state.Units
 			due = slices.DeleteFunc(due, func(id cacheIdentity) bool { return !a.scoreDue(id, state, pace) })
-			if len(due) == 0 || budget-state.Units < batchUnits {
+			if len(due) == 0 || quota.available(state) < batchUnits {
 				return nil
 			}
 			some := due[:min(len(due), batchSize)]
@@ -179,11 +232,17 @@ func (a *Auditor) askDue(due []cacheIdentity, budget int, pace prefetchPace) (sp
 			// short must not leave the next one to spend the same units again,
 			// and one that cannot count must not spend.
 			state.Units += batchUnits
+			if quota.sas {
+				state.SasUnits += batchUnits
+			}
 			if err := a.keepPrefetchState(state); err != nil {
 				return err
 			}
 			if spent.stopped = a.quotaLeft(); spent.stopped != "" {
 				state.Units -= batchUnits
+				if quota.sas {
+					state.SasUnits -= batchUnits
+				}
 				return a.keepPrefetchState(state)
 			}
 			spent.units = state.Units
@@ -421,20 +480,27 @@ func (a *Auditor) prefetchState() (prefetchState, error) {
 		var saved struct {
 			Day      string           `json:"day"`
 			Units    *int             `json:"units"`
+			SasUnits json.RawMessage  `json:"sas_units"`
 			Unscored map[string]int64 `json:"unscored"`
 		}
 		if strictjson.RejectRepeatedMembers(raw) != nil || json.Unmarshal(raw, &saved) != nil || saved.Units == nil || *saved.Units < 0 {
 			return prefetchState{}, fmt.Errorf("%w: it is damaged", errPrefetchRecord)
 		}
+		var sasUnits int
+		if len(saved.SasUnits) > 0 {
+			if bytes.Equal(bytes.TrimSpace(saved.SasUnits), []byte("null")) || json.Unmarshal(saved.SasUnits, &sasUnits) != nil || sasUnits < 0 || sasUnits > *saved.Units {
+				return prefetchState{}, fmt.Errorf("%w: it is damaged", errPrefetchRecord)
+			}
+		}
 		if _, err := time.Parse(time.DateOnly, saved.Day); err != nil || saved.Day > a.now().Format(time.DateOnly) {
 			return prefetchState{}, fmt.Errorf("%w: its day is not one it can have", errPrefetchRecord)
 		}
-		state = prefetchState{Day: saved.Day, Units: *saved.Units, Unscored: saved.Unscored}
+		state = prefetchState{Day: saved.Day, Units: *saved.Units, SasUnits: sasUnits, Unscored: saved.Unscored}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return prefetchState{}, fmt.Errorf("%w: %w", errPrefetchRecord, err)
 	}
 	if today := a.now().Format(time.DateOnly); state.Day != today {
-		state.Day, state.Units = today, 0
+		state.Day, state.Units, state.SasUnits = today, 0, 0
 	}
 	life := a.scores().life
 	maps.DeleteFunc(state.Unscored, func(_ string, asked int64) bool {

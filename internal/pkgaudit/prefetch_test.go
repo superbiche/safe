@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -269,15 +270,78 @@ func TestTheDailyPrefetchWaitsAsLongAsAScoreLives(t *testing.T) {
 }
 
 func TestADamagedPrefetchRecordSaysWhatToCheck(t *testing.T) {
-	const bad = `{"day":"2026-12-24","units":-1}`
-	d := newDesk(t)
-	d.configure(socketOn)
-	d.write("p/package-lock.json", npmLock(npmjs("a", "1.0.0")))
-	d.prefetches("900", rows(row("a", "1.0.0", "0.9", 5)))
-	d.write("cache/socket-prefetch.json", bad)
-	code, _, said := d.run(d.Prefetch, d.path("p"))
-	if code != 0 || d.socketQuestions() != 0 || d.read("cache/socket-prefetch.json") != bad ||
-		!strings.Contains(said, "check socket-prefetch.json in safe's cache directory, and preserve the day's count") || strings.Contains(said, d.path("cache")) {
-		t.Errorf("exit %d, %s", code, said)
+	for _, bad := range []string{
+		`{"day":"2026-12-24","units":-1}`,
+		`{"day":"2026-12-24","units":100,"sas_units":-1}`,
+		`{"day":"2026-12-24","units":100,"sas_units":200}`,
+		`{"day":"2026-12-24","units":100,"sas_units":null}`,
+		`{"day":"2026-12-24","units":100,"sas_units":"100"}`,
+		`{"day":"2026-12-24","units":100,"sas_units":50.5}`,
+		`{"day":"2026-12-24","units":100,"sas_units":100,"sas_units":0}`,
+		`{"day":"2026-12-23","units":100,"sas_units":200}`,
+	} {
+		d := newDesk(t)
+		d.configure(socketOn)
+		d.write("p/package-lock.json", npmLock(npmjs("a", "1.0.0")))
+		d.prefetches("900", rows(row("a", "1.0.0", "0.9", 5)))
+		d.write("cache/socket-prefetch.json", bad)
+		code, _, said := d.run(d.Prefetch, d.path("p"))
+		if code != 0 || d.socketQuestions() != 0 || d.read("cache/socket-prefetch.json") != bad ||
+			!strings.Contains(said, "check socket-prefetch.json in safe's cache directory, and preserve the day's count") || strings.Contains(said, d.path("cache")) {
+			t.Errorf("%s: exit %d, %s", bad, code, said)
+		}
+	}
+}
+
+func TestSasReserveConfigParsingAndBounds(t *testing.T) {
+	for name, one := range map[string]struct {
+		config  string
+		reserve int
+		calls   int
+		want    string
+	}{
+		"omitted default":      {socketOn, 0, 3, "(300 of today's 300 units used)"},
+		"explicit opt-out":     {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":0}}}`, 0, 3, "(300 of today's 300 units used)"},
+		"valid reserve":        {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":100}}}`, 100, 2, "(200 of today's 300 units used, 100 configured as the Sas reserve)"},
+		"whole float":          {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":100.0}}}`, 0, 3, "(300 of today's 300 units used)"},
+		"scientific notation":  {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":1e2}}}`, 0, 3, "(300 of today's 300 units used)"},
+		"rounds to integer":    {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":100.00000000000000001}}}`, 0, 3, "(300 of today's 300 units used)"},
+		"full reserve":         {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":300}}}`, 300, 0, "(0 of today's 300 units used, 300 configured as the Sas reserve); 1 wait for the next runs"},
+		"above total clamped":  {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":500}}}`, 300, 0, "(0 of today's 300 units used, 300 configured as the Sas reserve); 1 wait for the next runs"},
+		"huge integer clamped": {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":999999999999999999999}}}`, 300, 0, "(0 of today's 300 units used, 300 configured as the Sas reserve); 1 wait for the next runs"},
+		"zero total clamps":    {`{"install":{"socket":{"prefetch_daily_units":0,"sas_reserve_units":100}}}`, 0, 0, "(0 of today's 0 units used); 1 wait for the next runs"},
+		"negative":             {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":-100}}}`, 0, 3, "(300 of today's 300 units used)"},
+		"fractional":           {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":100.5}}}`, 0, 3, "(300 of today's 300 units used)"},
+		"string number":        {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":"100"}}}`, 0, 3, "(300 of today's 300 units used)"},
+		"non-numeric string":   {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":"abc"}}}`, 0, 3, "(300 of today's 300 units used)"},
+		"boolean":              {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":true}}}`, 0, 3, "(300 of today's 300 units used)"},
+		"null":                 {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":null}}}`, 0, 3, "(300 of today's 300 units used)"},
+		"object":               {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":{}}}}`, 0, 3, "(300 of today's 300 units used)"},
+		"array":                {`{"install":{"socket":{"prefetch_daily_units":300,"sas_reserve_units":[100]}}}`, 0, 3, "(300 of today's 300 units used)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDesk(t)
+			d.configure(one.config)
+			if got := d.prefetchQuota(false).sasReserve; got != one.reserve {
+				t.Fatalf("reserve = %d, want %d", got, one.reserve)
+			}
+			d.prefetches("900", rows(row("p1", "1.0.0", "0.9", 5), row("p2", "1.0.0", "0.9", 5), row("p3", "1.0.0", "0.9", 5)))
+			var last string
+			for i := 1; i <= 3; i++ {
+				dir := "p" + strconv.Itoa(i)
+				d.write(dir+"/package-lock.json", npmLock(npmjs(dir, "1.0.0")))
+				code, _, said := d.run(d.Prefetch, d.path(dir))
+				if code != 0 {
+					t.Fatalf("run %d exit %d: %s", i, code, said)
+				}
+				last = said
+			}
+			if got := len(d.batches()); got != one.calls {
+				t.Errorf("%d calls, want %d (last: %s)", got, one.calls, last)
+			}
+			if !strings.Contains(last, one.want) {
+				t.Errorf("last line %q missing %q", last, one.want)
+			}
+		})
 	}
 }

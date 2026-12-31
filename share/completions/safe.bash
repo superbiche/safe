@@ -42,7 +42,7 @@ _safe() {
             socket-prefetch) files=1 ;;
             sas|relais)
               if (( COMP_CWORD == 3 )); then
-                if [[ ${COMP_WORDS[2]} == sas ]]; then words="collect pack supplement keygen sign verify installed"
+                if [[ ${COMP_WORDS[2]} == sas ]]; then words="collect probe unavailable pack supplement keygen sign verify installed"
                 else words="inventory watch select plan"; fi
               elif [[ $prev == --ecosystem ]]; then words="npm composer"
               elif [[ $prev == --profile ]]; then words="production production-legacy-peers"
@@ -52,6 +52,7 @@ _safe() {
               else
                 case "${COMP_WORDS[3]}" in
                   collect) words="--watch --archives --socket" ;;
+                  probe|unavailable) words="--watch" ;;
                   pack) words="--watch --out-dir" ;;
                   supplement) words="--watch --input --socket" ;;
                   keygen) words="--out" ;;

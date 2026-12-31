@@ -75,6 +75,16 @@ jq 'del(.packages[0]["notification-url"])' 1.1.0/composer.lock > ambiguous.lock
 reject relais watch --project 1.0.0 --ecosystem composer --head ambiguous.lock
 echo "ok - local watch draft from both locks contains only the two exact public releases"
 sas keygen --out signing > key-info.json
+reject sas probe --watch draft.json
+reject sas unavailable --watch draft.json
+reject sas probe --watch watch.json --socket prefetch
+reject sas unavailable --watch watch.json --input observation.json
+sas unavailable --watch watch.json > interrupted.json 2> interrupted.log
+grep -q 'measured 0 of 2' interrupted.log
+jq -e 'all(.results[]; .artifact==null and .signals==null and .gap=="release_unavailable_or_unverified")' interrupted.json >/dev/null
+sas sign --watch watch.json --input interrupted.json --key signing/private.pem > interrupted.signed
+sas verify --bundle interrupted.signed --trust signing/public.pem | jq -e '.availability=="none" and .observed==0' >/dev/null
+echo "ok - interrupted collection produces a signed gap offline and a local draft cannot trigger a probe"
 (
   # shellcheck source=share/completions/safe.bash
   . "$ROOT/share/completions/safe.bash"

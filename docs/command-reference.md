@@ -128,6 +128,7 @@ subcommands and their input flags. Check `capabilities --json` for `sas`
 and `relais` before using them on a machine that may run an older release.
 For split collection, check `sas.supplement` on the scanner as well.
 Check `sas.pack` on the Linux host preparing a disposable collector.
+Check `sas.probe` and `sas.unavailable` on a watch producer.
 The `sas.npm-optionals` capability means the host understands companion
 packages in an npm watch. It is a watch format feature.
 Check `sas.installed` for offline comparison of installed manifests
@@ -145,6 +146,8 @@ safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [
 safe audit tools-scan [--publish [--out <file>]] [--host <name>]
 safe audit socket-prefetch [<project>...]
 safe audit sas collect --watch <public-list> [--archives <composer-dir>] [--socket prefetch]
+safe audit sas probe --watch <public-list>
+safe audit sas unavailable --watch <public-list>
 safe audit sas pack --watch <public-list> --out-dir <private-dir>
 safe audit sas supplement --watch <public-list> --input <trusted-observation> [--socket prefetch]
 safe audit sas keygen --out <new-directory>

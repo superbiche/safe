@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added `safe audit sas probe` for change detection on an approved public
+  list and `safe audit sas unavailable` to record a failed collection.
+  The offline signer can publish that failure to supersede an earlier
+  success. Neither command grants installation or changes the cooldown.
+- Added opt-in `install.socket.sas_reserve_units` (default `0`, bounded by
+  `install.socket.prefetch_daily_units`) so ordinary `safe audit socket-prefetch`
+  holds back unspent reserved units within the daily prefetch budget for
+  explicit Sas `--socket prefetch` runs without adding extra quota or
+  double-reserving units Sas has already spent.
+
 ## 2.2.0 - 2026-12-31
 
 - Sas mirrors now follow revised announcements and actual disclosures

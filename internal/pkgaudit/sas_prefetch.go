@@ -18,8 +18,10 @@ const sasUnscoredRetry = 15 * time.Minute
 
 // SasPrefetch scores exact public npm identities with Socket ahead of
 // SasSignals, which itself reads the local cache and asks nothing. It is for a
-// caller whose operator asked for it: it spends units of Socket's quota, those
-// of the daily prefetch, with the same budget, reserve and state.
+// caller whose operator asked for it: it spends units of Socket's quota within
+// the daily prefetch budget, using the same state, cross-process lock and
+// hourly reserve, and may spend units held back from ordinary socket-prefetch
+// by install.socket.sas_reserve_units as well as any unused daily units.
 //
 // The identities come first to last in the order of items. A score of this
 // machine that SasSignals would still accept is not read again, and a package
@@ -70,10 +72,10 @@ func (a *Auditor) SasPrefetch(ctx context.Context, ecosystem string, items []cid
 	if off != "" {
 		return "socket prefetch: nothing asked: " + off, nil
 	}
-	budget := a.prefetchBudget()
+	quota := a.prefetchQuota(true)
 	life := a.scores().life
 	pace := prefetchPace{fresh: min(sasSocketMaxAge, life), retry: min(sasUnscoredRetry, life)}
-	spent := a.askDue(due, budget, pace)
+	spent := a.askDue(due, quota, pace)
 	if err := runCtx.Err(); err != nil {
 		return "", err
 	}
@@ -90,7 +92,7 @@ func (a *Auditor) SasPrefetch(ctx context.Context, ecosystem string, items []cid
 		}
 	}
 	line := fmt.Sprintf("socket prefetch: %d of %d package(s) have a recent score, %d scored now, %d known malware (%d of today's %d units used)",
-		recent, len(items), spent.scored, malware, spent.units, budget)
+		recent, len(items), spent.scored, malware, spent.units, quota.daily)
 	if spent.stopped != "" {
 		line += "; it stopped: " + spent.stopped
 	} else if spent.left > 0 {

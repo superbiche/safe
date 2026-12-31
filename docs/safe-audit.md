@@ -41,7 +41,8 @@ The capability response has four groups.
 - `sas` includes `pack` to prepare a Linux collector, `supplement` to
   complete its observation and `npm-optionals` for watches with explicit
   platform packages. `installed` compares those packages with local npm
-  manifests without starting the tool.
+  manifests without starting the tool. `probe` checks public metadata for
+  changes and `unavailable` records a failed collection offline.
 
 ## Public qualification and local maintenance
 
@@ -1370,8 +1371,18 @@ Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
 - **What it costs.** One call scores up to 1,024 packages for 100 units of the
   quota, like a call for one package. `install.socket.prefetch_daily_units` limits
   a day ([configuration](configuration.md)). Both Sas commands share
-  this limit with the daily job on the same host. Each reserves units
-  under the same local lock before a batch.
+  this limit with the daily job on the same host. Opt-in
+  `install.socket.sas_reserve_units` (default `0`, bounded by
+  `prefetch_daily_units`) holds back unspent reserved units from ordinary
+  `socket-prefetch` for explicit Sas `--socket prefetch` runs. Once Sas has
+  spent the reserve it can still use any remaining daily units. Both keep
+  the 200-unit hourly quota reserve. Each reserves units
+  under the same local lock before a batch, updating the day's total and Sas
+  counts atomically in `socket-prefetch.json` (which remains readable by older
+  releases) and releasing a reservation if the hourly quota check denies it.
+  An older writer preserves the total but drops the Sas share. After a
+  downgrade, ordinary prefetch can therefore hold back the reserve again
+  until the next day. The daily limit still applies.
   If another run is still busy or the spending record cannot be read or
   saved, the summary identifies the interruption. No unaccounted scoring
   call is made. Check the cache directory and preserve the day's count
