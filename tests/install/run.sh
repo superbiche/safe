@@ -1454,9 +1454,22 @@ run_zsh() {
       bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${answers_file}"'"' bash "${CASE_SHELL[@]}")
     command_text="$(capture_stderr "$command_text" "$ERR_FILE")"
     if [[ -n "${LANE_PTY_DELAY:-}" ]]; then
-      # the operator answers late: the answers arrive after LANE_PTY_DELAY seconds
+      # Start the delay at the prompt. Starting it at process launch can
+      # queue the reply before the evidence clock starts on a busy host.
       runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE
-        bash -c '(sleep "$1"; cat "$2") | python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:3}"' bash "${LANE_PTY_DELAY}" "${answers_file}" "${CASE_SHELL[@]}")
+        bash -o pipefail -c '
+          (
+            until grep -Fq "override deliberately?" "$3"; do
+              if (( SECONDS >= 30 )); then
+                echo "timed out waiting for the test prompt" >&2
+                cat "$2"
+                exit 1
+              fi
+              sleep 0.05
+            done
+            sleep "$1" && cat "$2"
+          ) | python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "${@:4}"
+        ' bash "${LANE_PTY_DELAY}" "${answers_file}" "${OUT_FILE}" "${CASE_SHELL[@]}")
     fi
     if [[ "${LANE_PTY_HOLD:-0}" == 1 ]]; then
       # the terminal stays open and gives no answer (no end of input): a prompt waits until it is cancelled
