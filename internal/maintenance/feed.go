@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/superbiche/safe/internal/auditfiles"
 	"github.com/superbiche/safe/internal/cidelta"
@@ -26,6 +27,9 @@ var (
 	errFeedLimit      = errors.New("Sas mirror exceeds 512 entries or 128 MiB, keep a smaller active mirror")
 	errFeedHistory    = errors.New("cannot establish the last local Sas observation, check the private data directory")
 	errFeedOlder      = errors.New("Sas mirror is older than its last local observation or conflicts with it, refresh the mirror")
+	errFeedChanged    = errors.New("Sas mirror changed while reading it, retry")
+	errFeedFuture     = errors.New("Sas mirror is ahead of this clock, check both clocks and retry")
+	errFeedExpired    = errors.New("Sas mirror has expired, refresh the mirror")
 )
 
 // Explicit single observations and a watch-scoped feed are distinct inputs.
@@ -45,8 +49,16 @@ func (o options) observationSource(allowMissing bool) error {
 
 func observationGap(err error) string {
 	switch {
-	case errors.Is(err, errFeedOlder):
+	case errors.Is(err, errFeedOlder), errors.Is(err, sas.ErrFeedConflict):
 		return "sas_mirror_rollback_or_conflict"
+	case errors.Is(err, sas.ErrFeedNoMatch):
+		return "sas_mirror_no_match"
+	case errors.Is(err, errFeedChanged):
+		return "sas_mirror_changed_retry"
+	case errors.Is(err, errFeedFuture):
+		return "sas_mirror_ahead_of_clock"
+	case errors.Is(err, errFeedExpired):
+		return "sas_mirror_expired"
 	case errors.Is(err, errFeedHistory):
 		return "sas_mirror_history_unavailable"
 	case errors.Is(err, errFeedLimit):
@@ -63,6 +75,15 @@ func observationGap(err error) string {
 func readMirror(ctx context.Context, dir string, visit func([]byte) bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	// A terminal slash or /. causes lstat to follow the last component.
+	// Do not clean through ".." across a symlink in a trusted parent.
+	for {
+		dir = strings.TrimRight(dir, "/")
+		if !strings.HasSuffix(dir, "/.") {
+			break
+		}
+		dir = strings.TrimSuffix(dir, "/.")
 	}
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() {
@@ -123,7 +144,7 @@ func readMirror(ctx context.Context, dir string, visit func([]byte) bool) error 
 	// incomplete listing. Ask for a retry instead of certifying that view.
 	after, err := os.Lstat(dir)
 	if err != nil || !os.SameFile(info, after) || !info.ModTime().Equal(after.ModTime()) {
-		return errors.New("Sas mirror changed while reading it, retry")
+		return errFeedChanged
 	}
 	return ctx.Err()
 }
@@ -140,15 +161,32 @@ func (r Runner) fromFeed(ctx context.Context, o options, pub ed25519.PublicKey) 
 			yield(nil, failure)
 		}
 	}
-	v, err := sas.Newest(records, w, pub, runtime.GOOS+"/"+runtime.GOARCH, r.Origin.Clock(), r.Origin.Public)
+	now := r.Origin.Clock()
+	v, err := sas.Newest(records, w, pub, runtime.GOOS+"/"+runtime.GOARCH, now, r.Origin.Public)
 	if failure != nil {
 		return sas.Verified{}, failure
 	}
-	if err != nil {
+	var timing *sas.FeedTimeError
+	if err != nil && !errors.As(err, &timing) {
 		return sas.Verified{}, err
 	}
-	if err = r.remember(ctx, w, v); err != nil {
+	start, end := v.CollectionTimes()
+	next := feedObservation{SchemaVersion: 1, StartedAt: start, EvaluatedAt: end, Digest: v.Digest()}
+	if timing != nil {
+		next.StartedAt, next.EvaluatedAt, next.Digest = timing.StartedAt, timing.EvaluatedAt, timing.Digest
+		if timing.Future {
+			next.AheadAt = now.UTC().Format(time.RFC3339)
+		}
+	}
+	expired := timing != nil && !timing.Future
+	if err = r.remember(ctx, w, sas.Digest(pub), next, expired); err != nil {
 		return sas.Verified{}, err
+	}
+	if expired {
+		return sas.Verified{}, errFeedExpired
+	}
+	if timing != nil {
+		return sas.Verified{}, errFeedFuture
 	}
 	if err = v.CheckTime(r.Origin.Clock(), ""); err != nil {
 		return sas.Verified{}, err
@@ -164,15 +202,54 @@ type feedObservation struct {
 	StartedAt     string `json:"started_at"`
 	EvaluatedAt   string `json:"evaluated_at"`
 	Digest        string `json:"snapshot_sha256"`
+	AheadAt       string `json:"ahead_at,omitempty"`
 }
 
 func (m feedObservation) valid(scope string) bool {
 	started, e1 := cidelta.ParseUTCInstant(m.StartedAt)
 	checked, e2 := cidelta.ParseUTCInstant(m.EvaluatedAt)
-	return m.SchemaVersion == 1 && m.Scope == scope && e1 == nil && e2 == nil && !started.After(checked) && inventoryDigest.MatchString(m.Digest)
+	if m.AheadAt != "" {
+		at, err := cidelta.ParseUTCInstant(m.AheadAt)
+		if err != nil || !at.Before(checked) {
+			return false
+		}
+	}
+	return m.SchemaVersion == 1 && m.Scope == scope && e1 == nil && e2 == nil && !started.After(checked) && checked.Before(started.Add(sas.Lifetime)) && inventoryDigest.MatchString(m.Digest)
 }
 
-func (r Runner) remember(ctx context.Context, w sas.Watch, v sas.Verified) error {
+// A badly dated report must not pin the mirror for years. Recovery needs
+// a genuinely new, current observation after everything that could have
+// been usable when we saw the future signature has expired. Never relax
+// a position that has supplied verified evidence.
+func (m feedObservation) clockRecovered(next feedObservation, now time.Time) bool {
+	if m.AheadAt == "" || next.AheadAt != "" || next.StartedAt <= m.AheadAt {
+		return false
+	}
+	seen, _ := cidelta.ParseUTCInstant(m.AheadAt)
+	until := seen.Add(sas.Lifetime)
+	ahead, _ := cidelta.ParseUTCInstant(m.StartedAt)
+	return ahead.After(until) && !now.Before(until) && next.current(now)
+}
+
+func (m feedObservation) current(now time.Time) bool {
+	started, err := cidelta.ParseUTCInstant(m.StartedAt)
+	return err == nil && now.Before(started.Add(sas.Lifetime)) && now.UTC().Format(time.RFC3339) >= m.EvaluatedAt
+}
+
+func (m feedObservation) newerThan(prior feedObservation) bool {
+	return m.StartedAt > prior.StartedAt || m.StartedAt == prior.StartedAt && m.EvaluatedAt > prior.EvaluatedAt
+}
+
+// Keep the start of the last usable collection as a lower bound even if
+// the reader's clock went backwards before it saw a future-dated report.
+func (m feedObservation) recoveryFloor() string {
+	if m.AheadAt != "" {
+		return min(m.AheadAt, m.StartedAt)
+	}
+	return m.StartedAt
+}
+
+func (r Runner) remember(ctx context.Context, w sas.Watch, key string, next feedObservation, expired bool) error {
 	data := r.Host.Roots.Data
 	if err := ctx.Err(); err != nil {
 		return err
@@ -180,11 +257,22 @@ func (r Runner) remember(ctx context.Context, w sas.Watch, v sas.Verified) error
 	scope, err := json.Marshal(struct {
 		Key   string
 		Watch sas.Watch
-	}{v.KeyID(), w})
-	if err != nil || data == "" || os.MkdirAll(data, 0700) != nil {
+	}{key, w})
+	if err != nil || data == "" {
 		return errFeedHistory
 	}
-	root, err := privateDirectory(filepath.Join(data, "sas-feeds"), "Sas mirror history")
+	path := filepath.Join(data, "sas-feeds")
+	if expired {
+		// Report a rollback even when the previous generation has expired.
+		// A first encounter with expired history creates no state.
+		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+			return nil
+		}
+	}
+	if os.MkdirAll(data, 0700) != nil {
+		return errFeedHistory
+	}
+	root, err := privateDirectory(path, "Sas mirror history")
 	if err != nil {
 		return errFeedHistory
 	}
@@ -200,11 +288,8 @@ func (r Runner) remember(ctx context.Context, w sas.Watch, v sas.Verified) error
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if err = v.CheckTime(r.Origin.Clock(), ""); err != nil {
-		return err
-	}
-	start, end := v.CollectionTimes()
-	next := feedObservation{1, sas.Digest(scope), start, end, v.Digest()}
+	now := r.Origin.Clock()
+	next.Scope = sas.Digest(scope)
 	name := next.Scope + ".json"
 	if _, err = root.Lstat(name); !errors.Is(err, os.ErrNotExist) {
 		raw, readErr := readAt(root, name, 4096, true)
@@ -212,12 +297,26 @@ func (r Runner) remember(ctx context.Context, w sas.Watch, v sas.Verified) error
 		if err != nil || readErr != nil || sas.Decode(raw, &prior) != nil || !prior.valid(next.Scope) {
 			return errFeedHistory
 		}
-		if prior == next {
-			return nil
-		}
-		if start < prior.StartedAt || start == prior.StartedAt && end <= prior.EvaluatedAt {
+		if prior.Digest == next.Digest {
+			if prior.StartedAt != next.StartedAt || prior.EvaluatedAt != next.EvaluatedAt {
+				return errFeedHistory
+			}
+			// Never extend a hold or turn a verified result into a temporary one.
+			if prior.AheadAt == "" || next.AheadAt != "" {
+				return nil
+			}
+		} else if !next.newerThan(prior) && (expired || !prior.clockRecovered(next, now)) {
 			return errFeedOlder
 		}
+		if next.AheadAt != "" {
+			next.AheadAt = max(next.AheadAt, prior.recoveryFloor())
+		}
+	}
+	if expired {
+		return nil
+	}
+	if !next.valid(next.Scope) {
+		return errFeedHistory
 	}
 	raw, err := json.Marshal(next)
 	if err != nil {

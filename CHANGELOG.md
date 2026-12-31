@@ -5,8 +5,9 @@
 - `safe audit sas verify` and `safe audit relais select` and `plan` accept
   `--feed DIR --watch FILE --trust KEY`. Hosts read the newest signed
   observation for their exact watch from a local mirror. A newer outage
-  supersedes earlier results. The host remembers the latest verified
-  collection for each key and watch to detect a rollback.
+  supersedes earlier results. The host remembers the latest authenticated
+  collection for each key and watch to detect rollback, even when clock
+  skew prevents immediate use of a newer result.
 
 - `safe audit relais inventory --profile production` measures npm
   `--omit=dev` and Composer `--no-dev` installations. Relais checks the

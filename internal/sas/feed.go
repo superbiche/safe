@@ -14,9 +14,20 @@ var (
 	errFeedRead     = errors.New("cannot read every record of the Sas feed")
 	errFeedRecord   = errors.New("the Sas feed contains an invalid record or an unexpected signer")
 	errFeedTimes    = errors.New("a matching Sas observation has invalid collection times")
-	errFeedNoMatch  = errors.New("no Sas observation matches this watch and platform")
-	errFeedConflict = errors.New("conflicting Sas observations share the newest collection times")
+	ErrFeedNoMatch  = errors.New("no Sas observation matches this watch and platform")
+	ErrFeedConflict = errors.New("conflicting Sas observations share the newest collection times")
 )
+
+// FeedTimeError identifies a signed result that passed every other check.
+// Its position can prevent rollback. No caller receives its evidence.
+type FeedTimeError struct {
+	StartedAt, EvaluatedAt, Digest string
+	Future                         bool
+	cause                          error
+}
+
+func (e *FeedTimeError) Error() string { return e.cause.Error() }
+func (e *FeedTimeError) Unwrap() error { return e.cause }
 
 // Newest selects the current observation of one approved watch from a feed
 // with a single signer. Every record must be authentic, including history and
@@ -64,12 +75,19 @@ func Newest(records iter.Seq2[[]byte, error], w Watch, key ed25519.PublicKey, pl
 		}
 	}
 	if newest.digest == "" {
-		return Verified{}, errFeedNoMatch
+		return Verified{}, ErrFeedNoMatch
 	}
 	if conflict {
-		return Verified{}, errFeedConflict
+		return Verified{}, ErrFeedConflict
 	}
 	if err := newest.snapshot.Validate(now, public); err != nil {
+		s := newest.snapshot
+		// In particular, do not advance history on an unsupported policy,
+		// broken evidence, or invalid timestamps, even with a valid signature.
+		at, clockErr := cidelta.ParseUTCInstant(s.EvaluatedAt)
+		if clockErr == nil && s.Validate(at, public) == nil {
+			return Verified{}, &FeedTimeError{StartedAt: s.StartedAt, EvaluatedAt: s.EvaluatedAt, Digest: newest.digest, Future: at.After(now), cause: err}
+		}
 		return Verified{}, err
 	}
 	return newest, nil

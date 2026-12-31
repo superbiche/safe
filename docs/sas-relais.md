@@ -184,9 +184,11 @@ or skipped coverage. A measured archive can still lack scanner results.
 
 The signer can publish multiple results to one directory with `--out-dir`.
 Copy the completed `<bundle_sha256>.dsse.json` files unchanged to a
-local mirror, using a staging name and atomic rename for each transfer.
-Keep a separate mirror for each signing key. Provision the approved
-watchlist and public key independently of this directory and the project.
+local mirror, using a staging name such as `.transfer-123` and atomic
+rename for each transfer. A staging name must not end in `.dsse.json`.
+Keep a separate mirror for each signing key and incompatible schema.
+Provision the approved watchlist and public key independently of this
+directory and the project.
 The consumer reads local files only. It never needs the signing key.
 
 ```bash
@@ -208,14 +210,30 @@ the newest pair of timestamps prevent selection. File order and modification
 times have no bearing on the result.
 
 An outage or a late publication can be the latest result. A host never
-falls back to an earlier success. It stores a private record of the
-verified timestamps and snapshot digest under `sas-feeds/` in safe's data
-directory, indexed by signing key and watch. An older copy, or different
-content at the same timestamps, produces `sas_mirror_rollback_or_conflict`
-in Relais. Refresh the mirror from the signer. An unreadable history needs
-repair from a trusted copy. A first observation, a new key or a changed
-watch cannot detect a newer result withheld by the distributor. Expiry
-and rechecks after disclosure always apply.
+falls back to an earlier success. Successful feed reads, including
+`sas verify`, record signed timestamps and a snapshot digest under `sas-feeds/` in
+safe's private data directory. All directories used with the same signing
+key and watch share that history. Inspecting the signer's output this way
+can put a lagging mirror behind. For a single file use `--bundle`.
+
+A matching report dated ahead of the local clock is unusable
+(`sas_mirror_ahead_of_clock`). Once its
+signature, contents and scope check out, the reader remembers its position
+so removing it cannot restore an older success. Check both clocks and
+retry. If a broken signer dates the start more than six hours ahead, remove
+that report from the active mirror and publish a fresh one with the clock
+corrected. After a full six-hour lifetime, a valid collection started
+after the refusal and the last usable collection can recover the mirror.
+Reading the same future report again does not restart this interval.
+
+Relais reports `sas_mirror_rollback_or_conflict` for an older copy or
+different content at the same timestamps. Retry after sync if another
+reader already received a later report, or if you see
+`sas_mirror_changed_retry`. Refresh from the signer on `sas_mirror_expired`
+or `sas_mirror_no_match`. An unreadable history needs repair from a trusted
+copy. A first observation, a new key or a changed watch cannot detect a
+newer result withheld by the distributor. Expiry and rechecks after
+disclosure always apply.
 
 Keep the active mirror within 512 directory entries and 128 MiB of signed
 files. Archive history elsewhere. The reader rejects damaged publications

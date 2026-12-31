@@ -150,16 +150,16 @@ func TestNewestSelection(t *testing.T) {
 		{name: "later evaluation wins", records: []Snapshot{down, longer}, want: longer},
 		{name: "start precedes evaluation", records: []Snapshot{at(s, hour(-3), 170*time.Minute), down}, want: down},
 		{name: "identical retry", records: []Snapshot{full, down, down}, want: down},
-		{name: "conflict", records: []Snapshot{full, down, at(s, hour(-1), time.Minute)}, err: errFeedConflict.Error()},
-		{name: "conflict and retry", records: []Snapshot{down, at(s, hour(-1), time.Minute), down}, err: errFeedConflict.Error()},
+		{name: "conflict", records: []Snapshot{full, down, at(s, hour(-1), time.Minute)}, err: ErrFeedConflict.Error()},
+		{name: "conflict and retry", records: []Snapshot{down, at(s, hour(-1), time.Minute), down}, err: ErrFeedConflict.Error()},
 		{name: "older conflict", records: []Snapshot{full, outage(full), down}, want: down},
 		{name: "expired history", records: []Snapshot{expired, oldPolicy, full}, want: full},
 		{name: "only expired", records: []Snapshot{expired}, err: stale},
 		{name: "future", records: []Snapshot{full, future}, err: stale},
 		{name: "evaluated in the future", records: []Snapshot{full, unfinished}, err: stale},
 		{name: "unknown policy", records: []Snapshot{full, unknown}, err: "unsupported Sas policy"},
-		{name: "no match", records: unrelated[:4], err: errFeedNoMatch.Error()},
-		{name: "empty", err: errFeedNoMatch.Error()},
+		{name: "no match", records: unrelated[:4], err: ErrFeedNoMatch.Error()},
+		{name: "empty", err: ErrFeedNoMatch.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var records [][]byte
@@ -201,7 +201,7 @@ func TestNewestSelection(t *testing.T) {
 		}
 	}
 	// The platform is an independent argument, not only a field of the watch.
-	if _, err := Newest(feed(seal(t, full, priv)), w, pub, "linux/arm64", instant, allowed); !errors.Is(err, errFeedNoMatch) {
+	if _, err := Newest(feed(seal(t, full, priv)), w, pub, "linux/arm64", instant, allowed); !errors.Is(err, ErrFeedNoMatch) {
 		t.Fatal(err)
 	}
 }
@@ -314,5 +314,38 @@ func TestNewestCurrentPrivatePolicy(t *testing.T) {
 	mine.Results = mine.Results[:1]
 	if _, err := Newest(feed(seal(t, other, priv), seal(t, mine, priv)), only, pub, platform, instant, protected); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNewestExposesOnlyAuthenticatedPositionsOnClockFailure(t *testing.T) {
+	pub, priv := testKey(t)
+	w, s := feedExample(t)
+	future := at(s, instant.Add(time.Minute), time.Second)
+	body := seal(t, future, priv)
+	v, err := Newest(feed(body), w, pub, platform, instant, allowed)
+	var declined *FeedTimeError
+	if v.Digest() != "" || !errors.As(err, &declined) || !declined.Future || declined.StartedAt != future.StartedAt || declined.EvaluatedAt != future.EvaluatedAt {
+		t.Fatal("clock error lacks a position or exposes evidence", err)
+	}
+	accepted, err := Verify(body, pub, platform, instant.Add(2*time.Minute), allowed)
+	if err != nil || accepted.Digest() != declined.Digest {
+		t.Fatal("wrong position", err)
+	}
+	badPolicy := future
+	badPolicy.PolicyVersion = "unsupported"
+	invalid := future
+	invalid.ExpiresAt = timestamp(instant.Add(7 * time.Hour))
+	for _, other := range []Snapshot{badPolicy, invalid} {
+		if _, err := Newest(feed(seal(t, other, priv)), w, pub, platform, instant, allowed); err == nil || errors.As(err, &declined) {
+			t.Fatal("invalid contents advanced the position", err)
+		}
+	}
+	for _, records := range [][][]byte{{body, []byte("malformed")}, {body, seal(t, outage(future), priv)}} {
+		if _, err := Newest(feed(records...), w, pub, platform, instant, allowed); err == nil || errors.As(err, &declined) {
+			t.Fatal("invalid or conflicting feed advanced the position", err)
+		}
+	}
+	if _, err := Newest(feed(body), w, pub, platform, instant, func(string, string) bool { return false }); err == nil || errors.As(err, &declined) {
+		t.Fatal("protected name advanced the position", err)
 	}
 }

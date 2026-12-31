@@ -273,8 +273,8 @@ func TestMirrorBoundsAndInterruption(t *testing.T) {
 			t.Fatal(err)
 		}
 		return true
-	}); err == nil {
-		t.Fatal("accepted a rotating directory")
+	}); !errors.Is(err, errFeedChanged) || observationGap(err) != "sas_mirror_changed_retry" {
+		t.Fatal("rotation must request a retry", err)
 	}
 	if err := os.Rename(original+".moved", original); err != nil {
 		t.Fatal(err)
@@ -287,5 +287,146 @@ func TestMirrorBoundsAndInterruption(t *testing.T) {
 	}
 	if got := e.expect(relais.StatusIncomplete); !slices.Contains(got.Coverage, "sas_mirror_limit_exceeded") {
 		t.Fatal(got)
+	}
+}
+
+func TestMirrorSkewCannotHideANewerOutage(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprintf("success-already-seen=%v", first), func(t *testing.T) {
+			e := setup(t)
+			old, fresh := e.dir+"/good", e.dir+"/outage"
+			prior := e.publishSnapshot(old, false)
+			args := e.useMirror(old)
+			if first {
+				e.run("sas verify", args...)
+			}
+			e.now = e.now.Add(time.Minute)
+			e.collect()
+			e.publishSnapshot(fresh, true)
+			later := e.useMirror(fresh)
+			e.now = e.now.Add(-30 * time.Second)
+			if _, err := e.runner.execute(t.Context(), "sas verify", later); err == nil {
+				t.Fatal("accepted future evidence")
+			}
+			e.useMirror(old)
+			if _, err := e.runner.execute(t.Context(), "sas verify", args); !errors.Is(err, errFeedOlder) {
+				t.Errorf("withheld newer outage after skew: %v", err)
+			}
+			if got := e.plan(); got.Status != relais.StatusIncomplete || got.State != relais.StateOpen || !slices.Contains(got.Reasons, "sas_mirror_rollback_or_conflict") {
+				t.Errorf("rollback restored a proposal: %s %s %v", got.Status, got.State, got.Reasons)
+			}
+			e.run("sas verify", "--bundle", prior, "--trust", e.args["trust"])
+			e.now = e.now.Add(30 * time.Second)
+			if got := e.run("sas verify", later...).(sas.Report); got.Observed != 3 {
+				t.Fatal("did not recover at the signed time", got.Observed)
+			}
+			if _, err := e.runner.execute(t.Context(), "sas verify", args); !errors.Is(err, errFeedOlder) {
+				t.Fatal("restored older evidence after clock caught up", err)
+			}
+		})
+	}
+}
+
+func TestMirrorBadSignerClockCannotPoisonTheNextWindow(t *testing.T) {
+	e := setup(t)
+	old, broken, corrected := e.dir+"/old", e.dir+"/broken", e.dir+"/corrected"
+	e.publishSnapshot(old, false)
+	first := e.useMirror(old)
+	e.run("sas verify", first...)
+	seen := e.now
+	e.now = seen.Add(365 * 24 * time.Hour)
+	e.collect()
+	e.publishSnapshot(broken, true)
+	ahead := e.useMirror(broken)
+	e.now = seen
+	if _, err := e.runner.execute(t.Context(), "sas verify", ahead); err == nil {
+		t.Fatal("accepted a signer dated next year")
+	}
+	if _, err := e.runner.execute(t.Context(), "sas verify", first); !errors.Is(err, errFeedOlder) {
+		t.Error("revived an old success", err)
+	}
+	e.now = seen.Add(sas.Lifetime - time.Second)
+	if _, err := e.runner.execute(t.Context(), "sas verify", ahead); err == nil {
+		t.Fatal("future report became usable")
+	}
+	e.collect()
+	e.publishSnapshot(corrected, false)
+	fixed := e.useMirror(corrected)
+	if _, err := e.runner.execute(t.Context(), "sas verify", fixed); !errors.Is(err, errFeedOlder) {
+		t.Error("cleared a time barrier early", err)
+	}
+	// A repeat of the same bad timestamp cannot restart the wait.
+	e.now = seen.Add(sas.Lifetime)
+	e.run("sas verify", fixed...)
+}
+
+func TestMirrorPathAndGapDiagnostics(t *testing.T) {
+	e := setup(t)
+	dir := e.dir + "/mirror"
+	file := e.publishSnapshot(dir, false)
+	e.useMirror(dir)
+	e.expect(relais.StatusReady)
+	for _, name := range []string{"link", "link/", "link//", "link/./"} {
+		if name == "link" {
+			if err := os.Symlink(dir, e.dir+"/link"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		args := e.useMirror(e.dir + "/" + name)
+		if _, err := e.runner.execute(t.Context(), "sas verify", args); !errors.Is(err, errFeedUnreadable) {
+			t.Errorf("mirror path %q accepted: %v", name, err)
+		}
+	}
+	e.useMirror(dir + "//")
+	e.expect(relais.StatusReady)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.expect(relais.StatusIncomplete); !slices.Contains(got.Reasons, "sas_mirror_no_match") {
+		t.Errorf("no diagnosis after emptying a mirror: %v", got.Reasons)
+	}
+}
+
+func TestMirrorClockRepairCannotLowerAVerifiedPosition(t *testing.T) {
+	e := setup(t)
+	seen := e.now
+	publish := func(name string, at time.Time, gap bool) []string {
+		e.now = at
+		e.collect()
+		dir := e.dir + "/" + name
+		e.publishSnapshot(dir, gap)
+		return e.useMirror(dir)
+	}
+	// A verified outage was seen before the host's clock was set back.
+	used := publish("verified", seen.Add(24*time.Hour), true)
+	e.run("sas verify", used...)
+	bad := publish("badclock", seen.Add(365*24*time.Hour), true)
+	e.now = seen
+	if _, err := e.runner.execute(t.Context(), "sas verify", bad); err == nil {
+		t.Fatal("accepted future evidence")
+	}
+	old := publish("old", seen.Add(7*time.Hour), false)
+	if _, err := e.runner.execute(t.Context(), "sas verify", old); !errors.Is(err, errFeedOlder) {
+		t.Fatalf("lowered verified position after a clock correction: %v", err)
+	}
+	e.run("sas verify", publish("current", seen.Add(31*time.Hour), false)...)
+}
+
+func TestMirrorDistinguishesExpirationFromAnExpiredRollback(t *testing.T) {
+	e := setup(t)
+	old, fresh := e.dir+"/old", e.dir+"/more-recent"
+	e.publishSnapshot(old, false)
+	earlier := e.useMirror(old)
+	e.now = e.now.Add(time.Minute)
+	e.collect()
+	e.publishSnapshot(fresh, true)
+	later := e.useMirror(fresh)
+	e.run("sas verify", later...)
+	e.now = e.now.Add(sas.Lifetime)
+	if _, err := e.runner.execute(t.Context(), "sas verify", earlier); !errors.Is(err, errFeedOlder) {
+		t.Fatalf("expired rollback: %v", err)
+	}
+	if got := e.expect(relais.StatusIncomplete); !slices.Contains(got.Reasons, "sas_mirror_expired") {
+		t.Fatal(got.Reasons)
 	}
 }
