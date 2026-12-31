@@ -38,6 +38,7 @@ const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosyst
            [--bundle <signed.json> --trust <trusted-public.pem>]
            [--archives <local-composer-dir>]
            [--service <deployed-dir> --smoke <trusted-smoke.json>]
+           [--events <response.json> [--mitigation <evidence-file>]]
 
 Offline observation only. Retain the inventory with the deployment record.
 With no fix or missing evidence, the response clock and mitigation still apply.
@@ -224,12 +225,15 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		}
 		return r.inventory(o["project"], o["ecosystem"])
 	case "relais plan":
-		o, err := parse(args, "project policy", "head baseline bundle trust service smoke archives")
+		o, err := parse(args, "project policy", "head baseline bundle trust service smoke archives events mitigation")
 		if err != nil {
 			return nil, err
 		}
 		if (o["bundle"] == "") != (o["trust"] == "") || (o["service"] == "") != (o["smoke"] == "") {
 			return nil, errors.New("pair bundle with trust and service with smoke")
+		}
+		if o["mitigation"] != "" && o["events"] == "" {
+			return nil, errors.New("provide a trusted event record with mitigation evidence")
 		}
 		return r.plan(o)
 	}

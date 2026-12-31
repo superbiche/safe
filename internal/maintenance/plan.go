@@ -36,15 +36,16 @@ func (r Runner) inventory(dir, eco string) (reuse.Resident, error) {
 
 type decision struct {
 	relais.Report
-	Resident   *reuse.Resident `json:"resident,omitempty"`
-	Baseline   string          `json:"baseline"`
-	KeyID      string          `json:"key_id,omitempty"`
-	Snapshot   string          `json:"snapshot_sha256,omitempty"`
-	BaseSHA256 string          `json:"base_sha256,omitempty"`
-	HeadSHA256 string          `json:"head_sha256,omitempty"`
-	Coverage   []string        `json:"coverage_gaps"`
-	Prompts    int             `json:"observer_prompts"`
-	Staged     int             `json:"staged_occurrences"`
+	Resident     *reuse.Resident     `json:"resident,omitempty"`
+	Baseline     string              `json:"baseline"`
+	KeyID        string              `json:"key_id,omitempty"`
+	Snapshot     string              `json:"snapshot_sha256,omitempty"`
+	BaseSHA256   string              `json:"base_sha256,omitempty"`
+	HeadSHA256   string              `json:"head_sha256,omitempty"`
+	Coverage     []string            `json:"coverage_gaps"`
+	Prompts      int                 `json:"observer_prompts"`
+	Staged       int                 `json:"staged_occurrences"`
+	Measurements relais.Measurements `json:"measurements"`
 }
 
 func (r Runner) responsePolicy(path string) (relais.Policy, error) {
@@ -126,6 +127,34 @@ func (r Runner) service(o options, p *relais.Policy, head string) error {
 }
 
 func (r Runner) plan(o options) (decision, error) {
+	d, err := r.compare(o)
+	if err != nil {
+		return decision{}, err
+	}
+	var events *relais.Events
+	if path := o["events"]; path != "" {
+		raw, err := read(path, sas.MaxDocument, false)
+		events = new(relais.Events)
+		if err != nil || sas.Decode(raw, events) != nil {
+			return decision{}, errors.New("invalid trusted response events")
+		}
+		// The trusted response record states the outcome. Re-read the
+		// referenced evidence so a missing file cannot count as protection.
+		if events.MitigationEvidenceSHA256 != "" || o["mitigation"] != "" {
+			proof, err := read(o["mitigation"], sas.MaxDocument, false)
+			if err != nil || len(proof) == 0 || sas.Digest(proof) != events.MitigationEvidenceSHA256 {
+				return decision{}, errors.New("missing or mismatched mitigation evidence")
+			}
+		}
+	}
+	d.Measurements, err = relais.Measure(d.Report, d.BaseSHA256, events)
+	if err != nil {
+		return decision{}, err
+	}
+	return d, nil
+}
+
+func (r Runner) compare(o options) (decision, error) {
 	p, err := r.responsePolicy(o["policy"])
 	if err != nil {
 		return decision{}, err

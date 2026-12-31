@@ -237,6 +237,34 @@ func TestLocalPolicyAndIndependentResponseClocks(t *testing.T) {
 	}
 }
 
+func TestMeasureTrustedResponseWhileWaitingForTheFix(t *testing.T) {
+	e := setup(t)
+	d := e.expect(relais.StatusReady)
+	events := relais.Events{SchemaVersion: 1, BaseSHA256: d.BaseSHA256, Ecosystem: "npm", Name: "fix", From: "1.0.0", Advisory: "CVE-2026-1234",
+		StartedAt: "2026-12-30T09:30:00Z", FirstActionAt: "2026-12-30T09:31:00Z", MitigationVerifiedAt: "2026-12-30T09:37:00Z",
+		MitigationEvidenceSHA256: sas.Digest([]byte("passed"))}
+	e.args["events"] = e.write("events.json", events)
+	e.args["mitigation"] = e.write("mitigation.log", "passed")
+	delete(e.args, "bundle")
+	delete(e.args, "trust")
+	d = e.expect(relais.StatusIncomplete)
+	m := d.Measurements
+	if m.FirstActionSeconds == nil || *m.FirstActionSeconds != 60 || m.FirstProtectionSeconds == nil || *m.FirstProtectionSeconds != 420 ||
+		m.FinalFixSeconds != nil || m.ProtectionObjective != nil || d.State != "open" {
+		t.Fatal("wrong timeline", m)
+	}
+	e.write("mitigation.log", "different")
+	if _, err := e.runner.plan(e.args); err == nil {
+		t.Fatal("counted an unverified mitigation")
+	}
+	e.write("mitigation.log", "passed")
+	events.BaseSHA256 = strings.Repeat("a", 64)
+	e.write("events.json", events)
+	if _, err := e.runner.plan(e.args); err == nil {
+		t.Fatal("accepted a different incident")
+	}
+}
+
 func TestExistingAndMissingEvidence(t *testing.T) {
 	for why, change := range map[string]func(*example){
 		"local drift":  func(e *example) { e.write("installed/node_modules/resident/index.js", "// different") },
