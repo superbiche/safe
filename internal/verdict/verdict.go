@@ -243,8 +243,13 @@ func Decide(ev Evidence) Result {
 	pendingStage(ev, d, &res)
 
 	res.Verdict = d.verdict
-	if res.Verdict == WARN && res.SocketConsent.Required {
-		res.Lines.Socket += ". Accepting the warning does not run a Socket check"
+	if res.SocketConsent.Required {
+		switch res.Verdict {
+		case WARN:
+			res.Lines.Socket += ". Accepting the warning does not run a Socket check"
+		case BLOCK:
+			res.Lines.Socket += ". Overriding the block does not run a Socket check"
+		}
 	}
 	res.Causes = d.causes
 	if res.Causes == nil {

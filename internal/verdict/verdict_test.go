@@ -479,6 +479,12 @@ func TestSiblingScopeStatesMirrorPrimary(t *testing.T) {
 	if got.Verdict != WARN || strings.Count(got.Lines.Socket, "Accepting the warning does not run a Socket check") != 1 {
 		t.Errorf("want one warning clarification for both siblings, got %q", got.Lines.Socket)
 	}
+	ev.OSV.Affecting[0].Severity = "critical"
+	got = Decide(ev)
+	if got.Verdict != BLOCK || strings.Count(got.Lines.Socket, "Overriding the block does not run a Socket check") != 1 ||
+		strings.Contains(got.Lines.Socket, "Accepting the warning") {
+		t.Errorf("want one block clarification for both siblings, got %q", got.Lines.Socket)
+	}
 }
 
 // The override lanes read Result.Block: only an advisory-only BLOCK names the

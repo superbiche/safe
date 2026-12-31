@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- Package audits now say when a Socket check has not run. Accepting a
-  warning, including a cooldown warning, does not run the missing check.
-  The local decisions, prompts and exit codes are unchanged.
+- Package audits now say when a Socket check has not run. Accepting
+  a warning or overriding a block does not run the missing check. The
+  reading stays visible to the operator when a parent captures the text
+  report. The local decisions, prompts and exit codes are unchanged.
 
 - `safe audit sas pack` prepares a disposable Linux collector from the
   running static binary, an approved public list and the current public
