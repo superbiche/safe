@@ -1,0 +1,175 @@
+# Sas and Relais
+
+Sas checks public release archives at a collection origin. Relais uses that
+evidence to propose maintenance for a particular installation. Both work in
+**observation mode**. A signer attests to what was measured. It cannot grant
+an install, change a host pin, permit scripts, merge a patch or deploy it.
+
+The commands leave the existing gate in control. Check capability support
+before integrating with an older host.
+
+```bash
+safe audit capabilities --json | jq -e '.capabilities | .sas and .relais'
+```
+
+## Collect once at the origin
+
+Use an operator-managed public list. Keep it separate from project checkouts,
+client inventories and registry credentials. The origin only needs the public
+coordinates. All names in a batch must pass the private namespace check before
+any lookup. A malformed private policy stops collection.
+
+This example watches the newest stable Codex CLI before age filtering. An
+exact version can coexist with a watch for the next release.
+
+```json
+{
+  "schema_version": 1,
+  "platform": "linux/amd64",
+  "ecosystem": "npm",
+  "public": [
+    {"name": "@openai/codex", "priority": true},
+    {"name": "is-number", "version": "7.0.0"}
+  ]
+}
+```
+
+```bash
+safe audit sas collect --watch public.json > observation.json
+```
+
+Use a separate list for Composer. Pin the releases used by the baseline and
+candidate, including indirect dependencies. A list covers one platform and
+ecosystem and up to 256 requests. The platform identifies the target of this
+observation. It does not claim that a platform-specific binary was tested.
+Each run reads current registry metadata and streams the exact archive for
+hashing. No extraction, package manager or lifecycle script is involved.
+npm requires the public registry URL and SHA-512 integrity. Composer supports
+Packagist distributions pinned to a GitHub zipball. An absent archive or a
+digest mismatch is a gap. All archives carry a SHA-256 digest.
+
+The signal set covers OSV, Grype, Socket and the origin blocklist. Inspect
+each status. A cache miss or unavailable scanner is a missing check. The
+collector spends no Socket quota. A score from another host cannot supply a
+clean result. This static observation makes no claim about runtime behavior,
+publisher continuity, sandbox execution or deployment health.
+
+For a preannounced fix add `announced_for` to the public entry and replace
+it when the date moves. Times use whole UTC seconds, for example
+`2026-12-30T09:30:00Z`. On actual disclosure set `disclosed_at` and invoke
+collection immediately, even for an early or unannounced disclosure. Retry
+the same operation when a late artifact becomes public. A dedicated list
+for the response keeps routine work off its critical path. These commands
+run once per invocation. They install no background watcher.
+
+## Sign and consume independently
+
+Run the signer without network access or package execution. It accepts a
+trusted watchlist and the observations of a trusted collector. Protect the
+handoff between them. The signer checks the document and its scope, and
+relies on the collector for the measurements. Possession of this key must
+never imply authority to sign safe grants.
+
+```bash
+# Once, on the signer, in a private location outside the publication tree.
+safe audit sas keygen --out /var/lib/sas/signing
+safe audit sas sign --watch public.json --input observation.json \
+  --key /var/lib/sas/signing/private.pem > snapshot.dsse.json
+```
+
+Provision only `public.pem` on consumers through a trusted channel independent
+of the snapshot. Never use a key supplied by a candidate checkout or fetched
+alongside its signature. Publish only the signed JSON after signing succeeds.
+A file drop or a read-only mirror is sufficient. Keep this feed separate from
+the signed install decisions and host grants.
+
+```bash
+safe audit sas verify --bundle snapshot.dsse.json --trust /etc/sas/public.pem
+```
+
+The v1 envelope follows [DSSE v1](https://github.com/dsse-lf/dsse/blob/master/protocol.md).
+It contains one [Ed25519](https://pkg.go.dev/crypto/ed25519) signature over
+the typed payload. A host pins the key, checks the policy version, platform,
+time bounds and private registry policy, then consults its own blocklist.
+The snapshot expires six hours after collection started. Signing again
+cannot extend it. `candidates` gives the exact versions and their normal
+age dates before a resolver can discard a young fix. A priority flag changes
+queue order only. Check the original readings under `snapshot.results`.
+
+## Use the local deployment
+
+Keep the output of the inventory command with the trusted deployment
+record, outside the project. It contains hashes and counts. Relais re-reads
+the installed packages and files, even when the lockfile did not change.
+An existing matching reuse baseline works without another inventory file.
+
+```bash
+safe audit relais inventory --project /srv/current --ecosystem npm > deployed.json
+```
+
+Use `composer` for a Composer deployment. The observer compares npm
+`package-lock.json` v2/v3 or `composer.lock` against the matching installed
+tree. See the [CI observer](ci-delta.md) for supported layouts. A missing
+inventory, a changed tree or an unmatched occurrence prevents a verified
+proposal. No client names, deployment policy, smoke result or local lockfile
+go to the origin.
+
+For Preventive Maintenance for Technology (PMT), use the project's actual
+response policy and execution plan. The following example is synthetic.
+
+```json
+{
+  "tier": "immediate",
+  "cooldown_days": 7,
+  "ecosystem": "npm",
+  "name": "example-lib",
+  "from": "1.0.0",
+  "to": "1.1.0",
+  "advisory": "DEMO-2026-001",
+  "announced_for": "2026-12-31T12:00:00Z",
+  "disclosed_at": "2026-12-30T09:30:00Z",
+  "scripts": []
+}
+```
+
+```bash
+safe audit relais plan --project /srv/current --baseline deployed.json \
+  --policy policy.json --head /srv/candidate/package-lock.json \
+  --bundle snapshot.dsse.json --trust /etc/sas/public.pem
+```
+
+| Tier | Start and objective |
+| --- | --- |
+| `routine` | Apply release age to each changed package. The default on a fresh safe installation is three days. A seven-day maintenance profile applies only where configured. |
+| `emergency` | Set `exposure_at` when exposure is identified. Verify the fix or mitigation in service within 72 hours. Act earlier whenever possible. |
+| `immediate` | Prepare at advance notice. Act at actual public disclosure. A changed schedule never starts the response by itself. Recollect after disclosure. If the fix is unavailable, unverified or held, mitigate immediately and keep the fix open. |
+
+Omit `to` and `--head` when no fix exists. A plan with no trusted bundle can
+still report the response clock and mitigation. Use `enforce: true` to keep
+age filtering for fixes. Project settings can lengthen the host's age
+requirement and cannot disable an explicit host enforcement rule.
+
+An early proposal applies only to the same affected package at the same
+location with the named advisory removed across the candidate. A different
+young release keeps its own wait. Existing unrelated advisories on unchanged
+bytes do not create a decision. List every package whose scripts would run,
+including repeated execution. Use `scripts: []` only for a plan that executes
+none. Review the resulting list together. Malware and local or signed blocks
+apply across the graph. A Socket check explicitly skipped by both policies
+is identified as such. Missing required evidence stays incomplete.
+
+## Confirm the result
+
+A successful process exit means a report was written. Inspect `status`,
+`reasons`, `prepared`, `mitigation` and `state`. A ready proposal leaves
+the response open. Missing or expired evidence never changes the ordinary
+local install path. Invalid arguments or unusable inputs to the verification
+command return a nonzero exit.
+
+For an in-service check retain the original baseline. Re-run the plan with
+`--service /srv/live --smoke smoke.json`. Supply a trusted smoke result from
+the deployment system. It must contain `schema_version` 1, `outcome` set to
+`passed`, a UTC `verified_at` and `inventory` containing the exact output of
+`relais inventory` for the tested deployment. The observer remeasures the
+service tree and checks it against both the smoke result and the proposed
+lockfile. A version entered in a policy cannot close the response.

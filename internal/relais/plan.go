@@ -11,6 +11,20 @@ import (
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
+// Incomplete keeps the response clock running when a local observation or
+// signed snapshot cannot be obtained. It never fabricates a comparison.
+func Incomplete(policy Policy, now time.Time, reason string) (Report, error) {
+	pol, err := validatePolicy(policy)
+	if err != nil {
+		return Report{}, err
+	}
+	if now.IsZero() || reason == "" {
+		return Report{}, fmt.Errorf("missing clock or evidence gap")
+	}
+	p := planner{pol: pol, now: now.UTC().Truncate(time.Second), gaps: []string{reason}}
+	return p.report(), nil
+}
+
 // Plan builds a deterministic, observation-only response plan. It returns an
 // error only for invalid caller input: an invalid Policy, a zero Now, a Delta
 // of another contract version, or Evidence that fails cidelta's strict
@@ -34,12 +48,13 @@ func Plan(in Input) (Report, error) {
 	}
 
 	p := &planner{
-		pol:   pol,
-		now:   in.Now.UTC().Truncate(time.Second),
-		delta: in.Delta,
-		ev:    ev,
-		idx:   make(map[identity]*cidelta.IdentityReading, len(ev.Identities)),
-		ac:    newAliasClasses(),
+		pol:            pol,
+		now:            in.Now.UTC().Truncate(time.Second),
+		delta:          in.Delta,
+		ev:             ev,
+		idx:            make(map[identity]*cidelta.IdentityReading, len(ev.Identities)),
+		ac:             newAliasClasses(),
+		socketDisabled: in.SocketDisabled,
 	}
 	for i := range ev.Identities {
 		r := &ev.Identities[i]
@@ -77,15 +92,17 @@ type rowState struct {
 }
 
 type planner struct {
-	pol    policy
-	now    time.Time
-	delta  cidelta.Report
-	ev     cidelta.Evidence
-	idx    map[identity]*cidelta.IdentityReading
-	ac     *aliasClasses
-	gaps   []string // report-level evidence gaps
-	blocks []string // report-level malice signals
-	rows   []*rowState
+	pol            policy
+	now            time.Time
+	delta          cidelta.Report
+	ev             cidelta.Evidence
+	idx            map[identity]*cidelta.IdentityReading
+	ac             *aliasClasses
+	gaps           []string // report-level evidence gaps
+	blocks         []string // report-level malice signals
+	rows           []*rowState
+	socketDisabled bool
+	omissions      []string
 }
 
 func (p *planner) key(name, version string) identity {
@@ -101,7 +118,9 @@ func (p *planner) bindEvidence() {
 	d, ev := p.delta, p.ev
 	gap := func(r string) { p.gaps = append(p.gaps, r) }
 
-	if d.Status != cidelta.StatusObserved {
+	skip := p.socketDisabled && d.Status == cidelta.StatusUnmeasured &&
+		len(d.Reasons) == 1 && d.Reasons[0] == "signal_skipped:socket"
+	if d.Status != cidelta.StatusObserved && !skip {
 		gap("delta_unmeasured")
 		for _, r := range d.Reasons {
 			gap("delta:" + r)
@@ -173,6 +192,18 @@ func (p *planner) scanMalice() {
 		if r.Signals.Blocklist.Matched {
 			p.blocks = append(p.blocks, "blocklist_match_in_evidence")
 		}
+		s := r.Signals
+		if contains(s.Socket.Reasons, cidelta.SocketKnownMalware) {
+			p.blocks = append(p.blocks, "socket_known_malware")
+		}
+		if s.Socket.Status == cidelta.CoverageSkipped && p.socketDisabled {
+			p.omissions = append(p.omissions, "socket_skipped_by_both_policies")
+		} else if s.Socket.Status != cidelta.CoverageComplete {
+			p.gaps = append(p.gaps, "socket_coverage_gap")
+		}
+		if s.OSV.Status != cidelta.CoverageComplete || s.Grype.Status != cidelta.CoverageComplete || s.Blocklist.Status != cidelta.CoverageComplete {
+			p.gaps = append(p.gaps, "evidence_coverage_gap")
+		}
 	}
 	p.blocks = sortedUnique(p.blocks)
 }
@@ -208,10 +239,15 @@ func (p *planner) evaluateChanges() {
 			c.Role = RoleTarget
 		}
 
-		if row.Finding == cidelta.FindingUnmeasured {
+		skipped := p.socketDisabled && row.Coverage[cidelta.SignalSocket] == cidelta.CoverageSkipped
+		if row.Finding == cidelta.FindingUnmeasured && !skipped {
 			rs.gaps = append(rs.gaps, "change_unmeasured")
 		}
 		for _, sig := range cidelta.AllSignals {
+			if sig == cidelta.SignalSocket && skipped {
+				c.Reasons = append(c.Reasons, "socket_skipped_by_both_policies")
+				continue
+			}
 			if st := row.Coverage[sig]; st != cidelta.CoverageComplete {
 				if st == "" {
 					st = cidelta.CoverageMissing
@@ -240,6 +276,9 @@ func (p *planner) evaluateChanges() {
 			rs.gaps = append(rs.gaps, "identity_missing_from_evidence")
 		} else {
 			p.publication(rs, reading)
+			if skipped && reading.Signals.Socket.Status != cidelta.CoverageSkipped {
+				rs.gaps = append(rs.gaps, "socket_coverage_mismatch")
+			}
 			if reading.Signals.Socket.Finding == cidelta.SocketFindingAdverse {
 				rs.harmful = append(rs.harmful, "socket_adverse")
 			}
@@ -371,6 +410,7 @@ func (p *planner) report() Report {
 		rep.Status, rep.State = StatusEffective, StateClosed
 	}
 	reasons := append(append([]string{}, p.blocks...), p.gaps...)
+	reasons = append(reasons, p.omissions...)
 	reasons = append(reasons, prepared.Reasons...)
 	rep.Reasons = sortedUnique(reasons)
 	for _, rs := range p.rows {

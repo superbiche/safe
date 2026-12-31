@@ -33,11 +33,21 @@ Use the machine-readable capability command when integrating with other scripts:
 safe audit capabilities --json
 ```
 
-The current capability groups cover:
+The capability response has three groups.
 
-- `top_level`: package-audit, repo-audit, machine-audit, tools-scan, diff, and status;
-- `ioc`: lookup, list scanning, and updates;
-- `setup`: machine setup and scanner bundle creation.
+- `top_level` includes package-audit, repo-audit, machine-audit, tools-scan, diff, status, sas and relais.
+- `ioc` covers lookup, list scanning and updates.
+- `setup` covers machine setup and scanner bundle creation.
+
+## Public qualification and local maintenance
+
+Use [Sas and Relais](sas-relais.md) to prepare a public release before its
+normal age and check what a proposed change would do on a particular host.
+`safe audit sas collect` reads a trusted list of public names. Separate
+commands sign and verify the resulting snapshot. `safe audit relais plan`
+uses the local project, a trusted inventory and a proposed lockfile. Neither
+command grants an installation or runs a package's scripts. The normal
+install gate stays available when the origin is offline.
 
 ## Scanner Setup
 

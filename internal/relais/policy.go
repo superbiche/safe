@@ -35,8 +35,8 @@ func ParsePolicy(raw []byte) (Policy, error) {
 	if err := json.Unmarshal(raw, &members); err != nil || members == nil {
 		return Policy{}, fmt.Errorf("policy: not a JSON object")
 	}
-	for key := range members {
-		if !memberPattern.MatchString(key) {
+	for key, value := range members {
+		if !memberPattern.MatchString(key) || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return Policy{}, fmt.Errorf("policy: field %q is not part of the schema", key)
 		}
 	}

@@ -309,10 +309,8 @@ func TestExceptionRefused(t *testing.T) {
 			if a := change(t, rep, "demo-child").Action; a == ActionProceed {
 				t.Errorf("young target must not proceed without the exception")
 			}
-			if tc.reason != "evidence_coverage_gap" {
-				eq(t, "effective", rep.Effective.Status, EffectiveUnverified)
-				eq(t, "state", rep.State, StateOpen)
-			}
+			eq(t, "effective", rep.Effective.Status, EffectiveUnverified)
+			eq(t, "state", rep.State, StateOpen)
 		})
 	}
 }
@@ -623,6 +621,30 @@ func TestComposer(t *testing.T) {
 	rep = plan("evidence-socket-unsupported.json")
 	eq(t, "status", rep.Status, StatusIncomplete)
 	has(t, "reasons", rep.Reasons, "delta:signal_unsupported:socket")
+}
+
+func TestSocketScopeAndMalware(t *testing.T) {
+	s := fixScenario()
+	for _, reading := range s.readings {
+		reading.Signals.Socket = cidelta.SocketSignal{Status: cidelta.CoverageSkipped, Reason: "disabled", Finding: cidelta.SocketFindingNone, Reasons: []string{}}
+	}
+	in := s.input(t)
+	eq(t, "consumer requires Socket", mustPlan(t, in).Status, StatusIncomplete)
+	in.SocketDisabled = true
+	rep := mustPlan(t, in)
+	eq(t, "both configurations skip Socket", rep.Status, StatusReady)
+	has(t, "still disclosed", rep.Reasons, "socket_skipped_by_both_policies")
+	eq(t, "raw finding remains unmeasured", rep.Changes[0].Finding, cidelta.FindingUnmeasured)
+	r := s.readings["demo-parent@1.0.0"]
+	r.Signals.Socket.Status = cidelta.CoverageMissing
+	in = s.input(t)
+	in.SocketDisabled = true
+	eq(t, "outage is not a skip", mustPlan(t, in).Status, StatusIncomplete)
+	r.Signals.Socket.Reasons = []string{cidelta.SocketKnownMalware}
+	r.Signals.Socket.Finding = cidelta.SocketFindingAdverse
+	in = s.input(t)
+	in.SocketDisabled = true
+	eq(t, "malware on unchanged package", mustPlan(t, in).Status, StatusBlocked)
 }
 
 func TestReportContract(t *testing.T) {

@@ -134,6 +134,10 @@ type Input struct {
 	Evidence cidelta.Evidence
 	Now      time.Time
 	Policy   Policy
+	// SocketDisabled is read from the consumer's operator configuration,
+	// never from a project or a signed statement. A skipped signal stays
+	// visible and is out of scope only when both sides opted out.
+	SocketDisabled bool
 }
 
 // Policy is the typed response policy. Times are UTC RFC3339 at second

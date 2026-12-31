@@ -75,7 +75,7 @@ func TestCapabilitiesNameCommands(t *testing.T) {
 }
 
 func TestCapabilities(t *testing.T) {
-	const human = "safe audit 1.2\ncommand: safe audit capabilities\n\ntop_level:\n  - package-audit\n  - repo-audit\n  - machine-audit\n  - tools-scan\n  - diff\n  - status\n\nioc:\n  - lookup\n  - list\n  - update\n\nsetup:\n  - machine\n  - create-bundle\n\n"
+	const human = "safe audit 1.2\ncommand: safe audit capabilities\n\ntop_level:\n  - package-audit\n  - repo-audit\n  - machine-audit\n  - tools-scan\n  - diff\n  - status\n  - sas\n  - relais\n\nioc:\n  - lookup\n  - list\n  - update\n\nsetup:\n  - machine\n  - create-bundle\n\n"
 	p, err := ParseEntry([]string{"capabilities"}, "1.2")
 	if err != nil || p.Body != human || p.Stores != "skip" {
 		t.Fatalf("%q %v", p.Body, err)
@@ -86,7 +86,7 @@ func TestCapabilities(t *testing.T) {
 		Capabilities, Versions map[string]bool
 		Groups                 map[string]map[string]bool
 	}
-	if err != nil || json.Unmarshal([]byte(p.Body), &doc) != nil || doc.Command != "safe audit capabilities" || doc.Version != "1.2" || doc.Versions == nil || len(doc.Versions) > 0 || len(doc.Groups) != 3 || len(doc.Capabilities) != 11 {
+	if err != nil || json.Unmarshal([]byte(p.Body), &doc) != nil || doc.Command != "safe audit capabilities" || doc.Version != "1.2" || doc.Versions == nil || len(doc.Versions) > 0 || len(doc.Groups) != 3 || len(doc.Capabilities) != 13 {
 		t.Fatalf("%s %v", p.Body, err)
 	}
 	for _, name := range strings.Fields(capabilityNames) {

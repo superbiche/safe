@@ -1,0 +1,186 @@
+package maintenance
+
+import (
+	"encoding/json"
+	"errors"
+	"path/filepath"
+
+	"github.com/superbiche/safe/internal/cidelta"
+	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/relais"
+	"github.com/superbiche/safe/internal/reuse"
+	"github.com/superbiche/safe/internal/sas"
+)
+
+const maxLock = 32 << 20
+
+func lock(dir, eco string) ([]byte, error) {
+	file := map[string]string{"npm": "package-lock.json", "composer": "composer.lock"}[eco]
+	if file == "" {
+		return nil, errors.New("expected npm or composer")
+	}
+	return read(filepath.Join(dir, file), maxLock, false)
+}
+
+func (r Runner) inventory(dir, eco string) (reuse.Resident, error) {
+	raw, err := lock(dir, eco)
+	if err != nil {
+		return reuse.Resident{}, err
+	}
+	if _, err := cidelta.Archives(raw, eco); err != nil {
+		return reuse.Resident{}, err
+	}
+	inv, _, err := reuse.ObserveResident(r.Host.Roots.Data, dir, eco, raw)
+	return inv, err
+}
+
+type decision struct {
+	relais.Report
+	Resident   *reuse.Resident `json:"resident,omitempty"`
+	Baseline   string          `json:"baseline"`
+	KeyID      string          `json:"key_id,omitempty"`
+	Snapshot   string          `json:"snapshot_sha256,omitempty"`
+	BaseSHA256 string          `json:"base_sha256,omitempty"`
+	HeadSHA256 string          `json:"head_sha256,omitempty"`
+	Coverage   []string        `json:"coverage_gaps"`
+	Prompts    int             `json:"observer_prompts"`
+}
+
+func (r Runner) responsePolicy(path string) (relais.Policy, error) {
+	raw, err := read(path, sas.MaxDocument, false)
+	if err != nil {
+		return relais.Policy{}, err
+	}
+	p, err := relais.ParsePolicy(raw)
+	if err != nil {
+		return relais.Policy{}, errors.New("invalid Relais policy")
+	}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(raw, &members) != nil || members["observed_version"] != nil || members["verified_at"] != nil {
+		return relais.Policy{}, errors.New("use a service inventory and smoke result for verification")
+	}
+	// Omitted execution plans cannot be interpreted as no scripts running.
+	if p.Scripts == nil {
+		return relais.Policy{}, errors.New("provide the planned scripts explicitly, including [] for none")
+	}
+	host, err := r.policy()
+	if err != nil {
+		return relais.Policy{}, err
+	}
+	p.CooldownDays = max(host.CooldownDays, p.CooldownDays)
+	p.Enforce = p.Enforce || host.SecurityFix == projectlane.SecurityFixEnforce
+	return p, nil
+}
+
+func (r Runner) baseline(o options, eco string, base []byte) (reuse.Resident, string, error) {
+	current, known, err := reuse.ObserveResident(r.Host.Roots.Data, o["project"], eco, base)
+	if err != nil {
+		return current, "unmeasured", err
+	}
+	if o["baseline"] == "" {
+		if known {
+			return current, "reuse", nil
+		}
+		return current, "unmeasured", errors.New("missing_trusted_inventory")
+	}
+	var previous reuse.Resident
+	raw, err := read(o["baseline"], sas.MaxDocument, false)
+	if err != nil || sas.Decode(raw, &previous) != nil || current != previous {
+		return current, "unmeasured", errors.New("resident_inventory_mismatch")
+	}
+	return current, "deployment", nil
+}
+
+// Service verification is a separate trusted input from the deployment
+// system. A policy or a proposed lockfile cannot claim a rollout. Compare
+// the measured live bytes with the exact deployment that passed smoke tests.
+type smoke struct {
+	SchemaVersion int            `json:"schema_version"`
+	Outcome       string         `json:"outcome"`
+	VerifiedAt    string         `json:"verified_at"`
+	Inventory     reuse.Resident `json:"inventory"`
+}
+
+func (r Runner) service(o options, p *relais.Policy, head string) error {
+	if o["service"] == "" {
+		return nil
+	}
+	var result smoke
+	raw, err := read(o["smoke"], sas.MaxDocument, false)
+	if err != nil || sas.Decode(raw, &result) != nil || result.SchemaVersion != 1 || result.Outcome != "passed" || p.To == "" {
+		return errors.New("unverified_smoke_result")
+	}
+	observed, err := r.inventory(o["service"], p.Ecosystem)
+	if err != nil || observed != result.Inventory || observed.LockSHA256 != head {
+		return errors.New("service_inventory_mismatch")
+	}
+	at, err := cidelta.ParseUTCInstant(result.VerifiedAt)
+	if err != nil || at.After(r.Origin.Clock()) || r.Origin.Clock().Sub(at) > relais.MaxEvidenceAge {
+		return errors.New("invalid_service_observation_time")
+	}
+	// The complete candidate lock and every installed package matched. Verify
+	// that the selected version was actually observed at all target locations.
+	p.ObservedVersion, p.VerifiedAt = p.To, result.VerifiedAt
+	return nil
+}
+
+func (r Runner) plan(o options) (decision, error) {
+	p, err := r.responsePolicy(o["policy"])
+	if err != nil {
+		return decision{}, err
+	}
+	d := decision{Baseline: "unmeasured", Coverage: []string{}}
+	incomplete := func(reason string) (decision, error) {
+		d.Coverage = append(d.Coverage, reason)
+		report, err := relais.Incomplete(p, r.Origin.Clock(), reason)
+		d.Report = report
+		return d, err
+	}
+	base, err := lock(o["project"], p.Ecosystem)
+	if err != nil {
+		return incomplete("installed_lock_unavailable")
+	}
+	d.BaseSHA256 = sas.Digest(base)
+	head := base
+	if o["head"] != "" {
+		head, err = read(o["head"], maxLock, false)
+		if err != nil {
+			return incomplete("candidate_lock_unavailable")
+		}
+	} else if p.To != "" || p.Name == "" {
+		return incomplete("missing_candidate_lock")
+	}
+	d.HeadSHA256 = sas.Digest(head)
+	current, provenance, err := r.baseline(o, p.Ecosystem, base)
+	if current.SchemaVersion != 0 {
+		d.Resident = &current
+	}
+	if err != nil {
+		return incomplete(err.Error())
+	}
+	d.Baseline = provenance
+	if o["bundle"] == "" {
+		return incomplete("missing_sas_observation")
+	}
+	verified, err := r.verify(o)
+	if err != nil {
+		return incomplete("unverified_or_expired_sas_observation")
+	}
+	d.KeyID, d.Snapshot = verified.KeyID(), verified.Digest()
+	if err := r.service(o, &p, d.HeadSHA256); err != nil {
+		return incomplete(err.Error())
+	}
+	now := r.Origin.Clock()
+	binding, err := verified.Bind(base, head, now, p.DisclosedAt, r.Blocked)
+	if err != nil {
+		return incomplete(err.Error())
+	}
+	d.Coverage = append(d.Coverage, binding.Delta.Reasons...)
+	report, err := relais.Plan(relais.Input{Policy: p, Delta: binding.Delta, Evidence: binding.Evidence, Now: now,
+		SocketDisabled: r.SocketDisabled != nil && r.SocketDisabled(p.Ecosystem)})
+	if err != nil {
+		return incomplete("unmeasured_comparison")
+	}
+	d.Report = report
+	return d, nil
+}

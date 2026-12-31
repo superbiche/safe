@@ -159,6 +159,27 @@ func TestSasComparesTimesNotTheirDigits(t *testing.T) {
 	}
 }
 
+func TestSasListingPrecision(t *testing.T) {
+	const batch = "2026-10-17T02:55:38.085813Z"
+	for _, tt := range []struct {
+		record string
+		ok     bool
+	}{
+		{"2026-10-17T02:55:38.085813876Z", true},
+		{"2026-10-17T02:55:38.085814001Z", false},
+		{"2026-10-17T02:55:38.085812999Z", false},
+		{"2026-10-17T02:55:38Z", false},
+	} {
+		d := newDesk(t)
+		d.lists(`{"vulns":[{"id":"GHSA-1","modified":"` + batch + `"}]}`)
+		d.answers[osvAPI+"vulns/GHSA-1"] = `{"id":"GHSA-1","modified":"` + tt.record + `","database_specific":{"severity":"HIGH"}}`
+		osv := d.sas("npm", "left@1.0.0")[0].OSV
+		if (osv.Status == "complete") != tt.ok {
+			t.Errorf("%s: %+v", tt.record, osv)
+		}
+	}
+}
+
 func TestSasRefusesABatchBeforeAnyQuestion(t *testing.T) {
 	bad := func(change func(*cidelta.IdentityReading)) []cidelta.IdentityReading {
 		items := sasItems("npm", "fine@1.0.0", "left@1.0.0")
@@ -221,7 +242,7 @@ func TestSasReadsTheBlocklist(t *testing.T) {
 	d.lists(`{}`, `{}`, `{}`)
 	d.write("config/run/blocked.json", `{"packages":{"evil":{"reason":"no"},"@bad/*":{"reason":"token ghp_0123456789"}}}`)
 	out := d.sas("npm", "evil@1.0.0", "@bad/x@1.0.0", "fine@1.0.0")
-	for i, want := range []string{"no", sasBlocked, ""} {
+	for i, want := range []string{sasBlocked, sasBlocked, ""} {
 		if got := out[i].Blocklist; got.Status != "complete" || got.Matched != (want != "") || strings.Join(got.Reasons, "") != want {
 			t.Errorf("%d: %+v", i, got)
 		}

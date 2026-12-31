@@ -234,7 +234,7 @@ func (b *batch) sasRecord(id string, names []string) *sasRecord {
 	if record == nil {
 		return lost(sasOSVRecordMalformed)
 	}
-	if !sameInstant(text(record["modified"]), stamps[0]) {
+	if !matchesOSVListing(text(record["modified"]), stamps[0]) {
 		return lost(sasOSVInconsistent)
 	}
 	if at, given := record["withdrawn"]; given {
@@ -289,10 +289,22 @@ func (b *batch) sasRecord(id string, names []string) *sasRecord {
 	return r
 }
 
+// querybatch truncates some nine-digit record times to microseconds. Require
+// the same instant at that precision for this representation pair only.
+// In particular, never round the time or relax comparisons between pages.
+func matchesOSVListing(record, listed string) bool {
+	if sameInstant(record, listed) {
+		return true
+	}
+	const whole = len("2006-01-02T15:04:05.000000")
+	return len(record) == whole+4 && len(listed) == whole+1 &&
+		existed(record) && existed(listed) && record[:whole] == listed[:whole]
+}
+
 // sameInstant compares two times as OSV writes them: the digits of a fraction
 // can differ between two of its answers.
 func sameInstant(a, b string) bool {
-	if !existed(a) || !existed(b) {
+	if len(a) > 30 || len(b) > 30 || !existed(a) || !existed(b) {
 		return false
 	}
 	x, _ := time.Parse(time.RFC3339, a)
@@ -330,6 +342,14 @@ func sasOSV(p *batchPackage, records map[string]*sasRecord) cidelta.AdvisorySign
 		signal.Status, signal.Reason = cidelta.CoverageMissing, sasReason(strings.Join(union(gaps, nil), "; "), sasOSVIncomplete)
 	}
 	return signal
+}
+
+// SocketDisabled reports the scope set in this machine's run configuration.
+func (a *Auditor) SocketDisabled(ecosystem string) bool {
+	if ecosystem == "composer" {
+		ecosystem = "php"
+	}
+	return !a.install().asksSocket(ecosystem)
 }
 
 // sasSocket reads this machine's own cache, and asks nobody.
@@ -384,7 +404,7 @@ func sasSocketReasons(e *envelope) []string {
 	}
 	var reasons []string
 	if e.knownMalware() {
-		reasons = append(reasons, "socket known malware")
+		reasons = append(reasons, cidelta.SocketKnownMalware)
 	}
 	if class != "clean" {
 		reasons = append(reasons, "socket class "+class)
@@ -404,8 +424,9 @@ func sasBlocklist(blocks *blocklist, ecosystem, name string) cidelta.BlocklistSi
 		return cidelta.BlocklistSignal{Status: cidelta.CoverageMissing, Reason: sasBlocklistBroken, Reasons: []string{}}
 	}
 	signal := cidelta.BlocklistSignal{Status: cidelta.CoverageComplete, Reasons: []string{}}
-	if reason := blocks.reason(ecosystem, name); reason != "" {
-		signal.Matched, signal.Reasons = true, []string{sasReason(reason, sasBlocked)}
+	// Legacy blocklists may contain operator notes. Never export their text.
+	if blocks.reason(ecosystem, name) != "" {
+		signal.Matched, signal.Reasons = true, []string{sasBlocked}
 	}
 	return signal
 }

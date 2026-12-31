@@ -1,0 +1,241 @@
+// Package maintenance wires public Sas collection and offline Relais
+// planning into safe audit. Ordinary install paths never import a decision
+// from this package.
+package maintenance
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/privtrust"
+	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/sas"
+	"github.com/superbiche/safe/internal/strictjson"
+)
+
+const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json>
+       safe audit sas keygen --out <new-private-directory>
+       safe audit sas sign --watch <trusted-public-list.json> --input <observation.json> --key <private.pem>
+       safe audit sas verify --bundle <signed.json> --trust <trusted-public.pem>
+
+Only collect contacts public services. Keep the signer separate and pin
+the public key independently. These observations grant no install permission.
+`
+const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosystem <npm|composer>
+       safe audit relais plan --project <dir> --policy <policy.json>
+           [--head <candidate-lock>] [--baseline <trusted-inventory.json>]
+           [--bundle <signed.json> --trust <trusted-public.pem>]
+           [--service <deployed-dir> --smoke <trusted-smoke.json>]
+
+Offline observation only. Retain the inventory with the deployment record.
+With no fix or missing evidence, the response clock and mitigation still apply.
+`
+
+type Runner struct {
+	Host           *host.Host
+	Origin         sas.Origin
+	Blocked        sas.LocalBlock
+	SocketDisabled func(string) bool
+}
+
+type options map[string]string
+
+func parse(args []string, required, optional string) (options, error) {
+	values := options{}
+	allowed := strings.Fields(required + " " + optional)
+	invalid := errors.New("missing, repeated or unknown option")
+	for len(args) > 0 {
+		if len(args) < 2 || !strings.HasPrefix(args[0], "--") || args[1] == "" || strings.HasPrefix(args[1], "--") {
+			return nil, invalid
+		}
+		name := args[0][2:]
+		if !slices.Contains(allowed, name) || values[name] != "" {
+			return nil, invalid
+		}
+		values[name] = args[1]
+		args = args[2:]
+	}
+	for _, k := range strings.Fields(required) {
+		if values[k] == "" {
+			return nil, invalid
+		}
+	}
+	return values, nil
+}
+
+// Read a bounded regular file from one descriptor. A pipe must never make
+// the offline observer hang. Error messages do not quote document contents.
+func read(path string, max int64, private bool) ([]byte, error) {
+	bad := errors.New("unreadable, oversized or non-regular input")
+	pre, err := os.Lstat(path)
+	if err != nil || !pre.Mode().IsRegular() {
+		return nil, bad
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, bad
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(pre, info) || info.Size() > max {
+		return nil, bad
+	}
+	if private && info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("the private key must be readable by its owner only")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil || int64(len(raw)) > max {
+		return nil, bad
+	}
+	return raw, nil
+}
+
+func (r Runner) policy() (projectlane.ReleasePolicy, error) {
+	file := r.Host.Roots.Config + "/run/config.json"
+	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+		return lane.Cooldown(nil)
+	}
+	raw, err := read(file, sas.MaxDocument, false)
+	if err != nil || strictjson.ExactDocument(raw) != nil || strictjson.RejectRepeatedMembers(raw) != nil {
+		return projectlane.ReleasePolicy{}, errors.New("unreadable local cooldown policy")
+	}
+	p, err := lane.Cooldown(raw)
+	if err != nil {
+		return p, errors.New("invalid local cooldown policy")
+	}
+	return p, nil
+}
+
+func (r Runner) Run(ctx context.Context, name string, args []string) int {
+	help := sasHelp
+	if name == "relais" {
+		help = relaisHelp
+	}
+	if len(args) == 0 || args[0] == "help" || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+		if _, err := io.WriteString(r.Host.Stdout, help); err != nil {
+			return 1
+		}
+		return 0
+	}
+	view, err := privtrust.Load(privtrust.StoresForConfigRoot(r.Host.Roots.Config))
+	if err != nil {
+		return r.Host.Refuse(1, "safe audit %s: unreadable private registry policy, repair it and retry", name)
+	}
+	r.Origin.Public = func(eco, pkg string) bool { return view.Match(eco, pkg).Lane == "none" }
+	out, err := r.execute(ctx, name+" "+args[0], args[1:])
+	if err != nil {
+		return r.Host.Refuse(1, "safe audit %s: %v (see safe audit %s --help)", name, err, name)
+	}
+	if err := json.NewEncoder(r.Host.Stdout).Encode(out); err != nil {
+		return 1
+	}
+	return 0
+}
+
+func (r Runner) execute(ctx context.Context, command string, args []string) (any, error) {
+	switch command {
+	case "sas keygen":
+		o, err := parse(args, "out", "")
+		if err != nil {
+			return nil, err
+		}
+		if err = sas.Generate(o["out"]); err != nil {
+			return nil, errors.New("could not create a new private Sas key directory")
+		}
+		return json.RawMessage(`{"schema_version":1,"private_key":"private.pem","public_key":"public.pem"}`), nil
+	case "sas collect", "sas sign":
+		required := "watch"
+		if command == "sas sign" {
+			required += " input key"
+		}
+		o, err := parse(args, required, "")
+		if err != nil {
+			return nil, err
+		}
+		var w sas.Watch
+		raw, err := read(o["watch"], sas.MaxDocument, false)
+		if err != nil || sas.Decode(raw, &w) != nil {
+			return nil, errors.New("invalid public watchlist")
+		}
+		if err = w.Check(r.Origin.Clock(), r.Origin.Public); err != nil {
+			return nil, err
+		}
+		if command == "sas collect" {
+			// A stuck registry must never postpone the report indefinitely.
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+			defer cancel()
+			return r.Origin.Collect(ctx, w)
+		}
+		var s sas.Snapshot
+		raw, err = read(o["input"], sas.MaxDocument, false)
+		if err != nil || sas.Decode(raw, &s) != nil {
+			return nil, errors.New("invalid observation")
+		}
+		key, err := read(o["key"], 8192, true)
+		if err != nil {
+			return nil, err
+		}
+		signed, err := sas.Sign(s, w, key, r.Origin.Clock(), r.Origin.Public)
+		if err != nil {
+			return nil, errors.New("cannot sign observation, check the watchlist, credentials, timestamps and coverage")
+		}
+		return json.RawMessage(signed), nil
+	case "sas verify":
+		o, err := parse(args, "bundle trust", "")
+		if err != nil {
+			return nil, err
+		}
+		v, err := r.verify(o)
+		if err != nil {
+			return nil, err
+		}
+		p, err := r.policy()
+		if err != nil {
+			return nil, err
+		}
+		return v.Report(p, r.Blocked)
+	case "relais inventory":
+		o, err := parse(args, "project ecosystem", "")
+		if err != nil {
+			return nil, err
+		}
+		return r.inventory(o["project"], o["ecosystem"])
+	case "relais plan":
+		o, err := parse(args, "project policy", "head baseline bundle trust service smoke")
+		if err != nil {
+			return nil, err
+		}
+		if (o["bundle"] == "") != (o["trust"] == "") || (o["service"] == "") != (o["smoke"] == "") {
+			return nil, errors.New("pair bundle with trust and service with smoke")
+		}
+		return r.plan(o)
+	}
+	return nil, errors.New("unknown subcommand")
+}
+
+func (r Runner) verify(o options) (sas.Verified, error) {
+	trust, err := read(o["trust"], 8192, false)
+	if err != nil {
+		return sas.Verified{}, errors.New("cannot read the trusted public key")
+	}
+	pub, err := sas.PublicKey(trust)
+	if err != nil {
+		return sas.Verified{}, err
+	}
+	raw, err := read(o["bundle"], sas.MaxDocument, false)
+	if err != nil {
+		return sas.Verified{}, fmt.Errorf("cannot read signed observations: %w", err)
+	}
+	return sas.Verify(raw, pub, runtime.GOOS+"/"+runtime.GOARCH, r.Origin.Clock(), r.Origin.Public)
+}

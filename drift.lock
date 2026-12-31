@@ -18,7 +18,7 @@ sig = "01581b4deae62659"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "share/completions/safe.bash"
-sig = "0c6006b87444c58b"
+sig = "edf26f891259d479"
 
 [[bindings]]
 doc = "docs/configuration.md"
@@ -123,7 +123,7 @@ sig = "5e2c2fd08cefd2c6"
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "internal/auditcli/help.txt"
-sig = "d613af134ba96200"
+sig = "805f8c8f6e98847b"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
