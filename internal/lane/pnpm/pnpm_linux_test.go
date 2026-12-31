@@ -98,7 +98,11 @@ func TestLaneDecides(t *testing.T) {
 
 func TestProjectNpmrcFollowsAllowList(t *testing.T) {
 	dir := t.TempDir()
-	h := &host.Host{Roots: roots.Roots{Config: dir + "/config", Data: dir + "/data", Home: dir + "/home"}}
+	// A temporary project under a checkout also reads the committed config.
+	h := &host.Host{
+		Roots:  roots.Roots{Config: dir + "/config", Data: dir + "/data", Home: dir + "/home"},
+		Caller: callerenv.Capture(nil),
+	}
 	os.MkdirAll(h.Roots.Config, 0o700)
 	for _, tc := range []struct {
 		line, want, secret string
