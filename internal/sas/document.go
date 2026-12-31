@@ -169,6 +169,17 @@ func validVersion(eco, version string) bool {
 }
 
 func (w Watch) Check(now time.Time, public Public) error {
+	return w.check(&now, public)
+}
+
+// CheckScope checks a consumer's trusted list before reading a local mirror.
+// Snapshot.Validate checks the actual disclosure against the signed collection
+// start. A slow host clock must not hide a newer authenticated position.
+func (w Watch) CheckScope(public Public) error {
+	return w.check(nil, public)
+}
+
+func (w Watch) check(collected *time.Time, public Public) error {
 	if w.SchemaVersion != Schema || (w.Ecosystem != cidelta.EcosystemNPM && w.Ecosystem != cidelta.EcosystemComposer) ||
 		!platformRE.MatchString(w.Platform) || len(w.Public) == 0 || len(w.Public) > maxTargets || public == nil {
 		return errors.New("invalid watch scope or missing public registry policy")
@@ -192,7 +203,7 @@ func (w Watch) Check(now time.Time, public Public) error {
 		}
 		if t.DisclosedAt != "" {
 			at, err := cidelta.ParseUTCInstant(t.DisclosedAt)
-			if err != nil || at.After(now) {
+			if err != nil || collected != nil && at.After(*collected) {
 				return errors.New("actual disclosure must be a public event at or before collection")
 			}
 		}

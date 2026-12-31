@@ -1,6 +1,7 @@
 package maintenance
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -43,7 +44,7 @@ type candidate struct {
 	PublishedAt string `json:"published_at"`
 }
 
-func (r Runner) selectVersions(o options) (selection, error) {
+func (r Runner) selectVersions(ctx context.Context, o options) (selection, error) {
 	p, err := r.responsePolicy(o["policy"], false)
 	if err != nil {
 		return selection{}, err
@@ -91,13 +92,17 @@ func (r Runner) selectVersions(o options) (selection, error) {
 			return out, nil
 		}
 	}
-	if o["bundle"] == "" {
+	if o["bundle"] == "" && o["feed"] == "" {
 		return stop("missing_sas_observation")
 	}
-	verified, err := r.verify(o)
+	verified, err := r.verify(ctx, o)
 	if err != nil {
-		return stop("unverified_or_expired_sas_observation")
+		if ctx.Err() != nil {
+			return selection{}, ctx.Err()
+		}
+		return stop(observationGap(err))
 	}
+	now = r.Origin.Clock()
 	out.KeyID, out.Snapshot = verified.KeyID(), verified.Digest()
 	if err := verified.CheckTime(now, p.DisclosedAt); err != nil {
 		return stop(err.Error())

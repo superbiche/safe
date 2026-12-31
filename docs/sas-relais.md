@@ -180,6 +180,71 @@ Read `has_findings` and `coverage_gaps` independently. The shortest
 summary, `checks`, gives priority to blocks, then findings, then missing
 or skipped coverage. A measured archive can still lack scanner results.
 
+### Read a local mirror
+
+The signer can publish multiple results to one directory with `--out-dir`.
+Copy the completed `<bundle_sha256>.dsse.json` files unchanged to a
+local mirror, using a staging name such as `.transfer-123` and atomic
+rename for each transfer. A staging name must not end in `.dsse.json`.
+Keep a separate mirror for each signing key and incompatible schema.
+Provision the approved watchlist and public key independently of this
+directory and the project.
+The consumer reads local files only. It never needs the signing key.
+
+```bash
+evidence=(--feed /var/lib/sas/mirror --watch /etc/sas/public.json
+          --trust /etc/sas/public.pem)
+safe audit sas verify "${evidence[@]}"
+safe audit relais select "${evidence[@]}" --project /srv/current \
+  --baseline deployed.json --policy response.json
+safe audit relais plan "${evidence[@]}" --project /srv/current \
+  --baseline deployed.json --policy policy.json \
+  --head /srv/candidate/package-lock.json
+```
+
+Each command authenticates every completed report, including history.
+Selection matches the exact ordered watchlist with its platform, ecosystem,
+priority flags and disclosure dates. Signed collection start time decides
+which result wins. A later evaluation breaks a tie. Conflicting snapshots at
+the newest pair of timestamps prevent selection. File order and modification
+times have no bearing on the result.
+
+An outage or a late publication can be the latest result. A host never
+falls back to an earlier success. Each complete read of a valid feed,
+including `sas verify`, records the latest matching signed timestamps and
+snapshot digest under `sas-feeds/` in safe's private data directory.
+All directories used with the same signing
+key and watch share that history. Inspecting the signer's output this way
+can put a lagging mirror behind. For a single file use `--bundle`.
+
+The host cannot use a report from the future (`sas_mirror_ahead_of_clock`)
+or an expired one (`sas_mirror_expired`). If all other checks pass, the
+reader remembers its position even when the host clock is behind disclosure.
+Removing the file or changing the clock cannot restore an older success.
+Check both clocks and retry with the same current report or a later one.
+
+If the signer dated a report far ahead, correct its clock and collect
+again. To resume before that timestamp, use a new dedicated Sas key,
+publish fresh observations in a separate mirror and provision the new
+public key independently. Never accept a key from the mirror or delete
+history to make a stale report pass. The local gate stays available.
+
+Relais reports `sas_mirror_rollback_or_conflict` for an older copy or
+different content at the same timestamps. Retry after sync if another
+reader already received a later report, or if you see
+`sas_mirror_changed_retry`. Refresh from the signer on `sas_mirror_expired`
+or `sas_mirror_no_match`. An unreadable history needs repair from a trusted
+copy. A first observation, a new key or a changed watch cannot detect a
+newer result withheld by the distributor. Expiry and rechecks after
+disclosure always apply.
+
+Keep the active mirror within 512 directory entries and 128 MiB of signed
+files. Archive history elsewhere. The reader rejects damaged publications
+and symlinks, and can request a retry during rotation. Inspect a specific
+envelope with `--bundle`. That mode verifies only the supplied file and
+neither consults nor advances mirror history. Keep using `--feed` for
+selection, planning and service verification when tracking a mirror.
+
 ## Use the local deployment
 
 Keep the output of the inventory command with the trusted deployment

@@ -344,12 +344,15 @@ func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events 
 		deployment.AbsentBase = absentLocations(current, entries)
 	}
 	deployment.Production = d.Resident.Profile != ""
-	if o["bundle"] == "" {
+	if o["bundle"] == "" && o["feed"] == "" {
 		return incomplete("missing_sas_observation")
 	}
-	verified, err := r.verify(o)
+	verified, err := r.verify(ctx, o)
 	if err != nil {
-		return incomplete("unverified_or_expired_sas_observation")
+		if ctx.Err() != nil {
+			return decision{}, ctx.Err()
+		}
+		return incomplete(observationGap(err))
 	}
 	d.KeyID, d.Snapshot = verified.KeyID(), verified.Digest()
 	if err := r.service(o, &p, head, result, d.Resident.Profile, &deployment); err != nil {

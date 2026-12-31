@@ -23,7 +23,7 @@ func UpdatePair(ctx context.Context, dir, first, second string, update func(*os.
 		return err
 	}
 	defer root.Close()
-	lock, err := lockDirectory(ctx, root)
+	lock, err := LockDirectory(ctx, root)
 	if err != nil {
 		return err
 	}

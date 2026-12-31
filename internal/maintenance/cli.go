@@ -28,21 +28,24 @@ const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json
        safe audit sas keygen --out <new-private-directory>
        safe audit sas sign --watch <trusted-public-list.json> --input <observation.json> --key <private.pem> [--out-dir <private-directory>]
        safe audit sas verify --bundle <signed.json> --trust <trusted-public.pem>
+       safe audit sas verify --feed <mirror-dir> --watch <trusted-public-list.json> --trust <trusted-public.pem>
 
 Only collect contacts public services. Keep the signer separate and pin
 the public key independently. These observations grant no install permission.
 Use --out-dir to retain distinct signed results. Check availability and the
 per-candidate coverage gaps even when the command succeeds.
+With --feed use a local mirror of --out-dir and an independent watchlist.
+The newest signed observation wins even when it reports an outage.
 For npm only, --socket prefetch uses the shared daily Socket budget.
 Without that option, collection reads cached Socket results only.
 `
 const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosystem <npm|composer> [--profile <production|production-legacy-peers>]
        safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>] [--known-public <trusted-npm-watch>]
        safe audit relais select --project <dir> --policy <policy.json>
-           [--baseline <trusted-inventory.json>] [--bundle <signed.json> --trust <trusted-public.pem>]
+           [--baseline <trusted-inventory.json>] [(--bundle <signed.json> | --feed <mirror-dir> --watch <trusted-public-list.json>) --trust <trusted-public.pem>]
        safe audit relais plan --project <dir> --policy <policy.json>
            [--head <candidate-lock>] [--baseline <trusted-inventory.json>]
-           [--bundle <signed.json> --trust <trusted-public.pem>]
+           [(--bundle <signed.json> | --feed <mirror-dir> --watch <trusted-public-list.json>) --trust <trusted-public.pem>]
            [--archives <local-composer-dir>]
            [--service <deployed-dir> --smoke <trusted-smoke.json>]
            [--deployment in-place [--baseline-lock <original-lock>]]
@@ -177,12 +180,20 @@ func (r Runner) Run(ctx context.Context, name string, args []string) int {
 }
 
 func (r Runner) publicList(file string) (sas.Watch, error) {
+	w, err := readWatch(file)
+	if err != nil {
+		return sas.Watch{}, err
+	}
+	return w, w.Check(r.Origin.Clock(), r.Origin.Public)
+}
+
+func readWatch(file string) (sas.Watch, error) {
 	raw, err := read(file, sas.MaxDocument, false)
 	w, parseErr := sas.ParseWatch(raw)
 	if err != nil || parseErr != nil {
 		return sas.Watch{}, errors.New("invalid public watchlist")
 	}
-	return w, w.Check(r.Origin.Clock(), r.Origin.Public)
+	return w, nil
 }
 
 func (r Runner) execute(ctx context.Context, command string, args []string) (any, error) {
@@ -255,11 +266,14 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		}
 		return json.RawMessage(signed), nil
 	case "sas verify":
-		o, err := parse(args, "bundle trust", "")
+		o, err := parse(args, "trust", "bundle feed watch")
 		if err != nil {
 			return nil, err
 		}
-		v, err := r.verify(o)
+		if err := o.observationSource(false); err != nil {
+			return nil, err
+		}
+		v, err := r.verify(ctx, o)
 		if err != nil {
 			return nil, err
 		}
@@ -308,7 +322,7 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		}
 		return r.inventoryForProfile(o["project"], o["ecosystem"], o["profile"])
 	case "relais select", "relais plan":
-		optional := "baseline bundle trust"
+		optional := "baseline bundle trust feed watch"
 		if command == "relais plan" {
 			optional += " head service smoke archives events mitigation deployment baseline-lock"
 		}
@@ -316,8 +330,11 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		if err != nil {
 			return nil, err
 		}
-		if (o["bundle"] == "") != (o["trust"] == "") || (o["service"] == "") != (o["smoke"] == "") {
-			return nil, errors.New("pair bundle with trust and service with smoke")
+		if err := o.observationSource(true); err != nil {
+			return nil, err
+		}
+		if (o["service"] == "") != (o["smoke"] == "") {
+			return nil, errors.New("pair service with smoke")
 		}
 		if o["mitigation"] != "" && o["events"] == "" {
 			return nil, errors.New("provide a trusted event record with mitigation evidence")
@@ -329,7 +346,7 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 			return nil, errors.New("use --baseline-lock only with --deployment in-place")
 		}
 		if command == "relais select" {
-			return r.selectVersions(o)
+			return r.selectVersions(ctx, o)
 		}
 		return r.plan(ctx, o)
 	}
@@ -366,7 +383,7 @@ func openPrivateDirectory(dir, purpose string) (*os.Root, error) {
 	return root, nil
 }
 
-func (r Runner) verify(o options) (sas.Verified, error) {
+func (r Runner) verify(ctx context.Context, o options) (sas.Verified, error) {
 	trust, err := read(o["trust"], 8192, false)
 	if err != nil {
 		return sas.Verified{}, errors.New("cannot read the trusted public key")
@@ -374,6 +391,9 @@ func (r Runner) verify(o options) (sas.Verified, error) {
 	pub, err := sas.PublicKey(trust)
 	if err != nil {
 		return sas.Verified{}, err
+	}
+	if o["feed"] != "" {
+		return r.fromFeed(ctx, o, pub)
 	}
 	raw, err := read(o["bundle"], sas.MaxDocument, false)
 	if err != nil {
