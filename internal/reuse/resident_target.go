@@ -6,43 +6,34 @@ import (
 	"strings"
 )
 
-// ComposerSourceInstalls checks the requested installation records and
-// identifies source checkouts that cannot be measured against a dist ZIP.
-// Lock parsing and the file-by-file comparison with each staged distribution
-// are separate requirements. No whole-tree baseline is read or written.
-func ComposerSourceInstalls(lock, record []byte, targets map[string]string) (map[string]bool, error) {
+// ComposerInstallGaps reports watched names that cannot be verified against
+// a dist ZIP. Ambiguous inventories invalidate the entire comparison.
+// Each remaining target still needs a file-by-file comparison.
+func ComposerInstallGaps(lock, record []byte, targets map[string]string) (map[string]string, error) {
 	var prod, dev, installed []json.RawMessage
 	bad := errors.New("ambiguous_composer_inventory")
 	if len(targets) == 0 || exactMembers(lock, map[string]any{"packages": &prod, "packages-dev": &dev}) != nil ||
-		exactMembers(record, map[string]any{"packages": &installed}) != nil {
+		exactMembers(record, map[string]any{"packages": &installed}) != nil || installed == nil {
 		return nil, bad
 	}
 	// Only read the name of an unrelated row. Local path repositories and
 	// metapackages can legitimately carry different, or no, dist metadata.
-	collect := func(rows []json.RawMessage) (map[string]packageOrigin, error) {
-		out := make(map[string]packageOrigin)
+	collect := func(rows []json.RawMessage) (map[string]json.RawMessage, error) {
+		out := make(map[string]json.RawMessage)
 		for _, raw := range rows {
 			var name string
 			if exactMembers(raw, map[string]any{"name": &name}) != nil || name == "" {
 				return nil, bad
 			}
 			key := strings.ToLower(name)
-			version, wanted := targets[key]
+			_, wanted := targets[key]
 			if !wanted {
 				continue
 			}
 			if _, duplicate := out[key]; duplicate || key != name {
 				return nil, bad
 			}
-			var row packageOrigin
-			if json.Unmarshal(raw, &row) != nil || row.version != version || row.dist.kind != "zip" ||
-				row.dist.url == "" || row.dist.reference == "" {
-				return nil, errors.New("installed_inventory_mismatch")
-			}
-			out[key] = row
-		}
-		if len(out) != len(targets) {
-			return nil, errors.New("installed_inventory_mismatch")
+			out[key] = raw
 		}
 		return out, nil
 	}
@@ -54,19 +45,25 @@ func ComposerSourceInstalls(lock, record []byte, targets map[string]string) (map
 	if err != nil {
 		return nil, err
 	}
-	source := make(map[string]bool)
-	for name, row := range actual {
+	gaps := make(map[string]string)
+	for name, version := range targets {
+		var want, row packageOrigin
+		if json.Unmarshal(locked[name], &want) != nil || json.Unmarshal(actual[name], &row) != nil ||
+			want.version != version || row.version != version || want.dist.kind != "zip" ||
+			want.dist.url == "" || want.dist.reference == "" {
+			gaps[name] = "installed_inventory_mismatch"
+			continue
+		}
 		// Composer's own namespace lives directly under vendor/composer.
 		dir := "../" + name
 		if rest, ok := strings.CutPrefix(name, "composer/"); ok {
 			dir = "./" + rest
 		}
-		if row.location != dir || row.method != "dist" && row.method != "source" || row.dist != locked[name].dist {
-			return nil, errors.New("composer_archive_mismatch")
-		}
-		if row.method == "source" {
-			source[name] = true
+		if row.location != dir || row.method != "dist" && row.method != "source" || row.dist != want.dist {
+			gaps[name] = "composer_archive_mismatch"
+		} else if row.method == "source" {
+			gaps[name] = "unmeasured_source_install"
 		}
 	}
-	return source, nil
+	return gaps, nil
 }

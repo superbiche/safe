@@ -14,6 +14,12 @@ import (
 // Incomplete keeps the response clock running when a local observation or
 // signed snapshot cannot be obtained. It never fabricates a comparison.
 func Incomplete(policy Policy, now time.Time, reason string) (Report, error) {
+	return IncompleteWithBlock(policy, now, reason, false)
+}
+
+// IncompleteWithBlock keeps a local denial visible even if the remaining
+// evidence could not be bound. It never credits a missing installation.
+func IncompleteWithBlock(policy Policy, now time.Time, reason string, localBlock bool) (Report, error) {
 	pol, err := validatePolicy(policy)
 	if err != nil {
 		return Report{}, err
@@ -22,6 +28,9 @@ func Incomplete(policy Policy, now time.Time, reason string) (Report, error) {
 		return Report{}, fmt.Errorf("missing clock or evidence gap")
 	}
 	p := planner{pol: pol, now: now.UTC().Truncate(time.Second), gaps: []string{reason}}
+	if localBlock {
+		p.blocks = append(p.blocks, "blocklist_match_in_evidence")
+	}
 	return p.report(), nil
 }
 

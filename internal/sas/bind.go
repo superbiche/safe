@@ -99,20 +99,27 @@ func (v Verified) bind(base, head []byte, now time.Time, disclosedAt string, blo
 	seen := map[projectlane.Identity]bool{}
 	presence := cidelta.Presence{Base: map[projectlane.Identity]bool{}, Head: map[projectlane.Identity]bool{}}
 	measured := map[cidelta.Archive]string{}
-	for i, raw := range [][]byte{base, head} {
+	locks := [2][]byte{base, head}
+	var selected [2][]cidelta.Archive
+	if subset != nil {
+		var err error
+		selected, err = subset.entries(locks, byID, blocked)
+		if err != nil {
+			return Binding{}, err
+		}
+	}
+	for i, raw := range locks {
 		present := presence.Base
 		if i == 1 {
 			present = presence.Head
 		}
-		var archives []cidelta.Archive
-		var err error
-		if subset != nil {
-			archives, err = subset.entries(i, raw, byID, blocked)
-		} else {
+		archives := selected[i]
+		if subset == nil {
+			var err error
 			archives, err = cidelta.Archives(raw, s.Ecosystem)
-		}
-		if err != nil {
-			return Binding{}, fmt.Errorf("inventory_%d: %w", i, err)
+			if err != nil {
+				return Binding{}, fmt.Errorf("inventory_%d: %w", i, err)
+			}
 		}
 		for _, entry := range archives {
 			key := projectlane.Identity{Name: entry.Name, Version: entry.Version}

@@ -12,11 +12,11 @@ func TestCheckComposerTargets(t *testing.T) {
 	const item = `{"install-path":"../acme/lib","installation-source":"dist",`
 	record := `{"packages":[` + local + `,` + item + pkg[1:] + `]}`
 	check := func(lock, installed string, name string) bool {
-		source, err := ComposerSourceInstalls([]byte(lock), []byte(installed), map[string]string{name: "1.0"})
-		return err == nil && !source[name]
+		gaps, err := ComposerInstallGaps([]byte(lock), []byte(installed), map[string]string{name: "1.0"})
+		return err == nil && len(gaps) == 0
 	}
 	other := strings.Replace(record, `"installation-source":"dist"`, `"installation-source":"source"`, 1)
-	if source, err := ComposerSourceInstalls([]byte(locked), []byte(other), map[string]string{"acme/lib": "1.0"}); err != nil || !source["acme/lib"] {
+	if gaps, err := ComposerInstallGaps([]byte(locked), []byte(other), map[string]string{"acme/lib": "1.0"}); err != nil || gaps["acme/lib"] != "unmeasured_source_install" {
 		t.Fatal("source checkout must be identified separately", err)
 	}
 	if !check(locked, record, "acme/lib") ||

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,8 +27,15 @@ type composerComparison struct {
 	Uncovered       [2]int             `json:"uncovered_occurrences"`
 	Installed       []measuredComposer `json:"measured_packages"`
 	SourceInstalls  []string           `json:"unmeasured_source_installs"`
+	Unmeasured      []composerGap      `json:"unmeasured_packages"`
 	PackageExposure string             `json:"package_exposure"`
 	Candidates      []candidate        `json:"candidates"`
+}
+
+type composerGap struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Reason  string `json:"reason"`
 }
 
 type measuredComposer struct {
@@ -50,7 +58,7 @@ type advisoryChange struct {
 func (r Runner) compareComposer(ctx context.Context, o options) (composerComparison, error) {
 	out := composerComparison{
 		decision:        decision{Baseline: "unmeasured", Coverage: []string{}},
-		PackageExposure: "unverified", Installed: []measuredComposer{}, SourceInstalls: []string{}, Candidates: []candidate{},
+		PackageExposure: "unverified", Installed: []measuredComposer{}, SourceInstalls: []string{}, Unmeasured: []composerGap{}, Candidates: []candidate{},
 	}
 	p, err := r.responsePolicy(o["policy"], o["head"] != "")
 	if err != nil {
@@ -72,12 +80,13 @@ func (r Runner) compareComposer(ctx context.Context, o options) (composerCompari
 		out.Measurements = m
 		return out, err
 	}
+	var sub sas.ComposerSubset
 	stop := func(reason string) (composerComparison, error) {
 		if ctx.Err() != nil {
 			return composerComparison{}, ctx.Err()
 		}
 		out.Coverage = append(out.Coverage, reason)
-		report, err := relais.Incomplete(p, r.Origin.Clock(), reason)
+		report, err := relais.IncompleteWithBlock(p, r.Origin.Clock(), reason, sub.LocalBlock)
 		if err != nil {
 			return composerComparison{}, err
 		}
@@ -118,7 +127,7 @@ func (r Runner) compareComposer(ctx context.Context, o options) (composerCompari
 		return stop("unavailable_archive_directory")
 	}
 	defer root.Close()
-	sub, err := v.CompareComposer(base, head, r.Origin.Clock(), p.DisclosedAt, r.Blocked, root)
+	sub, err = v.CompareComposer(base, head, r.Origin.Clock(), p.DisclosedAt, r.Blocked, root)
 	if err != nil {
 		return stop(err.Error())
 	}
@@ -126,17 +135,9 @@ func (r Runner) compareComposer(ctx context.Context, o options) (composerCompari
 	if len(sub.Base) == 0 {
 		return stop("missing_installed_release")
 	}
-	packages, source, err := measureComposer(ctx, o["project"], root, base, sub)
+	packages, gaps, err := measureComposer(ctx, o["project"], root, base, sub)
 	if err != nil {
 		return stop(err.Error())
-	}
-	for _, a := range sub.Base {
-		if source[a.Name] {
-			// Keep the signed lock reading available for adverse signals.
-			// It cannot prove the identity of this local source checkout.
-			delete(sub.Presence.Base, projectlane.Identity{Name: a.Name, Version: a.Version})
-			out.SourceInstalls = append(out.SourceInstalls, a.Name)
-		}
 	}
 	if current, err := lock(o["project"], p.Ecosystem); err != nil || !bytes.Equal(current, base) {
 		return stop("installed_lock_changed")
@@ -152,8 +153,19 @@ func (r Runner) compareComposer(ctx context.Context, o options) (composerCompari
 	}
 	disabled := r.SocketDisabled != nil && r.SocketDisabled(p.Ecosystem)
 	local := []string{"partial_graph_scope"}
-	if len(source) != 0 {
-		local = append(local, "unmeasured_source_install")
+	for _, a := range sub.Base {
+		if why := gaps[a.Name]; why != "" {
+			// Keep adverse signals in the evidence. Only verified copies
+			// can establish exposure or receive credit for a fix.
+			delete(sub.Presence.Base, projectlane.Identity{Name: a.Name, Version: a.Version})
+			out.Unmeasured = append(out.Unmeasured, composerGap{a.Name, a.Version, why})
+			if why == "unmeasured_source_install" {
+				out.SourceInstalls = append(out.SourceInstalls, a.Name)
+			}
+			if !slices.Contains(local, why) {
+				local = append(local, why)
+			}
+		}
 	}
 	if o["head"] == "" {
 		local = append(local, "candidate_lock_required")
@@ -205,7 +217,7 @@ func installedRecord(project string) ([]byte, error) {
 	return raw, nil
 }
 
-func measureComposer(ctx context.Context, project string, root *os.Root, base []byte, sub sas.ComposerSubset) ([]measuredComposer, map[string]bool, error) {
+func measureComposer(ctx context.Context, project string, root *os.Root, base []byte, sub sas.ComposerSubset) ([]measuredComposer, map[string]string, error) {
 	record, err := installedRecord(project)
 	if err != nil {
 		return nil, nil, err
@@ -214,7 +226,7 @@ func measureComposer(ctx context.Context, project string, root *os.Root, base []
 	for _, a := range sub.Base {
 		targets[a.Name] = a.Version
 	}
-	source, err := reuse.ComposerSourceInstalls(base, record, targets)
+	gaps, err := reuse.ComposerInstallGaps(base, record, targets)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -232,12 +244,16 @@ func measureComposer(ctx context.Context, project string, root *os.Root, base []
 		}
 	}
 	for _, a := range sub.Base {
-		if source[a.Name] {
+		if gaps[a.Name] != "" {
 			continue
 		}
 		n, err := composerfiles.Match(ctx, project, root, catalog.Release(a))
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
 		if err != nil || n == 0 {
-			return nil, nil, errors.New("installed_archive_files_unverified")
+			gaps[a.Name] = "installed_archive_files_unverified"
+			continue
 		}
 		id := projectlane.Identity{Name: a.Name, Version: a.Version}
 		r := readings[id]
@@ -254,7 +270,7 @@ func measureComposer(ctx context.Context, project string, root *os.Root, base []
 	if after, err := installedRecord(project); err != nil || !bytes.Equal(record, after) {
 		return nil, nil, errors.New("installed_inventory_changed")
 	}
-	return out, source, nil
+	return out, gaps, nil
 }
 
 // Only the measured package can receive an exposure label. A negative

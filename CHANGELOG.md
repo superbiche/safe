@@ -8,8 +8,9 @@
 - Added `safe audit relais compare` for Composer projects with local
   dependencies. It compares installed files with signed distribution
   archives, screens possible fixes before age filtering and reports the
-  advisory changes for a proposed lock. The project stays open. This
-  read-only comparison grants no exception or deployment approval.
+  advisory changes for a proposed lock. An unverified package stays
+  visible alongside the independently measured ones. The project stays
+  open. This read-only comparison grants no exception or deployment approval.
 - Fixed `relais select` to check for another affected installed package
   before withdrawing a mitigation recommendation on a clean target.
 

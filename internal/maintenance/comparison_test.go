@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"runtime"
 	"slices"
@@ -27,11 +28,16 @@ type composerFixture struct {
 // A real signed distribution and its installation share a project with an
 // unobserved path package. Every candidate byte comes from this test.
 func composerCase(t *testing.T) *composerFixture {
+	return composerProject(t, false)
+}
+
+func composerProject(t *testing.T, withPeer bool) *composerFixture {
 	t.Helper()
 	e := setup(t)
 	c := &composerFixture{example: e, archive: map[string]sas.Artifact{}}
 	watch := sas.Watch{SchemaVersion: 1, Platform: runtime.GOOS + "/" + runtime.GOARCH, Ecosystem: "composer"}
-	for _, version := range []string{"1.0.0", "1.1.0", "1.2.0"} {
+	archive := func(project, name, version string) map[string]any {
+		t.Helper()
 		var buf bytes.Buffer
 		writer := zip.NewWriter(&buf)
 		for _, file := range []string{"composer.json", "src/lib.php"} {
@@ -41,39 +47,60 @@ func composerCase(t *testing.T) *composerFixture {
 			}
 			data := []byte(version)
 			if file == "composer.json" {
-				data = []byte(`{"name":"acme/lib"}`)
+				data = []byte(`{"name":"` + name + `"}`)
 			}
 			if _, err := f.Write(data); err != nil {
 				t.Fatal(err)
 			}
-			e.write(version+"/vendor/acme/lib/"+file, data)
+			e.write(project+"/vendor/"+name+"/"+file, data)
 		}
 		if err := writer.Close(); err != nil {
 			t.Fatal(err)
 		}
 		ref := strings.Repeat(version[2:3], 40)
 		digest := sha1.Sum(buf.Bytes())
-		release := sas.Artifact{Ecosystem: "composer", Name: "acme/lib", Version: version,
-			PublishedAt: "2026-12-30T09:45:00Z", Source: "https://api.github.com/repos/acme/lib/zipball/" + ref,
+		release := sas.Artifact{Ecosystem: "composer", Name: name, Version: version,
+			PublishedAt: "2026-12-30T09:45:00Z", Source: "https://api.github.com/repos/" + name + "/zipball/" + ref,
 			Integrity: "shasum:" + hex.EncodeToString(digest[:]), SHA256: sas.Digest(buf.Bytes())}
 		c.archive[version] = release
 		e.write("archives/"+release.SHA256+".zip", buf.Bytes())
-		packageRow := map[string]any{"name": release.Name, "version": version, "dist": map[string]string{
-			"type": "zip", "url": release.Source, "reference": ref, "shasum": ""}}
-		rows := []any{packageRow, map[string]any{"name": "local/example", "version": "dev-main", "dist": map[string]string{"type": "path", "url": "../example"}}}
-		e.write(version+"/composer.lock", map[string]any{"packages": rows, "packages-dev": []any{}})
-		packageRow["install-path"], packageRow["installation-source"] = "../acme/lib", "dist"
-		e.write(version+"/vendor/composer/installed.json", map[string]any{"packages": rows})
 		watch.Public = append(watch.Public, sas.Target{Name: release.Name, Version: version})
+		return map[string]any{"name": release.Name, "version": version, "dist": map[string]string{
+			"type": "zip", "url": release.Source, "reference": ref, "shasum": ""}}
+	}
+	for _, version := range []string{"1.0.0", "1.1.0", "1.2.0"} {
+		packageRow := archive(version, "acme/lib", version)
+		rows := []any{packageRow, map[string]any{"name": "local/example", "version": "dev-main", "dist": map[string]string{"type": "path", "url": "../example"}}}
+		dev := []any{}
+		var peer map[string]any
+		if withPeer && version == "1.0.0" {
+			peer = archive(version, "acme/peer", "1.3.0")
+			dev = append(dev, peer)
+		}
+		e.write(version+"/composer.lock", map[string]any{"packages": rows, "packages-dev": dev})
+		packageRow["install-path"], packageRow["installation-source"] = "../acme/lib", "dist"
+		if peer != nil {
+			peer["install-path"], peer["installation-source"] = "../acme/peer", "dist"
+			rows = append(rows, peer)
+		}
+		e.write(version+"/vendor/composer/installed.json", map[string]any{"packages": rows})
 	}
 	e.runner.Origin.Lookup = func(_ context.Context, _ string, r sas.Target, _ time.Time) (sas.Artifact, error) {
 		return c.archive[r.Version], nil
 	}
 	e.runner.Origin.Packagist = func(_ context.Context, names []string) ([]byte, error) {
-		if !slices.Equal(names, []string{"acme/lib"}) {
+		want := []string{"acme/lib"}
+		if withPeer {
+			want = append(want, "acme/peer")
+		}
+		if !slices.Equal(names, want) {
 			t.Fatal(names)
 		}
-		return []byte(`{"advisories":{"acme/lib":[
+		other := ""
+		if withPeer {
+			other = `"acme/peer":[],`
+		}
+		return []byte(`{"advisories":{` + other + `"acme/lib":[
 			{"advisoryId":"PKSA-demo-test-case","packageName":"acme/lib","affectedVersions":"<1.2.0","severity":"high","sources":[{"name":"GitHubRepository","remoteId":"GHSA-demo-test-case"}]},
 			{"advisoryId":"PKSA-other","packageName":"acme/lib","affectedVersions":"<2.0.0","severity":"medium","sources":[]}
 		]}}`), nil
@@ -137,6 +164,85 @@ func TestComposerComparisonBeforeAndAfterResolution(t *testing.T) {
 	c.policy["advisory"] = "GHSA-unknown"
 	if got := c.compare(); got.PackageExposure != "unverified" {
 		t.Fatal(got)
+	}
+}
+
+func TestComposerComparisonBlockSurvivesGaps(t *testing.T) {
+	for _, block := range []string{"acme/lib", "local/example"} {
+		for _, damage := range []string{"file", "inventory", "archive", "path"} {
+			t.Run(block+"/"+damage, func(t *testing.T) {
+				c := composerCase(t)
+				c.runner.Blocked = func(_, name string) (bool, error) { return name == block, nil }
+				switch damage {
+				case "file":
+					c.write("1.0.0/vendor/acme/lib/src/lib.php", "changed")
+				case "inventory":
+					c.write("1.0.0/vendor/composer/installed.json", "null")
+				case "archive":
+					c.write("archives/"+c.archive["1.0.0"].SHA256+".zip", "different")
+				case "path":
+					path := "1.0.0/composer.lock"
+					raw, err := os.ReadFile(c.dir + "/" + path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					c.write(path, bytes.Replace(raw, []byte(`"type":"zip"`), []byte(`"type":"path"`), 1))
+				}
+				got := c.compare()
+				if got.Status != relais.StatusBlocked || !slices.Contains(got.Reasons, "blocklist_match_in_evidence") ||
+					got.PackageExposure != "unverified" || len(got.Candidates) != 0 || len(got.Coverage) == 0 {
+					t.Fatal(got.Status, got.Reasons, got.Coverage)
+				}
+				if damage == "path" && !slices.Contains(got.Coverage, "unsupported_composer_path_source") {
+					t.Fatal(got.Coverage)
+				}
+			})
+		}
+	}
+}
+
+func TestComposerComparisonIndependentTargets(t *testing.T) {
+	c := composerProject(t, true)
+	if full := c.compare(); len(full.Installed) != 2 || full.PackageExposure != "affected" || len(full.Unmeasured) != 0 {
+		t.Fatal(full.Coverage, full.Installed)
+	}
+	path := "1.0.0/vendor/composer/installed.json"
+	raw, err := os.ReadFile(c.dir + "/" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record struct {
+		Packages []json.RawMessage `json:"packages"`
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	check := func(reason string) {
+		t.Helper()
+		got := c.compare()
+		if got.PackageExposure != "affected" || len(got.Installed) != 1 || got.Installed[0].Name != "acme/lib" ||
+			len(got.Candidates) != 2 || !slices.Contains(got.Coverage, reason) ||
+			!slices.Equal(got.Unmeasured, []composerGap{{"acme/peer", "1.3.0", reason}}) {
+			t.Fatal(got.PackageExposure, got.Installed, got.Unmeasured, got.Coverage)
+		}
+	}
+	// A production installation may lack the development-only target.
+	c.write(path, map[string]any{"packages": record.Packages[:2]})
+	check("installed_inventory_mismatch")
+	c.write(path, bytes.Replace(raw, []byte("../acme/peer"), []byte("../custom/place"), 1))
+	check("composer_archive_mismatch")
+	c.write(path, map[string]any{"packages": append(record.Packages, record.Packages[2])})
+	if got := c.compare(); len(got.Installed) != 0 || got.PackageExposure != "unverified" ||
+		!slices.Contains(got.Coverage, "ambiguous_composer_inventory") {
+		t.Fatal(got.Coverage, got.Installed)
+	}
+	c.write(path, raw)
+	c.write("1.0.0/vendor/acme/peer/src/lib.php", "patched")
+	check("installed_archive_files_unverified")
+	c.policy["name"], c.policy["from"] = "acme/peer", "1.3.0"
+	if got := c.compare(); len(got.Installed) != 1 || got.PackageExposure != "unverified" || len(got.Candidates) != 0 ||
+		got.Mitigation.Status != relais.MitigationRecommended {
+		t.Fatal(got.PackageExposure, got.Candidates, got.Mitigation)
 	}
 }
 

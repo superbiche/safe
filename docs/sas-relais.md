@@ -947,8 +947,13 @@ Read each result at its stated scope.
   without extracting them and rejects missing, additional or altered files.
   Symlinks and special files in the measured tree prevent a match.
   Limits include 32 MiB per archive, 128 MiB expanded and 10,000 ZIP entries.
-  `unmeasured_source_installs` identifies source checkouts that a ZIP
-  cannot verify. A source checkout gets no package exposure decision.
+  `unmeasured_packages` gives the name, locked version and reason for
+  each watched installation that could not be verified. For example, a
+  missing development dependency or a locally patched file leaves the
+  other measured packages available. `unmeasured_source_installs` also
+  lists source checkouts. Only verified copies receive an exposure label.
+  An ambiguous shared inventory invalidates the whole measurement. A
+  local block on either lock stays visible even if another check fails.
 - `package_exposure` describes the measured target alone. `affected`
   records a matching advisory or alias. `not_affected` requires complete
   advisory readings and a known advisory on that package in the same

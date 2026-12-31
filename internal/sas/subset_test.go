@@ -47,6 +47,23 @@ func TestMixedComposerLocksStayPartial(t *testing.T) {
 	compare := func(before, after []byte, blocked LocalBlock) (ComposerSubset, error) {
 		return v.CompareComposer(before, after, instant, "", blocked, root)
 	}
+	// A failure in the base must not hide a local block in the candidate.
+	broken := bytes.Replace(lock(old), []byte(`"type":"zip"`), []byte(`"type":"path"`), 1)
+	for _, invalid := range [][]byte{broken, []byte("{")} {
+		b, err := compare(invalid, head, func(_, name string) (bool, error) { return name == "local/example", nil })
+		if err == nil || !b.LocalBlock {
+			t.Fatal("lost candidate block after base error", err)
+		}
+	}
+	badBlocks, err := compare(base, head, func(_, name string) (bool, error) {
+		if name == "acme/lib" {
+			return false, errors.New("unavailable")
+		}
+		return name == "local/example", nil
+	})
+	if err == nil || err.Error() != "local_blocklist_unreadable" || !badBlocks.LocalBlock {
+		t.Fatal("lost block after another lookup failed", err)
+	}
 	if _, err := compare(base, head, noBlock); err == nil || err.Error() != "unverified_staged_archive" {
 		t.Fatal(err)
 	}

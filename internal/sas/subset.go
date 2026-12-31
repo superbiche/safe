@@ -40,37 +40,52 @@ func (v Verified) CompareComposer(base, head []byte, now time.Time, disclosedAt 
 	return out, nil
 }
 
-func (c *ComposerSubset) entries(side int, raw []byte, byID map[projectlane.Identity]Result, blocked LocalBlock) ([]cidelta.Archive, error) {
-	entries, err := cidelta.ComposerOccurrences(raw)
-	if err != nil {
-		return nil, err
-	}
-	c.Locked[side] = len(entries)
-	var matched []cidelta.Archive
-	for _, entry := range entries {
-		key := projectlane.Identity{Name: entry.Name, Version: entry.Version}
-		r, ok := byID[key]
-		if !ok {
-			local, err := blocked(cidelta.EcosystemComposer, entry.Name)
-			if err != nil {
-				return nil, errors.New("local_blocklist_unreadable")
+func (c *ComposerSubset) entries(locks [2][]byte, byID map[projectlane.Identity]Result, blocked LocalBlock) ([2][]cidelta.Archive, error) {
+	// Check both inventories before any archive can stop the comparison.
+	// Local name blocks also apply to paths and uncovered dependencies.
+	var inventories [2][]cidelta.ComposerOccurrence
+	var matched [2][]cidelta.Archive
+	var gap error
+	for side, raw := range locks {
+		entries, err := cidelta.ComposerOccurrences(raw)
+		if err != nil {
+			if gap == nil {
+				gap = err
 			}
-			c.LocalBlock = c.LocalBlock || local
-			c.Uncovered[side]++
 			continue
 		}
-		// An archive with the same name/version at a path or other
-		// unbound origin must never inherit the public advisory reading.
-		if entry.Gap != "" {
-			return nil, errors.New(entry.Gap)
+		inventories[side] = entries
+		c.Locked[side] = len(entries)
+		for _, entry := range entries {
+			hit, err := blocked(cidelta.EcosystemComposer, entry.Name)
+			if err != nil {
+				gap = errors.New("local_blocklist_unreadable")
+			}
+			c.LocalBlock = c.LocalBlock || hit
 		}
-		if r.Signals.Packagist == nil {
-			return nil, errors.New("packagist_observation_required")
+	}
+	if gap != nil {
+		return matched, gap
+	}
+	for side, entries := range inventories {
+		for _, entry := range entries {
+			r, ok := byID[projectlane.Identity{Name: entry.Name, Version: entry.Version}]
+			if !ok {
+				c.Uncovered[side]++
+				continue
+			}
+			// A path or foreign source cannot inherit the public reading.
+			if entry.Gap != "" {
+				return matched, errors.New(entry.Gap)
+			}
+			if r.Signals.Packagist == nil {
+				return matched, errors.New("packagist_observation_required")
+			}
+			if side == 0 {
+				c.Base = append(c.Base, *r.Artifact)
+			}
+			matched[side] = append(matched[side], entry.Archive)
 		}
-		if side == 0 {
-			c.Base = append(c.Base, *r.Artifact)
-		}
-		matched = append(matched, entry.Archive)
 	}
 	return matched, nil
 }

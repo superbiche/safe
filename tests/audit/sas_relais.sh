@@ -230,7 +230,7 @@ reject relais compare "${partial[@]}" --mitigation watch.json
 relais compare "${partial[@]}" "${trust[@]}" |
   jq -e '.state=="open" and .authority=="none" and .status=="incomplete" and
     .package_exposure=="unverified" and .measured_packages==[] and
-    (.coverage_gaps[0]|contains("packagist_observation_required"))' >/dev/null
+    .unmeasured_packages==[] and .coverage_gaps==["packagist_observation_required"]' >/dev/null
 echo "ok - partial comparison cannot use a legacy batch to rule out Composer exposure"
 comparison=("${base[@]}" "${trust[@]}" --policy policy.json --head 1.1.0/composer.lock)
 relais plan "${comparison[@]}" > gap.json
