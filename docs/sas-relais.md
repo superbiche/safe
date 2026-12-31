@@ -63,6 +63,12 @@ rest of its fifteen-minute budget for the common scanner batch. A stalled
 lookup leaves `release_lookup_timeout` on that request and on queued
 requests that could not start. Completed lookups survive. Caller
 cancellation interrupts the command without publishing a partial report.
+An HTTP 429 or a 403 with no remaining API quota stops queued lookups.
+Remaining requests report `registry_or_archive_rate_limited`. Retain the
+partial results, retry after the provider's reset and keep the response
+open. [GitHub's unauthenticated API quota](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
+is shared by IP. The number of watch entries alone does not establish
+how many requests will count against it.
 
 The signal set covers OSV, Grype, Socket and the origin blocklist. Inspect
 each status. A cache miss or unavailable scanner is a missing check. The

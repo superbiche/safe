@@ -249,7 +249,7 @@ func (s Snapshot) Validate(now time.Time, public Public) error {
 	for _, r := range s.Results {
 		if r.Artifact == nil && r.Signals == nil {
 			switch r.Gap {
-			case "release_not_listed", "release_lookup_timeout", "registry_or_archive_unavailable", "archive_integrity_mismatch",
+			case "release_not_listed", "release_lookup_timeout", "registry_or_archive_rate_limited", "registry_or_archive_unavailable", "archive_integrity_mismatch",
 				"unsupported_release", "unverified_registry_metadata", "unverified_staged_archive", "release_unavailable_or_unverified":
 			default:
 				return errors.New("unknown release gap")

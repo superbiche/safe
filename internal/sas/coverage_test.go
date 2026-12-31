@@ -3,6 +3,7 @@ package sas
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,7 +37,8 @@ func TestReportCannotChangeASubsequentBinding(t *testing.T) {
 
 func TestGapKindsSurviveSigning(t *testing.T) {
 	for cause, gap := range map[error]string{
-		catalog.ErrUnlisted: "release_not_listed", catalog.ErrUnavailable: "registry_or_archive_unavailable", catalog.ErrMetadata: "unverified_registry_metadata",
+		catalog.ErrRateLimited: "registry_or_archive_rate_limited",
+		catalog.ErrUnlisted:    "release_not_listed", catalog.ErrUnavailable: "registry_or_archive_unavailable", catalog.ErrMetadata: "unverified_registry_metadata",
 		catalog.ErrIntegrity: "archive_integrity_mismatch", catalog.ErrStage: "unverified_staged_archive", catalog.ErrUnsupported: "unsupported_release",
 	} {
 		o := testOrigin()
@@ -56,6 +58,28 @@ func TestGapKindsSurviveSigning(t *testing.T) {
 		v, err := Verify(raw, pub, platform, instant, allowed)
 		if err != nil || v.snapshot.Results[0].Gap != gap {
 			t.Fatal(gap, err)
+		}
+	}
+}
+
+func TestRateLimitStopsQueuedWork(t *testing.T) {
+	o := testOrigin()
+	w := Watch{SchemaVersion: 1, Platform: platform, Ecosystem: "composer"}
+	for i := range 50 {
+		w.Public = append(w.Public, Target{Name: fmt.Sprintf("test/package-%d", i)})
+	}
+	var calls atomic.Int32
+	o.Lookup = func(context.Context, string, Target, time.Time) (Artifact, error) {
+		calls.Add(1)
+		return Artifact{}, catalog.ErrRateLimited
+	}
+	s, err := o.Collect(t.Context(), w)
+	if err != nil || calls.Load() > 4 || calls.Load() == 0 || len(s.Results) != len(w.Public) {
+		t.Fatalf("calls=%d, err=%v", calls.Load(), err)
+	}
+	for _, r := range s.Results {
+		if r.Gap != "registry_or_archive_rate_limited" {
+			t.Fatalf("missing explicit gap: %s", r.Gap)
 		}
 	}
 }

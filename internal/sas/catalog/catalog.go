@@ -78,6 +78,9 @@ var (
 	ErrRequest = errors.New("invalid catalog request")
 	// ErrUnavailable: a registry or archive host could not give a complete answer.
 	ErrUnavailable = errors.New("registry answer unavailable")
+	// ErrRateLimited distinguishes an explicit quota response from a generic
+	// outage or an ordinary access denial. Never retry it during this batch.
+	ErrRateLimited = fmt.Errorf("%w: rate limited", ErrUnavailable)
 	// ErrMetadata: the registry's answer is malformed, ambiguous, for another
 	// package, or does not establish the release (unlisted, no time, future).
 	ErrMetadata = errors.New("registry metadata refused")
@@ -491,13 +494,21 @@ func (c collector) fetch(ctx context.Context, endpoint, what string) ([]byte, er
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fail(ErrUnavailable, "the %s answered HTTP %d", what, resp.StatusCode)
+		return nil, responseError(resp, what)
 	}
 	raw, err := readBounded(resp, maxManifest)
 	if err != nil {
 		return nil, bodyFailure(ctx, err, what)
 	}
 	return raw, nil
+}
+
+func responseError(resp *http.Response, what string) error {
+	if resp.StatusCode == http.StatusTooManyRequests ||
+		resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		return ErrRateLimited
+	}
+	return fail(ErrUnavailable, "the %s answered HTTP %d", what, resp.StatusCode)
 }
 
 type sums struct{ sha1, sha256, sha512 []byte }
@@ -554,7 +565,7 @@ func (c collector) digest(ctx context.Context, source string, policy redirectPol
 			target = next.String()
 		default:
 			resp.Body.Close()
-			return sums{}, fail(ErrUnavailable, "the archive host answered HTTP %d", resp.StatusCode)
+			return sums{}, responseError(resp, "archive host")
 		}
 	}
 }

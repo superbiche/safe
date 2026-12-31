@@ -490,6 +490,32 @@ func TestComposerNoStableRelease(t *testing.T) {
 	}
 }
 
+func TestRateLimitedPublicOrigin(t *testing.T) {
+	for _, c := range []struct {
+		url       string
+		status    int
+		remaining string
+		limited   bool
+	}{
+		{monologP2, 429, "", true},
+		{monologZipball, 403, "0", true},
+		{monologLegacy, 429, "", true},
+		{monologZipball, 403, "", false},
+		{monologZipball, 500, "0", false},
+	} {
+		f := composerFixture(t, nil)
+		f.routes[c.url] = func(*http.Request) *http.Response {
+			headers := http.Header{}
+			headers.Set("X-RateLimit-Remaining", c.remaining)
+			return answer(c.status, []byte("upstream diagnostic"), headers)
+		}
+		_, err := lookupWith(f, Request{Ecosystem: "composer", Name: "monolog/monolog", Version: "v3.0.0"})
+		if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRateLimited) != c.limited || strings.Contains(err.Error(), "upstream diagnostic") {
+			t.Errorf("%d at %s: %v", c.status, c.url, err)
+		}
+	}
+}
+
 func TestComposerNewestSpelledTwice(t *testing.T) {
 	f := newFixture(t)
 	var list []any

@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/superbiche/safe/internal/cidelta"
@@ -58,6 +59,8 @@ func releaseGap(err error) string {
 	switch {
 	case errors.Is(err, catalog.ErrUnlisted):
 		return "release_not_listed"
+	case errors.Is(err, catalog.ErrRateLimited):
+		return "registry_or_archive_rate_limited"
 	case errors.Is(err, catalog.ErrUnavailable):
 		return "registry_or_archive_unavailable"
 	case errors.Is(err, catalog.ErrIntegrity):
@@ -97,14 +100,19 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 	}
 	close(jobs)
 	var workers sync.WaitGroup
+	var limited atomic.Bool
 	for range min(4, len(order)) {
 		workers.Go(func() {
 			for i := range jobs {
-				if lookups.Err() != nil {
+				if lookups.Err() != nil || limited.Load() {
 					return
 				}
 				r := &s.Results[i]
 				a, err := o.lookup(lookups, w.Ecosystem, r.Request, start)
+				if errors.Is(err, catalog.ErrRateLimited) {
+					// Keep other in-flight readings but stop the queue.
+					limited.Store(true)
+				}
 				if err != nil && lookups.Err() != nil {
 					return
 				}
@@ -126,10 +134,12 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 	for _, i := range order {
 		a := s.Results[i].Artifact
 		if a == nil {
-			// Both in-flight lookups cancelled by our budget and queued
-			// requests have an explicit gap. Do not lose other releases.
+			// Stopped and queued lookups must have an explicit gap.
 			if s.Results[i].Gap == "" {
 				s.Results[i].Gap = "release_lookup_timeout"
+				if limited.Load() {
+					s.Results[i].Gap = releaseGap(catalog.ErrRateLimited)
+				}
 			}
 			continue
 		}
