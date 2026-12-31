@@ -40,11 +40,23 @@ func (v Verified) CompareComposer(base, head []byte, now time.Time, disclosedAt 
 	return out, nil
 }
 
-func (c *ComposerSubset) entries(locks [2][]byte, byID map[projectlane.Identity]Result, blocked LocalBlock) ([2][]cidelta.Archive, error) {
+// KnownComposerBlock reports a positive match even if binding could not
+// start. A false result on this path conveys no evidence of a clean lock.
+func KnownComposerBlock(base, head []byte, blocked LocalBlock) bool {
+	if blocked == nil {
+		return false
+	}
+	var partial ComposerSubset
+	// The caller already has an incomplete result. Only a known block
+	// from a readable inventory can change it.
+	_, _ = partial.inspect([2][]byte{base, head}, blocked)
+	return partial.LocalBlock
+}
+
+func (c *ComposerSubset) inspect(locks [2][]byte, blocked LocalBlock) ([2][]cidelta.ComposerOccurrence, error) {
 	// Check both inventories before any archive can stop the comparison.
 	// Local name blocks also apply to paths and uncovered dependencies.
 	var inventories [2][]cidelta.ComposerOccurrence
-	var matched [2][]cidelta.Archive
 	var gap error
 	for side, raw := range locks {
 		entries, err := cidelta.ComposerOccurrences(raw)
@@ -64,6 +76,12 @@ func (c *ComposerSubset) entries(locks [2][]byte, byID map[projectlane.Identity]
 			c.LocalBlock = c.LocalBlock || hit
 		}
 	}
+	return inventories, gap
+}
+
+func (c *ComposerSubset) entries(locks [2][]byte, byID map[projectlane.Identity]Result, blocked LocalBlock) ([2][]cidelta.Archive, error) {
+	var matched [2][]cidelta.Archive
+	inventories, gap := c.inspect(locks, blocked)
 	if gap != nil {
 		return matched, gap
 	}

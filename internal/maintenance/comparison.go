@@ -80,12 +80,23 @@ func (r Runner) compareComposer(ctx context.Context, o options) (composerCompari
 		out.Measurements = m
 		return out, err
 	}
+	base, baseErr := lock(o["project"], p.Ecosystem)
+	head := base
+	var headErr error
+	if o["head"] != "" {
+		head, headErr = read(o["head"], maxLock, false)
+	}
 	var sub sas.ComposerSubset
 	stop := func(reason string) (composerComparison, error) {
 		if ctx.Err() != nil {
 			return composerComparison{}, ctx.Err()
 		}
 		out.Coverage = append(out.Coverage, reason)
+		if sub.Locked == [2]int{} {
+			// A missing input may stop binding before its name checks.
+			// Keep any local denial from the other readable inputs.
+			sub.LocalBlock = sas.KnownComposerBlock(base, head, r.Blocked)
+		}
 		report, err := relais.IncompleteWithBlock(p, r.Origin.Clock(), reason, sub.LocalBlock)
 		if err != nil {
 			return composerComparison{}, err
@@ -94,17 +105,14 @@ func (r Runner) compareComposer(ctx context.Context, o options) (composerCompari
 		return measure()
 	}
 
-	base, err := lock(o["project"], p.Ecosystem)
-	if err != nil {
+	if baseErr != nil {
 		return stop("installed_lock_unavailable")
 	}
 	out.BaseSHA256 = sas.Digest(base)
-	head := base
+	if headErr != nil {
+		return stop("candidate_lock_unavailable")
+	}
 	if o["head"] != "" {
-		head, err = read(o["head"], maxLock, false)
-		if err != nil {
-			return stop("candidate_lock_unavailable")
-		}
 		out.HeadSHA256 = sas.Digest(head)
 	}
 	if o["bundle"] == "" && o["feed"] == "" {

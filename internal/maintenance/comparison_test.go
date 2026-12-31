@@ -201,6 +201,44 @@ func TestComposerComparisonBlockSurvivesGaps(t *testing.T) {
 	}
 }
 
+func TestComposerComparisonBlocksBeforeBinding(t *testing.T) {
+	for _, block := range []string{"acme/lib", "local/example"} {
+		for _, gap := range []string{"unavailable_archive_directory", "candidate_lock_unavailable", "installed_lock_unavailable", "missing_sas_observation", "unverified_or_expired_sas_observation", "recheck_after_disclosure"} {
+			t.Run(block+"/"+gap, func(t *testing.T) {
+				c := composerCase(t)
+				c.runner.Blocked = func(_, name string) (bool, error) { return name == block, nil }
+				head := c.dir + "/1.2.0/composer.lock"
+				switch gap {
+				case "unavailable_archive_directory":
+					c.args[3] = c.dir + "/absent"
+				case "candidate_lock_unavailable":
+					head = c.dir + "/absent"
+				case "installed_lock_unavailable":
+					c.args[1] = c.dir + "/absent"
+				case "missing_sas_observation":
+					c.args = c.args[:4]
+				case "unverified_or_expired_sas_observation":
+					c.now = c.now.Add(7 * time.Hour)
+				case "recheck_after_disclosure":
+					c.now = c.now.Add(time.Second)
+					c.policy["disclosed_at"] = c.now.UTC().Format(time.RFC3339)
+				}
+				got := c.compare("--head", head)
+				if got.Status != relais.StatusBlocked || !slices.Contains(got.Reasons, "blocklist_match_in_evidence") ||
+					!slices.Contains(got.Coverage, gap) || len(got.Candidates)+len(got.Installed) != 0 ||
+					got.PackageExposure != "unverified" {
+					t.Fatal(got.Status, got.Reasons, got.Coverage, got.PackageExposure)
+				}
+				c.runner.Blocked = func(_, name string) (bool, error) { return name == "absent/lib", nil }
+				if other := c.compare("--head", head); other.Status != relais.StatusIncomplete ||
+					!slices.Contains(other.Coverage, gap) || other.PackageExposure != "unverified" {
+					t.Fatal("gave credit or invented a block", other.Status, other.Coverage)
+				}
+			})
+		}
+	}
+}
+
 func TestComposerComparisonIndependentTargets(t *testing.T) {
 	c := composerProject(t, true)
 	if full := c.compare(); len(full.Installed) != 2 || full.PackageExposure != "affected" || len(full.Unmeasured) != 0 {

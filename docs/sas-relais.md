@@ -953,7 +953,8 @@ Read each result at its stated scope.
   other measured packages available. `unmeasured_source_installs` also
   lists source checkouts. Only verified copies receive an exposure label.
   An ambiguous shared inventory invalidates the whole measurement. A
-  local block on either lock stays visible even if another check fails.
+  local block on a name in either readable lock stays visible even
+  when the other lock, the observation or the archives are unavailable.
 - `package_exposure` describes the measured target alone. `affected`
   records a matching advisory or alias. `not_affected` requires complete
   advisory readings and a known advisory on that package in the same
