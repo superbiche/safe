@@ -51,6 +51,7 @@ func Plan(in Input) (Report, error) {
 		pol:            pol,
 		now:            in.Now.UTC().Truncate(time.Second),
 		delta:          in.Delta,
+		presence:       in.Presence,
 		gaps:           append([]string(nil), in.LocalGaps...),
 		ev:             ev,
 		idx:            make(map[identity]*cidelta.IdentityReading, len(ev.Identities)),
@@ -96,6 +97,7 @@ type planner struct {
 	pol            policy
 	now            time.Time
 	delta          cidelta.Report
+	presence       *cidelta.Presence
 	ev             cidelta.Evidence
 	idx            map[identity]*cidelta.IdentityReading
 	ac             *aliasClasses
@@ -118,6 +120,13 @@ func (p *planner) key(name, version string) identity {
 func (p *planner) bindEvidence() {
 	d, ev := p.delta, p.ev
 	gap := func(r string) { p.gaps = append(p.gaps, r) }
+	// A source mutation in a locked but omitted package has no deployed
+	// row. Its full-lock finding still applies to every proposal.
+	for _, r := range d.Reasons {
+		if strings.HasPrefix(r, "same_version_") && harmfulRowReasons[r] {
+			p.blocks = append(p.blocks, r)
+		}
+	}
 
 	skip := p.socketDisabled && d.Status == cidelta.StatusUnmeasured &&
 		len(d.Reasons) == 1 && d.Reasons[0] == "signal_skipped:socket"
@@ -172,8 +181,34 @@ func (p *planner) bindEvidence() {
 		gap("stale_advisory_snapshot")
 	}
 
+	if p.presence != nil {
+		for _, side := range []map[projectlane.Identity]bool{p.presence.Base, p.presence.Head} {
+			if side == nil {
+				gap("missing_deployment_membership")
+			}
+			for id, present := range side {
+				if present && p.idx[p.key(id.Name, id.Version)] == nil {
+					gap("unbound_deployment_identity")
+				}
+			}
+		}
+	}
 	paths := make(map[string]struct{}, len(d.Introduced))
 	for _, row := range d.Introduced {
+		if p.presence != nil {
+			if !p.presence.Head[projectlane.Identity{Name: row.Name, Version: row.Version}] {
+				gap("unbound_candidate_occurrence")
+			}
+			if row.Previous != nil {
+				previous := row.Name
+				if row.PreviousName != "" {
+					previous = row.PreviousName
+				}
+				if !p.presence.Base[projectlane.Identity{Name: previous, Version: *row.Previous}] {
+					gap("unbound_baseline_occurrence")
+				}
+			}
+		}
 		if _, dup := paths[row.Path]; dup {
 			gap("duplicate_change_path")
 		}
@@ -611,6 +646,16 @@ func (p *planner) removalGaps() []string {
 // that only appear as a previous version or a removed row left the graph
 // (cidelta.Fixed already checks every remaining copy of the same name).
 func (p *planner) remainsElsewhere(root string) bool {
+	candidate := identity{p.pol.name, p.pol.To}
+	if p.presence != nil {
+		for id, present := range p.presence.Head {
+			key := p.key(id.Name, id.Version)
+			if r := p.idx[key]; present && key != candidate && r != nil && p.carries(r, root) {
+				return true
+			}
+		}
+		return false
+	}
 	head := map[identity]bool{}
 	gone := map[identity]bool{}
 	for _, row := range p.delta.Introduced {
@@ -626,7 +671,6 @@ func (p *planner) remainsElsewhere(root string) bool {
 	for _, row := range p.delta.Removed {
 		gone[p.key(row.Name, row.Version)] = true
 	}
-	candidate := identity{p.pol.name, p.pol.To}
 	for i := range p.ev.Identities {
 		r := &p.ev.Identities[i]
 		id := identity{r.Name, r.Version}
@@ -873,7 +917,10 @@ func (p *planner) mitigation(target Target, timing Timing, pr Prepared, ef Effec
 		candidate := identity{p.pol.name, p.pol.To}
 		other := false
 		for id, reading := range p.idx {
-			if id != candidate && known && p.carries(reading, root) {
+			if p.presence != nil && !p.presence.Base[projectlane.Identity{Name: id.name, Version: id.version}] {
+				continue
+			}
+			if (p.presence != nil || id != candidate) && known && p.carries(reading, root) {
 				other = true
 				break
 			}

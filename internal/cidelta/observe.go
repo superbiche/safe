@@ -169,10 +169,13 @@ func observe(opts Options, measured map[Archive]string, deployment *Deployment) 
 	}
 
 	baseCompared, headCompared := baseParsed, headParsed
+	var omittedProblems []string
 	if deployment != nil {
 		if err := deployment.check(baseParsed, headParsed); err != nil {
 			return Report{}, err
 		}
+		omittedProblems = deployment.omittedChanges(baseParsed, headParsed)
+		topAdverse = append(topAdverse, omittedProblems...)
 		baseCompared = baseParsed.deployed(*deployment, false)
 		headCompared = headParsed.deployed(*deployment, true)
 	}
@@ -247,7 +250,7 @@ func observe(opts Options, measured map[Archive]string, deployment *Deployment) 
 		} else {
 			report.Finding = FindingUnmeasured
 		}
-		report.Reasons = dedupSorted(topUnmeasured)
+		report.Reasons = dedupSorted(append(topUnmeasured, omittedProblems...))
 	} else if len(topAdverse) > 0 {
 		report.Status = StatusObserved
 		report.Finding = FindingAdverse
@@ -438,6 +441,18 @@ func checkEvidenceBinding(ev *Evidence, report Report, evalTime time.Time, base,
 	return reasons
 }
 
+func sameVersionProblem(reason string) string {
+	switch reason {
+	case ChangeSource:
+		return "same_version_source_changed"
+	case ChangeIntegrity:
+		return "same_version_integrity_changed"
+	case ChangeSourceAndIntegrity:
+		return "same_version_source_and_integrity_changed"
+	}
+	return ""
+}
+
 func evaluateOccurrence(
 	ch occurrenceChange,
 	evalTime time.Time,
@@ -500,13 +515,8 @@ func evaluateOccurrence(
 	}
 
 	// Same-version source or integrity mutation is an adverse supply-chain signal.
-	switch ch.reason {
-	case ChangeSource:
-		adverseReasons = append(adverseReasons, "same_version_source_changed")
-	case ChangeIntegrity:
-		adverseReasons = append(adverseReasons, "same_version_integrity_changed")
-	case ChangeSourceAndIntegrity:
-		adverseReasons = append(adverseReasons, "same_version_source_and_integrity_changed")
+	if problem := sameVersionProblem(ch.reason); problem != "" {
+		adverseReasons = append(adverseReasons, problem)
 	}
 
 	if !evidenceBound {

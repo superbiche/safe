@@ -14,6 +14,12 @@ type Deployment struct {
 	AbsentBase, AbsentHead map[string]bool
 }
 
+// Presence records identities with at least one included occurrence. The
+// evidence still covers all locked identities on both sides.
+type Presence struct {
+	Base, Head map[projectlane.Identity]bool
+}
+
 // Includes reports whether an occurrence is installed on the given side.
 func (d Deployment) Includes(a Archive, head bool) bool {
 	absent := d.AbsentBase
@@ -23,15 +29,34 @@ func (d Deployment) Includes(a Archive, head bool) bool {
 	return !(d.Production && a.Dev) && !absent[a.Path]
 }
 
-// ObserveDeployment compares what is installed rather than what is locked, so
-// an occurrence that becomes present is introduced even at the same version.
+// ObserveDeployment compares installed occurrences. An occurrence that
+// becomes present is introduced even at the same version.
 // Layout, digest and evidence checks still cover both full locks, including
 // the occurrences left out of the comparison.
 //
-// The rows do not describe omitted occurrences: the caller must enforce signal
-// coverage, malice and same-version source or integrity changes for those.
+// Omitted occurrences have no change rows. Check the report for their origin
+// and integrity findings and check all signed readings for coverage and malice.
 func ObserveDeployment(opts Options, measured map[Archive]string, deployment Deployment) (Report, error) {
 	return observe(opts, measured, &deployment)
+}
+
+// A location missing on either side cannot carry a row about its previous
+// source. Check the original two entries before filtering either of them.
+func (d Deployment) omittedChanges(base, head parsedLockfile) []string {
+	if !d.Production && len(d.AbsentBase) == 0 && len(d.AbsentHead) == 0 {
+		return nil
+	}
+	var problems []string
+	changes, _ := diffOccurrences(base, head)
+	for _, ch := range changes {
+		if !ch.hasOld || d.Includes(ch.old.archive(), false) && d.Includes(ch.head.archive(), true) {
+			continue
+		}
+		if problem := sameVersionProblem(ch.reason); problem != "" {
+			problems = append(problems, problem)
+		}
+	}
+	return problems
 }
 
 // check refuses an absence that cannot have been measured against these locks.

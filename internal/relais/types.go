@@ -137,6 +137,9 @@ type Input struct {
 	// LocalGaps are additional missing deployment observations on the host.
 	// A gap can only hold a plan back. Keep the underlying comparison visible.
 	LocalGaps []string
+	// Presence separates the deployment from other locked artifacts. Nil
+	// denotes a comparison of the entire lock without a measured selection.
+	Presence *cidelta.Presence
 	// SocketDisabled is read from the consumer's operator configuration,
 	// never from a project or a signed statement. A skipped signal stays
 	// visible and is out of scope only when both sides opted out.

@@ -23,6 +23,7 @@ type Binding struct {
 	Evidence cidelta.Evidence
 	Delta    cidelta.Report
 	Staged   int
+	Presence cidelta.Presence
 }
 
 func (v Verified) Bind(base, head []byte, now time.Time, disclosedAt string, blocked LocalBlock) (Binding, error) {
@@ -49,6 +50,13 @@ func (v Verified) CheckTime(now time.Time, disclosedAt string) error {
 // BindStaged also checks the bytes of an explicit local Composer archive
 // directory. No lockfile-provided path is ever passed to the filesystem.
 func (v Verified) BindStaged(base, head []byte, now time.Time, disclosedAt string, blocked LocalBlock, dir string) (Binding, error) {
+	return v.BindDeployment(base, head, now, disclosedAt, blocked, dir, cidelta.Deployment{})
+}
+
+// BindDeployment authenticates every locked occurrence before selecting
+// installed locations for the comparison. Omission never grants an exception
+// from an archive, source, digest, blocklist or signal check.
+func (v Verified) BindDeployment(base, head []byte, now time.Time, disclosedAt string, blocked LocalBlock, dir string, deployment cidelta.Deployment) (Binding, error) {
 	if err := v.CheckTime(now, disclosedAt); err != nil {
 		return Binding{}, err
 	}
@@ -70,6 +78,7 @@ func (v Verified) BindStaged(base, head []byte, now time.Time, disclosedAt strin
 		Identities:       []cidelta.IdentityReading{},
 	}
 	seen := map[projectlane.Identity]bool{}
+	presence := cidelta.Presence{Base: map[projectlane.Identity]bool{}, Head: map[projectlane.Identity]bool{}}
 	measured := map[cidelta.Archive]string{}
 	var root *os.Root
 	if dir != "" {
@@ -84,6 +93,10 @@ func (v Verified) BindStaged(base, head []byte, now time.Time, disclosedAt strin
 		defer root.Close()
 	}
 	for i, raw := range [][]byte{base, head} {
+		present := presence.Base
+		if i == 1 {
+			present = presence.Head
+		}
 		archives, err := cidelta.Archives(raw, s.Ecosystem)
 		if err != nil {
 			return Binding{}, fmt.Errorf("inventory_%d: %w", i, err)
@@ -106,6 +119,10 @@ func (v Verified) BindStaged(base, head []byte, now time.Time, disclosedAt strin
 				measured[entry] = r.Artifact.SHA256
 			} else if entry.Integrity == "" {
 				return Binding{}, errors.New("missing_integrity")
+			}
+			// A second copy can be present even when the first is absent.
+			if deployment.Includes(entry, i == 1) {
+				present[key] = true
 			}
 			if seen[key] {
 				continue
@@ -133,12 +150,12 @@ func (v Verified) BindStaged(base, head []byte, now time.Time, disclosedAt strin
 	if err != nil {
 		return Binding{}, errors.New("invalid_bound_evidence")
 	}
-	delta, err := cidelta.ObserveWithArchives(cidelta.Options{BaseBytes: base, HeadBytes: head, BaseProvided: true, HeadProvided: true,
-		BaseStatus: cidelta.BaseStatusCompared, EvaluatedAt: ev.EvaluatedAt, Format: s.Ecosystem, Evidence: &ev, EvidenceProvided: true}, measured)
+	delta, err := cidelta.ObserveDeployment(cidelta.Options{BaseBytes: base, HeadBytes: head, BaseProvided: true, HeadProvided: true,
+		BaseStatus: cidelta.BaseStatusCompared, EvaluatedAt: ev.EvaluatedAt, Format: s.Ecosystem, Evidence: &ev, EvidenceProvided: true}, measured, deployment)
 	if err != nil {
 		return Binding{}, err
 	}
-	return Binding{Evidence: ev, Delta: delta, Staged: len(measured)}, nil
+	return Binding{Evidence: ev, Delta: delta, Staged: len(measured), Presence: presence}, nil
 }
 
 // Report is a pre-selection feed. Only the normal age for the host is

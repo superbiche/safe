@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/cidelta"
+	"github.com/superbiche/safe/internal/projectlane"
 )
 
 const (
@@ -808,4 +809,42 @@ func TestParsePolicy(t *testing.T) {
 			t.Errorf("%s: want an error", name)
 		}
 	}
+}
+
+func TestFullLockSignalHoldsDeployment(t *testing.T) {
+	for _, status := range []string{cidelta.StatusObserved, cidelta.StatusUnmeasured} {
+		in := fixScenario().input(t)
+		in.Delta.Status = status
+		in.Delta.Finding = cidelta.FindingAdverse
+		in.Delta.Reasons = []string{"same_version_integrity_changed"}
+		if status == cidelta.StatusUnmeasured {
+			in.Delta.Reasons = append(in.Delta.Reasons, "signal_missing:grype")
+		}
+		in.Policy.ObservedVersion, in.Policy.VerifiedAt = "2.0.1", testNow
+		d := mustPlan(t, in)
+		eq(t, "status", d.Status, StatusBlocked)
+		eq(t, "state", d.State, StateOpen)
+		has(t, "reason", d.Reasons, "same_version_integrity_changed")
+	}
+}
+
+func TestDeploymentMembershipKeepsEverySurvivingCopy(t *testing.T) {
+	s := fixScenario()
+	s.base["node_modules/other"] = "other@1.0.0"
+	s.reading("other@1.0.0", oldPub, hit(aliasID, "critical", scopedID))
+	in := s.input(t)
+	in.Presence = &cidelta.Presence{
+		Base: map[projectlane.Identity]bool{{Name: "demo-child", Version: "2.0.0"}: true, {Name: "other", Version: "1.0.0"}: true},
+		Head: map[projectlane.Identity]bool{{Name: "demo-child", Version: "2.0.1"}: true},
+	}
+	eq(t, "removed", mustPlan(t, in).Status, StatusReady)
+	// A previous path left but a second copy of this identity is present.
+	// A removal alone cannot establish that the identity is absent.
+	in.Presence.Head[projectlane.Identity{Name: "other", Version: "1.0.0"}] = true
+	d := mustPlan(t, in)
+	has(t, "reason", d.Reasons, "advisory_remains_elsewhere")
+	eq(t, "exception", d.Exception.Status, ExceptionIneligible)
+	delete(in.Presence.Head, projectlane.Identity{Name: "other", Version: "1.0.0"})
+	delete(in.Presence.Base, projectlane.Identity{Name: "demo-child", Version: "2.0.0"})
+	eq(t, "contradictory baseline", mustPlan(t, in).Status, StatusIncomplete)
 }

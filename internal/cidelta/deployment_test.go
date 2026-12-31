@@ -263,3 +263,31 @@ func TestDeploymentRefusesUnmeasurableAbsence(t *testing.T) {
 		}
 	}
 }
+
+func TestDeploymentKeepsSameVersionOriginAndIntegrityChanges(t *testing.T) {
+	const path = "node_modules/opt"
+	base := npmEntry(path, "1.0.0", `,"optional":true`)
+	source := strings.Replace(base, "registry.npmjs.org", "other.example", 1)
+	integrity := strings.Replace(base, "sha512-opt", "sha512-other", 1)
+	for reason, next := range map[string]string{
+		"same_version_source_changed":               source,
+		"same_version_integrity_changed":            integrity,
+		"same_version_source_and_integrity_changed": strings.Replace(source, "sha512-opt", "sha512-other", 1),
+	} {
+		for _, side := range []string{"before", "after", "both"} {
+			t.Run(reason+"/"+side, func(t *testing.T) {
+				d := Deployment{AbsentBase: map[string]bool{path: side != "after"}, AbsentHead: map[string]bool{path: side != "before"}}
+				opts := deployOptions(EcosystemNPM, npmLock(base), npmLock(next), clearReading(EcosystemNPM, "opt", "1.0.0", "2026-01-01T00:00:00Z"))
+				report := mustDeploy(t, opts, nil, d)
+				if report.Finding != FindingAdverse || !containsString(report.Reasons, reason) {
+					t.Fatalf("missed change across omitted paths: %s %v", report.Finding, report.Reasons)
+				}
+				opts.Evidence.Identities = nil
+				report = mustDeploy(t, opts, nil, d)
+				if report.Finding != FindingAdverse || report.Status != StatusUnmeasured || !containsString(report.Reasons, reason) {
+					t.Fatal("a second evidence gap masked the origin change", report.Reasons)
+				}
+			})
+		}
+	}
+}
