@@ -51,6 +51,13 @@ release is absent from a successful registry listing, `release_not_listed`
 distinguishes a late publication from `registry_or_archive_unavailable` or
 `archive_integrity_mismatch`. The signed envelope is limited to 8 MiB.
 Keep an urgent list small so a routine batch cannot delay its results.
+
+Use the exact published Composer tag, including a leading `v` or a short
+version such as `2.0`. Do not pad it to `2.0.0`. A branch is not a release.
+The Grype adapter only compares numeric Composer releases. A stability
+suffix such as `-RC1` can be observed but leaves `grype_version_unsupported`
+and an incomplete plan because the version ordering can differ.
+
 The collector reserves up to nine minutes for archive lookups and the
 rest of its fifteen-minute budget for the common scanner batch. A stalled
 lookup leaves `release_lookup_timeout` on that request and on queued

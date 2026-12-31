@@ -252,14 +252,15 @@ func TestSasGrypeLeavesOutWhatItCannotOrder(t *testing.T) {
 	m.sasStub(t, sasGood("[]"))
 	items := append(sasItems(),
 		cidelta.IdentityReading{Ecosystem: "composer", Name: "demo/right", Version: "2.4.6-p1"},
+		cidelta.IdentityReading{Ecosystem: "composer", Name: "demo/right", Version: "1.0.0-RC1"},
 		cidelta.IdentityReading{Ecosystem: "composer", Name: "demo/right", Version: "dev-main"},
 		cidelta.IdentityReading{Ecosystem: "npm", Name: "demo", Version: "latest"},
 		cidelta.IdentityReading{Ecosystem: "npm", Name: "demo?x=y", Version: "1.0.0"},
 		cidelta.IdentityReading{Ecosystem: "pypi", Name: "demo", Version: "1.0.0"},
 	)
 	signals := m.sas(items)
-	sasParses(t, items[:6], signals[:6])
-	sasReasons(t, signals, "", "", "grype_version_unsupported", "grype_version_unsupported", "grype_version_unsupported", "grype_identity_unsupported", "grype_identity_unsupported")
+	sasParses(t, items[:7], signals[:7])
+	sasReasons(t, signals, "", "", "grype_version_unsupported", "grype_version_unsupported", "grype_version_unsupported", "grype_version_unsupported", "grype_identity_unsupported", "grype_identity_unsupported")
 }
 
 func TestSasGrypeWithoutAScanner(t *testing.T) {

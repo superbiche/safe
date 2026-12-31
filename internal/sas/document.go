@@ -131,7 +131,6 @@ type Public func(ecosystem, name string) bool
 
 var (
 	platformRE    = regexp.MustCompile(`^[a-z0-9]{2,20}/[a-z0-9_]{2,20}$`)
-	composerName  = regexp.MustCompile(`^[a-z0-9]([_.-]?[a-z0-9]+)*/[a-z0-9]([_.-]?[a-z0-9]+)*$`)
 	githubArchive = regexp.MustCompile(`^https://api\.github\.com/repos/[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*/zipball/[0-9a-f]{40}$`)
 	sha256Hex     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	distSHA1      = regexp.MustCompile(`^shasum:[0-9a-f]{40}$`)
@@ -161,7 +160,10 @@ func Decode(raw []byte, dst any) error {
 
 func validVersion(eco, version string) bool {
 	if eco == cidelta.EcosystemComposer {
-		version = strings.TrimPrefix(version, "v")
+		// Retain the exact Packagist tag, including versions such as 2.0.
+		// Branches have no immutable release identity.
+		e, _ := projectlane.EcosystemOf(eco)
+		return e.ValidVersion(version) && !projectlane.ComposerBranch(version)
 	}
 	return projectlane.StrictVersion(version)
 }
@@ -171,12 +173,13 @@ func (w Watch) Check(now time.Time, public Public) error {
 		!platformRE.MatchString(w.Platform) || len(w.Public) == 0 || len(w.Public) > maxTargets || public == nil {
 		return errors.New("invalid watch scope or missing public registry policy")
 	}
+	eco, _ := projectlane.EcosystemOf(w.Ecosystem)
 	seen := make(map[projectlane.Identity]bool)
 	for i, t := range w.Public {
 		id := projectlane.Identity{Name: t.Name, Version: t.Version}
 		ok := projectlane.ValidPackageName(t.Name) && t.Name == strings.ToLower(t.Name)
 		if w.Ecosystem == cidelta.EcosystemComposer {
-			ok = len(t.Name) <= 214 && composerName.MatchString(t.Name)
+			ok = eco.ValidName(t.Name)
 		}
 		if !ok || seen[id] || (t.Version != "" && !validVersion(w.Ecosystem, t.Version)) || !public(w.Ecosystem, t.Name) {
 			return fmt.Errorf("public entry %d is invalid, repeated or protected", i+1)
