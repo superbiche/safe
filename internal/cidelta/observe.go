@@ -18,6 +18,13 @@ import (
 // lockfiles, missing bases, unbound evidence, and coverage gaps return a valid
 // Report with Status == StatusUnmeasured and explicit Reasons.
 func Observe(opts Options) (Report, error) {
+	return ObserveWithArchives(opts, nil)
+}
+
+// ObserveWithArchives is for Relais after hashing staged Composer archives
+// against a signed snapshot. The standalone observer has no such input. The
+// original locks, their digests and their change keys are never rewritten.
+func ObserveWithArchives(opts Options, measured map[Archive]string) (Report, error) {
 	evalTime, err := ParseUTCInstant(opts.EvaluatedAt)
 	if err != nil {
 		return Report{}, fmt.Errorf("evaluated_at: %w", err)
@@ -128,6 +135,10 @@ func Observe(opts Options) (Report, error) {
 	}
 
 	report.Ecosystem = headParsed.Ecosystem
+	if report.Ecosystem == EcosystemComposer && len(measured) != 0 {
+		baseParsed.attachDigests(measured)
+		headParsed.attachDigests(measured)
+	}
 	if baseFmt == headFmt {
 		report.Format = headFmt
 	} else {

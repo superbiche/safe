@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/superbiche/safe/internal/cidelta"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/sas/catalog"
 )
 
 // LocalBlock checks the consumer's own blocklist, which can change after
@@ -19,9 +21,16 @@ type LocalBlock func(ecosystem, name string) (bool, error)
 type Binding struct {
 	Evidence cidelta.Evidence
 	Delta    cidelta.Report
+	Staged   int
 }
 
 func (v Verified) Bind(base, head []byte, now time.Time, disclosedAt string, blocked LocalBlock) (Binding, error) {
+	return v.BindStaged(base, head, now, disclosedAt, blocked, "")
+}
+
+// BindStaged also checks the bytes of an explicit local Composer archive
+// directory. No lockfile-provided path is ever passed to the filesystem.
+func (v Verified) BindStaged(base, head []byte, now time.Time, disclosedAt string, blocked LocalBlock, dir string) (Binding, error) {
 	s := v.snapshot
 	expires, err := cidelta.ParseUTCInstant(s.ExpiresAt)
 	if err != nil || !now.Before(expires) || timestamp(now) < s.EvaluatedAt || blocked == nil {
@@ -47,6 +56,18 @@ func (v Verified) Bind(base, head []byte, now time.Time, disclosedAt string, blo
 		Identities:       []cidelta.IdentityReading{},
 	}
 	seen := map[projectlane.Identity]bool{}
+	measured := map[cidelta.Archive]string{}
+	var root *os.Root
+	if dir != "" {
+		if s.Ecosystem != cidelta.EcosystemComposer {
+			return Binding{}, errors.New("archives_require_composer")
+		}
+		root, err = os.OpenRoot(dir)
+		if err != nil {
+			return Binding{}, errors.New("unavailable_archive_directory")
+		}
+		defer root.Close()
+	}
 	for i, raw := range [][]byte{base, head} {
 		archives, err := cidelta.Archives(raw, s.Ecosystem)
 		if err != nil {
@@ -58,13 +79,18 @@ func (v Verified) Bind(base, head []byte, now time.Time, disclosedAt string, blo
 			if !ok {
 				return Binding{}, errors.New("missing_artifact_observation")
 			}
-			if entry.Integrity == "" {
-				return Binding{}, errors.New("missing_integrity")
-			}
 			// An alias or a nested copy can refer to a different source. Check each
 			// occurrence before deduplicating the identity's advisory readings.
-			if entry.Source != r.Artifact.Source || entry.Integrity != r.Artifact.Integrity {
+			if entry.Source != r.Artifact.Source || entry.Integrity != "" && entry.Integrity != r.Artifact.Integrity {
 				return Binding{}, errors.New("artifact_source_or_integrity_mismatch")
+			}
+			if root != nil {
+				if !seen[key] && catalog.CheckArchive(root, catalog.Release(*r.Artifact)) != nil {
+					return Binding{}, errors.New("unverified_staged_archive")
+				}
+				measured[entry] = r.Artifact.SHA256
+			} else if entry.Integrity == "" {
+				return Binding{}, errors.New("missing_integrity")
 			}
 			if seen[key] {
 				continue
@@ -92,12 +118,12 @@ func (v Verified) Bind(base, head []byte, now time.Time, disclosedAt string, blo
 	if err != nil {
 		return Binding{}, errors.New("invalid_bound_evidence")
 	}
-	delta, err := cidelta.Observe(cidelta.Options{BaseBytes: base, HeadBytes: head, BaseProvided: true, HeadProvided: true,
-		BaseStatus: cidelta.BaseStatusCompared, EvaluatedAt: ev.EvaluatedAt, Format: s.Ecosystem, Evidence: &ev, EvidenceProvided: true})
+	delta, err := cidelta.ObserveWithArchives(cidelta.Options{BaseBytes: base, HeadBytes: head, BaseProvided: true, HeadProvided: true,
+		BaseStatus: cidelta.BaseStatusCompared, EvaluatedAt: ev.EvaluatedAt, Format: s.Ecosystem, Evidence: &ev, EvidenceProvided: true}, measured)
 	if err != nil {
 		return Binding{}, err
 	}
-	return Binding{Evidence: ev, Delta: delta}, nil
+	return Binding{Evidence: ev, Delta: delta, Staged: len(measured)}, nil
 }
 
 // Report is a pre-selection feed. Only the normal age for the host is

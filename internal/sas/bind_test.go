@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,42 @@ import (
 )
 
 func noBlock(string, string) (bool, error) { return false, nil }
+
+func TestBindStagedComposerChecksBytesWithoutChangingTheLock(t *testing.T) {
+	v, before, after := observed(t, "composer", "acme/lib")
+	dir := t.TempDir()
+	path := filepath.Join(dir, before.SHA256+".zip")
+	before.Integrity, after.Integrity = "", ""
+	base, head := lock(before), lock(after)
+	bind := func() (Binding, error) { return v.BindStaged(base, head, instant, "", noBlock, dir) }
+	if _, err := bind(); err == nil || err.Error() != "unverified_staged_archive" {
+		t.Fatal("missing staged evidence", err)
+	}
+	if err := os.WriteFile(path, []byte(before.Source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := bind()
+	if err != nil || b.Delta.Status != cidelta.StatusObserved || b.Staged != 2 || len(b.Delta.Introduced) != 1 ||
+		b.Delta.Introduced[0].Integrity != "sha256:"+after.SHA256 || b.Delta.BaseSHA256 != Digest(base) || b.Delta.HeadSHA256 != Digest(head) {
+		t.Fatal("staged observation did not bind the exact raw locks", err, b.Delta)
+	}
+	raw, err := cidelta.Observe(cidelta.Options{BaseBytes: base, HeadBytes: head, BaseProvided: true, HeadProvided: true,
+		Format: "composer", EvaluatedAt: timestamp(instant), Evidence: &b.Evidence, EvidenceProvided: true})
+	if err != nil || raw.Status != cidelta.StatusUnmeasured || !strings.Contains(strings.Join(raw.Reasons, ","), "missing_integrity") {
+		t.Fatal("standalone observer gained authority", err, raw)
+	}
+	after.Integrity = "shasum:" + strings.Repeat("d", 40)
+	head = lock(after)
+	if _, err := bind(); err == nil || err.Error() != "artifact_source_or_integrity_mismatch" {
+		t.Fatal("ignored conflicting shasum", err)
+	}
+	if err := os.WriteFile(path, []byte("different"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bind(); err == nil || err.Error() != "unverified_staged_archive" {
+		t.Fatal("accepted different bytes", err)
+	}
+}
 
 func observed(t *testing.T, eco, name string) (Verified, Artifact, Artifact) {
 	t.Helper()

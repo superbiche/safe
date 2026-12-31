@@ -4,21 +4,33 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/superbiche/safe/internal/cidelta"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/sas/catalog"
 )
 
 // Origin uses a registry reader and a single, comparable advisory query for
 // all resolved identities. Neither has a key or a local project as input.
 type Origin struct {
-	Public  Public
-	Lookup  func(context.Context, string, Target, time.Time) (Artifact, error)
-	Signals func(context.Context, string, []cidelta.IdentityReading) ([]cidelta.SignalReadings, error)
-	Clock   func() time.Time
+	Public   Public
+	Archives *os.Root
+	Lookup   func(context.Context, string, Target, time.Time) (Artifact, error)
+	Signals  func(context.Context, string, []cidelta.IdentityReading) ([]cidelta.SignalReadings, error)
+	Clock    func() time.Time
+}
+
+func (o Origin) lookup(ctx context.Context, eco string, target Target, now time.Time) (Artifact, error) {
+	if o.Lookup != nil {
+		return o.Lookup(ctx, eco, target, now)
+	}
+	req := catalog.Request{Ecosystem: eco, Name: target.Name, Version: target.Version}
+	release, err := catalog.LookupStaged(ctx, req, now, o.Archives)
+	return Artifact(release), err
 }
 
 func priority(t Target) int {
@@ -61,7 +73,7 @@ func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
 					return
 				}
 				r := &s.Results[i]
-				a, err := o.Lookup(ctx, w.Ecosystem, r.Request, start)
+				a, err := o.lookup(ctx, w.Ecosystem, r.Request, start)
 				if err != nil || !a.valid(w.Ecosystem, r.Request, start) {
 					r.Gap = "release_unavailable_or_unverified"
 					continue

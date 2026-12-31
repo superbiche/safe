@@ -44,6 +44,7 @@ type decision struct {
 	HeadSHA256 string          `json:"head_sha256,omitempty"`
 	Coverage   []string        `json:"coverage_gaps"`
 	Prompts    int             `json:"observer_prompts"`
+	Staged     int             `json:"staged_occurrences"`
 }
 
 func (r Runner) responsePolicy(path string) (relais.Policy, error) {
@@ -171,10 +172,11 @@ func (r Runner) plan(o options) (decision, error) {
 		return incomplete(err.Error())
 	}
 	now := r.Origin.Clock()
-	binding, err := verified.Bind(base, head, now, p.DisclosedAt, r.Blocked)
+	binding, err := verified.BindStaged(base, head, now, p.DisclosedAt, r.Blocked, o["archives"])
 	if err != nil {
 		return incomplete(err.Error())
 	}
+	d.Staged = binding.Staged
 	d.Coverage = append(d.Coverage, binding.Delta.Reasons...)
 	report, err := relais.Plan(relais.Input{Policy: p, Delta: binding.Delta, Evidence: binding.Evidence, Now: now,
 		SocketDisabled: r.SocketDisabled != nil && r.SocketDisabled(p.Ecosystem)})

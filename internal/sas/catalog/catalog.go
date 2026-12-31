@@ -4,8 +4,8 @@
 //
 // It is a collector for Sas (docs/maps/safe-lanes.md, "Sas and Relais"), and
 // nothing more: it grants no trust, signs nothing, and decides no install. The
-// archive is streamed once through hash functions; it is never written,
-// extracted, installed or executed.
+// archive is streamed once through hash functions. An explicit staging
+// directory can retain Composer archives. Nothing is extracted or run.
 //
 // The caller checks the private-origin policy first and asks only for exact
 // public names. The collector still validates every request and every answer:
@@ -116,10 +116,7 @@ type Release struct {
 
 // Lookup collects the release a request names from its public registry.
 func Lookup(ctx context.Context, req Request, now time.Time) (Release, error) {
-	c := newCollector(nil)
-	defer c.meta.CloseIdleConnections()
-	defer c.archive.CloseIdleConnections()
-	return c.lookup(ctx, req, now)
+	return LookupStaged(ctx, req, now, nil)
 }
 
 // collector holds the two clients of a lookup: metadata never follows a
@@ -127,6 +124,7 @@ func Lookup(ctx context.Context, req Request, now time.Time) (Release, error) {
 type collector struct {
 	meta    *http.Client
 	archive *http.Client
+	stage   io.Writer
 }
 
 // newCollector builds the clients over transport, nil for the default one: no
@@ -503,7 +501,7 @@ type sums struct{ sha1, sha256, sha512 []byte }
 
 var errTooLarge = errors.New("size limit")
 
-// digest streams one archive through its hash functions and keeps nothing else.
+// digest streams an archive once. The optional writer is private to one lookup.
 func (c collector) digest(ctx context.Context, source string, policy redirectPolicy) (sums, error) {
 	actx, cancel := context.WithTimeout(ctx, archiveTimeout)
 	defer cancel()
@@ -527,7 +525,11 @@ func (c collector) digest(ctx context.Context, source string, policy redirectPol
 				return sums{}, fail(ErrUnavailable, "the archive is larger than the %d MiB limit", maxArchive>>20)
 			}
 			h1, h256, h512 := sha1.New(), sha256.New(), sha512.New()
-			if err := copyBounded(io.MultiWriter(h1, h256, h512), resp.Body, maxArchive); err != nil {
+			writers := []io.Writer{h1, h256, h512}
+			if c.stage != nil {
+				writers = append(writers, c.stage)
+			}
+			if err := copyBounded(io.MultiWriter(writers...), resp.Body, maxArchive); err != nil {
 				return sums{}, bodyFailure(actx, err, "archive")
 			}
 			return sums{h1.Sum(nil), h256.Sum(nil), h512.Sum(nil)}, nil

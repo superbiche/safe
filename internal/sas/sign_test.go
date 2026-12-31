@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -72,7 +74,8 @@ func testOrigin() Origin {
 			sri := "sha512-" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{byte(r.Version[2])}, 64))
 			if eco == "composer" {
 				url = "https://api.github.com/repos/" + r.Name + "/zipball/" + strings.Repeat("a", 40)
-				sri = "shasum:" + strings.Repeat("b", 40)
+				hash := sha1.Sum([]byte(url))
+				sri = "shasum:" + hex.EncodeToString(hash[:])
 			}
 			return Artifact{Ecosystem: eco, Name: r.Name, Version: r.Version, Source: url, Integrity: sri, SHA256: Digest([]byte(url)), PublishedAt: timestamp(now.Add(-time.Hour))}, nil
 		},

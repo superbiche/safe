@@ -24,7 +24,7 @@ import (
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json>
+const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json> [--archives <private-composer-dir>]
        safe audit sas keygen --out <new-private-directory>
        safe audit sas sign --watch <trusted-public-list.json> --input <observation.json> --key <private.pem>
        safe audit sas verify --bundle <signed.json> --trust <trusted-public.pem>
@@ -36,6 +36,7 @@ const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosyst
        safe audit relais plan --project <dir> --policy <policy.json>
            [--head <candidate-lock>] [--baseline <trusted-inventory.json>]
            [--bundle <signed.json> --trust <trusted-public.pem>]
+           [--archives <local-composer-dir>]
            [--service <deployed-dir> --smoke <trusted-smoke.json>]
 
 Offline observation only. Retain the inventory with the deployment record.
@@ -155,11 +156,12 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		}
 		return json.RawMessage(`{"schema_version":1,"private_key":"private.pem","public_key":"public.pem"}`), nil
 	case "sas collect", "sas sign":
-		required := "watch"
+		required, optional := "watch", "archives"
 		if command == "sas sign" {
 			required += " input key"
+			optional = ""
 		}
-		o, err := parse(args, required, "")
+		o, err := parse(args, required, optional)
 		if err != nil {
 			return nil, err
 		}
@@ -172,6 +174,16 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 			return nil, err
 		}
 		if command == "sas collect" {
+			if dir := o["archives"]; dir != "" {
+				if w.Ecosystem != "composer" {
+					return nil, errors.New("archive staging requires a Composer watchlist")
+				}
+				r.Origin.Archives, err = stageDirectory(dir)
+				if err != nil {
+					return nil, err
+				}
+				defer r.Origin.Archives.Close()
+			}
 			// A stuck registry must never postpone the report indefinitely.
 			ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 			defer cancel()
@@ -212,7 +224,7 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		}
 		return r.inventory(o["project"], o["ecosystem"])
 	case "relais plan":
-		o, err := parse(args, "project policy", "head baseline bundle trust service smoke")
+		o, err := parse(args, "project policy", "head baseline bundle trust service smoke archives")
 		if err != nil {
 			return nil, err
 		}
@@ -222,6 +234,27 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		return r.plan(o)
 	}
 	return nil, errors.New("unknown subcommand")
+}
+
+func stageDirectory(dir string) (*os.Root, error) {
+	bad := errors.New("choose a private directory for Composer archives")
+	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, bad
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return nil, bad
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, bad
+	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) || opened.Mode().Perm()&0077 != 0 {
+		root.Close()
+		return nil, bad
+	}
+	return root, nil
 }
 
 func (r Runner) verify(o options) (sas.Verified, error) {

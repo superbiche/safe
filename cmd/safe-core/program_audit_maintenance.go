@@ -12,7 +12,6 @@ import (
 	"github.com/superbiche/safe/internal/maintenance"
 	"github.com/superbiche/safe/internal/pkgaudit"
 	"github.com/superbiche/safe/internal/sas"
-	"github.com/superbiche/safe/internal/sas/catalog"
 	"github.com/superbiche/safe/internal/treescan"
 )
 
@@ -35,10 +34,6 @@ func init() {
 							signals[i].Grype = grype
 						}
 						return signals, ctx.Err()
-					},
-					Lookup: func(ctx context.Context, eco string, t sas.Target, now time.Time) (sas.Artifact, error) {
-						release, err := catalog.Lookup(ctx, catalog.Request{Ecosystem: eco, Name: t.Name, Version: t.Version}, now)
-						return sas.Artifact(release), err
 					},
 				},
 			}

@@ -12,6 +12,26 @@ type Archive struct {
 	Path, Name, Version, Source, Integrity string
 }
 
+func (o lockOccurrence) archive() Archive {
+	return Archive{Path: o.Path, Name: o.Name, Version: o.Version, Source: o.SafeSource, Integrity: o.Integrity}
+}
+
+func (p parsedLockfile) attachDigests(measured map[Archive]string) {
+	for path, o := range p.Occurrences {
+		hash, ok := measured[o.archive()]
+		if !ok || !sha256HexPattern.MatchString(hash) || o.structuralGap() != "missing_integrity" || !sameRevision(o) {
+			continue
+		}
+		o.Integrity, o.HasIntegrity = "sha256:"+hash, true
+		p.Occurrences[path] = o
+		for i, other := range p.ByName[o.Name] {
+			if other.Path == path {
+				p.ByName[o.Name][i] = o
+			}
+		}
+	}
+}
+
 // Archives exposes the inventory of the same strict parser used by Observe.
 // Refuse layouts where the archive cannot account for all the package bytes.
 // A missing integrity field stays missing for callers to report explicitly.
@@ -31,7 +51,7 @@ func Archives(raw []byte, ecosystem string) ([]Archive, error) {
 		if ecosystem == EcosystemComposer && !sameRevision(o) {
 			return nil, errors.New("unbound_composer_source")
 		}
-		result = append(result, Archive{Path: o.Path, Name: o.Name, Version: o.Version, Source: o.SafeSource, Integrity: o.Integrity})
+		result = append(result, o.archive())
 	}
 	slices.SortFunc(result, func(a, b Archive) int { return strings.Compare(a.Path, b.Path) })
 	return result, nil
