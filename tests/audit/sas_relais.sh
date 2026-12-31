@@ -181,9 +181,15 @@ sas sign --input observation.json "${publish[@]}" > first.json
 jq -e '.availability=="all" and .requested==2 and .observed==2' first.json >/dev/null
 first_bundle="results/$(jq -r '.file' first.json)"
 [[ $(sha256sum "$first_bundle" | cut -d' ' -f1) == "$(jq -r '.bundle_sha256' first.json)" ]]
+# The origin gets a disclosure. A consumer keeps its original approved
+# coordinates and still has to see the newer outage and its signed notice.
 jq '(.started_at,.evaluated_at,.expires_at) |= (fromdateiso8601 + 1 | todateiso8601) |
+  .results[1].request.disclosed_at=.started_at |
   .results[] |= (.artifact=null | .signals=null | .gap="registry_or_archive_unavailable")' observation.json > outage.json
-sas sign --input outage.json "${publish[@]}" > second.json
+jq --slurpfile o outage.json '.public[1].disclosed_at=$o[0].started_at' watch.json > notice.json
+reject sas supplement --watch watch.json --input outage.json
+reject sas sign --watch watch.json --key signing/private.pem --input outage.json
+sas sign --input outage.json --watch notice.json --key signing/private.pem --out-dir results > second.json
 jq -e '.availability=="none" and .requested==2 and .observed==0' second.json >/dev/null
 sas verify --bundle "results/$(jq -r '.file' second.json)" --trust signing/public.pem | jq -e '.availability=="none"' >/dev/null
 sas verify --bundle "$first_bundle" --trust signing/public.pem | jq -e '.availability=="all"' >/dev/null
@@ -214,11 +220,13 @@ echo "ok - early proposal after checking the actual staged archives, with no ins
 # Only signed times rank a result. The host retains knowledge of an outage
 # even if distribution later loses its file. A fresh publication recovers.
 mirror=(--feed results --watch watch.json --trust signing/public.pem)
-sas verify "${mirror[@]}" | jq -e '.availability=="none"' >/dev/null
+sas verify "${mirror[@]}" | jq -e '.availability=="none" and
+  .snapshot.results[1].request.disclosed_at==.snapshot.started_at' >/dev/null
 relais select "${base[@]}" "${mirror[@]}" --policy response.json |
   jq -e '.candidates==[] and (.reasons|index("missing_installed_release"))' >/dev/null
 mv "results/$(jq -r '.file' second.json)" removed.dsse.json
 reject sas verify "${mirror[@]}"
+reject sas verify --feed results --watch notice.json --trust signing/public.pem
 relais plan "${base[@]}" "${mirror[@]}" --policy policy.json --head 1.1.0/composer.lock --archives archives |
   jq -e '.status=="incomplete" and .state=="open" and (.reasons|index("sas_mirror_rollback_or_conflict"))' >/dev/null
 jq '(.started_at,.evaluated_at,.expires_at) |= (fromdateiso8601 + 2 | todateiso8601)' observation.json > fresh.json

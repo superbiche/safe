@@ -5,18 +5,35 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"iter"
+	"slices"
 	"time"
 
 	"github.com/superbiche/safe/internal/cidelta"
 )
 
 var (
-	errFeedRead     = errors.New("cannot read every record of the Sas feed")
-	errFeedRecord   = errors.New("the Sas feed contains an invalid record or an unexpected signer")
-	errFeedTimes    = errors.New("a matching Sas observation has invalid collection times")
-	ErrFeedNoMatch  = errors.New("no Sas observation matches this watch and platform")
-	ErrFeedConflict = errors.New("conflicting Sas observations share the newest collection times")
+	errFeedRead             = errors.New("cannot read every record of the Sas feed")
+	errFeedRecord           = errors.New("the Sas feed contains an invalid record or an unexpected signer")
+	errFeedTimes            = errors.New("a matching Sas observation has invalid collection times")
+	ErrFeedNoMatch          = errors.New("no Sas observation matches this watch and platform")
+	ErrFeedConflict         = errors.New("conflicting Sas observations share the newest collection times")
+	ErrFeedBeforeDisclosure = errors.New("Sas observation started before the local disclosure, collect again")
 )
+
+func (t Target) withoutNotice() Target {
+	t.AnnouncedFor, t.DisclosedAt = "", ""
+	return t
+}
+
+// FeedScope identifies a consumer's rollback history. Changes to notice
+// times must not create another history for the same public requests.
+func (w Watch) FeedScope() Watch {
+	w.Public = slices.Clone(w.Public)
+	for i, t := range w.Public {
+		w.Public[i] = t.withoutNotice()
+	}
+	return w
+}
 
 // FeedTimeError identifies a signed result that passed every other check.
 // Its position can prevent rollback. No caller receives its evidence.
@@ -33,6 +50,10 @@ func (e *FeedTimeError) Unwrap() error { return e.cause }
 // with a single signer. Every record must be authentic, including history and
 // other watches: one bad or unreadable record fails the whole selection.
 //
+// A revised announcement or actual disclosure updates the same feed.
+// Both sides retain their dates. A local disclosure is a lower bound on
+// collection even if the signer has not received that notice yet.
+//
 // Only the signed times order the matching observations. Gaps, counts and
 // delivery order never do, so a recent outage replaces an earlier full batch.
 // The newest one alone must then pass the checks of Verify. When it does not,
@@ -44,6 +65,10 @@ func Newest(records iter.Seq2[[]byte, error], w Watch, key ed25519.PublicKey, pl
 	if records == nil {
 		return Verified{}, errFeedRead
 	}
+	if err := w.CheckScope(public); err != nil {
+		return Verified{}, err
+	}
+	same := func(a, b Target) bool { return a.withoutNotice() == b.withoutNotice() }
 	var newest Verified
 	conflict := false
 	for raw, err := range records {
@@ -54,7 +79,7 @@ func Newest(records iter.Seq2[[]byte, error], w Watch, key ed25519.PublicKey, pl
 		if err != nil {
 			return Verified{}, errFeedRecord
 		}
-		if s.Platform != platform || !s.Matches(w) {
+		if s.Platform != platform || !s.matches(w, same) {
 			continue
 		}
 		// The strict UTC form has a fixed width: its text order is its time order.
@@ -89,6 +114,12 @@ func Newest(records iter.Seq2[[]byte, error], w Watch, key ed25519.PublicKey, pl
 			return Verified{}, &FeedTimeError{StartedAt: s.StartedAt, EvaluatedAt: s.EvaluatedAt, Digest: newest.digest, Future: at.After(now), cause: err}
 		}
 		return Verified{}, err
+	}
+	s := newest.snapshot
+	for _, entry := range w.Public {
+		if entry.DisclosedAt > s.StartedAt {
+			return Verified{}, &FeedTimeError{StartedAt: s.StartedAt, EvaluatedAt: s.EvaluatedAt, Digest: newest.digest, cause: ErrFeedBeforeDisclosure}
+		}
 	}
 	return newest, nil
 }

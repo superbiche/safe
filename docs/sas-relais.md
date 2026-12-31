@@ -265,13 +265,15 @@ blocklist checks continue. An expired malware signal still counts against
 the release. A missing required reading cannot justify a verified early
 proposal. Use the existing project lane for an authorized local decision.
 
-For a preannounced fix add `announced_for` to the public entry and replace
-it when the date moves. Times use whole UTC seconds, for example
+For a preannounced fix add `announced_for` to the origin's public entry
+and replace it when the date moves. Times use whole UTC seconds, for example
 `2026-12-30T09:30:00Z`. On actual disclosure set `disclosed_at` and invoke
 collection immediately, even for an early or unannounced disclosure. Retry
-the same operation when a late artifact becomes public. A dedicated list
-for the response keeps routine work off its critical path. These commands
-run once per invocation. They install no background watcher.
+the same operation when a late artifact becomes public. The collector,
+scanner and signer must use the same list with those exact times.
+Consumers can keep their [approved mirror list](#read-a-local-mirror).
+A short list for the response keeps routine lookups from delaying it.
+These commands run once per invocation. They install no background watcher.
 
 ### Prepare a disposable Linux collector
 
@@ -593,18 +595,36 @@ safe audit relais plan "${evidence[@]}" --project /srv/current \
 ```
 
 Each command authenticates every completed report, including history.
-Selection matches the exact ordered watchlist with its platform, ecosystem,
-priority flags and disclosure dates. Signed collection start time decides
-which result wins. A later evaluation breaks a tie. Conflicting snapshots at
-the newest pair of timestamps prevent selection. File order and modification
+Selection matches the exact ordered public requests, platform, ecosystem,
+priority flags and companion bindings. Keep the approved list on each
+consumer when the publisher moves an announcement or discloses a fix.
+The mirror follows changes to `announced_for` and `disclosed_at` on those
+requests. Read the original signed times in `snapshot.results[].request`.
+For example, a newer report that the fix is still unavailable supersedes
+an earlier successful collection even if only the origin received the notice.
+
+Signed collection start time decides which result wins. A later evaluation
+breaks a tie. Conflicting snapshots at the newest pair of timestamps prevent
+selection, including differences in the notices. File order and modification
 times have no bearing on the result.
+
+An announcement starts preparation only. If the consumer's watch includes
+an actual disclosure, collection must start at or after the latest such
+time in that list. Otherwise collect again (`recheck_after_disclosure`).
+Relais still requires the affected deployment's own policy and checks its
+actual disclosure time independently. A signed date alone cannot authorize
+an exception or change a local response tier.
 
 An outage or a late publication can be the latest result. A host never
 falls back to an earlier success. Each complete read of a valid feed,
 including `sas verify`, records the latest matching signed timestamps and
 snapshot digest under `sas-feeds/` in safe's private data directory.
-All directories used with the same signing
-key and watch share that history. Inspecting the signer's output this way
+All directories used with the same signing key and approved requests
+share that history across notice changes. An earlier build may have
+recorded a separate position for a dated watch. The first authenticated
+comparison with that local list carries its position forward, including
+when the mirror is behind. The reader cannot infer a discarded list
+from its stored hash. Inspecting the signer's output this way
 can put a lagging mirror behind. For a single file use `--bundle`.
 
 The host cannot use a report from the future (`sas_mirror_ahead_of_clock`)
@@ -624,9 +644,10 @@ different content at the same timestamps. Retry after sync if another
 reader already received a later report, or if you see
 `sas_mirror_changed_retry`. Refresh from the signer on `sas_mirror_expired`
 or `sas_mirror_no_match`. An unreadable history needs repair from a trusted
-copy. A first observation, a new key or a changed watch cannot detect a
-newer result withheld by the distributor. Expiry and rechecks after
-disclosure always apply.
+copy. A new signer or a change to the approved requests, their order,
+priority, companion bindings, platform or ecosystem starts a new history.
+On the first read the host cannot detect a newer result withheld by the
+distributor. Expiry and rechecks after disclosure always apply.
 
 Keep the active mirror within 512 directory entries and 128 MiB of signed
 files. Archive history elsewhere. The reader rejects damaged publications
