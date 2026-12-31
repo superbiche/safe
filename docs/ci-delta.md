@@ -62,6 +62,8 @@ Unsupported lockfile entries (npm `link: true`, `inBundle: true`, `hasShrinkwrap
 
 Both inventories are checked before the diff. Even an unchanged or removed unsupported entry makes the report unmeasured. Changes to `inBundle` or `hasShrinkwrap` alone produce a row. Composer needs a 40-digit hexadecimal `dist.shasum` for archive integrity. A Git reference is a comparison key only. Without the checksum the report says `missing_integrity`. No archive bytes are downloaded or verified.
 
+The separate [Relais observer](sas-relais.md) can also measure staged Composer ZIP files against a signed Sas observation. That input is confined to `safe audit relais plan --archives`. It never rewrites lockfiles or changes the evidence accepted by `safe-core ci-delta`.
+
 ## Trusted CI Evidence Contract (`schema_version: 1`)
 
 The CI adapter assembles the evidence file from its trusted audit run (never from the candidate checkout) and passes it via `--evidence`. All fields are strictly validated (`RejectRepeatedMembers`, `ExactDocument`, `DisallowUnknownFields`, exact key presence, domain checks, and credential-text rejection). Pre-computed `"fixed"` or `"introduced_advisories"` claims are forbidden by the schema.

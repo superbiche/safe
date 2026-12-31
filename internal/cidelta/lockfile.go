@@ -26,6 +26,8 @@ type parsedLockfile struct {
 }
 
 type lockOccurrence struct {
+	dist, source      composerRef
+	packagist         bool
 	Path              string
 	Name              string
 	Alias             string
@@ -390,7 +392,15 @@ func parseComposerEntry(raw json.RawMessage, section string, dev bool) (lockOccu
 
 	// Never trust composer.lock "time" as published_at: it comes from the
 	// untrusted candidate checkout. Publication time must come from trusted CI evidence.
+	// Match the Composer lane's origin hint for local watch drafts only.
+	// It cannot vouch for the archive, or authorize a registry lookup.
+	var notify string
+	listed := strictjson.RejectVariants(members, "notification-url") == nil &&
+		json.Unmarshal(members["notification-url"], &notify) == nil && notify == "https://packagist.org/downloads/"
 	return lockOccurrence{
+		dist:              dist,
+		source:            src,
+		packagist:         listed,
 		Path:              section + "/" + canonicalName,
 		Name:              canonicalName,
 		Section:           section,

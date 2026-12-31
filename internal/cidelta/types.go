@@ -101,6 +101,7 @@ const (
 	SocketFindingClear   = "clear"
 	SocketFindingAdverse = "adverse"
 	SocketFindingNone    = "none"
+	SocketKnownMalware   = "socket known malware"
 )
 
 // Evidence binding statuses reported in output.

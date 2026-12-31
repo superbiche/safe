@@ -123,6 +123,10 @@ Runner flags:
 
 ## safe audit
 
+The Bash completion includes the [Sas and Relais](sas-relais.md)
+subcommands and their input flags. Check `capabilities --json` for `sas`
+and `relais` before using them on a machine that may run an older release.
+
 ```bash
 safe audit help              # also --help or -h
 safe audit capabilities [--json]
@@ -134,6 +138,14 @@ safe audit private-python-project [--gate install] -- <requirement files>
 safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm] [--grype-local-db]
 safe audit tools-scan [--publish [--out <file>]] [--host <name>]
 safe audit socket-prefetch [<project>...]
+safe audit sas collect --watch <public-list> [--archives <composer-dir>] [--socket prefetch]
+safe audit sas keygen --out <new-directory>
+safe audit sas sign --watch <public-list> --input <observation> --key <private.pem> [--out-dir <private-directory>]
+safe audit sas verify --bundle <signed-observation> --trust <public.pem>
+safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>] [--known-public <trusted-npm-watch>]
+safe audit relais inventory --project <dir> --ecosystem npm|composer [--profile <production|production-legacy-peers>]
+safe audit relais select --project <dir> --policy <file> [--baseline <inventory>] [--bundle <file> --trust <public.pem>]
+safe audit relais plan --project <dir> --policy <file> [--head <lock>] [--baseline <inventory>] [--bundle <file> --trust <public.pem>] [--archives <composer-dir>] [--service <dir> --smoke <file>] [--deployment in-place [--baseline-lock <original-lock>]] [--events <file> [--mitigation <evidence>]]
 safe audit ioc <identifier> [--all | --machine <csv>]
 safe audit ioc --list <ioc.json> [--all | --machine <csv>]
 safe audit ioc --update [--since <duration>] [--all | --machine <csv>]

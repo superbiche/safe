@@ -1,0 +1,464 @@
+# Sas and Relais
+
+Sas checks public release archives at a collection origin. Relais uses that
+evidence to propose maintenance for a particular installation. Both work in
+**observation mode**. A signer attests to what was measured. It cannot grant
+an install, change a host pin, permit scripts, merge a patch or deploy it.
+
+The commands leave the existing gate in control. Check capability support
+before integrating with an older host.
+
+```bash
+safe audit capabilities --json | jq -e '.capabilities | .sas and .relais'
+```
+
+## Collect once at the origin
+
+Use an operator-managed public list. Keep it separate from project checkouts,
+client inventories and registry credentials. The origin only needs the public
+coordinates. All names in a batch must pass the private namespace check before
+any lookup. A malformed private policy stops collection.
+
+This example watches the newest stable Codex CLI before age filtering. An
+exact version can coexist with a watch for the next release.
+
+```json
+{
+  "schema_version": 1,
+  "platform": "linux/amd64",
+  "ecosystem": "npm",
+  "public": [
+    {"name": "@openai/codex", "priority": true},
+    {"name": "is-number", "version": "7.0.0"}
+  ]
+}
+```
+
+```bash
+safe audit sas collect --watch public.json > observation.json
+```
+
+Use a separate list for Composer. Pin the releases used by the baseline and
+candidate, including indirect dependencies. A list covers one platform and
+ecosystem and up to 1,024 requests. The platform identifies the target of this
+observation. It does not claim that a platform-specific binary was tested.
+Each run reads current registry metadata and streams the exact archive for
+hashing. No extraction, package manager or lifecycle script is involved.
+npm requires the public registry URL and SHA-512 integrity. Composer supports
+Packagist distributions pinned to a GitHub zipball. An absent archive or a
+digest mismatch is a gap. All archives carry a SHA-256 digest. If an exact
+release is absent from a successful registry listing, `release_not_listed`
+distinguishes a late publication from `registry_or_archive_unavailable` or
+`archive_integrity_mismatch`. The signed envelope is limited to 8 MiB.
+Keep an urgent list small so a routine batch cannot delay its results.
+
+Use the exact published Composer tag, including a leading `v` or a short
+version such as `2.0`. Do not pad it to `2.0.0`. A branch is not a release.
+The Grype adapter only compares numeric Composer releases. A stability
+suffix such as `-RC1` can be observed but leaves `grype_version_unsupported`
+and an incomplete plan because the version ordering can differ.
+
+The collector reserves up to nine minutes for archive lookups and the
+rest of its fifteen-minute budget for the common scanner batch. A stalled
+lookup leaves `release_lookup_timeout` on that request and on queued
+requests that could not start. Completed lookups survive. Caller
+cancellation interrupts the command without publishing a partial report.
+An HTTP 429 or a 403 with no remaining API quota stops queued lookups.
+Remaining requests report `registry_or_archive_rate_limited`. Retain the
+partial results, retry after the provider's reset and keep the response
+open. [GitHub's unauthenticated API quota](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
+is shared by IP. The number of watch entries alone does not establish
+how many requests will count against it.
+
+The signal set covers OSV, Grype, Socket and the origin blocklist. Inspect
+each status. A cache miss or unavailable scanner is a missing check. The
+collector spends no Socket quota by default. A score from another host cannot supply a
+clean result. This static observation makes no claim about runtime behavior,
+publisher continuity, sandbox execution or deployment health.
+
+For a fresh npm fix or priority tool, the origin can request scores in
+the same run, before the next daily prefetch.
+
+```bash
+safe audit sas collect --watch public.json --socket prefetch > observation.json
+```
+
+Only exact, resolved public npm releases reach the Socket CLI. This option
+shares the [ordinary prefetch budget and reserve](safe-audit.md) and
+respects local configuration. It checks disclosed releases first. A local
+score remains usable for at most 36 hours and never beyond the configured
+cache lifetime. If Socket returned no score, another explicit collection
+using `--socket prefetch` can ask again after 15 minutes or the configured
+cache lifetime, whichever is shorter. The summary gives the deferred
+count and next retry time. No retry runs on its own. The daily prefetch
+still waits a full cache lifetime after an empty response. Both callers
+share the daily budget. A quota failure or outage leaves a gap. OSV, Grype and
+blocklist checks continue. An expired malware signal still counts against
+the release. A missing required reading cannot justify a verified early
+proposal. Use the existing project lane for an authorized local decision.
+
+For a preannounced fix add `announced_for` to the public entry and replace
+it when the date moves. Times use whole UTC seconds, for example
+`2026-12-30T09:30:00Z`. On actual disclosure set `disclosed_at` and invoke
+collection immediately, even for an early or unannounced disclosure. Retry
+the same operation when a late artifact becomes public. A dedicated list
+for the response keeps routine work off its critical path. These commands
+run once per invocation. They install no background watcher.
+
+### Composer archives
+
+Many Composer locks leave `dist.shasum` empty. A commit identifies a
+revision. [GitHub can regenerate an archive with different compression](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives).
+To compare exact bytes, explicitly stage the files at collection time.
+
+```bash
+safe audit sas collect --watch composer-public.json --archives ./archives > observation.json
+```
+
+Use a private directory outside the project. The collector creates it if
+necessary. It stores each complete file as `<sha256>.zip`, never overwrites
+an existing file and checks an existing copy before reuse. Without this
+option the collector retains no archives. Keep the signer separate from
+these files. Transfer the archives as untrusted binary data if needed.
+
+On the consumer add `--archives ./archives` to `relais plan`. This checks
+every referenced Composer archive in both locks against its signed SHA-256
+and Composer checksum, including unchanged entries. The source URL and
+revision still have to match. A conflicting lock checksum, missing file,
+symlink or changed archive prevents a proposal. Without staged files, a
+missing checksum stays `missing_integrity`. The observer never extracts the
+archives or has a package manager install them. Check the installed files
+separately after deployment.
+
+## Sign and consume independently
+
+Run the signer without network access or package execution. It accepts a
+trusted watchlist and the observations of a trusted collector. Protect the
+handoff between them. The signer checks the document and its scope, and
+relies on the collector for the measurements. Possession of this key must
+never imply authority to sign safe grants.
+
+```bash
+# Once, on the signer, in a private location outside the publication tree.
+safe audit sas keygen --out /var/lib/sas/signing
+safe audit sas sign --watch public.json --input observation.json \
+  --key /var/lib/sas/signing/private.pem --out-dir /var/lib/sas/results
+```
+
+The command stores a complete envelope as `<bundle_sha256>.dsse.json`
+without replacing any file. Its JSON receipt names the `file`, digest and
+expiry. Send only the named file to the mirror. Keep the results directory
+private and separate from the key directory. Omit `--out-dir` to emit the
+envelope on stdout instead. Never redirect into an existing published file.
+
+The receipt and verified report count watch requests. `requested` includes
+every entry and `observed` counts entries whose archives were measured,
+including two requests that converged on one release. `availability` is
+`none`, `partial` or `all`. Report an outage or a late publication to
+Relais even when nothing was measured. Keep earlier observations for
+diagnosis. Never use a stale or pre-disclosure observation as a substitute.
+
+Provision only `public.pem` on consumers through a trusted channel independent
+of the snapshot. Never use a key supplied by a candidate checkout or fetched
+alongside its signature. Publish only the signed JSON after signing succeeds.
+A file drop or a read-only mirror is sufficient. Keep this feed separate from
+the signed install decisions and host grants.
+
+```bash
+safe audit sas verify --bundle snapshot.dsse.json --trust /etc/sas/public.pem
+```
+
+The v1 envelope follows [DSSE v1](https://github.com/dsse-lf/dsse/blob/master/protocol.md).
+It contains one [Ed25519](https://pkg.go.dev/crypto/ed25519) signature over
+the typed payload. A host pins the key, checks the policy version, platform,
+time bounds and private registry policy, then consults its own blocklist.
+The snapshot expires six hours after collection started. Signing again
+cannot extend it. `candidates` gives the exact versions and their normal
+age dates before a resolver can discard a young fix. A priority flag changes
+queue order only. Check the original readings under `snapshot.results`.
+Read `has_findings` and `coverage_gaps` independently. The shortest
+summary, `checks`, gives priority to blocks, then findings, then missing
+or skipped coverage. A measured archive can still lack scanner results.
+
+## Use the local deployment
+
+Keep the output of the inventory command with the trusted deployment
+record, outside the project. It contains hashes and counts. Relais re-reads
+the installed packages and files, even when the lockfile did not change.
+An existing matching reuse baseline works without another inventory file.
+
+```bash
+safe audit relais inventory --project /srv/current --ecosystem npm > deployed.json
+```
+
+Use `composer` for a Composer deployment. The observer compares npm
+`package-lock.json` v2/v3 or `composer.lock` against the matching installed
+tree. See the [CI observer](ci-delta.md) for supported layouts. A missing
+inventory, a changed tree or an unmatched occurrence prevents a verified
+proposal. No client names, deployment policy, smoke result or local lockfile
+go to the origin.
+
+A dependency listed as optional in an npm lockfile can be absent on disk.
+An installed required copy establishes exposure even if an optional copy
+of the same release is absent elsewhere. If the target is entirely optional,
+Relais requires measured manifests at all its locations. Service verification
+requires every deployed copy of the proposed fix. An optional sibling of a
+required fix can be omitted only if the sibling and its physical parent are
+both absent from both measurements.
+If npm left a hidden lockfile, its recorded origins and integrity values
+must agree too. Composer
+must record a `dist` installation with the same archive type, URL, reference
+and checksum as the lock, with files in the standard directory. Generated
+autoload files, empty directories and symbolic links alone do not count.
+The installed inventory measures the files present. It does not prove that
+the package manager extracted those files from a particular archive.
+
+### Measure a production installation
+
+[npm `--omit=dev`](https://docs.npmjs.com/cli/v11/commands/npm-ci/#omit)
+and [Composer `--no-dev`](https://getcomposer.org/doc/03-cli.md#install-i)
+can leave development packages in the lock and off the server. Declare this
+when recording both the original and the tested deployment.
+
+```bash
+safe audit relais inventory --project /srv/current --ecosystem composer \
+  --profile production > deployed.json
+```
+
+Use `--ecosystem npm` for npm. Keep the resulting file outside the project.
+Pass it as `--baseline` to `select` and `plan`. Only that trusted inventory
+selects the profile. A missing package cannot switch profiles. A reuse
+receipt alone cannot establish a production installation. A production
+observation requires Composer's explicit `dev: false` or npm's
+[hidden lockfile](https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json/#hidden-lockfiles).
+Relais rejects a leftover development package or a missing runtime dependency.
+
+For an npm deployment built with both `--omit=dev` and
+[`--legacy-peer-deps`](https://docs.npmjs.com/cli/v11/using-npm/config/#legacy-peer-deps),
+record `--profile production-legacy-peers` on both inventories. Use the same
+[peer mode for lock creation and deployment](https://docs.npmjs.com/cli/v11/commands/npm-ci/).
+This mode ignores peer edges when checking the selected tree. A peer present
+solely because of a standard-mode lock is outside this scope. Ordinary
+runtime dependencies remain mandatory. Relais never infers this mode from
+missing packages. To switch profiles, start with a new deployment record.
+
+An omitted package that becomes required enters the comparison even at
+the same version. Before rollout, Relais carries forward a measured absence
+only at the same optional npm path with the same lock entry and no new
+required edge. A changed optional entry counts as a possible installation
+unless it was already absent underneath a parent that remains omitted.
+An unreachable development entry or a runtime dependency marked as
+development-only makes the plan incomplete.
+With `--service` Relais measures the tree again. A previously absent package
+actually installed by the update enters the comparison. An absent
+development package cannot prove exposure or a fix.
+Both full locks still need archive evidence, and origin, integrity,
+blocklist and malware checks still cover omitted entries. Keep those
+packages in the watch and in the staged Composer archives.
+
+### Prepare a watchlist
+
+To prepare a watchlist draft locally, read the current lock and optionally
+the candidate lock. This step makes no network requests and emits no
+project paths, dependency edges or root project name.
+
+```bash
+safe audit relais watch --project /srv/current --ecosystem npm \
+  --head /srv/candidate/package-lock.json > draft.json
+```
+
+The draft is private inventory. Its `requests` array cannot be read as a
+collector's `public` list. Review the exact public coordinates as a batch
+before incorporating them into the origin's shared list. Neither a URL
+in a lock nor a local draft proves that a registry package is public.
+
+For scoped npm packages, supply `--known-public /etc/sas/npm-public.json`
+with the operator's separately maintained npm watchlist for the same
+platform. An exact name in that list lets the draft include another
+version of that name. It never covers an entire scope. A Composer draft
+requires the Packagist notification marker on every entry as well as a
+supported distribution URL. The marker is only a local filter. Confirm
+that a package may be disclosed independently of the project.
+
+Protected names, ambiguous origin, conflicting archives or an oversized
+set prevent the entire draft. Collect the union in a single run to get a comparable
+advisory snapshot. Independent snapshots cannot be spliced together.
+When a plan lacks a reading, `missing_observations` lists the exact
+requests only if the entire local draft passes the same checks. For
+scoped npm packages, the verified snapshot itself must already contain
+a measured public release of that name.
+Use the ordinary local gate for private or unsupported projects.
+
+For Preventive Maintenance for Technology (PMT), use the project's actual
+response policy and execution plan. The following example is synthetic.
+
+```json
+{
+  "tier": "immediate",
+  "cooldown_days": 7,
+  "ecosystem": "npm",
+  "name": "example-lib",
+  "from": "1.0.0",
+  "to": "1.1.0",
+  "advisory": "DEMO-2026-001",
+  "announced_for": "2026-12-31T12:00:00Z",
+  "disclosed_at": "2026-12-30T09:30:00Z",
+  "scripts": []
+}
+```
+
+### Select before resolution
+
+Run the selection step before filtering releases by age. Supply the actual
+affected package and version, even when it is an indirect dependency.
+Omit `to` to consider all watched versions of the same package. The
+execution plan (`scripts`) can first be supplied after resolution.
+
+```bash
+safe audit relais select --project /srv/current --baseline deployed.json \
+  --policy policy.json --bundle snapshot.dsse.json --trust /etc/sas/public.pem
+```
+
+Read `candidates[]`, including `normal_age_at`, `before_cooldown`,
+`status` and `reasons`. Selection compares the exact resident identity
+with a possible replacement. A young candidate may reach `needs_delta`
+only for a named advisory affecting the installed version, after disclosure
+or exposure and where policy permits. Other candidates can be `waiting`,
+`preparing`, `blocked`, `unavailable` or `incomplete`. An empty list
+has its explanation in the top-level `reasons`. A value of `true` for
+`requires_archives` means the installed entry lacks a Composer checksum.
+
+`target_not_installed` leaves the response open. Check the requested
+version and the inventory. An unknown advisory or an incomplete reading
+cannot establish that mitigation is unnecessary. A fully checked deployment
+may exclude the affected development package. A script review for another
+change remains separate from that exposure decision.
+
+Pass the chosen exact version to a resolver in an isolated candidate
+checkout. Keep the original deployment untouched. Carry the version in
+`to` and require a new comparison of the actual graph. A watch for a
+priority tool or a blocking incompatibility has no security exception.
+Use `routine` for a compatibility update. Its review stays separate.
+
+### Check the proposed delta
+
+```bash
+safe audit relais plan --project /srv/current --baseline deployed.json \
+  --policy policy.json --head /srv/candidate/package-lock.json \
+  --bundle snapshot.dsse.json --trust /etc/sas/public.pem
+```
+
+| Tier | Start and objective |
+| --- | --- |
+| `routine` | Apply release age to each changed package. The default on a fresh safe installation is three days. A seven-day maintenance profile applies only where configured. |
+| `emergency` | Set `exposure_at` when exposure is identified. Verify the fix or mitigation in service within 72 hours. Act earlier whenever possible. |
+| `immediate` | Prepare at advance notice. Act at actual public disclosure. A changed schedule never starts the response by itself. Recollect after disclosure. If the fix is unavailable, unverified or held, mitigate immediately and keep the fix open. |
+
+Omit `to` and `--head` when no fix exists. A plan with no trusted bundle can
+still report the response clock and mitigation. Use `enforce: true` to keep
+age filtering for fixes. Project settings can lengthen the host's age
+requirement and cannot disable an explicit host enforcement rule.
+
+An early proposal applies only to the same affected package at the same
+location with the named advisory removed across the proposed deployment.
+Each other young release entering the deployment keeps its own wait.
+Existing unrelated advisories on unchanged
+bytes do not create a decision. List every package whose scripts would run,
+including repeated execution. Use `scripts: []` only for a plan that executes
+none. Review the resulting list together. Malware and local or signed blocks
+apply across the graph. A Socket check explicitly skipped by both policies
+is identified as such. Missing required evidence stays incomplete.
+
+## Confirm the result
+
+A successful process exit means a report was written. Inspect `status`,
+`reasons`, `exception.reasons`, `prepared`, `mitigation` and `state`.
+Right after disclosure a database may still lack the advisory. A report of
+`advisory_not_observed` keeps the response open. Collect again when the
+record is available. If the proposed version is still affected, keep
+mitigation in place and look for another fix. A named predecessor can
+be unaffected while another package carries the same advisory under an
+alias. In that case `verify_other_exposure` recommends mitigation pending
+a check of the deployment. A ready proposal leaves
+the response open. Missing or expired evidence never changes the ordinary
+local install path. Invalid arguments or unusable inputs to the verification
+command return a nonzero exit.
+
+For an in-service check retain the original baseline. Re-run the plan with
+`--service /srv/live --smoke smoke.json`. Supply a trusted smoke result from
+the deployment system. It must contain `schema_version` 1, `outcome` set to
+`passed`, a UTC `verified_at` and `inventory` containing the exact output of
+`relais inventory` for the tested deployment. The observer remeasures the
+service tree and checks it against both the smoke result and the proposed
+lockfile. A version entered in a policy cannot close the response.
+
+### Verify an in-place deployment
+
+When the deployment overwrites the original tree, use `--deployment in-place`
+on both calls. Supply the original trusted `--baseline`, `--head` and an
+exact target. Keep the candidate lock, inventory and first plan in the
+deployment system, outside the project and any writable package cache.
+An actor who can replace the deployment records can misrepresent a rollout.
+The scope digest detects mismatched records and grants no trust.
+
+```bash
+comparison=(--deployment in-place --project /srv/app --policy policy.json
+  --baseline deployed.json --head candidate.lock --bundle snapshot.dsse.json
+  --trust /etc/sas/public.pem)
+safe audit relais plan "${comparison[@]}" > before.json
+# After separate authorization, deployment and a passing service smoke test
+jq --slurpfile before before.json \
+  '. + {predeployment: $before[0].predeployment}' smoke.json > verified.json
+safe audit relais plan "${comparison[@]}" --service /srv/app --smoke verified.json
+```
+
+Before updating, check the plan. A `ready` or `needs_review` result
+includes `predeployment` and `baseline_retained_at`. Complete any script
+review separately. The deployment system must keep the original
+`predeployment` object and include it unchanged in the smoke result.
+Its schema version 3 binds the absent npm locations to this deployment.
+An older record cannot establish which optional packages were installed.
+A later smoke test alone cannot establish what ran before deployment.
+
+The local `relais/` cache holds only the original lock, once per digest,
+in `<base_sha256>.lock`. Keep this directory private. Remove a backup
+after every deployment using that digest has been verified. A deployment
+system that keeps a separate copy can pass `--baseline-lock original.lock`
+on both calls to avoid the cache, or on the second call to recover after
+eviction. Relais checks the bytes against the original inventory. If the
+first call reports `baseline_not_retained`, the comparison remains visible.
+Fix the private cache or supply the backup and repeat before deployment.
+
+For verification, keep the same host name, resolved project path, original
+inventory, signer, candidate, incident and planned scripts. A changed scope
+returns `predeployment_scope_mismatch`. Check the original records and
+deployment location. The longer release age and any explicit enforcement
+from either call apply. The `prepared` field can show that a release would
+have to wait while `effective` confirms that it is already in service.
+Recollect expired observations. Relais rechecks both locks and remeasures
+the service. A missing record, earlier smoke test or subsequent drift keeps
+the response open. Without `--deployment in-place` keep the original tree
+available. Relais saves no backup in that mode.
+
+### Measure time to protection
+
+The `measurements` object reports elapsed seconds from the actual response
+start. Missing observations stay null. Only the emergency tier has a
+`protection_objective` with a 72-hour deadline. Immediate response has no
+grace period. To add earlier actions, supply `--events events.json` from
+the trusted deployment system. Bind it to the same incident with
+`schema_version` 1, `base_sha256`, `ecosystem`, `name`, `from`,
+`advisory` and `started_at`. The last field must match `timing.started_at`.
+
+Include `first_action_at` when known. A verified mitigation requires both
+`mitigation_verified_at` and `mitigation_evidence_sha256` plus the matching
+nonempty evidence file via `--mitigation <file>`. The deployment system
+attests to the outcome. Relais checks the digest and chronology. Optional
+`operator_prompts` and `repeated_decisions` record observed counts from
+that system. `observer_prompts` counts only the observer's own prompts.
+
+`first_protection_seconds` is the earlier of verified mitigation and a fix
+verified in service. `final_fix_seconds` stays null until service verification
+succeeds. Run `bash tests/audit/sas_relais.sh` for a complete offline example
+with synthetic artifacts, an independent signing step and a deployment that
+changes after its smoke test.

@@ -33,11 +33,26 @@ Use the machine-readable capability command when integrating with other scripts:
 safe audit capabilities --json
 ```
 
-The current capability groups cover:
+The capability response has three groups.
 
-- `top_level`: package-audit, repo-audit, machine-audit, tools-scan, diff, and status;
-- `ioc`: lookup, list scanning, and updates;
-- `setup`: machine setup and scanner bundle creation.
+- `top_level` includes package-audit, repo-audit, machine-audit, tools-scan, diff, status, sas and relais.
+- `ioc` covers lookup, list scanning and updates.
+- `setup` covers machine setup and scanner bundle creation.
+
+## Public qualification and local maintenance
+
+Use [Sas and Relais](sas-relais.md) to prepare a public release before its
+normal age and check what a proposed change would do on a particular host.
+`safe audit sas collect` reads a trusted list of public names. Separate
+commands sign and verify the resulting snapshot. `safe audit relais watch`
+drafts exact requests from local locks for review. It contacts no
+registry and publishes nothing. Its private draft cannot serve directly
+as an origin watchlist. Scoped npm names require a separate trusted
+list via `--known-public`. `safe audit relais select`
+lists possible replacements before age filtering. `safe audit relais plan`
+uses the local project, a trusted inventory and a proposed lockfile. These
+observers grant no installations and run no package scripts. The normal
+install gate stays available when the origin is offline.
 
 ## Scanner Setup
 
@@ -1330,12 +1345,22 @@ Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
   exact version and no score of this machine in the cache, or one that expires
   within 26 hours. Those of the lockfiles that changed last come first. A package
   Socket has no reading of is not asked about again until
-  `install.socket.cache_ttl_days` has passed. A score that another machine wrote
+  `install.socket.cache_ttl_days` has passed on this daily path. An explicit
+  `safe audit sas collect --socket prefetch` can request an unscored npm release
+  again after 15 minutes or the configured cache lifetime, whichever is shorter.
+  The summary names the earliest retry time. Both paths remember the last
+  empty response. A score that another machine wrote
   in a shared cache does not count: it can only make a verdict worse.
 - **What it costs.** One call scores up to 1,024 packages for 100 units of the
   quota, like a call for one package. `install.socket.prefetch_daily_units` limits
-  a day ([configuration](configuration.md)). What does not fit waits for the next
-  runs.
+  a day ([configuration](configuration.md)). An explicit npm
+  `safe audit sas collect --socket prefetch` shares this limit. Both
+  prefetches reserve units under the same local lock before a batch.
+  If another run is still busy or the spending record cannot be read or
+  saved, the summary identifies the interruption. No unaccounted scoring
+  call is made. Check the cache directory and preserve the day's count
+  when repairing `socket-prefetch.json`. What does not fit waits for the
+  next runs.
 - **What never leaves.** A name under a registered private namespace, and a
   package that the lockfile does not take from npm's public registry or PyPI.
   pnpm, Yarn Berry and Bun leave the registry out of the lockfile when it comes

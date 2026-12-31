@@ -36,6 +36,9 @@ func auditRows(t *testing.T, ev *evidence) map[string]ecoaudit.Row {
 // private names, and the two that ask nobody the whole of it.
 func TestAScanAsksNoPublicServiceAboutAPrivatePackage(t *testing.T) {
 	m := newMachine(t)
+	// Even "go env" can fetch a toolchain when the fixture requires a
+	// newer Go than the system has. Keep the whole probe local.
+	m.stub(t, "go", `printf 'registry.example/old\n\n\n'`)
 	m.stub(t, "osv-scanner", readsLocks)
 	m.stub(t, "syft", `cat "${1#dir:}"/*lock* "${1#dir:}/go.mod" > "$seen.input"
 printf '{"components":[{"name":"core","purl":"pkg:npm/%%40acme/core@1.0.0"},{"name":"acme/core","purl":"pkg:composer/acme/core@1.0.0"},{"name":"left-pad","purl":"pkg:npm/left-pad@1.3.0"}]}'`)
@@ -65,7 +68,8 @@ printf '{"components":[{"name":"core","purl":"pkg:npm/%%40acme/core@1.0.0"},{"na
 	}
 	hasAll(t, "syft", m.seen(t, "syft.input"), "@acme/core", "acme-core", "git.acme.example/team/core", "acme/core", "left-pad")
 	hasAll(t, "the inventory", string(ev.SBOM), "%40acme/core", "composer/acme/core")
-	if got := m.seen(t, "govulncheck.input"); got != strings.Repeat(" git.acme.example/team", 3)[1:] {
+	hasAll(t, "isolated Go", m.seen(t, "go.args"), "env GOPRIVATE GONOPROXY GONOSUMDB")
+	if got := m.seen(t, "govulncheck.input"); got != "registry.example/old,git.acme.example/team git.acme.example/team git.acme.example/team" {
 		t.Errorf("Go would ask the public proxy: %q", got)
 	}
 	for name, row := range auditRows(t, ev) {

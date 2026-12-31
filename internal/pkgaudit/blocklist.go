@@ -1,6 +1,7 @@
 package pkgaudit
 
 import (
+	"errors"
 	"os"
 	"strings"
 
@@ -8,6 +9,19 @@ import (
 	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/strictjson"
 )
+
+// LocalBlock lets a consumer of signed evidence check its own policy without
+// running an audit or exposing the local entry in a shared document.
+func (a *Auditor) LocalBlock(ecosystem, name string) (bool, error) {
+	b := a.blocklist()
+	if !b.readable {
+		return false, errors.New("unreadable blocklist")
+	}
+	if ecosystem == "composer" {
+		ecosystem = "php"
+	}
+	return b.reason(ecosystem, name) != "", nil
+}
 
 // blocklist is one reading of the operator's blocklist. It is read once: the
 // document that was checked is the one that answers.

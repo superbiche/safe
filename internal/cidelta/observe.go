@@ -18,6 +18,19 @@ import (
 // lockfiles, missing bases, unbound evidence, and coverage gaps return a valid
 // Report with Status == StatusUnmeasured and explicit Reasons.
 func Observe(opts Options) (Report, error) {
+	return ObserveWithArchives(opts, nil)
+}
+
+// ObserveWithArchives is for Relais after hashing staged Composer archives
+// against a signed snapshot. The standalone observer has no such input. The
+// original locks, their digests and their change keys are never rewritten.
+func ObserveWithArchives(opts Options, measured map[Archive]string) (Report, error) {
+	return observe(opts, measured, nil)
+}
+
+// observe checks the full locks. A deployment narrows only the comparison
+// that follows; nil compares every locked occurrence.
+func observe(opts Options, measured map[Archive]string, deployment *Deployment) (Report, error) {
 	evalTime, err := ParseUTCInstant(opts.EvaluatedAt)
 	if err != nil {
 		return Report{}, fmt.Errorf("evaluated_at: %w", err)
@@ -128,6 +141,10 @@ func Observe(opts Options) (Report, error) {
 	}
 
 	report.Ecosystem = headParsed.Ecosystem
+	if report.Ecosystem == EcosystemComposer && len(measured) != 0 {
+		baseParsed.attachDigests(measured)
+		headParsed.attachDigests(measured)
+	}
 	if baseFmt == headFmt {
 		report.Format = headFmt
 	} else {
@@ -151,8 +168,20 @@ func Observe(opts Options) (Report, error) {
 		}
 	}
 
+	baseCompared, headCompared := baseParsed, headParsed
+	var omittedProblems []string
+	if deployment != nil {
+		if err := deployment.check(baseParsed, headParsed); err != nil {
+			return Report{}, err
+		}
+		omittedProblems = deployment.omittedChanges(baseParsed, headParsed)
+		topAdverse = append(topAdverse, omittedProblems...)
+		baseCompared = baseParsed.deployed(*deployment, false)
+		headCompared = headParsed.deployed(*deployment, true)
+	}
+
 	// Compute deterministic occurrence diff.
-	changes, removed := diffOccurrences(baseParsed, headParsed)
+	changes, removed := diffOccurrences(baseCompared, headCompared)
 	report.Removed = removed
 
 	// Bind optional trusted CI evidence.
@@ -194,6 +223,9 @@ func Observe(opts Options) (Report, error) {
 				id := projectlane.Identity{Name: ev.Identities[i].Name, Version: ev.Identities[i].Version}
 				evidenceIndex[id] = &ev.Identities[i]
 			}
+			if deployment != nil && (omittedUnread(baseParsed, baseCompared, evidenceIndex) || omittedUnread(headParsed, headCompared, evidenceIndex)) {
+				topUnmeasured = append(topUnmeasured, "omitted_identity_missing_from_evidence")
+			}
 			if !snapshotComparable {
 				report.Evidence.Reasons = []string{"advisory_snapshot_mismatch"}
 				topUnmeasured = append(topUnmeasured, "advisory_snapshot_mismatch")
@@ -204,7 +236,7 @@ func Observe(opts Options) (Report, error) {
 	// Evaluate every introduced occurrence deterministically.
 	for _, ch := range changes {
 		row, rowUnmeasured, rowAdverse := evaluateOccurrence(
-			ch, evalTime, baseParsed, headParsed, opts.EvidenceProvided, evidenceBound, snapshotComparable, evidenceIndex,
+			ch, evalTime, baseCompared, headCompared, opts.EvidenceProvided, evidenceBound, snapshotComparable, evidenceIndex,
 		)
 		report.Introduced = append(report.Introduced, row)
 		topUnmeasured = append(topUnmeasured, rowUnmeasured...)
@@ -218,7 +250,7 @@ func Observe(opts Options) (Report, error) {
 		} else {
 			report.Finding = FindingUnmeasured
 		}
-		report.Reasons = dedupSorted(topUnmeasured)
+		report.Reasons = dedupSorted(append(topUnmeasured, omittedProblems...))
 	} else if len(topAdverse) > 0 {
 		report.Status = StatusObserved
 		report.Finding = FindingAdverse
@@ -409,6 +441,18 @@ func checkEvidenceBinding(ev *Evidence, report Report, evalTime time.Time, base,
 	return reasons
 }
 
+func sameVersionProblem(reason string) string {
+	switch reason {
+	case ChangeSource:
+		return "same_version_source_changed"
+	case ChangeIntegrity:
+		return "same_version_integrity_changed"
+	case ChangeSourceAndIntegrity:
+		return "same_version_source_and_integrity_changed"
+	}
+	return ""
+}
+
 func evaluateOccurrence(
 	ch occurrenceChange,
 	evalTime time.Time,
@@ -471,13 +515,8 @@ func evaluateOccurrence(
 	}
 
 	// Same-version source or integrity mutation is an adverse supply-chain signal.
-	switch ch.reason {
-	case ChangeSource:
-		adverseReasons = append(adverseReasons, "same_version_source_changed")
-	case ChangeIntegrity:
-		adverseReasons = append(adverseReasons, "same_version_integrity_changed")
-	case ChangeSourceAndIntegrity:
-		adverseReasons = append(adverseReasons, "same_version_source_and_integrity_changed")
+	if problem := sameVersionProblem(ch.reason); problem != "" {
+		adverseReasons = append(adverseReasons, problem)
 	}
 
 	if !evidenceBound {

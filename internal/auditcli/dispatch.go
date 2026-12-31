@@ -30,6 +30,8 @@ var commands = map[string]string{
 	"lockfile-support":       "probe",
 	"lane-acceptances":       "probe",
 	"lane-revoke":            "probe",
+	"sas":                    "probe",
+	"relais":                 "probe",
 	"package-audit":          "scratch",
 	"repo-audit":             "scratch",
 	"machine-audit":          "scratch",

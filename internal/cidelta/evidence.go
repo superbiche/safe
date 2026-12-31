@@ -225,11 +225,21 @@ func validateEvidence(ev *Evidence) error {
 		return fmt.Errorf("advisory_snapshot.captured_at: %w", err)
 	}
 
-	seen := make(map[projectlane.Identity]struct{}, len(ev.Identities))
-	for i := range ev.Identities {
-		id := &ev.Identities[i]
+	return ValidateReadings(ev.Ecosystem, ev.Identities)
+}
+
+// ValidateReadings applies the same per-identity contract to an origin's
+// public observations before they are bound to local lockfiles. As in
+// ParseEvidence, Composer names are normalized in place.
+func ValidateReadings(ecosystem string, identities []IdentityReading) error {
+	if ecosystem != EcosystemNPM && ecosystem != EcosystemComposer {
+		return fmt.Errorf("unsupported ecosystem")
+	}
+	seen := make(map[projectlane.Identity]struct{}, len(identities))
+	for i := range identities {
+		id := &identities[i]
 		prefix := fmt.Sprintf("identities[%d]", i)
-		if id.Ecosystem != ev.Ecosystem {
+		if id.Ecosystem != ecosystem {
 			return fmt.Errorf("%s: ecosystem mismatch", prefix)
 		}
 		if id.Ecosystem == EcosystemComposer {
@@ -255,6 +265,19 @@ func validateEvidence(ev *Evidence) error {
 		if id.PublishedAt != nil {
 			if _, err := ParseUTCInstant(*id.PublishedAt); err != nil {
 				return fmt.Errorf("%s.published_at: %w", prefix, err)
+			}
+		}
+		if id.Signals.Socket.Reasons == nil || id.Signals.Blocklist.Reasons == nil {
+			return fmt.Errorf("%s: missing signal reasons", prefix)
+		}
+		for _, signal := range []AdvisorySignal{id.Signals.OSV, id.Signals.Grype} {
+			if signal.Advisories == nil {
+				return fmt.Errorf("%s: missing advisory list", prefix)
+			}
+			for _, hit := range signal.Advisories {
+				if hit.Aliases == nil {
+					return fmt.Errorf("%s: missing alias list", prefix)
+				}
 			}
 		}
 		if err := validateAdvisorySignal(prefix+".signals.osv", id.Signals.OSV); err != nil {
@@ -394,6 +417,12 @@ func validNPMName(name string) bool {
 		return len(parts) == 2 && len(parts[0]) > 1 && len(parts[1]) > 0
 	}
 	return !strings.Contains(name, "/")
+}
+
+// SafeReason checks a diagnostic before a producer copies it into an
+// evidence document. Apply the same length and redaction rules on input.
+func SafeReason(value string) bool {
+	return validateSafeNonEmptyText("reason", value, 256) == nil
 }
 
 func validateSafeNonEmptyText(field, value string, maxLen int) error {

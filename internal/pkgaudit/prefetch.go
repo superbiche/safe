@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/superbiche/safe/internal/auditmachine"
@@ -32,6 +33,14 @@ const (
 	// A score is read again when it would not last until the run after next.
 	prefetchAhead = 26 * time.Hour
 )
+
+// prefetchPace says when a prefetch asks again.
+type prefetchPace struct {
+	fresh time.Duration // the age at which a score is read again
+	// retry is how long after an answer without a score the package is asked
+	// about again; 0 waits as long as the state keeps that answer.
+	retry time.Duration
+}
 
 // prefetchState is what a run leaves to the next one.
 type prefetchState struct {
@@ -59,20 +68,9 @@ func (a *Auditor) Prefetch(args []string) int {
 		}
 		roots = append(roots, root)
 	}
-	p := a.install()
-	budget := prefetchUnits
-	if set := member(p.install, "socket", "prefetch_daily_units"); set != nil {
-		budget = days(set, prefetchUnits)
-	}
-	switch {
-	case p.socketMode == "never":
-		audittool.Infof(a.host, "socket-prefetch: nothing to do: install.socket.mode is never")
-		return 0
-	case a.scores().life <= 0:
-		audittool.Infof(a.host, "socket-prefetch: nothing to do: install.socket.cache_ttl_days keeps no score")
-		return 0
-	case a.tools.Resolve("socket") == "":
-		audittool.Infof(a.host, "socket-prefetch: nothing to do: the socket CLI is not installed")
+	budget := a.prefetchBudget()
+	if off := a.prefetchOff(); off != "" {
+		audittool.Infof(a.host, "socket-prefetch: nothing to do: %s", off)
 		return 0
 	}
 	if len(roots) == 0 {
@@ -100,46 +98,171 @@ func (a *Auditor) Prefetch(args []string) int {
 		audittool.Infof(a.host, "socket-prefetch: %d more lockfiles were not read", more)
 	}
 
-	state := a.prefetchState()
-	due := a.duePackages(packages, state)
+	due := []cacheIdentity{}
+	// This first reading only orders work. The locked reservation below
+	// requires a valid record before asking anything.
+	preview, _ := a.prefetchState()
+	for _, one := range a.duePackages(packages, preview) {
+		due = append(due, one.id)
+	}
 	have := len(packages) - len(due)
-	calls := min((len(due)+batchSize-1)/batchSize, (budget-state.Units)/batchUnits)
-	asked := due[:min(len(due), max(calls, 0)*batchSize)]
-	scored, stopped := 0, ""
-	for some := range slices.Chunk(asked, batchSize) {
-		if stopped = a.quotaLeft(); stopped != "" {
-			break
-		}
-		ids := []cacheIdentity{}
-		for _, one := range some {
-			ids = append(ids, one.id)
-		}
-		// The call is counted before it is made: a run that is cut short must
-		// not leave the next one to spend the same units again.
-		state.Units += batchUnits
-		a.keepPrefetchState(state)
-		read, failed := a.scoreAll(ids, batchSeconds)
-		if stopped = failed.Note; failed.Status != "" {
-			break
-		}
-		scored += len(read)
-		for _, id := range ids {
-			if read[id] == nil {
-				state.Unscored[id.key()] = a.now().Unix()
-			}
-		}
-		a.keepPrefetchState(state)
+	spent := a.askDue(due, budget, a.dailyPace())
+	if spent.err != nil {
+		audittool.Warnf(a.host, "socket-prefetch: %v", spent.err)
 	}
 
-	line := fmt.Sprintf("socket-prefetch: %d public package(s) in %d lockfile(s): %d had a score or none to expect, %d scored now", len(packages), lockfiles, have, scored)
-	line += fmt.Sprintf(" (%d of today's %d units used)", state.Units, budget)
-	if stopped != "" {
-		line += "; it stopped, and the next run goes on from there: " + stopped
-	} else if left := len(due) - len(asked); left > 0 {
-		line += fmt.Sprintf("; %d wait for the next runs, those of the lockfiles that changed last go first", left)
+	line := fmt.Sprintf("socket-prefetch: %d public package(s) in %d lockfile(s): %d had a score or none to expect, %d scored now", len(packages), lockfiles, have, spent.scored)
+	line += fmt.Sprintf(" (%d of today's %d units used)", spent.units, budget)
+	if spent.stopped != "" {
+		line += "; it stopped, and the next run goes on from there: " + spent.stopped
+	} else if spent.left > 0 {
+		line += fmt.Sprintf("; %d wait for the next runs, those of the lockfiles that changed last go first", spent.left)
 	}
 	audittool.Infof(a.host, "%s", line)
 	return a.sayMalware(packages)
+}
+
+// prefetchBudget is how many units the prefetches of a day may take.
+func (a *Auditor) prefetchBudget() int {
+	if set := member(a.install().install, "socket", "prefetch_daily_units"); set != nil {
+		return days(set, prefetchUnits)
+	}
+	return prefetchUnits
+}
+
+// prefetchOff says why this machine prefetches nothing, empty when it does.
+func (a *Auditor) prefetchOff() string {
+	switch {
+	case a.install().socketMode == "never":
+		return "install.socket.mode is never"
+	case a.scores().life <= 0:
+		return "install.socket.cache_ttl_days keeps no score"
+	case a.tools.Resolve("socket") == "":
+		return "the socket CLI is not installed"
+	}
+	return ""
+}
+
+// prefetchSpending is what askDue came to.
+type prefetchSpending struct {
+	scored  int
+	left    int    // still due, asked about by nobody
+	units   int    // of the day, over every run
+	stopped string // in safe's own words, empty when only the budget held it back
+	err     error  // of the state file: it can name a path
+}
+
+// askDue asks Socket about what is due, in the order given, within the units
+// of the day. Every prefetch of this machine spends through it. The lock is
+// held over a whole call: another run then finds the scores of this one, and
+// two runs never count on the same units or the same quota.
+func (a *Auditor) askDue(due []cacheIdentity, budget int, pace prefetchPace) (spent prefetchSpending) {
+	due = slices.Clone(due)
+	if len(due) == 0 {
+		state, _ := a.prefetchState()
+		spent.units = state.Units
+	}
+	for more := true; more && len(due) > 0; {
+		more = false
+		err := a.lockPrefetch(func() error {
+			state, err := a.prefetchState()
+			if err != nil {
+				return err
+			}
+			spent.units = state.Units
+			due = slices.DeleteFunc(due, func(id cacheIdentity) bool { return !a.scoreDue(id, state, pace) })
+			if len(due) == 0 || budget-state.Units < batchUnits {
+				return nil
+			}
+			some := due[:min(len(due), batchSize)]
+			// The call is counted before anything is asked: a run that is cut
+			// short must not leave the next one to spend the same units again,
+			// and one that cannot count must not spend.
+			state.Units += batchUnits
+			if err := a.keepPrefetchState(state); err != nil {
+				return err
+			}
+			if spent.stopped = a.quotaLeft(); spent.stopped != "" {
+				state.Units -= batchUnits
+				return a.keepPrefetchState(state)
+			}
+			spent.units = state.Units
+			read, failed := a.scoreAll(some, batchSeconds)
+			if spent.stopped = failed.Note; failed.Status != "" {
+				return nil
+			}
+			spent.scored += len(read)
+			for _, id := range some {
+				if read[id] == nil {
+					state.Unscored[id.key()] = a.now().Unix()
+				} else {
+					delete(state.Unscored, id.key())
+				}
+			}
+			due, more = due[len(some):], true
+			return a.keepPrefetchState(state)
+		})
+		if err != nil {
+			more = false
+			switch {
+			case spent.stopped != "":
+			case a.ctx.Err() != nil:
+				spent.stopped = "it was interrupted"
+			case errors.Is(err, errPrefetchBusy):
+				spent.stopped = "another prefetch is still running"
+			case errors.Is(err, errPrefetchRecord):
+				spent.stopped = "the units used cannot be recorded: check socket-prefetch.json in safe's cache directory, and preserve the day's count when you repair it"
+			default:
+				spent.stopped = "the units used cannot be recorded"
+			}
+			if a.ctx.Err() == nil && !errors.Is(err, errPrefetchBusy) {
+				spent.err = err
+			}
+		}
+	}
+	spent.left = len(due)
+	return spent
+}
+
+var (
+	errPrefetchBusy = errors.New("another prefetch is still running")
+	// errPrefetchRecord is a record that is there and cannot be relied on.
+	errPrefetchRecord = errors.New("the Socket prefetch spending record cannot be used")
+)
+
+// prefetchWait is how long a run waits for another one: a little more than the
+// question about the quota and one call can take.
+const prefetchWait = (15 + batchSeconds + 15) * time.Second
+
+// lockPrefetch runs fn while no other prefetch of this machine reads or
+// changes the state. The end of the run ends the wait.
+func (a *Auditor) lockPrefetch(fn func() error) error {
+	if err := os.MkdirAll(a.host.Roots.Cache, 0o700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(a.prefetchFile()+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close() // which releases it
+	for deadline := time.Now().Add(prefetchWait); ; {
+		if err := a.ctx.Err(); err != nil {
+			return err
+		}
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		switch {
+		case err == nil:
+			return fn()
+		case !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR):
+			return err
+		case time.Now().After(deadline):
+			return errPrefetchBusy
+		}
+		select {
+		case <-a.ctx.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // sayMalware names what Socket knows is malware in the lockfiles.
@@ -174,7 +297,7 @@ func (a *Auditor) quotaLeft() string {
 	case !ok || err != nil || member(document, "ok") != true:
 		return "socket did not say how much quota is left"
 	case units < prefetchReserve+batchUnits:
-		return fmt.Sprintf("%s units are left of the Socket quota, and %d stay for the commands of this hour", left, prefetchReserve)
+		return fmt.Sprintf("%d units are left of the Socket quota, and %d stay for the commands of this hour", int64(units), prefetchReserve)
 	}
 	return ""
 }
@@ -244,12 +367,8 @@ func (a *Auditor) lockedUnder(roots []string) (packages []*lockedPackage, lockfi
 // the projects somebody works on first: a budget may never reach the others. A
 // score another machine wrote does not count, as it clears nothing here.
 func (a *Auditor) duePackages(packages []*lockedPackage, state prefetchState) (due []*lockedPackage) {
-	cache := a.scores()
 	for _, one := range packages {
-		if _, asked := state.Unscored[one.id.key()]; asked {
-			continue
-		}
-		if _, age, own, err := cache.read(one.id, a.now()); err != nil || !own || age >= cache.life-prefetchAhead {
+		if a.scoreDue(one.id, state, a.dailyPace()) {
 			due = append(due, one)
 		}
 	}
@@ -257,15 +376,62 @@ func (a *Auditor) duePackages(packages []*lockedPackage, state prefetchState) (d
 	return due
 }
 
+// dailyPace is that of the daily run.
+func (a *Auditor) dailyPace() prefetchPace {
+	return prefetchPace{fresh: a.scores().life - prefetchAhead}
+}
+
+// scoreDue reports whether a package has no score of this machine that is
+// fresh, and Socket was not found to have none lately.
+func (a *Auditor) scoreDue(id cacheIdentity, state prefetchState, pace prefetchPace) bool {
+	return a.unscoredUntil(id, state, pace).IsZero() && !a.scoreFresh(id, pace)
+}
+
+// scoreFresh reports whether this machine read a score lately.
+func (a *Auditor) scoreFresh(id cacheIdentity, pace prefetchPace) bool {
+	_, age, own, err := a.scores().read(id, a.now())
+	return err == nil && own && age < pace.fresh
+}
+
+// unscoredUntil says until when a package Socket had no score of is not asked
+// about, the zero time when nothing holds it back.
+func (a *Auditor) unscoredUntil(id cacheIdentity, state prefetchState, pace prefetchPace) time.Time {
+	asked, held := state.Unscored[id.key()]
+	if !held {
+		return time.Time{}
+	}
+	if pace.retry <= 0 {
+		return time.Unix(asked, 0).Add(a.scores().life)
+	}
+	if until := time.Unix(asked, 0).Add(pace.retry); a.now().Before(until) {
+		return until
+	}
+	return time.Time{}
+}
+
 func (a *Auditor) prefetchFile() string { return a.host.Roots.Cache + "/socket-prefetch.json" }
 
 // prefetchState reads what the last run left, as of today. What is too old to
 // hold back a question is dropped.
-func (a *Auditor) prefetchState() prefetchState {
+func (a *Auditor) prefetchState() (prefetchState, error) {
 	var state prefetchState
 	raw, err := jsonfile.ReadRegular(a.prefetchFile())
-	if err != nil || json.Unmarshal(raw, &state) != nil {
-		state = prefetchState{}
+	if err == nil {
+		// Treating corruption as a new day would spend the budget twice.
+		var saved struct {
+			Day      string           `json:"day"`
+			Units    *int             `json:"units"`
+			Unscored map[string]int64 `json:"unscored"`
+		}
+		if strictjson.RejectRepeatedMembers(raw) != nil || json.Unmarshal(raw, &saved) != nil || saved.Units == nil || *saved.Units < 0 {
+			return prefetchState{}, fmt.Errorf("%w: it is damaged", errPrefetchRecord)
+		}
+		if _, err := time.Parse(time.DateOnly, saved.Day); err != nil || saved.Day > a.now().Format(time.DateOnly) {
+			return prefetchState{}, fmt.Errorf("%w: its day is not one it can have", errPrefetchRecord)
+		}
+		state = prefetchState{Day: saved.Day, Units: *saved.Units, Unscored: saved.Unscored}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return prefetchState{}, fmt.Errorf("%w: %w", errPrefetchRecord, err)
 	}
 	if today := a.now().Format(time.DateOnly); state.Day != today {
 		state.Day, state.Units = today, 0
@@ -278,15 +444,16 @@ func (a *Auditor) prefetchState() prefetchState {
 	if state.Unscored == nil {
 		state.Unscored = map[string]int64{}
 	}
-	return state
+	return state, nil
 }
 
-func (a *Auditor) keepPrefetchState(state prefetchState) {
+func (a *Auditor) keepPrefetchState(state prefetchState) error {
 	raw, err := jsonfile.Encode(state)
 	if err = errors.Join(err, os.MkdirAll(a.host.Roots.Cache, 0o700)); err == nil {
 		err = replaceFile(a.prefetchFile(), raw)
 	}
 	if err != nil {
-		audittool.Warnf(a.host, "socket-prefetch: what this run used is not kept: %v", err)
+		return fmt.Errorf("what this run uses is not kept: %w", err)
 	}
+	return nil
 }

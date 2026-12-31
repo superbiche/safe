@@ -1,0 +1,383 @@
+// Package maintenance wires public Sas collection and offline Relais
+// planning into safe audit. Ordinary install paths never import a decision
+// from this package.
+package maintenance
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/superbiche/safe/internal/cidelta"
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/privtrust"
+	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/sas"
+	"github.com/superbiche/safe/internal/strictjson"
+)
+
+const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json> [--archives <private-composer-dir>] [--socket prefetch]
+       safe audit sas keygen --out <new-private-directory>
+       safe audit sas sign --watch <trusted-public-list.json> --input <observation.json> --key <private.pem> [--out-dir <private-directory>]
+       safe audit sas verify --bundle <signed.json> --trust <trusted-public.pem>
+
+Only collect contacts public services. Keep the signer separate and pin
+the public key independently. These observations grant no install permission.
+Use --out-dir to retain distinct signed results. Check availability and the
+per-candidate coverage gaps even when the command succeeds.
+For npm only, --socket prefetch uses the shared daily Socket budget.
+Without that option, collection reads cached Socket results only.
+`
+const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosystem <npm|composer> [--profile <production|production-legacy-peers>]
+       safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>] [--known-public <trusted-npm-watch>]
+       safe audit relais select --project <dir> --policy <policy.json>
+           [--baseline <trusted-inventory.json>] [--bundle <signed.json> --trust <trusted-public.pem>]
+       safe audit relais plan --project <dir> --policy <policy.json>
+           [--head <candidate-lock>] [--baseline <trusted-inventory.json>]
+           [--bundle <signed.json> --trust <trusted-public.pem>]
+           [--archives <local-composer-dir>]
+           [--service <deployed-dir> --smoke <trusted-smoke.json>]
+           [--deployment in-place [--baseline-lock <original-lock>]]
+           [--events <response.json> [--mitigation <evidence-file>]]
+
+Offline observation only. Retain the inventory with the deployment record.
+For npm --omit=dev or Composer --no-dev, use --profile production on
+inventory and pass that inventory as --baseline to select and plan.
+Use production-legacy-peers only for npm --omit=dev --legacy-peer-deps.
+Record the same profile for the tested service.
+For in-place updates keep predeployment from the first plan in the trusted
+smoke result. Use --baseline-lock to use a retained copy outside the cache.
+With no fix or missing evidence, the response clock and mitigation still apply.
+`
+
+type Runner struct {
+	Host           *host.Host
+	Origin         sas.Origin
+	Blocked        sas.LocalBlock
+	SocketDisabled func(string) bool
+	Prefetch       func(context.Context, string, []cidelta.IdentityReading) (string, error)
+}
+
+type options map[string]string
+
+func parse(args []string, required, optional string) (options, error) {
+	values := options{}
+	allowed := strings.Fields(required + " " + optional)
+	invalid := errors.New("missing, repeated or unknown option")
+	for len(args) > 0 {
+		if len(args) < 2 || !strings.HasPrefix(args[0], "--") || args[1] == "" || strings.HasPrefix(args[1], "--") {
+			return nil, invalid
+		}
+		name := args[0][2:]
+		if !slices.Contains(allowed, name) || values[name] != "" {
+			return nil, invalid
+		}
+		values[name] = args[1]
+		args = args[2:]
+	}
+	for _, k := range strings.Fields(required) {
+		if values[k] == "" {
+			return nil, invalid
+		}
+	}
+	return values, nil
+}
+
+// Read a bounded regular file from one descriptor. A pipe must never make
+// the offline observer hang. Error messages do not quote document contents.
+func read(path string, max int64, private bool) ([]byte, error) {
+	return readAt(nil, path, max, private)
+}
+
+func readAt(root *os.Root, path string, max int64, private bool) ([]byte, error) {
+	bad := errors.New("unreadable, oversized or non-regular input")
+	stat, open := os.Lstat, os.OpenFile
+	if root != nil {
+		stat, open = root.Lstat, root.OpenFile
+	}
+	pre, err := stat(path)
+	if err != nil || !pre.Mode().IsRegular() {
+		return nil, bad
+	}
+	f, err := open(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, bad
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(pre, info) || info.Size() > max {
+		return nil, bad
+	}
+	if private && root != nil && !privateToCaller(info) {
+		return nil, bad
+	}
+	if private && info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("the private key must be readable by its owner only")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil || int64(len(raw)) > max {
+		return nil, bad
+	}
+	return raw, nil
+}
+
+func (r Runner) policy() (projectlane.ReleasePolicy, error) {
+	file := r.Host.Roots.Config + "/run/config.json"
+	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+		return lane.Cooldown(nil)
+	}
+	raw, err := read(file, sas.MaxDocument, false)
+	if err != nil || strictjson.ExactDocument(raw) != nil || strictjson.RejectRepeatedMembers(raw) != nil {
+		return projectlane.ReleasePolicy{}, errors.New("unreadable local cooldown policy")
+	}
+	p, err := lane.Cooldown(raw)
+	if err != nil {
+		return p, errors.New("invalid local cooldown policy")
+	}
+	return p, nil
+}
+
+func (r Runner) Run(ctx context.Context, name string, args []string) int {
+	help := sasHelp
+	if name == "relais" {
+		help = relaisHelp
+	}
+	if len(args) == 0 || args[0] == "help" || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+		if _, err := io.WriteString(r.Host.Stdout, help); err != nil {
+			return 1
+		}
+		return 0
+	}
+	view, err := privtrust.Load(privtrust.StoresForConfigRoot(r.Host.Roots.Config))
+	if err != nil {
+		return r.Host.Refuse(1, "safe audit %s: unreadable private registry policy, repair it and retry", name)
+	}
+	r.Origin.Public = func(eco, pkg string) bool { return view.Match(eco, pkg).Lane == "none" }
+	out, err := r.execute(ctx, name+" "+args[0], args[1:])
+	if err != nil {
+		return r.Host.Refuse(1, "safe audit %s: %v (see safe audit %s --help)", name, err, name)
+	}
+	if s, ok := out.(sas.Snapshot); ok {
+		if counts := s.Counts(); counts.Observed < counts.Requested {
+			r.Host.Errorf("safe audit sas: measured %d of %d requested releases, inspect results[].gap before publication", counts.Observed, counts.Requested)
+		}
+	}
+	if err := json.NewEncoder(r.Host.Stdout).Encode(out); err != nil {
+		return 1
+	}
+	return 0
+}
+
+func (r Runner) publicList(file string) (sas.Watch, error) {
+	raw, err := read(file, sas.MaxDocument, false)
+	w, parseErr := sas.ParseWatch(raw)
+	if err != nil || parseErr != nil {
+		return sas.Watch{}, errors.New("invalid public watchlist")
+	}
+	return w, w.Check(r.Origin.Clock(), r.Origin.Public)
+}
+
+func (r Runner) execute(ctx context.Context, command string, args []string) (any, error) {
+	switch command {
+	case "sas keygen":
+		o, err := parse(args, "out", "")
+		if err != nil {
+			return nil, err
+		}
+		if err = sas.Generate(o["out"]); err != nil {
+			return nil, errors.New("could not create a new private Sas key directory")
+		}
+		return json.RawMessage(`{"schema_version":1,"private_key":"private.pem","public_key":"public.pem"}`), nil
+	case "sas collect", "sas sign":
+		required, optional := "watch", "archives socket"
+		if command == "sas sign" {
+			required += " input key"
+			optional = "out-dir"
+		}
+		o, err := parse(args, required, optional)
+		if err != nil {
+			return nil, err
+		}
+		w, err := r.publicList(o["watch"])
+		if err != nil {
+			return nil, err
+		}
+		if command == "sas collect" {
+			if mode := o["socket"]; mode != "" {
+				if mode != "prefetch" || w.Ecosystem != cidelta.EcosystemNPM || r.Prefetch == nil {
+					return nil, errors.New("use --socket prefetch only with an npm watchlist")
+				}
+				read := r.Origin.Signals
+				r.Origin.Signals = func(ctx context.Context, eco string, items []cidelta.IdentityReading) ([]cidelta.SignalReadings, error) {
+					summary, err := r.Prefetch(ctx, eco, items)
+					if err != nil {
+						return nil, err
+					}
+					r.Host.Errorf("safe audit sas: %s", summary)
+					return read(ctx, eco, items)
+				}
+			}
+			if dir := o["archives"]; dir != "" {
+				if w.Ecosystem != "composer" {
+					return nil, errors.New("archive staging requires a Composer watchlist")
+				}
+				r.Origin.Archives, err = privateDirectory(dir, "Composer archives")
+				if err != nil {
+					return nil, err
+				}
+				defer r.Origin.Archives.Close()
+			}
+			return r.Origin.Collect(ctx, w)
+		}
+		var s sas.Snapshot
+		raw, err := read(o["input"], sas.MaxDocument, false)
+		if err != nil || sas.Decode(raw, &s) != nil {
+			return nil, errors.New("invalid observation")
+		}
+		key, err := read(o["key"], 8192, true)
+		if err != nil {
+			return nil, err
+		}
+		signed, err := sas.Sign(s, w, key, r.Origin.Clock(), r.Origin.Public)
+		if err != nil {
+			return nil, errors.New("cannot sign observation, check the watchlist, credentials, timestamps and coverage")
+		}
+		if dir := o["out-dir"]; dir != "" {
+			return storeBundle(ctx, dir, signed, s)
+		}
+		return json.RawMessage(signed), nil
+	case "sas verify":
+		o, err := parse(args, "bundle trust", "")
+		if err != nil {
+			return nil, err
+		}
+		v, err := r.verify(o)
+		if err != nil {
+			return nil, err
+		}
+		p, err := r.policy()
+		if err != nil {
+			return nil, err
+		}
+		return v.Report(p, r.Blocked)
+	case "relais watch":
+		o, err := parse(args, "project ecosystem", "head known-public")
+		if err != nil {
+			return nil, err
+		}
+		known := map[string]bool{}
+		platform := runtime.GOOS + "/" + runtime.GOARCH
+		if file := o["known-public"]; file != "" {
+			w, err := r.publicList(file)
+			if err != nil || o["ecosystem"] != cidelta.EcosystemNPM || w.Ecosystem != o["ecosystem"] || w.Platform != platform {
+				return nil, errors.New("use --known-public with a trusted npm watchlist for this platform")
+			}
+			for _, target := range w.Public {
+				known[target.Name] = true
+			}
+		}
+		base, err := lock(o["project"], o["ecosystem"])
+		if err != nil {
+			return nil, err
+		}
+		locks := [][]byte{base}
+		if o["head"] != "" {
+			head, err := read(o["head"], maxLock, false)
+			if err != nil {
+				return nil, err
+			}
+			locks = append(locks, head)
+		}
+		w, err := sas.WatchForLocks(o["ecosystem"], platform, r.Origin.Public, known, locks...)
+		if err != nil {
+			return nil, err
+		}
+		return w, nil
+	case "relais inventory":
+		o, err := parse(args, "project ecosystem", "profile")
+		if err != nil {
+			return nil, err
+		}
+		return r.inventoryForProfile(o["project"], o["ecosystem"], o["profile"])
+	case "relais select", "relais plan":
+		optional := "baseline bundle trust"
+		if command == "relais plan" {
+			optional += " head service smoke archives events mitigation deployment baseline-lock"
+		}
+		o, err := parse(args, "project policy", optional)
+		if err != nil {
+			return nil, err
+		}
+		if (o["bundle"] == "") != (o["trust"] == "") || (o["service"] == "") != (o["smoke"] == "") {
+			return nil, errors.New("pair bundle with trust and service with smoke")
+		}
+		if o["mitigation"] != "" && o["events"] == "" {
+			return nil, errors.New("provide a trusted event record with mitigation evidence")
+		}
+		if mode := o["deployment"]; mode != "" && (mode != "in-place" || o["baseline"] == "" || o["head"] == "") {
+			return nil, errors.New("use --deployment in-place with an explicit baseline and candidate lock")
+		}
+		if o["baseline-lock"] != "" && o["deployment"] != "in-place" {
+			return nil, errors.New("use --baseline-lock only with --deployment in-place")
+		}
+		if command == "relais select" {
+			return r.selectVersions(o)
+		}
+		return r.plan(ctx, o)
+	}
+	return nil, errors.New("unknown subcommand")
+}
+
+func privateDirectory(dir, purpose string) (*os.Root, error) {
+	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, errors.New("choose a private directory for " + purpose)
+	}
+	return openPrivateDirectory(dir, purpose)
+}
+
+func privateToCaller(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(stat.Uid) == os.Geteuid() && info.Mode().Perm()&0077 == 0
+}
+
+func openPrivateDirectory(dir, purpose string) (*os.Root, error) {
+	bad := errors.New("choose a private directory for " + purpose)
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return nil, bad
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, bad
+	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) || !privateToCaller(opened) {
+		root.Close()
+		return nil, bad
+	}
+	return root, nil
+}
+
+func (r Runner) verify(o options) (sas.Verified, error) {
+	trust, err := read(o["trust"], 8192, false)
+	if err != nil {
+		return sas.Verified{}, errors.New("cannot read the trusted public key")
+	}
+	pub, err := sas.PublicKey(trust)
+	if err != nil {
+		return sas.Verified{}, err
+	}
+	raw, err := read(o["bundle"], sas.MaxDocument, false)
+	if err != nil {
+		return sas.Verified{}, fmt.Errorf("cannot read signed observations: %w", err)
+	}
+	return sas.Verify(raw, pub, runtime.GOOS+"/"+runtime.GOARCH, r.Origin.Clock(), r.Origin.Public)
+}

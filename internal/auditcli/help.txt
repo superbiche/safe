@@ -5,6 +5,12 @@ USAGE
   safe audit --version         # also -v
   safe audit capabilities [--json]
 
+  sas — qualify public artifacts without installing or running them
+  safe audit sas <collect|keygen|sign|verify> --help
+
+  relais — compare a candidate with a local deployment and plan the response
+  safe audit relais <inventory|watch|select|plan> --help
+
   package-audit — one package, before it is installed
   safe audit package-audit <pkg>@<version> [--ecosystem <name>] [--installer <name>] [--json]
 

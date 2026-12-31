@@ -341,6 +341,75 @@ case_scripts_wait_and_are_named() {
   [[ "${OUT}" != *"run-script"* ]] && pass "--no-scripts leaves nothing to run" || fail "--no-scripts: ${OUT}"
 }
 
+# A maintenance replay: guzzle's fix is five days old, inside an operator's window of seven days and outside the default of three. The exemption is for
+# the version the command names, and for no other version of the same command.
+case_a_young_security_fix_under_a_seven_day_window() {
+  setup "${FUNCNAME[0]}"
+  local young before; young="$(date -u -d '5 days ago' +%FT%T+00:00)"
+  printf '{"install":{"cooldown_days":7,"cooldown_security_fix":"exempt"}}\n' > "${CONFIG}"
+  packages '[{name: "guzzlehttp/guzzle", version: "7.16.2", files: {"a.php": "<?php //2"}}, {name: "acme/other", version: "1.0.0", files: {"a.php": "<?php //0"}}]'
+  printf '{"require": {"guzzlehttp/guzzle": "^7.16", "acme/other": "^1.0"}, "scripts": {"post-update-cmd": "touch %s/ran-update"}}' "${CASE}" > "${PROJ}/composer.json"
+  plain update --no-scripts || { fail "no baseline"; return; }
+  printf 'vendor/\n' > "${PROJ}/.gitignore"
+  commit_all
+  jq --arg at "${young}" '. + [{name: "guzzlehttp/guzzle", version: "7.16.3", published: $at, files: {"a.php": "<?php //3"}},
+    {name: "acme/other", version: "1.1.0", published: $at, files: {"a.php": "<?php //1"}}]' "${REG}/packages.json" > "${CASE}/p" && cp "${CASE}/p" "${REG}/packages.json"
+  printf '{"guzzlehttp/guzzle@7.16.2": [{"id": "CVE-2026-0005", "severity": "high", "malware": false}]}' > "${CASE}/advisories"
+
+  # The name alone does not take it. A Composer with a release-age filter finds nothing to do; an older one plans the fix, and the lane has it wait.
+  lane update guzzlehttp/guzzle
+  if [[ "${RC}" == 100 ]]; then
+    [[ "${OUT}" == *"composer update guzzlehttp/guzzle:7.16.3 --with-dependencies"* ]] \
+      && pass "the suggested partial update names the exact fix" || fail "missing exact fix in advice: ${OUT}"
+  fi
+  [[ "${RC}" == 0 || "${RC}" == 100 && "${OUT}" == *"guzzlehttp/guzzle@7.16.3 was published"*"inside the 7-day cooldown"* ]] && locked guzzlehttp/guzzle 7.16.2 && installed guzzlehttp/guzzle 7.16.2 \
+    && pass "a fix that the command does not name by its version is not taken" || fail "the fix without its version: ${RC}: ${OUT}"
+  before="$(project_hash)"
+
+  lane update guzzlehttp/guzzle:7.16.3 acme/other:1.1.0
+  expect "the fix does not carry an unrelated young version with it" 100 "waived as the security fix it names: guzzlehttp/guzzle@7.16.3 (fixes CVE-2026-0005)" "acme/other@1.1.0 was published" "inside the 7-day cooldown"
+  holds "the refused update changed nothing" test "${before}" == "$(project_hash)"
+
+  printf '{"install":{"cooldown_days":7,"cooldown_security_fix":"enforce"}}\n' > "${CONFIG}"
+  lane update guzzlehttp/guzzle:7.16.3
+  expect "under enforce the named fix waits" 100 "guzzlehttp/guzzle@7.16.3 was published" "inside the 7-day cooldown" "it fixes CVE-2026-0005, but install.cooldown_security_fix is enforce"
+  holds "the enforced wait changed nothing" test "${before}" == "$(project_hash)"
+
+  printf '{"install":{"cooldown_days":7,"cooldown_security_fix":"exempt"}}\n' > "${CONFIG}"
+  lane update guzzlehttp/guzzle:7.16.3 --with-dependencies
+  expect "the named fix alone installs inside the window" 0 "1 changed" "1 fixed" "waived as the security fix it names: guzzlehttp/guzzle@7.16.3 (fixes CVE-2026-0005)" "composer run-script post-update-cmd" || return
+  holds "the fix is in the tree" installed guzzlehttp/guzzle 7.16.3
+  holds "the unrelated package stays where it was" installed acme/other 1.0.0
+  holds "no command ran the project's script" test ! -e "${CASE}/ran-update"
+}
+
+# A maintenance replay: one command for eight updates that are old enough, beside a critical advisory on a package that none of them touches.
+case_a_batch_beside_a_critical_advisory_that_stays() {
+  setup "${FUNCNAME[0]}"
+  local n name require='"acme/old": "1.0.0"'
+  local -a stale=()
+  printf '{"install":{"cooldown_days":7}}\n' > "${CONFIG}"
+  for n in 1 2 3 4 5 6 7 8; do require+=", \"batch/p${n}\": \"^1.0\""; done
+  # The packages have scripts of their own: Composer runs none of a dependency's.
+  packages '[{name: "acme/old", version: "1.0.0", files: {"a.php": "<?php"}}] + [range(1; 9) | {name: "batch/p\(.)", version: "1.0.0", scripts: {"post-install-cmd": "touch '"${CASE}"'/ran-package"}, files: {"a.php": "<?php //0"}}]'
+  printf '{"require": {%s}, "scripts": {"post-update-cmd": "touch %s/ran-update", "post-autoload-dump": "touch %s/ran-dump"}}' "${require}" "${CASE}" "${CASE}" > "${PROJ}/composer.json"
+  plain update --no-scripts || { fail "no baseline"; return; }
+  printf 'vendor/\n' > "${PROJ}/.gitignore"
+  commit_all
+  jq --arg at "$(date -u -d '30 days ago' +%FT%T+00:00)" '. + [.[] | select(.name | startswith("batch/")) | .version = "1.1.0" | .published = $at | .files["a.php"] = "<?php //1"]' \
+    "${REG}/packages.json" > "${CASE}/p" && cp "${CASE}/p" "${REG}/packages.json"
+  printf '{"acme/old@1.0.0": [{"id": "CVE-2026-0006", "severity": "critical", "malware": false}]}' > "${CASE}/advisories"
+  # Composer's own policy knows the advisory too.
+  printf '{"acme/old": [{"advisoryId": "PKSA-2", "packageName": "acme/old", "affectedVersions": "=1.0.0", "title": "t", "cve": "CVE-2026-0006", "link": "https://example.invalid", "reportedAt": "2026-01-01 00:00:00", "sources": [], "severity": "critical"}]}' > "${REG}/advisories.json"
+  lane update
+  expect "eight updates pass in one command beside a critical advisory that stays" 0 "8 changed" "1 already present (highest: critical)" "CVE-2026-0006" "8 introduced version(s) judged against the 7-day window" || return
+  for n in 1 2 3 4 5 6 7 8; do name="batch/p${n}"; installed "${name}" 1.1.0 || stale+=("${name}"); done
+  holds "all eight are in the tree" test "${#stale[@]}" -eq 0
+  holds "the package with the advisory is unchanged" installed acme/old 1.0.0
+  holds "each of the project's scripts is named once for the batch" test "$(grep -o 'composer run-script post-update-cmd' <<< "${OUT}" | wc -l):$(grep -o 'composer dump-autoload' <<< "${OUT}" | wc -l)" = 1:1
+  holds "no script ran, the project's or a package's" test -z "$(find "${CASE}" -maxdepth 1 -name 'ran-*')"
+}
+
 case_the_autoloader_reads_the_project() {
   setup "${FUNCNAME[0]}"
   packages "${TWO}"

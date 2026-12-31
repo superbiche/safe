@@ -1,0 +1,188 @@
+package sas
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/superbiche/safe/internal/cidelta"
+	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/sas/catalog"
+)
+
+// Reserve the last six minutes of even a saturated batch for the common
+// advisory query and Grype. Caller cancellation still discards the run.
+const (
+	lookupBudget     = 9 * time.Minute
+	collectionBudget = 15 * time.Minute
+)
+
+// Origin uses a registry reader and a single, comparable advisory query for
+// all resolved identities. Neither has a key or a local project as input.
+type Origin struct {
+	Public   Public
+	Archives *os.Root
+	Lookup   func(context.Context, string, Target, time.Time) (Artifact, error)
+	Signals  func(context.Context, string, []cidelta.IdentityReading) ([]cidelta.SignalReadings, error)
+	Clock    func() time.Time
+}
+
+func (o Origin) lookup(ctx context.Context, eco string, target Target, now time.Time) (Artifact, error) {
+	if o.Lookup != nil {
+		return o.Lookup(ctx, eco, target, now)
+	}
+	req := catalog.Request{Ecosystem: eco, Name: target.Name, Version: target.Version}
+	release, err := catalog.LookupStaged(ctx, req, now, o.Archives)
+	return Artifact(release), err
+}
+
+func priority(t Target) int {
+	switch {
+	case t.DisclosedAt != "":
+		return 0
+	case t.Priority:
+		return 1
+	case t.AnnouncedFor != "":
+		return 2
+	default:
+		return 3
+	}
+}
+
+// Keep registry responses and local filenames out of public evidence.
+func releaseGap(err error) string {
+	switch {
+	case errors.Is(err, catalog.ErrUnlisted):
+		return "release_not_listed"
+	case errors.Is(err, catalog.ErrRateLimited):
+		return "registry_or_archive_rate_limited"
+	case errors.Is(err, catalog.ErrUnavailable):
+		return "registry_or_archive_unavailable"
+	case errors.Is(err, catalog.ErrIntegrity):
+		return "archive_integrity_mismatch"
+	case errors.Is(err, catalog.ErrUnsupported):
+		return "unsupported_release"
+	case errors.Is(err, catalog.ErrMetadata):
+		return "unverified_registry_metadata"
+	case errors.Is(err, catalog.ErrStage):
+		return "unverified_staged_archive"
+	default:
+		return "release_unavailable_or_unverified"
+	}
+}
+
+func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
+	start := o.Clock().UTC()
+	if err := w.Check(start, o.Public); err != nil {
+		return Snapshot{}, err
+	}
+	s := Snapshot{SchemaVersion: Schema, PolicyVersion: Policy, Ecosystem: w.Ecosystem, Platform: w.Platform,
+		StartedAt: timestamp(start), ExpiresAt: timestamp(start.Add(Lifetime)), Results: make([]Result, len(w.Public))}
+	run, cancelRun := context.WithTimeout(ctx, collectionBudget)
+	defer cancelRun()
+	lookups, cancelLookups := context.WithTimeout(run, lookupBudget)
+	defer cancelLookups()
+	order := make([]int, len(w.Public))
+	for i, r := range w.Public {
+		order[i] = i
+		s.Results[i].Request = r
+	}
+	slices.SortStableFunc(order, func(i, j int) int { return cmp.Compare(priority(w.Public[i]), priority(w.Public[j])) })
+	// One bounded queue. No eligibility or scheduled-time filter on collection.
+	jobs := make(chan int, len(order))
+	for _, i := range order {
+		jobs <- i
+	}
+	close(jobs)
+	var workers sync.WaitGroup
+	var limited atomic.Bool
+	for range min(4, len(order)) {
+		workers.Go(func() {
+			for i := range jobs {
+				if lookups.Err() != nil || limited.Load() {
+					return
+				}
+				r := &s.Results[i]
+				a, err := o.lookup(lookups, w.Ecosystem, r.Request, start)
+				if errors.Is(err, catalog.ErrRateLimited) {
+					// Keep other in-flight readings but stop the queue.
+					limited.Store(true)
+				}
+				if err != nil && lookups.Err() != nil {
+					return
+				}
+				if err != nil || !a.valid(w.Ecosystem, r.Request, start) {
+					r.Gap = releaseGap(err)
+					continue
+				}
+				r.Artifact = &a
+			}
+		})
+	}
+	workers.Wait()
+	cancelLookups()
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
+	indices := map[projectlane.Identity]int{}
+	var batch []cidelta.IdentityReading
+	for _, i := range order {
+		a := s.Results[i].Artifact
+		if a == nil {
+			// Stopped and queued lookups must have an explicit gap.
+			if s.Results[i].Gap == "" {
+				s.Results[i].Gap = "release_lookup_timeout"
+				if limited.Load() {
+					s.Results[i].Gap = releaseGap(catalog.ErrRateLimited)
+				}
+			}
+			continue
+		}
+		key := projectlane.Identity{Name: a.Name, Version: a.Version}
+		if _, exists := indices[key]; exists {
+			continue
+		}
+		indices[key] = len(batch)
+		batch = append(batch, cidelta.IdentityReading{Ecosystem: a.Ecosystem, Name: a.Name, Version: a.Version, PublishedAt: &a.PublishedAt})
+	}
+	if len(batch) > 0 {
+		signals, err := o.Signals(run, w.Ecosystem, batch)
+		if ctx.Err() != nil {
+			return Snapshot{}, ctx.Err()
+		}
+		if err != nil || len(signals) != len(batch) {
+			reason := "audit_batch_unavailable"
+			if errors.Is(run.Err(), context.DeadlineExceeded) {
+				reason = "audit_batch_timeout"
+			}
+			signals = make([]cidelta.SignalReadings, len(batch))
+			for i := range signals {
+				signals[i] = missingSignals(reason)
+			}
+		}
+		for i := range s.Results {
+			a := s.Results[i].Artifact
+			if a != nil {
+				s.Results[i].Signals = &signals[indices[projectlane.Identity{Name: a.Name, Version: a.Version}]]
+			}
+		}
+	}
+	now := o.Clock()
+	s.EvaluatedAt = timestamp(now)
+	if err := s.Validate(now, o.Public); err != nil {
+		return Snapshot{}, errors.New("inconsistent public observation, repeat collection")
+	}
+	return s, nil
+}
+
+func missingSignals(reason string) cidelta.SignalReadings {
+	adv := cidelta.AdvisorySignal{Status: cidelta.CoverageMissing, Reason: reason, Advisories: []cidelta.AdvisoryHit{}}
+	return cidelta.SignalReadings{OSV: adv, Grype: adv,
+		Socket:    cidelta.SocketSignal{Status: cidelta.CoverageMissing, Reason: reason, Finding: cidelta.SocketFindingNone, Reasons: []string{}},
+		Blocklist: cidelta.BlocklistSignal{Status: cidelta.CoverageMissing, Reason: reason, Reasons: []string{}}}
+}

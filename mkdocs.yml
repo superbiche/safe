@@ -15,6 +15,7 @@ nav:
   - tools-scan: tools-scan.md
   - Install Wrappers: install-wrappers.md
   - CI lockfile comparison: ci-delta.md
+  - Sas and Relais: sas-relais.md
   - Vendor Updates: vendor.md
   - Agent Contract: agents.md
   - Integration Flows: integration-flows.md

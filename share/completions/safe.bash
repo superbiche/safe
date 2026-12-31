@@ -29,7 +29,7 @@ _safe() {
         ;;
       audit)
         if (( COMP_CWORD == 2 )); then
-          words="package-audit repo-audit machine-audit tools-scan socket-prefetch ioc setup diff status capabilities tools-report lockfile-support help"
+          words="package-audit repo-audit machine-audit tools-scan socket-prefetch sas relais ioc setup diff status capabilities tools-report lockfile-support help"
         elif [[ $prev == --machine ]]; then
           words=$(_safe_machines)
         else
@@ -40,6 +40,28 @@ _safe() {
             capabilities|tools-report|lockfile-support) words="--json" ;;
             tools-scan) words="--publish --out --host" ;;
             socket-prefetch) files=1 ;;
+            sas|relais)
+              if (( COMP_CWORD == 3 )); then
+                if [[ ${COMP_WORDS[2]} == sas ]]; then words="collect keygen sign verify"
+                else words="inventory watch select plan"; fi
+              elif [[ $prev == --ecosystem ]]; then words="npm composer"
+              elif [[ $prev == --profile ]]; then words="production production-legacy-peers"
+              elif [[ $prev == --socket ]]; then words="prefetch"
+              elif [[ $prev == --deployment ]]; then words="in-place"
+              elif [[ $prev == --* ]]; then files=1
+              else
+                case "${COMP_WORDS[3]}" in
+                  collect) words="--watch --archives --socket" ;;
+                  keygen) words="--out" ;;
+                  sign) words="--watch --input --key --out-dir" ;;
+                  verify) words="--bundle --trust" ;;
+                  inventory) words="--project --ecosystem --profile" ;;
+                  watch) words="--project --ecosystem --head --known-public" ;;
+                  select) words="--project --policy --baseline --bundle --trust" ;;
+                  plan) words="--project --policy --head --baseline --bundle --trust --service --smoke --archives --events --mitigation --deployment --baseline-lock" ;;
+                esac
+              fi
+              ;;
             ioc) words="--all --machine --list --update --since" ;;
             setup) words="--all --machine --bundle --create-bundle --validate-path $(_safe_machines)" ;;
             diff) words="--all --machine --since --project" ;;

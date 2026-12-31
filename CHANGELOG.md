@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+- `safe audit relais inventory --profile production` measures npm
+  `--omit=dev` and Composer `--no-dev` installations. Relais checks the
+  recorded archive origins and compares deployed packages while checking
+  both complete locks for malware, blocks and integrity. An absent package
+  becoming required counts as new even at an unchanged version. A
+  measured optional absence can carry forward until service verification,
+  including a nested update under an omitted parent. Relais checks the
+  production dependency graph before excluding development packages.
+  For npm deployments built with `--omit=dev --legacy-peer-deps`, record
+  `--profile production-legacy-peers` on both inventories.
+
+- Relais keeps mitigation active when an advisory affects a different
+  package or another copy in the project, even if the named package is
+  unaffected. A wrong target version and an unknown advisory no longer
+  suppress mitigation on an unverified installation.
+
+- Relais checks the actual npm locations of optional dependencies and
+  requires measured files in each Composer package directory. A missing
+  package cannot satisfy a service check through a matching lockfile.
+  An incomplete comparison no longer claims there were no changes.
+
+- The optional npm `safe audit sas collect --socket prefetch` checks
+  newly observed releases within the daily prefetch budget. Concurrent
+  prefetches share a reservation. After an empty answer an explicit Sas
+  request can retry after 15 minutes or the shorter configured cache
+  lifetime. The daily job keeps its existing interval. An unusable budget record stops new
+  scoring calls and leaves a diagnostic. Installs keep their existing gate.
+- Sas reports known findings alongside missing coverage. Signing with
+  `--out-dir` retains separate snapshots even during an outage. Relais
+  keeps mitigation open when advisories lag disclosure and prepares a
+  private draft from both locks. It requires the Packagist marker or,
+  for scoped npm names, a trusted `--known-public` list. A draft cannot
+  serve directly as a collector watchlist.
+- For in-place deployments, retain `predeployment` from the first Relais
+  plan with the trusted smoke result. The host can cache the original
+  lockfile or use `--baseline-lock`. A missing backup leaves the response
+  open. Relais checks the service under the stricter cooldown of both calls.
+
+- Composer update advice now puts the exact version on each operand so
+  the gate recognizes the named security fix when the command is retried.
+  An unrelated young package still waits for its own cooldown.
+- `safe audit sas` collects observations about explicitly listed public npm
+  and Composer archives before age filtering. A separate offline step signs
+  them. Hosts verify the signature, source, digest, platform, policy and
+  freshness. Priority releases never trigger an installation.
+- `safe audit relais` compares a proposed lockfile with an installed tree and
+  its recorded inventory. It reports routine release ages, the 72-hour
+  emergency objective and immediate action at disclosure. An exception is
+  scoped to a verified fix and respects enforced cooldowns. Both commands
+  are observers. Existing install, script, approval and reuse paths are
+  unchanged.
+
 ## 2.1.0 - 2026-12-30
 
 - `@latest` translation outside `install.cooldown_days` (ticket 4338): explicit public `<pkg>@latest` (and Composer `:latest`) arguments on the npm, pnpm, Yarn, Bun, Go, Cargo, and Composer project lanes — as well as ordinary/global gates (`npm install -g`/`update -g`/`exec`, `pnpm add -g`/`dlx`/`pnpx`, `yarn global add`/Yarn Classic/`dlx`, `bun add -g`/`x`, `vp`/`vpx`, `mise`, `go install`/`run`/`get`/`mod download`, `cargo install`, `uv tool install`/`run`, `composer global require`, and `safe run`/`npx`/`bunx`/`uvx`) — are translated before resolution, audit, and execution to the newest non-prerelease, non-deprecated, non-yanked version `<= latest` outside the effective cooldown window (checking eligibility of the anchor tag itself even when mature or when `install.cooldown_days` is `0`, and treating Composer's `-stable` suffix as stable). Safe prints the selected exact version on stderr, rewrites the delegated command so the judged version is installed, never downgrades a newer project baseline (including a rolled-back mature tag), never auto-selects a prerelease when no stable release exists (preserving deliberate exact prerelease pins), never auto-skips advisories or malice, refuses with exit 100 on HTTP 404 or when no eligible stable version passes (naming the next installable date when waiting), and never contacts public registries for registered private namespaces or custom registries. On `cargo add` and `composer require`, bare names without an existing manifest constraint whose newest stable release is inside the cooldown also fall back to an exact pin outside the window (announcing exact pin selection for the manifest on stderr). `safe audit` now also reads publish times for `rust` (crates.io sparse index), `go` (`proxy.golang.org`), and `php` (Packagist v2) on the public default source.

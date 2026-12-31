@@ -49,6 +49,16 @@ completed() { # <words...>: what the completion of safe offers for the last word
 completes() { grep -qxF -- "${!#}" <<<"$(completed "${@:1:$#-1}" --)"; }   # <words...> <option> (no pipe: grep -q leaves before the writer ends)
 grep -qx capabilities <<<"$(completed audit "")" || fail "completion omits capabilities"
 completes audit capabilities --json || fail "completion omits capabilities --json"
+completes audit sas sign --watch || fail "completion omits sas sign --watch"
+completes audit sas sign --out-dir || fail "completion omits sas sign --out-dir"
+completes audit relais watch --head || fail "completion omits relais watch --head"
+completes audit sas collect --archives || fail "completion omits sas collect --archives"
+completes audit sas collect --socket || fail "completion omits sas collect --socket"
+grep -qx prefetch <<<"$(completed audit sas collect --socket "")" || fail "completion omits sas collect --socket prefetch"
+completes audit relais select --policy || fail "completion omits relais select --policy"
+completes audit relais plan --mitigation || fail "completion omits relais plan --mitigation"
+grep -qx in-place <<<"$(completed audit relais plan --deployment "")" || fail "completion omits in-place deployments"
+completes audit relais plan --baseline || fail "completion omits relais plan --baseline"
 # Every option the help advertises must be offered: the help is the list, so a new flag that is not offered is seen.
 for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit machine-audit .*' | grep -oE -- '--[a-z-]+' | sort -u); do
   completes audit machine-audit "$scan_flag" || fail "completion omits scan flag: $scan_flag"
@@ -121,7 +131,9 @@ jq -e --arg version "$audit_version" '
     "setup.machine": true,
     "setup.create-bundle": true,
     "diff": true,
-    "status": true
+    "status": true,
+    "sas": true,
+    "relais": true
   }
   and .versions == {}
   and .groups == {
@@ -131,7 +143,9 @@ jq -e --arg version "$audit_version" '
       "machine-audit": true,
       "tools-scan": true,
       "diff": true,
-      "status": true
+      "status": true,
+      "sas": true,
+      "relais": true
     },
     "ioc": {
       "lookup": true,
