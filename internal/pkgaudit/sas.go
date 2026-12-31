@@ -33,7 +33,7 @@ import (
 //   - The operator's local blocklist.
 //   - Socket, from this machine's own verified score cache only, and only when
 //     the score is recent: no question is asked, no quota is spent.
-//   - Grype: not read yet, said as unsupported.
+//   - Grype is supplied separately by the local treescan adapter.
 //
 // Nothing about a project is sent: only names and versions go to OSV. The KEV
 // catalog is the one already on disk, never refreshed here.
@@ -58,7 +58,7 @@ const (
 	sasSocketNoScore      = "no verified local Socket score; Sas asks Socket nothing and spends no quota"
 	sasSocketStale        = "local Socket score stale"
 	sasSocketForeign      = "Socket score written by another machine; it cannot vouch for a clean reading"
-	sasGrypeUnsupported   = "Grype not read by Sas: no local per-identity Grype reading is implemented"
+	sasGrypeUnsupported   = "no local Grype adapter supplied"
 )
 
 // ErrSasBatch is the error of a batch SasSignals refuses as a whole.
