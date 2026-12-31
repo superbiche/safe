@@ -51,7 +51,7 @@ for version in 1.0.0 1.1.0; do
   }' > "$version/artifact.json"
   jq '{packages:[{name,version,"notification-url":"https://packagist.org/downloads/",dist:{type:"zip",url:.source,reference:(.source|split("/")|last),shasum:""}}],"packages-dev":[]}' \
     "$version/artifact.json" > "$version/composer.lock"
-  jq '{packages:[.packages[] + {"install-path":"../fixture/lib"}],dev:true}' \
+  jq '{packages:[.packages[] + {"install-path":"../fixture/lib","installation-source":"dist"}],dev:true}' \
     "$version/composer.lock" > "$version/vendor/composer/installed.json"
   relais inventory --project "$version" --ecosystem composer > "$version.inventory"
 done
@@ -89,7 +89,6 @@ jq -e '.availability=="none" and .requested==2 and .observed==0' second.json >/d
 sas verify --bundle "results/$(jq -r '.file' second.json)" --trust signing/public.pem | jq -e '.availability=="none"' >/dev/null
 sas verify --bundle "$first_bundle" --trust signing/public.pem | jq -e '.availability=="all"' >/dev/null
 echo "ok - signed outage reports retain the preceding observation"
-rm signing/private.pem
 trust=(--bundle snapshot.json --trust signing/public.pem)
 sas verify "${trust[@]}" > verified.json
 jq -e '.mode=="observer" and (.candidates|length)==2 and
@@ -112,6 +111,45 @@ jq -e '.status=="incomplete" and (.reasons|index("missing_integrity")) and .miti
 relais plan "${comparison[@]}" --archives archives > plan.json
 jq -e '.authority=="none" and .status=="ready" and .state=="open" and .observer_prompts==0 and .exception.status=="eligible" and .staged_occurrences==2' plan.json >/dev/null
 echo "ok - early proposal after checking the actual staged archives, with no install authority"
+
+# The dev-only package remains in both locks and in the signed observation.
+# The service and the candidate are installed with Composer --no-dev.
+printf 'development tool\n' > test.txt
+sha="$(sha256sum test.txt | cut -d' ' -f1)"
+legacy="$(sha1sum test.txt | cut -d' ' -f1)"
+cp test.txt "archives/$sha.zip"
+jq '.public += [{name:"fixture/tool",version:"2.0.0"}]' watch.json > production.watch
+jq --arg sha "$sha" --arg legacy "$legacy" '
+  .results += [(.results[1] | .request={name:"fixture/tool",version:"2.0.0"} |
+    .artifact += (.request + {source:("https://api.github.com/repos/fixture/tool/zipball/"+$legacy),
+                              sha256:$sha,integrity:("shasum:"+$legacy)}))]' observation.json > production.observation
+sas sign --input production.observation --key signing/private.pem --watch production.watch > production.snapshot
+rm signing/private.pem
+for version in 1.0.0 1.1.0; do
+  app="production-$version"
+  cp -R "$version" "$app"
+  jq --slurpfile obs production.observation '."packages-dev"=[
+    ($obs[0].results[2].artifact | {name,version,"notification-url":"https://packagist.org/downloads/",
+      dist:{type:"zip",url:.source,reference:(.source|split("/")|last),shasum:""}})]' "$version/composer.lock" > "$app/composer.lock"
+  jq '.dev=false | ."dev-package-names"=[]' "$version/vendor/composer/installed.json" > "$app/vendor/composer/installed.json"
+  reject relais inventory --project "$app" --ecosystem composer
+  relais inventory --project "$app" --ecosystem composer --profile production > "$app.inventory"
+  jq -e '.profile=="production" and .packages==1' "$app.inventory" >/dev/null
+done
+prod=(--project production-1.0.0 --baseline production-1.0.0.inventory --bundle production.snapshot --trust signing/public.pem)
+relais select "${prod[@]}" --policy response.json > production.selection
+jq -e '.candidates[0].status=="needs_delta"' production.selection >/dev/null
+prod+=(--head production-1.1.0/composer.lock --archives archives --policy policy.json)
+relais plan "${prod[@]}" > production.plan
+jq -e '.status=="ready" and .staged_occurrences==3 and (.changes|length)==1' production.plan >/dev/null
+jq '{schema_version:1,outcome:"passed",verified_at:(now|todateiso8601),inventory:.}' production-1.1.0.inventory > production.smoke
+relais plan "${prod[@]}" --service production-1.1.0 --smoke production.smoke > production.live
+jq -e '.status=="effective" and .state=="closed" and .observer_prompts==0' production.live >/dev/null
+jq '.packages[0]."installation-source"="source"' production-1.1.0/vendor/composer/installed.json > cloned.json
+mv cloned.json production-1.1.0/vendor/composer/installed.json
+relais plan "${prod[@]}" --service production-1.1.0 --smoke production.smoke > wrong-method.json
+jq -e '.status=="incomplete" and .state=="open"' wrong-method.json >/dev/null
+echo "ok - explicit Composer production inventory, full lock checks and verified service"
 
 cp -R 1.0.0 active
 inplace=(--project active --baseline 1.0.0.inventory "${trust[@]}" --policy policy.json --head 1.1.0/composer.lock --archives archives --deployment in-place)

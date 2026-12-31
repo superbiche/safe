@@ -200,11 +200,43 @@ go to the origin.
 
 A dependency listed as optional in an npm lockfile can be absent on disk.
 Relais requires a measured package manifest at every scoped location, even
-when another parent has the same version installed. A Composer installation
-must have regular files in each standard package directory. Generated
+when another parent has the same version installed. If npm left a hidden
+lockfile, its recorded origins and integrity values must agree too. Composer
+must record a `dist` installation with the same archive type, URL, reference
+and checksum as the lock, with files in the standard directory. Generated
 autoload files, empty directories and symbolic links alone do not count.
 The installed inventory measures the files present. It does not prove that
 the package manager extracted those files from a particular archive.
+
+### Measure a production installation
+
+[npm `--omit=dev`](https://docs.npmjs.com/cli/v11/commands/npm-ci/#omit)
+and [Composer `--no-dev`](https://getcomposer.org/doc/03-cli.md#install-i)
+can leave development packages in the lock and off the server. Declare this
+when recording both the original and the tested deployment.
+
+```bash
+safe audit relais inventory --project /srv/current --ecosystem composer \
+  --profile production > deployed.json
+```
+
+Use `--ecosystem npm` for npm. Keep the resulting file outside the project.
+Pass it as `--baseline` to `select` and `plan`. Only that trusted inventory
+selects the profile. A missing package cannot switch profiles. A reuse
+receipt alone cannot establish a production installation. A production
+observation requires Composer's explicit `dev: false` or npm's
+[hidden lockfile](https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json/#hidden-lockfiles).
+Relais rejects a leftover development package or a missing runtime dependency.
+
+An omitted package that becomes required enters the comparison even at
+the same version. Before rollout, Relais includes optional packages the
+candidate could install. With `--service` it checks what was actually
+installed. An absent development package cannot prove exposure or a fix.
+Both full locks still need archive evidence, and origin, integrity,
+blocklist and malware checks still cover omitted entries. Keep those
+packages in the watch and in the staged Composer archives.
+
+### Prepare a watchlist
 
 To prepare a watchlist draft locally, read the current lock and optionally
 the candidate lock. This step makes no network requests and emits no
@@ -357,6 +389,8 @@ Before updating, check the plan. A `ready` or `needs_review` result
 includes `predeployment` and `baseline_retained_at`. Complete any script
 review separately. The deployment system must keep the original
 `predeployment` object and include it unchanged in the smoke result.
+Its schema version 3 binds the absent npm locations to this deployment.
+An older record cannot establish which optional packages were installed.
 A later smoke test alone cannot establish what ran before deployment.
 
 The local `relais/` cache holds only the original lock, once per digest,

@@ -45,6 +45,7 @@ _safe() {
                 if [[ ${COMP_WORDS[2]} == sas ]]; then words="collect keygen sign verify"
                 else words="inventory watch select plan"; fi
               elif [[ $prev == --ecosystem ]]; then words="npm composer"
+              elif [[ $prev == --profile ]]; then words="production"
               elif [[ $prev == --socket ]]; then words="prefetch"
               elif [[ $prev == --deployment ]]; then words="in-place"
               elif [[ $prev == --* ]]; then files=1
@@ -54,7 +55,7 @@ _safe() {
                   keygen) words="--out" ;;
                   sign) words="--watch --input --key --out-dir" ;;
                   verify) words="--bundle --trust" ;;
-                  inventory) words="--project --ecosystem" ;;
+                  inventory) words="--project --ecosystem --profile" ;;
                   watch) words="--project --ecosystem --head --known-public" ;;
                   select) words="--project --policy --baseline --bundle --trust" ;;
                   plan) words="--project --policy --head --baseline --bundle --trust --service --smoke --archives --events --mitigation --deployment --baseline-lock" ;;

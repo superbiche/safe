@@ -8,6 +8,7 @@ import (
 	"github.com/superbiche/safe/internal/cidelta"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/relais"
+	"github.com/superbiche/safe/internal/reuse"
 	"github.com/superbiche/safe/internal/sas"
 )
 
@@ -25,6 +26,7 @@ type selection struct {
 	Advisory         string        `json:"advisory,omitempty"`
 	EvaluatedAt      string        `json:"evaluated_at"`
 	Baseline         string        `json:"baseline"`
+	Profile          string        `json:"profile,omitempty"`
 	BaseSHA256       string        `json:"base_sha256,omitempty"`
 	Snapshot         string        `json:"snapshot_sha256,omitempty"`
 	KeyID            string        `json:"key_id,omitempty"`
@@ -70,13 +72,14 @@ func (r Runner) selectVersions(o options) (selection, error) {
 	if err != nil {
 		return stop("unsupported_inventory")
 	}
-	_, out.Baseline, err = r.baseline(o, p, base, entries)
+	resident, provenance, err := r.baseline(o, p, base, entries)
+	out.Baseline, out.Profile = provenance, resident.Profile
 	if err != nil {
 		return stop(err.Error())
 	}
 	var occurrences []cidelta.Archive
 	for _, entry := range entries {
-		if entry.Name == p.Name && entry.Version == p.From {
+		if entry.Name == p.Name && entry.Version == p.From && (resident.Profile != reuse.Production || !entry.Dev) {
 			occurrences = append(occurrences, entry)
 		}
 	}

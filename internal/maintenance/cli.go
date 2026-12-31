@@ -36,7 +36,7 @@ per-candidate coverage gaps even when the command succeeds.
 For npm only, --socket prefetch uses the shared daily Socket budget.
 Without that option, collection reads cached Socket results only.
 `
-const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosystem <npm|composer>
+const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosystem <npm|composer> [--profile production]
        safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>] [--known-public <trusted-npm-watch>]
        safe audit relais select --project <dir> --policy <policy.json>
            [--baseline <trusted-inventory.json>] [--bundle <signed.json> --trust <trusted-public.pem>]
@@ -49,6 +49,8 @@ const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosyst
            [--events <response.json> [--mitigation <evidence-file>]]
 
 Offline observation only. Retain the inventory with the deployment record.
+For npm --omit=dev or Composer --no-dev, use --profile production on
+inventory and pass that inventory as --baseline to select and plan.
 For in-place updates keep predeployment from the first plan in the trusted
 smoke result. Use --baseline-lock to use a retained copy outside the cache.
 With no fix or missing evidence, the response clock and mitigation still apply.
@@ -298,11 +300,11 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		}
 		return w, nil
 	case "relais inventory":
-		o, err := parse(args, "project ecosystem", "")
+		o, err := parse(args, "project ecosystem", "profile")
 		if err != nil {
 			return nil, err
 		}
-		return r.inventory(o["project"], o["ecosystem"])
+		return r.inventoryForProfile(o["project"], o["ecosystem"], o["profile"])
 	case "relais select", "relais plan":
 		optional := "baseline bundle trust"
 		if command == "relais plan" {

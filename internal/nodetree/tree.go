@@ -56,6 +56,18 @@ type installed struct {
 // Check compares the installed tree with the lockfile. An error means the
 // check could not run (an unreadable lockfile or tree), never a verdict.
 func Check(o Options) (Report, error) {
+	return checkModules(o, nil)
+}
+
+// CheckNPMDeployment checks the same tree and links as Check, allowing the
+// caller's independently verified omissions at exact npm lockfile locations.
+// Only absence at those locations is excused. A copy elsewhere, a wrong
+// version and a broken link still count as problems.
+func CheckNPMDeployment(o Options, omitted map[string]bool) (Report, error) {
+	return checkModules(o, omitted)
+}
+
+func checkModules(o Options, omitted map[string]bool) (Report, error) {
 	var err error
 	if o.Source, err = filepath.Abs(o.Source); err != nil {
 		return Report{}, err
@@ -100,6 +112,13 @@ func Check(o Options) (Report, error) {
 			return Report{}, err
 		}
 		r.Problems = append(r.Problems, lp...)
+	}
+	if lf.Format == "npm" && len(omitted) != 0 {
+		for i, entry := range lf.Entries {
+			if entry.place != "" && omitted[entry.place] {
+				lf.Entries[i].Optional = true
+			}
+		}
 	}
 	r.Problems = append([]string{}, slices.Concat(compare(lf.Entries, found), misplaced(lf.Entries, found), r.Problems)...)
 	r.Expected = len(uniqueEntries(lf.Entries))

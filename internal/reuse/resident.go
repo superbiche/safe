@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // Resident is a local observation, never an install receipt. Keep it with
@@ -31,10 +29,35 @@ type Resident struct {
 // Optional dependencies may legitimately be absent from an otherwise valid
 // tree. Reuse itself has no such location requirement.
 func ObserveResident(data, dir, eco string, lock []byte, requiredNPM ...string) (Resident, bool, error) {
-	return observe(data, dir, eco, "", lock, requiredNPM)
+	return observe(data, dir, eco, "", lock, requiredNPM, nil)
 }
 
-func observe(data, dir, eco, profile string, lock []byte, requiredNPM []string) (Resident, bool, error) {
+// Installation exposes the npm locations from the same manifest that
+// produced the inventory. Reading the directory a second time could describe
+// a different deployment. Never send these paths to the collection origin.
+type Installation struct {
+	Resident
+	Known     bool
+	Locations map[string]bool
+}
+
+func ObserveInstallation(data, dir, eco, profile string, lock []byte, requiredNPM ...string) (Installation, error) {
+	if profile != "" && profile != Production {
+		return Installation{}, errors.New("unsupported_inventory_profile")
+	}
+	var current Installation
+	if eco == "npm" {
+		current.Locations = map[string]bool{}
+	}
+	var err error
+	current.Resident, current.Known, err = observe(data, dir, eco, profile, lock, requiredNPM, current.Locations)
+	if err != nil {
+		return Installation{}, err
+	}
+	return current, nil
+}
+
+func observe(data, dir, eco, profile string, lock []byte, requiredNPM []string, npmLocations map[string]bool) (Resident, bool, error) {
 	var zero Resident
 	dir, err := filepath.Abs(dir)
 	if err == nil {
@@ -67,27 +90,23 @@ func observe(data, dir, eco, profile string, lock []byte, requiredNPM []string) 
 	if sum, err := hashFile(lockPath); err != nil || sum != expected {
 		return zero, false, errors.New("baseline_lockfile_mismatch")
 	}
-	if eco == "composer" {
-		if info, err := os.Lstat(tree + "/composer"); err != nil || !info.IsDir() {
-			return zero, false, errors.New("missing_composer_inventory")
-		}
-		path := tree + "/composer/installed.json"
-		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || info.Size() > 32<<20 {
-			return zero, false, errors.New("unreadable_composer_inventory")
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil || strictjson.RejectRepeatedMembers(raw) != nil || strictjson.ExactDocument(raw) != nil {
-			return zero, false, errors.New("ambiguous_composer_inventory")
-		}
+	recordPath, installed, err := installationRecord(tree, eco, profile)
+	if err != nil {
+		return zero, false, err
 	}
 	// Relais v1 compares npm package-locks and Composer, including nested
 	// packages. Workspace/link layouts are rejected by the archive adapter.
 	var c contents
 	if profile == Production {
-		if c, err = p.inspectProduction(lock); err != nil {
+		if c, err = p.inspectProduction(lock, installed); err != nil {
 			return zero, false, err
 		}
 	} else {
+		if eco == "npm" && installed != nil {
+			if _, _, err := p.verifyRecordedNPM(lock, installed, false); err != nil {
+				return zero, false, err
+			}
+		}
 		c = p.inspect([]string{p.tree})
 	}
 	if c.problem != "" {
@@ -109,6 +128,9 @@ func observe(data, dir, eco, profile string, lock []byte, requiredNPM []string) 
 		if len(c.skipped) != 0 {
 			return zero, false, errors.New("extra_vendor_entries")
 		}
+		if err := checkVendorOrigins(lock, installed, profile); err != nil {
+			return zero, false, err
+		}
 		// The public archive observer covers standard vendor/name packages.
 		// A lock plus generated files in vendor/composer cannot establish
 		// that a package directory still contains any of its own bytes.
@@ -120,7 +142,10 @@ func observe(data, dir, eco, profile string, lock []byte, requiredNPM []string) 
 	if err != nil || len(m.lines) == 0 {
 		return zero, false, errors.New("unmeasured_resident_bytes")
 	}
-	if len(required) != 0 && !m.measuredPackages(eco, required) {
+	if !m.matchesRecord(recordPath, installed) {
+		return zero, false, errors.New("installed_inventory_changed")
+	}
+	if (len(required) != 0 || npmLocations != nil) && !m.measuredPackages(eco, required, npmLocations) {
 		return zero, false, errors.New("unmeasured_target_occurrence")
 	}
 	if sum, err := hashFile(lockPath); err != nil || sum != expected {
@@ -139,7 +164,7 @@ func observe(data, dir, eco, profile string, lock []byte, requiredNPM []string) 
 // Match only regular files in this measurement. A link or another copy of the
 // same release cannot stand in for the expected file. The tree check already
 // compared each installed package's identity with the lock.
-func (m manifest) measuredPackages(eco string, locations []string) bool {
+func (m manifest) measuredPackages(eco string, locations []string, present map[string]bool) bool {
 	missing := make(map[string]bool, len(locations))
 	for _, path := range locations {
 		missing[path] = true
@@ -155,6 +180,9 @@ func (m manifest) measuredPackages(eco string, locations []string) bool {
 		if eco == "npm" {
 			if dir, ok := strings.CutSuffix(rel, "/package.json"); ok {
 				delete(missing, dir)
+				if present != nil {
+					present[dir] = true
+				}
 			}
 		} else {
 			vendor, rest, _ := strings.Cut(rel, "/")
@@ -162,7 +190,7 @@ func (m manifest) measuredPackages(eco string, locations []string) bool {
 				delete(missing, vendor+"/"+name)
 			}
 		}
-		if len(missing) == 0 {
+		if len(missing) == 0 && present == nil {
 			return true
 		}
 	}

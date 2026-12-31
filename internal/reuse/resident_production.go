@@ -23,25 +23,21 @@ const Production = "production"
 // nothing that only development needs. The second result is always false: the
 // caller compares the observation with its own deployment baseline.
 func ObserveProduction(data, dir, eco string, lock []byte, requiredNPM ...string) (Resident, bool, error) {
-	return observe(data, dir, eco, Production, lock, requiredNPM)
+	return observe(data, dir, eco, Production, lock, requiredNPM, nil)
 }
 
-func (p *project) inspectProduction(lock []byte) (contents, error) {
+func (p *project) inspectProduction(lock, record []byte) (contents, error) {
 	if p.ecosystem == "node" {
-		return p.inspectProductionNode(lock)
+		return p.inspectProductionNode(lock, record)
 	}
 	c := p.inspect([]string{p.tree})
-	return c, p.checkProductionVendor(c, lock)
+	return c, p.checkProductionVendor(c, lock, record)
 }
 
 // checkProductionVendor adds to the ordinary checks of vendor what they leave
 // open once development packages may be absent.
-func (p *project) checkProductionVendor(c contents, lock []byte) error {
+func (p *project) checkProductionVendor(c contents, lock, raw []byte) error {
 	vendor := p.source + "/vendor"
-	raw, err := os.ReadFile(vendor + "/composer/installed.json")
-	if err != nil {
-		return errors.New("unreadable_composer_inventory")
-	}
 	// Absent, null or misspelled is not an answer: Composer always writes it.
 	var dev *bool
 	var devNames []string
@@ -224,9 +220,6 @@ func lockedNPM(raw []byte) (root *npmPackage, packages []*npmPackage, err error)
 			return nil, nil, errors.New("a package nested in none")
 		}
 		n.parent.held[folder] = n
-		if n.name == "" {
-			n.name = folder
-		}
 		packages = append(packages, n)
 	}
 	if root == nil {
@@ -235,34 +228,43 @@ func lockedNPM(raw []byte) (root *npmPackage, packages []*npmPackage, err error)
 	return root, packages, nil
 }
 
-// inspectProductionNode takes identities, origins, hidden entries and commands
-// from the project lane's verifier, and the links inside packages from the
-// check reuse makes. Neither says that a deselected package is really absent,
-// nor that an absent one is needed by nothing installed: the lockfile's own
-// graph does, whatever its flags claim.
-func (p *project) inspectProductionNode(lock []byte) (contents, error) {
-	var c contents
+// The project lane checks identities, origins, hidden entries and commands.
+// Also check the origins that npm recorded for packages it did not install.
+func (p *project) verifyRecordedNPM(lock, record []byte, production bool) (*npmPackage, []*npmPackage, error) {
+	omit := []string{"optional"}
+	if production {
+		omit = append(omit, "dev")
+	}
 	mismatch := errors.New("installed_inventory_mismatch")
-	report, err := projectlane.VerifyTree(lock, p.source, projectlane.Selection{Omit: []string{"dev", "optional"}})
+	report, err := projectlane.VerifyTree(lock, p.source, projectlane.Selection{Omit: omit})
 	if err != nil {
-		return c, errors.New("unsupported_npm_layout")
+		return nil, nil, errors.New("unsupported_npm_layout")
 	}
 	for _, problem := range report.Problems {
 		// The caches of tools are neither checked nor measured, as in a full tree.
 		name, _ := strings.CutPrefix(problem.Path, "node_modules/")
 		if problem.Problem != projectlane.TreeHiddenNotAllowed || !slices.Contains(nodetree.Caches, name) {
-			return c, mismatch
+			return nil, nil, mismatch
 		}
 	}
 	root, packages, err := lockedNPM(lock)
 	if err != nil {
-		return c, errors.New("unsupported_npm_layout")
+		return nil, nil, errors.New("unsupported_npm_layout")
 	}
-	if err := p.checkHiddenOrigins(packages); err != nil {
+	return root, packages, checkHiddenOrigins(packages, record)
+}
+
+// A deselected package must really be absent and nothing installed may need
+// it. Check the dependency graph as well as npm's flags.
+func (p *project) inspectProductionNode(lock, record []byte) (contents, error) {
+	var c contents
+	mismatch := errors.New("installed_inventory_mismatch")
+	root, packages, err := p.verifyRecordedNPM(lock, record, true)
+	if err != nil {
 		return c, err
 	}
 
-	omitted := map[string]bool{} // what reuse's check says of an absent development package
+	omitted := map[string]bool{}
 	for _, n := range packages {
 		_, err := os.Lstat(p.source + "/" + n.key)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -273,8 +275,7 @@ func (p *project) inspectProductionNode(lock []byte) (contents, error) {
 		case n.present && n.dev:
 			return c, errors.New("development_packages_installed")
 		case n.dev:
-			missing := "missing " + n.name + "@" + n.version
-			omitted[missing], omitted[missing+" in "+n.key] = true, true
+			omitted[n.key] = true
 		}
 	}
 	reached := map[*npmPackage]bool{root: true}
@@ -312,30 +313,18 @@ func (p *project) inspectProductionNode(lock []byte) (contents, error) {
 	}
 
 	dirs := []string{p.tree}
-	checked, err := nodetree.Check(nodetree.Options{
+	checked, err := nodetree.CheckNPMDeployment(nodetree.Options{
 		Lockfile: p.source + "/" + p.primary, Source: p.source, Target: p.target, Modules: dirs, Exclude: nodetree.Caches,
-	})
-	if err != nil {
+	}, omitted)
+	if err != nil || len(checked.Problems) != 0 {
 		return c, mismatch
-	}
-	for _, problem := range checked.Problems {
-		if !omitted[problem] {
-			return c, mismatch
-		}
 	}
 	c = contents{dirs: dirs, base: p.source, packages: checked.Installed, format: checked.Format}
 	c.items, c.skipped = p.moduleItems(dirs)
 	return c, nil
 }
 
-// checkHiddenOrigins requires npm's record of the tree, which every npm install
-// writes: without it nothing says where the packages came from. The verifier
-// compared the installed ones; a record of an absent package must agree too.
-func (p *project) checkHiddenOrigins(packages []*npmPackage) error {
-	raw, err := os.ReadFile(p.source + "/node_modules/.package-lock.json")
-	if err != nil {
-		return errors.New("missing_npm_install_record")
-	}
+func checkHiddenOrigins(packages []*npmPackage, raw []byte) error {
 	var records map[string]json.RawMessage
 	if exactMembers(raw, map[string]any{"packages": &records}) != nil {
 		return errors.New("installed_inventory_mismatch")
@@ -346,7 +335,8 @@ func (p *project) checkHiddenOrigins(packages []*npmPackage) error {
 			continue
 		}
 		record, err := readNPMPackage(raw)
-		if err != nil || record.version != n.version || record.resolved != n.resolved || record.integrity != n.integrity {
+		if err != nil || record.name != n.name || record.version != n.version || record.bundled != n.bundled ||
+			record.resolved != n.resolved || record.integrity != n.integrity {
 			return errors.New("installed_inventory_mismatch")
 		}
 	}

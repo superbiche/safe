@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `safe audit relais inventory --profile production` measures npm
+  `--omit=dev` and Composer `--no-dev` installations. Relais checks the
+  recorded archive origins and compares deployed packages while checking
+  both complete locks for malware, blocks and integrity. An absent package
+  becoming required counts as new even at an unchanged version.
+
 - Relais keeps mitigation active when an advisory affects a different
   package or another copy in the project, even if the named package is
   unaffected.

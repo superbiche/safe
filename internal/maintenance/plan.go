@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/superbiche/safe/internal/cidelta"
 	"github.com/superbiche/safe/internal/projectlane"
@@ -31,6 +32,13 @@ func lock(dir, eco string) ([]byte, error) {
 }
 
 func (r Runner) inventory(dir, eco string) (reuse.Resident, error) {
+	return r.inventoryForProfile(dir, eco, "")
+}
+
+func (r Runner) inventoryForProfile(dir, eco, profile string) (reuse.Resident, error) {
+	if profile != "" && profile != reuse.Production {
+		return reuse.Resident{}, errors.New("use --profile production for an installation without development packages")
+	}
 	raw, err := lock(dir, eco)
 	if err != nil {
 		return reuse.Resident{}, err
@@ -38,8 +46,8 @@ func (r Runner) inventory(dir, eco string) (reuse.Resident, error) {
 	if _, err := cidelta.Archives(raw, eco); err != nil {
 		return reuse.Resident{}, err
 	}
-	inv, _, err := reuse.ObserveResident(r.Host.Roots.Data, dir, eco, raw)
-	return inv, err
+	current, err := reuse.ObserveInstallation(r.Host.Roots.Data, dir, eco, profile, raw)
+	return current.Resident, err
 }
 
 type decision struct {
@@ -87,42 +95,69 @@ func (r Runner) responsePolicy(path string, requireScripts bool) (relais.Policy,
 
 // Lock membership is insufficient for optional dependencies. Ask reuse for
 // every copy of the exact scoped identity, including nested and aliased ones.
-func targetLocations(entries []cidelta.Archive, p relais.Policy, version string) []string {
+func targetLocations(entries []cidelta.Archive, p relais.Policy, version, profile string) []string {
 	if p.Ecosystem != cidelta.EcosystemNPM || p.Name == "" || version == "" {
 		return nil
 	}
 	var paths []string
 	for _, entry := range entries {
-		if entry.Name == p.Name && entry.Version == version {
+		if entry.Name == p.Name && entry.Version == version && (profile != reuse.Production || !entry.Dev) {
 			paths = append(paths, entry.Path)
 		}
 	}
 	return paths
 }
 
+// An optional npm occurrence can be absent while the lock is valid.
+// Composer only admits complete installs of the selected profile.
+func absentLocations(current reuse.Installation, entries []cidelta.Archive) map[string]bool {
+	if current.Ecosystem != cidelta.EcosystemNPM {
+		return nil
+	}
+	var absent map[string]bool
+	for _, entry := range entries {
+		if current.Locations[entry.Path] || current.Profile == reuse.Production && entry.Dev {
+			continue
+		}
+		if absent == nil {
+			absent = map[string]bool{}
+		}
+		absent[entry.Path] = true
+	}
+	return absent
+}
+
 func deploymentInventory(path, eco string) (reuse.Resident, error) {
 	var previous reuse.Resident
 	raw, err := read(path, sas.MaxDocument, false)
 	if err != nil || sas.Decode(raw, &previous) != nil || previous.SchemaVersion != 1 || previous.Ecosystem != eco || previous.Files <= 0 ||
-		!inventoryDigest.MatchString(previous.LockSHA256) || !inventoryDigest.MatchString(previous.ManifestSHA256) {
+		!inventoryDigest.MatchString(previous.LockSHA256) || !inventoryDigest.MatchString(previous.ManifestSHA256) ||
+		previous.Profile != "" && previous.Profile != reuse.Production {
 		return reuse.Resident{}, errors.New("invalid_predeployment_inventory")
 	}
 	return previous, nil
 }
 
-func (r Runner) baseline(o options, p relais.Policy, base []byte, entries []cidelta.Archive) (reuse.Resident, string, error) {
-	current, known, err := reuse.ObserveResident(r.Host.Roots.Data, o["project"], p.Ecosystem, base, targetLocations(entries, p, p.From)...)
+func (r Runner) baseline(o options, p relais.Policy, base []byte, entries []cidelta.Archive) (reuse.Installation, string, error) {
+	var previous reuse.Resident
+	if path := o["baseline"]; path != "" {
+		var err error
+		previous, err = deploymentInventory(path, p.Ecosystem)
+		if err != nil {
+			return reuse.Installation{}, "unmeasured", errors.New("resident_inventory_mismatch")
+		}
+	}
+	current, err := reuse.ObserveInstallation(r.Host.Roots.Data, o["project"], p.Ecosystem, previous.Profile, base, targetLocations(entries, p, p.From, previous.Profile)...)
 	if err != nil {
 		return current, "unmeasured", err
 	}
 	if o["baseline"] == "" {
-		if known {
+		if current.Known {
 			return current, "reuse", nil
 		}
 		return current, "unmeasured", errors.New("missing_trusted_inventory")
 	}
-	previous, err := deploymentInventory(o["baseline"], p.Ecosystem)
-	if err != nil || current != previous {
+	if current.Resident != previous {
 		return current, "unmeasured", errors.New("resident_inventory_mismatch")
 	}
 	return current, "deployment", nil
@@ -157,7 +192,7 @@ func (r Runner) readSmoke(o options, p relais.Policy) (smoke, error) {
 	return result, nil
 }
 
-func (r Runner) service(o options, p *relais.Policy, head []byte, result smoke) error {
+func (r Runner) service(o options, p *relais.Policy, head []byte, result smoke, profile string, deployment *cidelta.Deployment) error {
 	if o["service"] == "" {
 		return nil
 	}
@@ -165,14 +200,15 @@ func (r Runner) service(o options, p *relais.Policy, head []byte, result smoke) 
 	if err != nil {
 		return errors.New("unsupported_inventory")
 	}
-	paths := targetLocations(entries, *p, p.To)
+	paths := targetLocations(entries, *p, p.To, profile)
 	if p.Ecosystem == cidelta.EcosystemNPM && len(paths) == 0 {
 		return errors.New("service_target_not_installed")
 	}
-	observed, _, err := reuse.ObserveResident(r.Host.Roots.Data, o["service"], p.Ecosystem, head, paths...)
-	if err != nil || observed != result.Inventory {
+	observed, err := reuse.ObserveInstallation(r.Host.Roots.Data, o["service"], p.Ecosystem, profile, head, paths...)
+	if err != nil || observed.Resident != result.Inventory {
 		return errors.New("service_inventory_mismatch")
 	}
+	deployment.AbsentHead = absentLocations(observed, entries)
 	// The complete candidate lock and every installed package matched. Verify
 	// that the selected version was actually observed at all target locations.
 	p.ObservedVersion, p.VerifiedAt = p.To, result.VerifiedAt
@@ -257,12 +293,14 @@ func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events 
 		return incomplete(err.Error())
 	}
 	before := result.Predeployment
+	var deployment cidelta.Deployment
 	if restoring {
 		base, err = r.restore(o, &p, resident, d.HeadSHA256, before)
 		if err != nil {
 			return incomplete(err.Error())
 		}
 		d.Baseline, d.Resident, d.RetainedAt = "retained", &resident, before.MeasuredAt
+		deployment.AbsentBase = before.Absent
 	} else {
 		entries, err := cidelta.Archives(base, p.Ecosystem)
 		if err != nil {
@@ -270,13 +308,15 @@ func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events 
 		}
 		current, provenance, err := r.baseline(o, p, base, entries)
 		if current.SchemaVersion != 0 {
-			d.Resident = &current
+			d.Resident = &current.Resident
 		}
 		if err != nil {
 			return incomplete(err.Error())
 		}
 		d.Baseline = provenance
+		deployment.AbsentBase = absentLocations(current, entries)
 	}
+	deployment.Production = d.Resident.Profile == reuse.Production
 	if o["bundle"] == "" {
 		return incomplete("missing_sas_observation")
 	}
@@ -285,7 +325,7 @@ func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events 
 		return incomplete("unverified_or_expired_sas_observation")
 	}
 	d.KeyID, d.Snapshot = verified.KeyID(), verified.Digest()
-	if err := r.service(o, &p, head, result); err != nil {
+	if err := r.service(o, &p, head, result, d.Resident.Profile, &deployment); err != nil {
 		return incomplete(err.Error())
 	}
 	if restoring {
@@ -297,7 +337,7 @@ func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events 
 		}
 	}
 	now := r.Origin.Clock()
-	binding, err := verified.BindStaged(base, head, now, p.DisclosedAt, r.Blocked, o["archives"])
+	binding, err := verified.BindDeployment(base, head, now, p.DisclosedAt, r.Blocked, o["archives"], deployment)
 	if err != nil {
 		if errors.Is(err, sas.ErrMissingObservation) {
 			d.Missing = verified.Missing(r.Origin.Public, base, head)
@@ -306,8 +346,21 @@ func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events 
 	}
 	d.Staged = binding.Staged
 	d.Coverage = append(d.Coverage, binding.Delta.Reasons...)
-	input := relais.Input{Policy: p, Delta: binding.Delta, Evidence: binding.Evidence, Now: now,
+	input := relais.Input{Policy: p, Delta: binding.Delta, Evidence: binding.Evidence, Now: now, Presence: &binding.Presence,
 		SocketDisabled: r.SocketDisabled != nil && r.SocketDisabled(p.Ecosystem)}
+	if p.Name != "" {
+		name := p.Name
+		if p.Ecosystem == cidelta.EcosystemComposer {
+			name = strings.ToLower(name)
+		}
+		if !binding.Presence.Base[projectlane.Identity{Name: name, Version: p.From}] {
+			input.LocalGaps = append(input.LocalGaps, "target_not_installed")
+		}
+		if p.To != "" && !binding.Presence.Head[projectlane.Identity{Name: name, Version: p.To}] {
+			input.LocalGaps = append(input.LocalGaps, "target_not_in_deployment")
+		}
+		d.Coverage = append(d.Coverage, input.LocalGaps...)
+	}
 	d.Report, err = relais.Plan(input)
 	if err != nil {
 		return incomplete("unmeasured_comparison")
@@ -319,7 +372,7 @@ func (r Runner) compare(ctx context.Context, o options, p relais.Policy, events 
 	if _, err := measure(); err != nil {
 		return decision{}, err
 	}
-	record, err := r.retain(ctx, o, p, d)
+	record, err := r.retain(ctx, o, p, d, deployment.AbsentBase)
 	if err != nil {
 		if ctx.Err() != nil {
 			return decision{}, ctx.Err()

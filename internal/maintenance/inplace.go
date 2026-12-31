@@ -17,16 +17,17 @@ import (
 // and includes it in the trusted smoke result. The scope detects mix-ups.
 // Neither a hash nor possession of a lock in the cache proves deployment.
 type beforeDeployment struct {
-	SchemaVersion int    `json:"schema_version"`
-	Scope         string `json:"scope_sha256"`
-	MeasuredAt    string `json:"measured_at"`
-	KeyID         string `json:"key_id"`
-	CooldownDays  int    `json:"cooldown_days"`
-	Enforce       bool   `json:"enforce"`
+	SchemaVersion int             `json:"schema_version"`
+	Scope         string          `json:"scope_sha256"`
+	MeasuredAt    string          `json:"measured_at"`
+	KeyID         string          `json:"key_id"`
+	CooldownDays  int             `json:"cooldown_days"`
+	Enforce       bool            `json:"enforce"`
+	Absent        map[string]bool `json:"absent_npm_locations,omitempty"`
 }
 
 // Older cache records cannot attest to the original installed occurrences.
-const deploymentRecordVersion = 2
+const deploymentRecordVersion = 3
 
 func deploymentScope(o options, p relais.Policy, baseline reuse.Resident, head string, record beforeDeployment) (string, error) {
 	dir, err := filepath.Abs(o["project"])
@@ -59,19 +60,21 @@ func deploymentScope(o options, p relais.Policy, baseline reuse.Resident, head s
 		Policy                  relais.Policy
 		Baseline                reuse.Resident
 		Head, MeasuredAt, KeyID string
-	}{host, dir, p, baseline, head, record.MeasuredAt, record.KeyID})
+		Absent                  map[string]bool
+	}{host, dir, p, baseline, head, record.MeasuredAt, record.KeyID, record.Absent})
 	if err != nil {
 		return "", err
 	}
 	return sas.Digest(raw), nil
 }
 
-func (r Runner) retain(ctx context.Context, o options, p relais.Policy, d decision) (*beforeDeployment, error) {
+func (r Runner) retain(ctx context.Context, o options, p relais.Policy, d decision, absent map[string]bool) (*beforeDeployment, error) {
 	base, err := lock(o["project"], p.Ecosystem)
 	if err != nil || d.Resident == nil || sas.Digest(base) != d.BaseSHA256 || d.Resident.LockSHA256 != d.BaseSHA256 {
 		return nil, errors.New("installed lock changed before retention")
 	}
 	record := beforeDeployment{SchemaVersion: deploymentRecordVersion, MeasuredAt: d.EvaluatedAt, KeyID: d.KeyID, CooldownDays: p.CooldownDays, Enforce: p.Enforce}
+	record.Absent = absent
 	record.Scope, err = deploymentScope(o, p, *d.Resident, d.HeadSHA256, record)
 	if err != nil {
 		return nil, err
