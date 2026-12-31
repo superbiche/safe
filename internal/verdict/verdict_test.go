@@ -432,7 +432,8 @@ func TestConsentDoesNotMaskAdverseEvidence(t *testing.T) {
 	if got.Verdict != WARN || !hasCause(got.Causes, "osv_affecting") {
 		t.Fatalf("verdict=%q causes=%v, want WARN on osv_affecting", got.Verdict, got.Causes)
 	}
-	if !strings.Contains(got.SocketDetail, "check not run") || !strings.Contains(got.Lines.Socket, got.SocketDetail) {
+	if got.SocketDetail != "Socket check not run" || !strings.Contains(got.Lines.Socket, got.SocketDetail) ||
+		!strings.Contains(got.Lines.Socket, "Accepting the warning does not run a Socket check") {
 		t.Errorf("missing check without a supplied note: %q, %q", got.SocketDetail, got.Lines.Socket)
 	}
 	for _, c := range got.Causes {
@@ -468,9 +469,15 @@ func TestSiblingScopeStatesMirrorPrimary(t *testing.T) {
 		t.Fatalf("second consent version = %+v, want 2.2.0 with unknown age", cv)
 	}
 	if !strings.Contains(got.Lines.Socket, "2.0.0 outside Socket scope (release age)") ||
-		!strings.Contains(got.Lines.Socket, "2.1.0 Socket check not run") ||
-		!strings.Contains(got.Lines.Socket, "2.2.0 Socket check not run") {
+		!strings.Contains(got.Lines.Socket, "2.1.0 Socket check not run (1d old)") ||
+		!strings.Contains(got.Lines.Socket, "2.2.0 Socket check not run (age unknown)") ||
+		strings.Contains(got.Lines.Socket, "Accepting the warning") {
 		t.Errorf("socket line = %q, want both sibling states disclosed", got.Lines.Socket)
+	}
+	ev.OSV = OSV{Status: "ok", Affecting: []Advisory{{ID: "GHSA-xxxx", Severity: "high"}}, TotalCount: 1}
+	got = Decide(ev)
+	if got.Verdict != WARN || strings.Count(got.Lines.Socket, "Accepting the warning does not run a Socket check") != 1 {
+		t.Errorf("want one warning clarification for both siblings, got %q", got.Lines.Socket)
 	}
 }
 

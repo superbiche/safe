@@ -1077,8 +1077,9 @@ for **npm and Python** releases younger than `install.socket.fresh_window_days`
 live check has not run. Only an otherwise GO verdict that reaches exit 13
 offers that check at the install gate. At the operator's terminal, **Y**
 (the default) runs it and `n` proceeds on advisories, blocklist and age
-alone. A cooldown WARN takes its usual decision path. Accepting that
-warning does not run a Socket check. A standalone audit never prompts.
+alone. Any WARN takes precedence, including a cooldown warning or a
+high advisory. Accepting the warning does not run a Socket check.
+A standalone audit never prompts.
 A release at or beyond the window, and any ecosystem outside
 `install.socket.ecosystems`, skips the tier silently: the check line reads
 `SKIP (outside Socket scope: …)` with no WARN, and OSV, the blocklist and the

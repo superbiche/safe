@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Package audits now say when a Socket check has not run for lack of
-  consent. A cooldown warning can take precedence over the Socket prompt.
+- Package audits now say when a Socket check has not run. Accepting a
+  warning, including a cooldown warning, does not run the missing check.
   The local decisions, prompts and exit codes are unchanged.
 
 - `safe audit sas pack` prepares a disposable Linux collector from the
