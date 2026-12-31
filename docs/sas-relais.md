@@ -186,6 +186,86 @@ the same operation when a late artifact becomes public. A dedicated list
 for the response keeps routine work off its critical path. These commands
 run once per invocation. They install no background watcher.
 
+### Prepare a disposable Linux collector
+
+On a trusted host with a static Linux build that supports `sas.pack`,
+pack a reviewed public list before sending anything to the worker. Start
+in a fresh private directory outside the project for each collection.
+Packing runs offline. It cannot provision a cluster, publish an observation
+or authorize an install.
+
+```bash
+umask 077
+safe audit sas pack --watch public.json --out-dir transfer > worker.json
+jq '{worker_platform,target_platform,requested,kev,kev_fetched_at}' worker.json
+```
+
+`worker_platform` is the operating system and architecture of the running
+program. Choose a matching worker. `target_platform` is the consumer in
+the watch and may differ. The archive contains only `bin/safe-audit`
+(the running executable), a fresh `bin/safe-roots` for `/work`,
+`watch.json` and, when available, the sorted public KEV identifiers and
+their original fetch timestamp. The receipt says `kev: omitted` when the
+catalog could not be transferred. Refresh the catalog on the trusted host
+and pack again, or proceed with the visible coverage gap. No settings,
+blocklists, credentials or other stores are copied. Complete checks on
+the trusted scanner and apply local policy on each consumer.
+
+The archive contains executable code. Keep the receipt on the sender.
+Transfer through an authenticated channel to an empty worker you control.
+Check the sender's `archive_sha256` there **before** extraction. Never
+take an archive or a receipt from a project or a public mirror.
+
+The [example pod](examples/sas/collector-pod.yaml) is for a short watch on
+Linux amd64. It requires a reviewed image already present on the node
+with a shell, tar, sha256sum and public HTTPS roots. The cluster must allow
+registry, archive and OSV access. Use an existing trusted Kubernetes context
+and authorized namespace without injected credentials or sidecars. Do not
+grant a service account token. The example allows 216 seconds for startup
+and collection, with a four-minute lifetime limit. Use a prepared host or
+size the worker for the full collection budget for longer lists.
+
+```bash
+# From the private directory, with a reviewed copy of collector-pod.yaml.
+(
+  set -euo pipefail
+  digest=$(jq -er '.archive_sha256 | select(test("^[a-f0-9]{64}$"))' worker.json)
+  pod=$(kubectl create -f collector-pod.yaml -o name)
+  pod_uid() { kubectl get "$pod" -o jsonpath='{.metadata.uid}'; }
+  uid=$(pod_uid)
+  test -n "$uid"
+  cleanup() {
+    test "$(pod_uid)" = "$uid" || return 1
+    kubectl delete "$pod" --wait=true --timeout=45s >&2
+  }
+  trap cleanup EXIT
+  kubectl wait --for=condition=Ready --timeout=40s "$pod" >&2
+  test "$(pod_uid)" = "$uid"
+  kubectl exec -i "$pod" -c collector -- /bin/sh -c '
+    set -eu
+    umask 077
+    cd /work
+    test "$(id -u)" = 65534
+    test ! -e /var/run/secrets/kubernetes.io
+    test "${#1}" = 64
+    case "$1" in *[!0-9a-f]*) exit 1 ;; esac
+    mkdir input home tmp config data cache completions
+    cat > input/worker.tar
+    printf "%s  input/worker.tar\n" "$1" | sha256sum -c - >&2
+    tar --no-same-owner -xf input/worker.tar
+    exec /work/bin/safe-audit sas collect --watch /work/watch.json
+  ' sh "$digest" < "transfer/$digest.worker.tar" > collected.partial
+  test "$(pod_uid)" = "$uid"
+  mv collected.partial collected.json
+)
+```
+
+Only send the observation on successful completion and only to a trusted
+scanner with the independent public list. If the run failed, discard partial
+output and use a new worker. The collector opens no listening socket.
+The [next step](#split-collection-and-scanning) keeps the scanner and
+signing key separate.
+
 ### Split collection and scanning
 
 A minimal cluster worker can run `sas collect` with the public list and

@@ -75,6 +75,33 @@ jq 'del(.packages[0]["notification-url"])' 1.1.0/composer.lock > ambiguous.lock
 reject relais watch --project 1.0.0 --ecosystem composer --head ambiguous.lock
 echo "ok - local watch draft from both locks contains only the two exact public releases"
 sas keygen --out signing > key-info.json
+(
+  # shellcheck source=share/completions/safe.bash
+  . "$ROOT/share/completions/safe.bash"
+  COMP_WORDS=(safe audit sas pack --)
+  COMP_CWORD=4
+  _safe
+  [[ ${COMPREPLY[*]} == "--watch --out-dir" ]]
+)
+if [[ $platform == linux/* ]]; then
+  # Use a private destination. Only the running executable, generated
+  # roots and approved list are needed in the absence of a local KEV cache.
+  sas pack --watch watch.json --out-dir transfer > packed.json
+  jq -e --arg platform "$platform" '
+    .worker_platform==$platform and .target_platform==$platform and
+    .requested==2 and .kev=="omitted" and (has("kev_fetched_at")|not) and
+    .file==(.archive_sha256+".worker.tar")' packed.json >/dev/null
+  worker="transfer/$(jq -r '.file' packed.json)"
+  [[ $(sha256sum "$worker" | cut -d' ' -f1) == "$(jq -r '.archive_sha256' packed.json)" ]]
+  [[ $(tar -tf "$worker") == $'bin/safe-audit\nbin/safe-roots\nwatch.json' ]]
+  tar -xOf "$worker" bin/safe-audit | cmp - "$SAFE_TEST_CORE"
+  tar -xOf "$worker" watch.json | jq -e --slurpfile approved watch.json '.==$approved[0]' >/dev/null
+  sas pack --watch watch.json --out-dir transfer | cmp - packed.json
+  reject sas pack --watch watch.json --out-dir transfer --key signing/private.pem
+  reject sas pack --watch draft.json --out-dir transfer
+  reject sas pack --watch watch.json --out-dir transfer --socket prefetch
+  echo "ok - reproducible offline collector archive contains only approved public inputs and the running program"
+fi
 # Exercise the distributed watch shape with synthetic names and archives.
 jq -e --arg platform "$platform" '
   select(.platform=="linux/amd64" and .public[0].name=="@openai/codex" and

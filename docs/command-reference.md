@@ -127,6 +127,7 @@ The Bash completion includes the [Sas and Relais](sas-relais.md)
 subcommands and their input flags. Check `capabilities --json` for `sas`
 and `relais` before using them on a machine that may run an older release.
 For split collection, check `sas.supplement` on the scanner as well.
+Check `sas.pack` on the Linux host preparing a disposable collector.
 The `sas.npm-optionals` capability means the host understands companion
 packages in an npm watch. It is a watch format feature.
 
@@ -142,6 +143,7 @@ safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [
 safe audit tools-scan [--publish [--out <file>]] [--host <name>]
 safe audit socket-prefetch [<project>...]
 safe audit sas collect --watch <public-list> [--archives <composer-dir>] [--socket prefetch]
+safe audit sas pack --watch <public-list> --out-dir <private-dir>
 safe audit sas supplement --watch <public-list> --input <trusted-observation> [--socket prefetch]
 safe audit sas keygen --out <new-directory>
 safe audit sas sign --watch <public-list> --input <observation> --key <private.pem> [--out-dir <private-directory>]
