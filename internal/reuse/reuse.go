@@ -356,12 +356,21 @@ type contents struct {
 }
 
 func (p *project) describe(dirs []string) contents {
+	c := p.inspect(dirs)
+	if p.ecosystem == "node" {
+		c.scripts = installScripts(p.target)
+	} else if c.autoload = "differs"; sameAutoload(p.source, p.target) {
+		c.autoload = "same"
+	}
+	return c
+}
+
+func (p *project) inspect(dirs []string) contents {
 	c := contents{dirs: dirs, base: p.source}
 	if p.ecosystem == "node" {
 		c.items, c.skipped = p.moduleItems(dirs)
 		problem, report := p.modulesProblem(p.source, dirs)
 		c.problem, c.packages, c.format = problem, report.Installed, report.Format
-		c.scripts = installScripts(p.target)
 		return c
 	}
 	vendor := p.source + "/vendor"
@@ -372,9 +381,6 @@ func (p *project) describe(dirs []string) contents {
 	}
 	c.dev, c.items = inv.Dev, vendorItems(vendor, inv)
 	c.skipped = vendorSkipped(vendor, c.items)
-	if c.autoload = "differs"; sameAutoload(p.source, p.target) {
-		c.autoload = "same"
-	}
 	return c
 }
 
@@ -441,11 +447,15 @@ func (p *project) store() string { return p.g.Host.Roots.Data + "/install/reuse"
 
 // baselineFile is where the baseline of the source is, without its extension.
 func (p *project) baselineFile() string {
-	key := p.source
-	if p.ecosystem == "node" {
+	return baselinePath(p.store(), p.source, p.ecosystem)
+}
+
+func baselinePath(store, source, ecosystem string) string {
+	key := source
+	if ecosystem == "node" {
 		key = "node:" + key
 	}
-	return p.store() + "/baselines/" + digest([]byte(key))[:32]
+	return store + "/baselines/" + digest([]byte(key))[:32]
 }
 
 // rehearse is --dry-run: everything but the copy.

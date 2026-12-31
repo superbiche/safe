@@ -1,0 +1,97 @@
+package reuse
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+
+	"github.com/superbiche/safe/internal/strictjson"
+)
+
+// Resident is a local observation, never an install receipt. Keep it with
+// the deployment record, outside the project. Subsequent comparisons read
+// the live tree again, even if the package manager's marker is unchanged.
+type Resident struct {
+	SchemaVersion  int    `json:"schema_version"`
+	Ecosystem      string `json:"ecosystem"`
+	LockSHA256     string `json:"lock_sha256"`
+	ManifestSHA256 string `json:"manifest_sha256"`
+	Packages       int    `json:"packages"`
+	Files          int    `json:"files"`
+}
+
+// ObserveResident inspects the installed tree using reuse's inventory and
+// file set. No source discovery, git, copy, new trust, or prompt. The second
+// result also identifies a matching baseline already held by safe.
+func ObserveResident(data, dir, eco string, lock []byte) (Resident, bool, error) {
+	var zero Resident
+	dir, err := filepath.Abs(dir)
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		return zero, false, errors.New("unavailable_project")
+	}
+	p := project{source: dir, target: dir, ecosystem: eco}
+	switch eco {
+	case "npm":
+		p.ecosystem, p.tree, p.primary = "node", "node_modules", "package-lock.json"
+		if locks := lockfilesIn(dir); len(locks) != 1 || locks[0] != p.primary {
+			return zero, false, errors.New("ambiguous_node_lockfiles")
+		}
+	case "composer":
+		p.tree, p.primary = "vendor", "composer.lock"
+	default:
+		return zero, false, errors.New("unsupported_inventory")
+	}
+	lockPath := dir + "/" + p.primary
+	tree := dir + "/" + p.tree
+	if info, err := os.Lstat(tree); err != nil || !info.IsDir() {
+		return zero, false, errors.New("missing_installed_tree")
+	}
+	if info, err := os.Lstat(lockPath); err != nil || !info.Mode().IsRegular() {
+		return zero, false, errors.New("missing_installed_lockfile")
+	}
+	expected := digest(lock)
+	if sum, err := hashFile(lockPath); err != nil || sum != expected {
+		return zero, false, errors.New("baseline_lockfile_mismatch")
+	}
+	if eco == "composer" {
+		if info, err := os.Lstat(tree + "/composer"); err != nil || !info.IsDir() {
+			return zero, false, errors.New("missing_composer_inventory")
+		}
+		path := tree + "/composer/installed.json"
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || info.Size() > 32<<20 {
+			return zero, false, errors.New("unreadable_composer_inventory")
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil || strictjson.RejectRepeatedMembers(raw) != nil || strictjson.ExactDocument(raw) != nil {
+			return zero, false, errors.New("ambiguous_composer_inventory")
+		}
+	}
+	// Relais v1 compares npm package-locks and Composer, including nested
+	// packages. Workspace/link layouts are rejected by the archive adapter.
+	c := p.inspect([]string{p.tree})
+	if c.problem != "" {
+		return zero, false, errors.New("installed_inventory_mismatch")
+	}
+	if eco == "composer" {
+		var parsed composerLock
+		if readJSON(lockPath, &parsed) != nil || len(parsed.Dev) > 0 && !c.dev || len(parsed.Packages)+len(parsed.Dev) != c.packages {
+			return zero, false, errors.New("incomplete_composer_inventory")
+		}
+		if len(c.skipped) != 0 {
+			return zero, false, errors.New("extra_vendor_entries")
+		}
+	}
+	m, err := readManifest(c.base, c.items, c.caches)
+	if err != nil || len(m.lines) == 0 {
+		return zero, false, errors.New("unmeasured_resident_bytes")
+	}
+	if sum, err := hashFile(lockPath); err != nil || sum != expected {
+		return zero, false, errors.New("installed_lockfile_changed")
+	}
+	result := Resident{SchemaVersion: 1, Ecosystem: eco, LockSHA256: expected, ManifestSHA256: m.sum(), Packages: c.packages, Files: len(m.lines)}
+	state, record, _ := compare(baselinePath(data+"/install/reuse", dir, p.ecosystem), m, expected, c.caches)
+	return result, state == matched && record.Source == dir, nil
+}
