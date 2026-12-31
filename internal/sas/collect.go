@@ -1,0 +1,123 @@
+package sas
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/superbiche/safe/internal/cidelta"
+	"github.com/superbiche/safe/internal/projectlane"
+)
+
+// Origin uses a registry reader and a single, comparable advisory query for
+// all resolved identities. Neither has a key or a local project as input.
+type Origin struct {
+	Public  Public
+	Lookup  func(context.Context, string, Target, time.Time) (Artifact, error)
+	Signals func(context.Context, string, []cidelta.IdentityReading) ([]cidelta.SignalReadings, error)
+	Clock   func() time.Time
+}
+
+func priority(t Target) int {
+	switch {
+	case t.DisclosedAt != "":
+		return 0
+	case t.Priority:
+		return 1
+	case t.AnnouncedFor != "":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func (o Origin) Collect(ctx context.Context, w Watch) (Snapshot, error) {
+	start := o.Clock().UTC()
+	if err := w.Check(start, o.Public); err != nil {
+		return Snapshot{}, err
+	}
+	s := Snapshot{SchemaVersion: Schema, PolicyVersion: Policy, Ecosystem: w.Ecosystem, Platform: w.Platform,
+		StartedAt: timestamp(start), ExpiresAt: timestamp(start.Add(Lifetime)), Results: make([]Result, len(w.Public))}
+	order := make([]int, len(w.Public))
+	for i, r := range w.Public {
+		order[i] = i
+		s.Results[i].Request = r
+	}
+	slices.SortStableFunc(order, func(i, j int) int { return cmp.Compare(priority(w.Public[i]), priority(w.Public[j])) })
+	// One bounded queue. No eligibility or scheduled-time filter on collection.
+	jobs := make(chan int, len(order))
+	for _, i := range order {
+		jobs <- i
+	}
+	close(jobs)
+	var workers sync.WaitGroup
+	for range min(4, len(order)) {
+		workers.Go(func() {
+			for i := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				r := &s.Results[i]
+				a, err := o.Lookup(ctx, w.Ecosystem, r.Request, start)
+				if err != nil || !a.valid(w.Ecosystem, r.Request, start) {
+					r.Gap = "release_unavailable_or_unverified"
+					continue
+				}
+				r.Artifact = &a
+			}
+		})
+	}
+	workers.Wait()
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
+	indices := map[projectlane.Identity]int{}
+	var batch []cidelta.IdentityReading
+	for _, i := range order {
+		a := s.Results[i].Artifact
+		if a == nil {
+			continue
+		}
+		key := projectlane.Identity{Name: a.Name, Version: a.Version}
+		if _, exists := indices[key]; exists {
+			continue
+		}
+		indices[key] = len(batch)
+		batch = append(batch, cidelta.IdentityReading{Ecosystem: a.Ecosystem, Name: a.Name, Version: a.Version, PublishedAt: &a.PublishedAt})
+	}
+	if len(batch) > 0 {
+		signals, err := o.Signals(ctx, w.Ecosystem, batch)
+		if ctx.Err() != nil {
+			return Snapshot{}, ctx.Err()
+		}
+		if err != nil || len(signals) != len(batch) {
+			signals = make([]cidelta.SignalReadings, len(batch))
+			for i := range signals {
+				signals[i] = missingSignals()
+			}
+		}
+		for i := range s.Results {
+			a := s.Results[i].Artifact
+			if a != nil {
+				s.Results[i].Signals = &signals[indices[projectlane.Identity{Name: a.Name, Version: a.Version}]]
+			}
+		}
+	}
+	now := o.Clock()
+	s.EvaluatedAt = timestamp(now)
+	if err := s.Validate(now, o.Public); err != nil {
+		return Snapshot{}, errors.New("inconsistent public observation, repeat collection")
+	}
+	return s, nil
+}
+
+func missingSignals() cidelta.SignalReadings {
+	const reason = "audit_batch_unavailable"
+	adv := cidelta.AdvisorySignal{Status: cidelta.CoverageMissing, Reason: reason, Advisories: []cidelta.AdvisoryHit{}}
+	return cidelta.SignalReadings{OSV: adv, Grype: adv,
+		Socket:    cidelta.SocketSignal{Status: cidelta.CoverageMissing, Reason: reason, Finding: cidelta.SocketFindingNone, Reasons: []string{}},
+		Blocklist: cidelta.BlocklistSignal{Status: cidelta.CoverageMissing, Reason: reason, Reasons: []string{}}}
+}

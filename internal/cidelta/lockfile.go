@@ -26,6 +26,7 @@ type parsedLockfile struct {
 }
 
 type lockOccurrence struct {
+	dist, source      composerRef
 	Path              string
 	Name              string
 	Alias             string
@@ -391,6 +392,8 @@ func parseComposerEntry(raw json.RawMessage, section string, dev bool) (lockOccu
 	// Never trust composer.lock "time" as published_at: it comes from the
 	// untrusted candidate checkout. Publication time must come from trusted CI evidence.
 	return lockOccurrence{
+		dist:              dist,
+		source:            src,
 		Path:              section + "/" + canonicalName,
 		Name:              canonicalName,
 		Section:           section,
