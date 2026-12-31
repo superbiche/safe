@@ -239,10 +239,7 @@ func TestAKnownTreeCopiedToAnotherProject(t *testing.T) {
 }
 
 func TestAnAnswerIsForOneQuestion(t *testing.T) {
-	state, project := evalDir(t), evalDir(t)
-	if err := os.Chmod(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	state, project := privateStateDir(t), evalDir(t)
 	if got := ReadAnswer(state, project, "plan", "a"); got != nil {
 		t.Errorf("an answer from nowhere: %q", got)
 	}

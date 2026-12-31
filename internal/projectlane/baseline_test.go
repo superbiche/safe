@@ -18,11 +18,7 @@ const lockName = "package-lock.json"
 
 func baselineFx(t *testing.T) (state, project string) {
 	t.Helper()
-	state = evalDir(t)
-	if err := os.Chmod(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return state, evalDir(t)
+	return privateStateDir(t), evalDir(t)
 }
 
 func digestHex(content string) string {
