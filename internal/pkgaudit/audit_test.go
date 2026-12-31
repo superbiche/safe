@@ -1,9 +1,11 @@
 package pkgaudit
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,6 +51,7 @@ func newDesk(t *testing.T, environ ...string) *desk {
 	})
 	d.now = func() time.Time { return noon }
 	d.request = d.answer
+	d.sasTransport = deskTransport{d}
 	t.Cleanup(func() { d.Close(0) })
 	for _, made := range []string{"/config/run", "/data/audit/checks", "/data/audit/ioc/catalogs"} {
 		if err := os.MkdirAll(dir+made, 0o755); err != nil {
@@ -119,6 +122,26 @@ func (d *desk) answer(_ io.Writer, args ...string) ([]byte, error) {
 			}
 		}
 	}
+	return d.reply(address, body)
+}
+
+// deskTransport gives the same answers to the client of Sas.
+type deskTransport struct{ d *desk }
+
+func (t deskTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := t.d.reply(request.URL.String(), string(body))
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, ContentLength: int64(len(raw)), Body: io.NopCloser(bytes.NewReader(raw)), Request: request}, nil
+}
+
+// reply answers one question, and notes that it was asked.
+func (d *desk) reply(address, body string) ([]byte, error) {
 	d.asking.Lock()
 	d.asked = append(d.asked, address+body)
 	d.asking.Unlock()

@@ -3,7 +3,6 @@ package pkgaudit
 import (
 	"bytes"
 	"io"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -156,7 +155,7 @@ func (b *batch) read(packages []*batchPackage) {
 		for i, p := range chunk {
 			queries[i] = newQuery(b.ecosystem, p.Name, p.Version)
 		}
-		raw, err := b.post(osvAPI+"querybatch", seconds, map[string]any{"queries": queries})
+		raw, err := b.askOSV("querybatch", seconds, map[string]any{"queries": queries})
 		if err != nil {
 			b.lose("OSV batch query failed (network/timeout/HTTP error)", chunk...)
 			continue
@@ -429,7 +428,7 @@ func (b *batch) fetchRecords(ids []string, names func(id string) []string) map[s
 // fetchBands reads the record of an advisory, and gives its band for each
 // package. A record that is not the one asked for says nothing.
 func (b *batch) fetchBands(stderr io.Writer, id string, names []string) (bands map[string]string, low bool, gap string) {
-	raw, err := b.getSaying(stderr, osvAPI+"vulns/"+url.PathEscape(id), 8)
+	raw, err := b.readOSV(stderr, id)
 	if err != nil {
 		return nil, false, recordNotFetched
 	}
