@@ -419,6 +419,12 @@ func validNPMName(name string) bool {
 	return !strings.Contains(name, "/")
 }
 
+// SafeReason checks a diagnostic before a producer copies it into an
+// evidence document. Apply the same length and redaction rules on input.
+func SafeReason(value string) bool {
+	return validateSafeNonEmptyText("reason", value, 256) == nil
+}
+
 func validateSafeNonEmptyText(field, value string, maxLen int) error {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" || len(value) > maxLen {

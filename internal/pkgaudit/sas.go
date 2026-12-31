@@ -2,7 +2,6 @@ package pkgaudit
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -122,7 +121,7 @@ func (a *Auditor) SasSignals(ctx context.Context, ecosystem string, items []cide
 			Blocklist: sasBlocklist(blocks, eco.Receipts, p.Name),
 		}
 	}
-	if err := sasCheck(ecosystem, items, out, a.now()); err != nil {
+	if err := sasCheck(ecosystem, items, out); err != nil {
 		return nil, fmt.Errorf("sas: readings fail the evidence contract: %w", err)
 	}
 	return out, nil
@@ -434,41 +433,19 @@ func sasBlocklist(blocks *blocklist, ecosystem, name string) cidelta.BlocklistSi
 // sasReason is text the evidence contract accepts, or fallback: a word of an
 // operator's file or of an answer can be too long or shaped like a secret.
 func sasReason(text, fallback string) string {
-	if len(text) <= 256 && sasCheck(cidelta.EcosystemNPM, []cidelta.IdentityReading{sasProbe}, []cidelta.SignalReadings{{
-		OSV:       cidelta.AdvisorySignal{Status: cidelta.CoverageComplete, Advisories: []cidelta.AdvisoryHit{}},
-		Socket:    cidelta.SocketSignal{Status: cidelta.CoverageMissing, Reason: "probe", Finding: cidelta.SocketFindingNone, Reasons: []string{}},
-		Grype:     cidelta.AdvisorySignal{Status: cidelta.CoverageComplete, Advisories: []cidelta.AdvisoryHit{}},
-		Blocklist: cidelta.BlocklistSignal{Status: cidelta.CoverageMissing, Reason: text, Reasons: []string{}},
-	}}, time.Unix(0, 0)) == nil {
+	if cidelta.SafeReason(text) {
 		return text
 	}
 	return fallback
 }
 
-var sasProbe = func() cidelta.IdentityReading {
-	at := "1970-01-01T00:00:00Z"
-	return cidelta.IdentityReading{Ecosystem: cidelta.EcosystemNPM, Name: "probe", Version: "1.0.0", PublishedAt: &at}
-}()
-
-// sasCheck holds readings to the evidence contract, in a document whose other
-// members are placeholders.
-func sasCheck(ecosystem string, items []cidelta.IdentityReading, readings []cidelta.SignalReadings, now time.Time) error {
-	at := now.UTC().Format("2006-01-02T15:04:05Z")
-	zero := strings.Repeat("0", 64)
-	doc := cidelta.Evidence{
-		SchemaVersion: cidelta.EvidenceSchemaVersion, Ecosystem: ecosystem, BaseSHA256: zero, HeadSHA256: zero, EvaluatedAt: at,
-		Producer:         cidelta.Producer{Name: "safe-sas", RunID: "self-check"},
-		AdvisorySnapshot: cidelta.AdvisorySnapshot{BaseID: "osv", HeadID: "osv", CapturedAt: at},
-		Identities:       make([]cidelta.IdentityReading, len(items)),
+func sasCheck(ecosystem string, items []cidelta.IdentityReading, readings []cidelta.SignalReadings) error {
+	if len(items) != len(readings) {
+		return ErrSasBatch
 	}
-	for i, item := range items {
-		item.Signals = readings[i]
-		doc.Identities[i] = item
+	rows := slices.Clone(items)
+	for i := range rows {
+		rows[i].Signals = readings[i]
 	}
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		return err
-	}
-	_, err = cidelta.ParseEvidence(raw)
-	return err
+	return cidelta.ValidateReadings(ecosystem, rows)
 }

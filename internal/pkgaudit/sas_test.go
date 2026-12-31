@@ -33,7 +33,7 @@ func (d *desk) sas(ecosystem string, specs ...string) []cidelta.SignalReadings {
 	if err != nil || len(out) != len(items) {
 		d.t.Fatalf("%d readings, %v", len(out), err)
 	}
-	if err := sasCheck(ecosystem, items, out, noon); err != nil {
+	if err := sasCheck(ecosystem, items, out); err != nil {
 		d.t.Fatal(err)
 	}
 	return out
