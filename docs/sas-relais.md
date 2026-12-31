@@ -164,16 +164,28 @@ launcher available.
 
 Use the [normal mirror rules](#read-a-local-mirror), or replace `--feed`
 and `--watch` with `--bundle snapshot.dsse.json` for a single inspection.
+Feed mode records the mirror position for rollback detection. A single
+bundle leaves that history untouched.
 If a moving watch has advanced, include an exact request and its companions
 in the next collection. Expiry, platform, private registry policy and the
 local blocklist apply as for `sas verify`.
 
-The root is the caller's choice. The report takes the launcher name,
+Check an installation while it is at rest. The files are read one at a
+time. If the launcher is missing, verify that the supplied directory is
+the intended `node_modules` itself, including the manager's prefix.
+The report takes the launcher name,
 expected versions and companion keys from the verified group. It looks
 for each key from the launcher's physical directory up to the supplied
 root, following relative directory links within that root. The nearest
 package wins. A wrong or unreadable copy cannot be hidden by a correct
-one higher up. There is no search of PATH or global fallback locations.
+one higher up. Absolute links and links leaving the root are unreadable.
+There is no search of PATH or global fallback locations.
+
+The report shows the local `host_policy` used for `normal_age_at`. For
+each measured member, `local_block` says whether this host blocked the
+release or a watched alias. Signed findings and missing coverage still
+apply. If a moving and a pinned request converge, the same companion
+can appear twice. `npm_optional_of` identifies each parent request.
 
 Read `all_manifests_match` separately from `npm_group.checks`. A blocked
 release can be installed and an archive with complete checks can be

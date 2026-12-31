@@ -149,7 +149,8 @@ printf '%s\n' '{"name":"launcher","version":"2.0.0"}' > tool/node_modules/launch
 local_tool=(--tool launcher@2.0.0 --node-modules tool/node_modules --trust signing/public.pem)
 sas installed "${local_tool[@]}" --feed tool-results --watch tool-watch.json | jq -e '
   .mode=="observer" and .authority=="none" and .bytes=="not_checked" and
-  .npm_group.checks=="complete" and (.all_manifests_match|not) and
+  .host_policy.cooldown_days==3 and [.members[].local_block]==[false,false] and
+  .members[1].npm_optional_of=="launcher" and .npm_group.checks=="complete" and (.all_manifests_match|not) and
   [.members[].manifest]==["matches","missing"]' >/dev/null
 mkdir -p tool/node_modules/launcher/node_modules/launcher-linux-x64
 printf '%s\n' '{"name":"launcher","version":"2.0.0-linux-x64"}' > tool/node_modules/launcher/node_modules/launcher-linux-x64/package.json
@@ -157,7 +158,8 @@ sas installed "${local_tool[@]}" --bundle tool.signed | jq -e '
   .all_manifests_match and .members[1].install_as=="launcher-linux-x64" and
   .members[1].name=="launcher" and .members[1].manifest=="matches" and .bytes=="not_checked"' >/dev/null
 sas installed "${local_tool[@]}" --bundle late.signed | jq -e '
-  (.all_manifests_match|not) and .members[1].manifest=="no_archive" and .npm_group.checks=="incomplete"' >/dev/null
+  (.all_manifests_match|not) and .members[1].manifest=="no_archive" and
+  (.members[1]|has("local_block")|not) and .npm_group.checks=="incomplete"' >/dev/null
 reject sas installed "${local_tool[@]}" --feed tool-results --watch other-alias.json
 reject sas installed "${local_tool[@]}" --bundle tool.signed --socket prefetch
 echo "ok - offline manifest checks distinguish a missing payload from an unavailable archive"

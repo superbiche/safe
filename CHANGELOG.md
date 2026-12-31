@@ -5,7 +5,8 @@
 - `safe audit sas installed` checks a watched npm launcher and its
   platform packages against local manifests. It can reveal a missing
   optional package after a successful install. It runs offline and
-  reports archive checks separately from installed declarations.
+  reports archive checks separately from installed declarations, with
+  the local age policy and blocklist result for each measured release.
 
 - Package audits now say when a Socket check has not run. Accepting
   a warning or overriding a block does not run the missing check. The

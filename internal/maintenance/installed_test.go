@@ -61,6 +61,7 @@ func TestInstalledManifestsAndQualificationAreIndependent(t *testing.T) {
 				e.write(root+"/payload/package.json", map[string]string{"name": name, "version": test.payload, "description": "private-local-description"})
 			}
 			if test.label == "blocked" {
+				e.write("config/run/config.json", `{"install":{"cooldown_security_fix":"enforce","cooldown_days":10}}`)
 				e.runner.Blocked = func(_, name string) (bool, error) { return name == "payload", nil }
 			}
 			out := e.run("sas installed", args...).(installedTool)
@@ -69,6 +70,11 @@ func TestInstalledManifestsAndQualificationAreIndependent(t *testing.T) {
 				t.Fatal(out)
 			}
 			raw := string(mustJSON(t, out))
+			if test.label == "blocked" && (out.HostPolicy.CooldownDays != 10 || out.HostPolicy.SecurityFix != "enforce" ||
+				out.Members[0].LocalBlock == nil || *out.Members[0].LocalBlock ||
+				out.Members[1].LocalBlock == nil || !*out.Members[1].LocalBlock) {
+				t.Fatal("local decision missing from the installed report")
+			}
 			if strings.Contains(raw, e.dir) || strings.Contains(raw, "private-local") || out.Authority != "none" || out.Mode != "observer" || out.Bytes != "not_checked" {
 				t.Fatal("report copied local data or overstated the check")
 			}
@@ -128,7 +134,8 @@ func TestInstalledRetainsPositionsAcrossGaps(t *testing.T) {
 	e.write("node_modules/missing/package.json", `{"name":"missing","version":"2.0.0"}`)
 	e.write("node_modules/engine/package.json", `{"name":"engine","version":"1.2.3"}`)
 	e.write("node_modules/payload/package.json", `{"name":"tool","version":"1.0.0-linux-x64"}`)
-	out := e.run("sas installed", "--bundle", signed, "--trust", e.args["trust"], "--tool", "tool@1.1.0", "--node-modules", e.dir+"/node_modules").(installedTool)
+	args := []string{"--bundle", signed, "--trust", e.args["trust"], "--tool", "tool@1.1.0", "--node-modules", e.dir + "/node_modules"}
+	out := e.run("sas installed", args...).(installedTool)
 	if out.AllMatch || out.Group.Checks != "incomplete" || out.Group.Observed != 3 || out.Group.Requested != 5 || len(out.Members) != 5 {
 		t.Fatal(out)
 	}
@@ -139,6 +146,29 @@ func TestInstalledRetainsPositionsAcrossGaps(t *testing.T) {
 	}
 	if out.Members[1].Version != "2.0.0" || out.Members[2].Version != "" || out.Members[3].InstallAs != "engine" || out.Members[4].InstallAs != "payload" {
 		t.Fatal(out.Members)
+	}
+	e.write("node_modules/payload/package.json", `{"name":"tool","version":"1.1.0-linux-x64"}`)
+	out = e.run("sas installed", args...).(installedTool)
+	if out.AllMatch || out.Members[1].LocalBlock != nil || out.Members[4].Manifest != "matches" {
+		t.Fatal("a missing archive by itself prevents a verified match", out)
+	}
+}
+
+func TestInstalledRetainsConvergingParentReferences(t *testing.T) {
+	e, args := toolExample(t)
+	w := e.write("both.watch", sas.Watch{SchemaVersion: sas.Schema, Ecosystem: "npm", Platform: runtime.GOOS + "/" + runtime.GOARCH, Public: []sas.Target{
+		{Name: "fix"}, {Name: "fix", Version: "1.1.0"},
+		{Name: "fix", NPMOptionalOf: "fix", NPMInstallAs: "payload"},
+		{Name: "fix", NPMOptionalOf: "fix@1.1.0", NPMInstallAs: "payload"},
+	}})
+	doc := e.write("both.json", e.run("sas collect", "--watch", w))
+	args[1] = e.write("both.signed", e.run("sas sign", "--input", doc, "--watch", w, "--key", e.dir+"/keys/private.pem"))
+	e.write("prefix/node_modules/fix/package.json", `{"name":"fix","version":"1.1.0"}`)
+	e.write("prefix/node_modules/payload/package.json", `{"name":"fix","version":"1.1.0-linux-x64"}`)
+	out := e.run("sas installed", args...).(installedTool)
+	if !out.AllMatch || len(out.Members) != 3 || out.Group.Requested != len(out.Members) ||
+		out.Members[1].OptionalOf != "fix" || out.Members[2].OptionalOf != "fix@1.1.0" {
+		t.Fatal("the two requests for the same key must be distinguishable", out)
 	}
 }
 

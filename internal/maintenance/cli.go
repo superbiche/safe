@@ -46,9 +46,10 @@ With --feed use a local mirror of --out-dir and an independent watchlist.
 The newest signed observation wins even when it reports an outage.
 List an npm_optional_of parent and the public npm_install_as alias, if
 different, to check a tool's exact platform package with its launcher.
-Installed compares the declared identities in that installation offline.
-Inspect all_manifests_match separately from npm_group.checks. It never
-checks installed bytes or runs the tool.
+Installed compares manifests offline. Exit 0 means the report was written.
+Read all_manifests_match separately from npm_group.checks. If the launcher
+is missing, check that --node-modules names the directory itself, inside
+the intended prefix. This command never checks file integrity or runs the tool.
 For npm only, --socket prefetch uses the shared daily Socket budget.
 Without that option, supplement is offline and both commands read cached
 Socket results only.

@@ -179,6 +179,22 @@ func TestToolManifestSiblingAndHoisted(t *testing.T) {
 }
 
 func TestToolManifestAubeLayout(t *testing.T) {
+	t.Run("a directory named node_modules is not itself a package root", func(t *testing.T) {
+		base, root := openTestModules(t)
+		writeToolPkg(t, base, ".store/node_modules/tool", "tool", "1.0.0")
+		symlinkTool(t, base, "tool", ".store/node_modules/tool")
+		writeToolPkg(t, base, ".store/node_modules/node_modules/comp", "comp", "2.0.0")
+		writeToolPkg(t, base, ".store/node_modules/comp", "comp", "1.0.0")
+		got, err := ToolManifests(t.Context(), root, "tool", []string{"comp"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertToolManifests(t, got, []ToolManifest{
+			{Name: "tool", Version: "1.0.0", Status: "read"},
+			{Name: "comp", Version: "1.0.0", Status: "read"},
+		})
+	})
+
 	t.Run("scoped and alias sibling symlinks inside root", func(t *testing.T) {
 		base, root := openTestModules(t)
 		writeToolRawManifest(t, base, ".mise/@openai+codex@0.180.0/node_modules/@openai/codex", []byte(`{
@@ -375,6 +391,8 @@ func TestToolManifestInvalidSymlinks(t *testing.T) {
 		symlinkTool(t, base, "abs-inside", filepath.Join(base, "real-inside"))
 		symlinkTool(t, base, "abs-outside", outsidePkg)
 		symlinkTool(t, base, "rel-escape", "../outside-pkg")
+		// Clamping ".." to the root would silently resolve the inside copy.
+		symlinkTool(t, base, "escape-clamp", "../real-inside")
 		symlinkTool(t, base, "escape-return", "../node_modules/real-inside")
 		symlinkTool(t, base, "self-loop", "self-loop")
 		symlinkTool(t, base, "loop-a", "loop-b")
@@ -398,6 +416,7 @@ func TestToolManifestInvalidSymlinks(t *testing.T) {
 			"abs-inside",
 			"abs-outside",
 			"rel-escape",
+			"escape-clamp",
 			"escape-return",
 			"self-loop",
 			"loop-a",

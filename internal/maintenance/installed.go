@@ -13,26 +13,29 @@ import (
 // blocked, its bytes have changed or an executable is missing. Keep the
 // observation of local metadata separate from the signed archive checks.
 type installedTool struct {
-	SchemaVersion int           `json:"schema_version"`
-	Mode          string        `json:"mode"`
-	Authority     string        `json:"authority"`
-	KeyID         string        `json:"key_id"`
-	Snapshot      string        `json:"snapshot_sha256"`
-	Platform      string        `json:"platform"`
-	ExpiresAt     string        `json:"expires_at"`
-	Group         *sas.NPMGroup `json:"npm_group"`
-	AllMatch      bool          `json:"all_manifests_match"`
-	Bytes         string        `json:"bytes"`
-	Members       []toolMember  `json:"members"`
+	SchemaVersion int                       `json:"schema_version"`
+	Mode          string                    `json:"mode"`
+	Authority     string                    `json:"authority"`
+	KeyID         string                    `json:"key_id"`
+	Snapshot      string                    `json:"snapshot_sha256"`
+	Platform      string                    `json:"platform"`
+	ExpiresAt     string                    `json:"expires_at"`
+	HostPolicy    projectlane.ReleasePolicy `json:"host_policy"`
+	Group         *sas.NPMGroup             `json:"npm_group"`
+	AllMatch      bool                      `json:"all_manifests_match"`
+	Bytes         string                    `json:"bytes"`
+	Members       []toolMember              `json:"members"`
 }
 
 type toolMember struct {
-	Name      string   `json:"name"`
-	InstallAs string   `json:"install_as"`
-	Version   string   `json:"expected_version,omitempty"`
-	Manifest  string   `json:"manifest"`
-	Checks    string   `json:"checks"`
-	Gaps      []string `json:"coverage_gaps"`
+	Name       string   `json:"name"`
+	InstallAs  string   `json:"install_as"`
+	OptionalOf string   `json:"npm_optional_of,omitempty"`
+	Version    string   `json:"expected_version,omitempty"`
+	Manifest   string   `json:"manifest"`
+	Checks     string   `json:"checks"`
+	LocalBlock *bool    `json:"local_block,omitempty"`
+	Gaps       []string `json:"coverage_gaps"`
 }
 
 // Only the authenticated report supplies path components. The caller
@@ -63,7 +66,8 @@ func (r Runner) installed(ctx context.Context, report sas.Report, tool, dir stri
 	out := installedTool{
 		SchemaVersion: sas.Schema, Mode: report.Mode, Authority: "none",
 		KeyID: report.KeyID, Snapshot: report.Digest, Platform: report.Snapshot.Platform,
-		ExpiresAt: report.Snapshot.ExpiresAt, Group: root.NPMGroup, AllMatch: true, Bytes: "not_checked",
+		ExpiresAt: report.Snapshot.ExpiresAt, HostPolicy: report.HostPolicy,
+		Group: root.NPMGroup, AllMatch: true, Bytes: "not_checked",
 	}
 	var keys []string
 	var locations []int
@@ -73,11 +77,16 @@ func (r Runner) installed(ctx context.Context, report sas.Report, tool, dir stri
 		if i == launcher {
 			key = c.Name
 		}
-		m := toolMember{Name: c.Name, InstallAs: key, Version: c.Version, Checks: c.Checks, Gaps: c.CoverageGaps}
+		m := toolMember{
+			Name: c.Name, InstallAs: key, OptionalOf: c.NPMOptionalOf, Version: c.Version,
+			Checks: c.Checks, Gaps: c.CoverageGaps,
+		}
 		if report.Snapshot.Results[i].Artifact == nil {
 			m.Manifest = "no_archive"
 			out.AllMatch = false
 		} else {
+			// A missing archive has no evaluated local decision.
+			m.LocalBlock = &c.LocalBlock
 			if i != launcher {
 				keys = append(keys, key)
 			}
