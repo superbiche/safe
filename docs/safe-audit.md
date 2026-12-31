@@ -40,7 +40,8 @@ The capability response has four groups.
 - `setup` covers machine setup and scanner bundle creation.
 - `sas` includes `pack` to prepare a Linux collector, `supplement` to
   complete its observation and `npm-optionals` for watches with explicit
-  platform packages.
+  platform packages. `installed` compares those packages with local npm
+  manifests without starting the tool.
 
 ## Public qualification and local maintenance
 

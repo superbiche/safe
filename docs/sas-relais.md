@@ -137,12 +137,60 @@ The actual lock, installed copies and script plan still decide the scope of
    host execution trust. A local `consent_required` Socket status means
    the check has not run. Accepting an age warning does not run it.
    Neither a signed result nor an install decision authorizes scripts.
-4. Check the actual installation. The manager can enforce its own minimum
-   age or skip an optional package even on success. Compare both installed
-   manifests with the exact releases, including the package resolved under
-   `@openai/codex-linux-x64` for this example. An absent payload leaves
-   the update incomplete. Matching versions alone cannot establish file
-   integrity or that the tool is active on PATH.
+4. [Check both installed manifests](#check-the-manifests-after-a-tool-install).
+   The manager can enforce its own minimum age or skip an optional
+   package even on success. An absent payload leaves the update incomplete.
+
+### Check the manifests after a tool install
+
+On a host with `sas.installed`, choose the actual `node_modules` directory
+for this tool manager and prefix. For instance, for a global npm
+installation under `/opt/tools` on Linux, when the signed watch includes
+the release above, run the following command.
+
+```bash
+safe audit sas installed --tool @openai/codex@0.180.0 \
+  --node-modules /opt/tools/lib/node_modules \
+  --feed /var/lib/sas/mirror --watch /etc/sas/public.json \
+  --trust /etc/sas/public.pem > installed.json
+```
+
+For mise, start from the install directory of the exact tool version.
+In tests on Linux with mise 2026.12.15 the Aube backend used
+`node_modules` directly inside that directory. The npm backend used
+`lib/node_modules`. Check the actual layout on the target. An npm
+minimum age can hide the newer optional package while leaving the
+launcher available.
+
+Use the [normal mirror rules](#read-a-local-mirror), or replace `--feed`
+and `--watch` with `--bundle snapshot.dsse.json` for a single inspection.
+If a moving watch has advanced, include an exact request and its companions
+in the next collection. Expiry, platform, private registry policy and the
+local blocklist apply as for `sas verify`.
+
+The root is the caller's choice. The report takes the launcher name,
+expected versions and companion keys from the verified group. It looks
+for each key from the launcher's physical directory up to the supplied
+root, following relative directory links within that root. The nearest
+package wins. A wrong or unreadable copy cannot be hidden by a correct
+one higher up. There is no search of PATH or global fallback locations.
+
+Read `all_manifests_match` separately from `npm_group.checks`. A blocked
+release can be installed and an archive with complete checks can be
+absent. `members[].manifest` reports `matches`, `missing`, `different_release`
+or `unreadable`. A companion of an unmatched launcher stays `unresolved`.
+Without a measured archive the member says `no_archive`. As with other
+observations, exit 0 means a report was written. For example, the
+following filter checks both conditions in a saved report.
+
+```bash
+jq -e '.all_manifests_match and .npm_group.checks == "complete"' installed.json
+```
+
+`bytes: not_checked` is deliberate. A manifest is a local declaration.
+This check cannot establish file integrity, executable availability,
+runtime resolution or which tool a shell selects. It performs no network
+requests, runs no package code and grants no permissions.
 
 ### Public list and archive requirements
 

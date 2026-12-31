@@ -6,7 +6,7 @@ USAGE
   safe audit capabilities [--json]
 
   sas — qualify public artifacts without installing or running them
-  safe audit sas <collect|pack|supplement|keygen|sign|verify> --help
+  safe audit sas <collect|pack|supplement|keygen|sign|verify|installed> --help
 
   relais — compare a candidate with a local deployment and plan the response
   safe audit relais <inventory|watch|select|plan> --help

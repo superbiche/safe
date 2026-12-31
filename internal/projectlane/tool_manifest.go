@@ -42,17 +42,11 @@ const (
 	dirUnreadable
 )
 
-type candidateNodeModules struct {
-	parent []string
-	addNM  bool
-}
-
 type rootDirWalker struct {
 	ctx     context.Context
 	modules *os.Root
 	hops    int
 	steps   int
-	active  map[string]bool
 }
 
 // ToolManifests reads the declared package.json identities at rest for launcher
@@ -63,179 +57,92 @@ type rootDirWalker struct {
 // node_modules and then each nearest ancestor node_modules up to and including
 // only modules. No runtime resolution or execution is performed.
 //
-// Assumptions:
-//   - launcher and keys are valid canonical npm package names / install keys.
-//   - A manifest with empty or absent name or version is treated as unreadable.
-//   - Any non-directory, broken/escaping/looping symlink, or unusable manifest
-//     at a nearer candidate stops ancestor search as "unreadable".
+// A broken link, unsupported entry or unreadable nearer package stops the
+// search. Only an absent directory permits checking the next ancestor.
 func ToolManifests(ctx context.Context, modules *os.Root, launcher string, keys []string) ([]ToolManifest, error) {
-	if ctx == nil {
+	if ctx == nil || modules == nil || !validToolKey(launcher) {
 		return nil, errInvalidToolManifest
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if modules == nil {
-		return nil, errInvalidToolManifest
-	}
-	launcherParts, ok := toolPackageParts(launcher)
-	if !ok {
-		return nil, errInvalidToolManifest
-	}
-	keyParts := make([][]string, len(keys))
-	for i, key := range keys {
-		parts, ok := toolPackageParts(key)
-		if !ok {
+	for _, key := range keys {
+		if !validToolKey(key) {
 			return nil, errInvalidToolManifest
 		}
-		keyParts[i] = parts
 	}
-	if _, err := modules.Stat("."); err != nil && errors.Is(err, os.ErrClosed) {
+	if _, err := modules.Stat("."); err != nil {
 		return nil, errInvalidToolManifest
 	}
 
 	results := make([]ToolManifest, 1+len(keys))
-	unresolved := func(status string) ([]ToolManifest, error) {
-		results[0] = ToolManifest{Status: status}
-		for i := range keys {
-			results[1+i] = ToolManifest{Status: toolManifestUnresolved}
-		}
-		return results, nil
-	}
-
-	launcherDir, state, err := resolvePackageDir(ctx, modules, nil, launcherParts)
+	physical, state, err := resolvePackageDir(ctx, modules, nil, launcher)
 	if err != nil {
 		return nil, err
 	}
 	switch state {
 	case dirAbsent:
-		return unresolved(toolManifestMissing)
+		results[0].Status = toolManifestMissing
 	case dirUnreadable:
-		return unresolved(toolManifestUnreadable)
-	}
-
-	launcherManifest, err := readToolManifest(ctx, modules, launcherDir)
-	if err != nil {
-		return nil, err
-	}
-	if launcherManifest.Status != toolManifestRead {
-		return unresolved(launcherManifest.Status)
-	}
-	results[0] = launcherManifest
-
-	candidates := ancestorNodeModules(launcherDir)
-	for i, parts := range keyParts {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		m, err := readCompanionManifest(ctx, modules, candidates, parts)
+		results[0].Status = toolManifestUnreadable
+	case dirFound:
+		results[0], err = readToolManifest(ctx, modules, physical)
 		if err != nil {
 			return nil, err
 		}
-		results[1+i] = m
+	}
+
+	for i, key := range keys {
+		if results[0].Status != toolManifestRead {
+			results[i+1].Status = toolManifestUnresolved
+			continue
+		}
+		results[i+1], err = readCompanionManifest(ctx, modules, physical, key)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return results, nil
 }
 
-func readCompanionManifest(ctx context.Context, modules *os.Root, candidates []candidateNodeModules, keyParts []string) (ToolManifest, error) {
-	for _, cand := range candidates {
-		if err := ctx.Err(); err != nil {
-			return ToolManifest{}, err
-		}
-		var nmDir []string
-		if cand.addNM {
-			var state dirLookupState
-			var err error
-			nmDir, state, err = resolvePackageDir(ctx, modules, cand.parent, []string{"node_modules"})
-			if err != nil {
-				return ToolManifest{}, err
-			}
-			switch state {
-			case dirAbsent:
-				continue
-			case dirUnreadable:
-				return ToolManifest{Status: toolManifestUnreadable}, nil
-			}
-		}
+// Names must be usable both as npm package names and as literal registry
+// paths. The latter allows one separator for a scoped key and no dot paths.
+func validToolKey(key string) bool { return ValidPackageName(key) && validPackageName(key) }
 
-		pkgDir, state, err := resolvePackageDir(ctx, modules, nmDir, keyParts)
+func readCompanionManifest(ctx context.Context, modules *os.Root, physical []string, key string) (ToolManifest, error) {
+	// At level zero the supplied root itself is node_modules.
+	for i := len(physical); i >= 0; i-- {
+		rel := key
+		if i != 0 {
+			if physical[i-1] == "node_modules" {
+				continue
+			}
+			rel = "node_modules/" + key
+		}
+		dir, state, err := resolvePackageDir(ctx, modules, physical[:i], rel)
 		if err != nil {
 			return ToolManifest{}, err
 		}
 		switch state {
-		case dirAbsent:
-			continue
+		case dirFound:
+			return readToolManifest(ctx, modules, dir)
 		case dirUnreadable:
 			return ToolManifest{Status: toolManifestUnreadable}, nil
-		case dirFound:
-			return readToolManifest(ctx, modules, pkgDir)
 		}
 	}
 	return ToolManifest{Status: toolManifestMissing}, nil
 }
 
-func ancestorNodeModules(launcherDir []string) []candidateNodeModules {
-	candidates := make([]candidateNodeModules, 0, len(launcherDir)+1)
-	for i := len(launcherDir); i >= 1; i-- {
-		if launcherDir[i-1] == "node_modules" {
-			continue
-		}
-		candidates = append(candidates, candidateNodeModules{
-			parent: launcherDir[:i],
-			addNM:  true,
-		})
-	}
-	candidates = append(candidates, candidateNodeModules{})
-	return candidates
-}
-
-func toolPackageParts(name string) ([]string, bool) {
-	if !ValidPackageName(name) || !validPackageName(name) {
-		return nil, false
-	}
-	if strings.HasPrefix(name, "@") {
-		scope, pkg, ok := strings.Cut(name, "/")
-		if !ok || !validRelComponent(scope) || !validRelComponent(pkg) {
-			return nil, false
-		}
-		return []string{scope, pkg}, true
-	}
-	if !validRelComponent(name) {
-		return nil, false
-	}
-	return []string{name}, true
-}
-
-func validRelComponent(part string) bool {
-	return part != "" && part != "." && part != ".." && !strings.ContainsAny(part, "/\\\x00")
-}
-
-func joinRel(parts []string) (string, bool) {
-	if len(parts) == 0 {
-		return ".", true
-	}
-	for _, part := range parts {
-		if !validRelComponent(part) {
-			return "", false
-		}
-	}
-	return strings.Join(parts, "/"), true
-}
-
-func resolvePackageDir(ctx context.Context, modules *os.Root, base, parts []string) ([]string, dirLookupState, error) {
-	w := rootDirWalker{
-		ctx:     ctx,
-		modules: modules,
-		active:  make(map[string]bool),
-	}
-	cur := slices.Clone(base)
-	for _, part := range parts {
+// os.Root confines all filesystem accesses. Track the physical path inside
+// that root as well, since the spelling of a link can have different parents.
+// Resolve ".." only after following the preceding directory, including links.
+func resolvePackageDir(ctx context.Context, modules *os.Root, base []string, rel string) ([]string, dirLookupState, error) {
+	w := rootDirWalker{ctx: ctx, modules: modules}
+	cur := base
+	for _, part := range strings.Split(rel, "/") {
 		next, state, err := w.step(cur, part, true)
-		if err != nil {
-			return nil, dirUnreadable, err
-		}
-		if state != dirFound {
-			return nil, state, nil
+		if err != nil || state != dirFound {
+			return nil, state, err
 		}
 		cur = next
 	}
@@ -246,7 +153,7 @@ func (w *rootDirWalker) step(base []string, name string, allowAbsent bool) ([]st
 	if err := w.ctx.Err(); err != nil {
 		return nil, dirUnreadable, err
 	}
-	if !validRelComponent(name) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
 		return nil, dirUnreadable, nil
 	}
 	w.steps++
@@ -254,10 +161,7 @@ func (w *rootDirWalker) step(base []string, name string, allowAbsent bool) ([]st
 		return nil, dirUnreadable, nil
 	}
 	next := append(slices.Clone(base), name)
-	rel, ok := joinRel(next)
-	if !ok {
-		return nil, dirUnreadable, nil
-	}
+	rel := strings.Join(next, "/")
 	info, err := w.modules.Lstat(rel)
 	if err != nil {
 		if allowAbsent && errors.Is(err, os.ErrNotExist) {
@@ -279,18 +183,13 @@ func (w *rootDirWalker) followSymlink(parent []string, linkRel string) ([]string
 	if err := w.ctx.Err(); err != nil {
 		return nil, dirUnreadable, err
 	}
-	if w.active[linkRel] {
-		return nil, dirUnreadable, nil
-	}
+	// The hop bound also breaks cycles.
 	w.hops++
 	if w.hops > maxToolManifestSymlinks {
 		return nil, dirUnreadable, nil
 	}
-	w.active[linkRel] = true
-	defer delete(w.active, linkRel)
-
 	target, err := w.modules.Readlink(linkRel)
-	if err != nil || target == "" || strings.HasPrefix(target, "/") || filepath.IsAbs(target) || strings.ContainsAny(target, "\\\x00") {
+	if err != nil || target == "" || filepath.IsAbs(target) || strings.ContainsAny(target, "\\\x00") {
 		return nil, dirUnreadable, nil
 	}
 
@@ -331,10 +230,7 @@ func readToolManifest(ctx context.Context, modules *os.Root, dir []string) (Tool
 	if err := ctx.Err(); err != nil {
 		return ToolManifest{}, err
 	}
-	rel, ok := joinRel(append(slices.Clone(dir), "package.json"))
-	if !ok {
-		return ToolManifest{Status: toolManifestUnreadable}, nil
-	}
+	rel := filepath.Join(strings.Join(dir, "/"), "package.json")
 	pre, err := modules.Lstat(rel)
 	if err != nil || !pre.Mode().IsRegular() {
 		return ToolManifest{Status: toolManifestUnreadable}, nil

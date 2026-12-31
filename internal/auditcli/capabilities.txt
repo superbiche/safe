@@ -14,3 +14,4 @@ relais
 sas.supplement
 sas.npm-optionals
 sas.pack
+sas.installed

@@ -31,6 +31,8 @@ const sasHelp = `usage: safe audit sas collect --watch <trusted-public-list.json
        safe audit sas sign --watch <trusted-public-list.json> --input <observation.json> --key <private.pem> [--out-dir <private-directory>]
        safe audit sas verify --bundle <signed.json> --trust <trusted-public.pem>
        safe audit sas verify --feed <mirror-dir> --watch <trusted-public-list.json> --trust <trusted-public.pem>
+       safe audit sas installed --tool <name@version> --node-modules <dir>
+           (--bundle <signed.json> | --feed <mirror-dir> --watch <trusted-public-list.json>) --trust <trusted-public.pem>
 
 Collect reads public releases. Supplement can add a missing Grype batch
 and cached Socket checks before signing. Protect the collector handoff.
@@ -44,6 +46,9 @@ With --feed use a local mirror of --out-dir and an independent watchlist.
 The newest signed observation wins even when it reports an outage.
 List an npm_optional_of parent and the public npm_install_as alias, if
 different, to check a tool's exact platform package with its launcher.
+Installed compares the declared identities in that installation offline.
+Inspect all_manifests_match separately from npm_group.checks. It never
+checks installed bytes or runs the tool.
 For npm only, --socket prefetch uses the shared daily Socket budget.
 Without that option, supplement is offline and both commands read cached
 Socket results only.
@@ -303,8 +308,12 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 			return storeBundle(ctx, dir, signed, s)
 		}
 		return json.RawMessage(signed), nil
-	case "sas verify":
-		o, err := parse(args, "trust", "bundle feed watch")
+	case "sas verify", "sas installed":
+		required := "trust"
+		if command == "sas installed" {
+			required += " tool node-modules"
+		}
+		o, err := parse(args, required, "bundle feed watch")
 		if err != nil {
 			return nil, err
 		}
@@ -319,7 +328,14 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		if err != nil {
 			return nil, err
 		}
-		return v.Report(p, r.Blocked)
+		report, err := v.Report(p, r.Blocked)
+		if err != nil {
+			return nil, err
+		}
+		if command == "sas installed" {
+			return r.installed(ctx, report, o["tool"], o["node-modules"])
+		}
+		return report, nil
 	case "relais watch":
 		o, err := parse(args, "project ecosystem", "head known-public")
 		if err != nil {
