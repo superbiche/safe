@@ -46,6 +46,7 @@ _safe() {
                 else words="inventory watch select plan"; fi
               elif [[ $prev == --ecosystem ]]; then words="npm composer"
               elif [[ $prev == --socket ]]; then words="prefetch"
+              elif [[ $prev == --deployment ]]; then words="in-place"
               elif [[ $prev == --* ]]; then files=1
               else
                 case "${COMP_WORDS[3]}" in
@@ -56,7 +57,7 @@ _safe() {
                   inventory) words="--project --ecosystem" ;;
                   watch) words="--project --ecosystem --head" ;;
                   select) words="--project --policy --baseline --bundle --trust" ;;
-                  plan) words="--project --policy --head --baseline --bundle --trust --service --smoke --archives --events --mitigation" ;;
+                  plan) words="--project --policy --head --baseline --bundle --trust --service --smoke --archives --events --mitigation --deployment" ;;
                 esac
               fi
               ;;

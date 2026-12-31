@@ -1,6 +1,7 @@
 package maintenance
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -38,6 +39,7 @@ type decision struct {
 	relais.Report
 	Resident     *reuse.Resident     `json:"resident,omitempty"`
 	Baseline     string              `json:"baseline"`
+	RetainedAt   string              `json:"baseline_retained_at,omitempty"`
 	KeyID        string              `json:"key_id,omitempty"`
 	Snapshot     string              `json:"snapshot_sha256,omitempty"`
 	BaseSHA256   string              `json:"base_sha256,omitempty"`
@@ -127,8 +129,12 @@ func (r Runner) service(o options, p *relais.Policy, head string) error {
 	return nil
 }
 
-func (r Runner) plan(o options) (decision, error) {
-	d, err := r.compare(o)
+func (r Runner) plan(ctx context.Context, o options) (decision, error) {
+	p, err := r.responsePolicy(o["policy"], true)
+	if err != nil {
+		return decision{}, err
+	}
+	d, err := r.compare(o, p)
 	if err != nil {
 		return decision{}, err
 	}
@@ -152,14 +158,20 @@ func (r Runner) plan(o options) (decision, error) {
 	if err != nil {
 		return decision{}, err
 	}
+	if o["deployment"] == "in-place" && o["service"] == "" && (d.Status == relais.StatusReady || d.Status == relais.StatusNeedsReview) {
+		if err := r.retain(ctx, o, p, d); err != nil {
+			if ctx.Err() != nil {
+				return decision{}, ctx.Err()
+			}
+			return decision{}, errors.New("cannot retain predeployment measurement, check the installed lock and private cache")
+		}
+		d.RetainedAt = d.EvaluatedAt
+	}
 	return d, nil
 }
 
-func (r Runner) compare(o options) (decision, error) {
-	p, err := r.responsePolicy(o["policy"], true)
-	if err != nil {
-		return decision{}, err
-	}
+func (r Runner) compare(o options, p relais.Policy) (decision, error) {
+	var err error
 	d := decision{Baseline: "unmeasured", Coverage: []string{}}
 	incomplete := func(reason string) (decision, error) {
 		d.Coverage = append(d.Coverage, reason)
@@ -167,11 +179,19 @@ func (r Runner) compare(o options) (decision, error) {
 		d.Report = report
 		return d, err
 	}
-	base, err := lock(o["project"], p.Ecosystem)
-	if err != nil {
-		return incomplete("installed_lock_unavailable")
+	inPlace := o["deployment"] == "in-place"
+	restoring := inPlace && o["service"] != ""
+	if inPlace && (p.Name == "" || p.To == "") {
+		return decision{}, errors.New("in-place verification requires an exact target name, from and to")
 	}
-	d.BaseSHA256 = sas.Digest(base)
+	var base []byte
+	if !restoring {
+		base, err = lock(o["project"], p.Ecosystem)
+		if err != nil {
+			return incomplete("installed_lock_unavailable")
+		}
+		d.BaseSHA256 = sas.Digest(base)
+	}
 	head := base
 	if o["head"] != "" {
 		head, err = read(o["head"], maxLock, false)
@@ -182,14 +202,25 @@ func (r Runner) compare(o options) (decision, error) {
 		return incomplete("missing_candidate_lock")
 	}
 	d.HeadSHA256 = sas.Digest(head)
-	current, provenance, err := r.baseline(o, p.Ecosystem, base)
-	if current.SchemaVersion != 0 {
-		d.Resident = &current
+	var before beforeDeployment
+	if restoring {
+		var resident reuse.Resident
+		before, resident, err = r.restore(o, p, d.HeadSHA256)
+		if err != nil {
+			return incomplete(err.Error())
+		}
+		base = before.Lock
+		d.BaseSHA256, d.Baseline, d.Resident, d.RetainedAt = resident.LockSHA256, "retained", &resident, before.MeasuredAt
+	} else {
+		current, provenance, err := r.baseline(o, p.Ecosystem, base)
+		if current.SchemaVersion != 0 {
+			d.Resident = &current
+		}
+		if err != nil {
+			return incomplete(err.Error())
+		}
+		d.Baseline = provenance
 	}
-	if err != nil {
-		return incomplete(err.Error())
-	}
-	d.Baseline = provenance
 	if o["bundle"] == "" {
 		return incomplete("missing_sas_observation")
 	}
@@ -200,6 +231,14 @@ func (r Runner) compare(o options) (decision, error) {
 	d.KeyID, d.Snapshot = verified.KeyID(), verified.Digest()
 	if err := r.service(o, &p, d.HeadSHA256); err != nil {
 		return incomplete(err.Error())
+	}
+	if restoring {
+		if before.KeyID != d.KeyID {
+			return incomplete("predeployment_signer_mismatch")
+		}
+		if p.VerifiedAt < before.MeasuredAt {
+			return incomplete("smoke_before_predeployment_measurement")
+		}
 	}
 	now := r.Origin.Clock()
 	binding, err := verified.BindStaged(base, head, now, p.DisclosedAt, r.Blocked, o["archives"])

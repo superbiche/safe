@@ -145,7 +145,7 @@ safe audit sas verify --bundle <signed-observation> --trust <public.pem>
 safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>]
 safe audit relais inventory --project <dir> --ecosystem npm|composer
 safe audit relais select --project <dir> --policy <file> [--baseline <inventory>] [--bundle <file> --trust <public.pem>]
-safe audit relais plan --project <dir> --policy <file> [--head <lock>] [--baseline <inventory>] [--bundle <file> --trust <public.pem>] [--archives <composer-dir>] [--service <dir> --smoke <file>] [--events <file> [--mitigation <evidence>]]
+safe audit relais plan --project <dir> --policy <file> [--head <lock>] [--baseline <inventory>] [--bundle <file> --trust <public.pem>] [--archives <composer-dir>] [--service <dir> --smoke <file>] [--deployment in-place] [--events <file> [--mitigation <evidence>]]
 safe audit ioc <identifier> [--all | --machine <csv>]
 safe audit ioc --list <ioc.json> [--all | --machine <csv>]
 safe audit ioc --update [--since <duration>] [--all | --machine <csv>]

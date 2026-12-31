@@ -306,6 +306,35 @@ the deployment system. It must contain `schema_version` 1, `outcome` set to
 service tree and checks it against both the smoke result and the proposed
 lockfile. A version entered in a policy cannot close the response.
 
+### Verify an in-place deployment
+
+When the deployment overwrites the original tree, use `--deployment in-place`
+on both calls. Supply the original trusted `--baseline`, `--head` and an
+exact target. Keep the candidate lock and inventory outside the project.
+
+```bash
+comparison=(--deployment in-place --project /srv/app --policy policy.json
+  --baseline deployed.json --head candidate.lock --bundle snapshot.dsse.json
+  --trust /etc/sas/public.pem)
+safe audit relais plan "${comparison[@]}"
+# After the separately authorized deployment and smoke test
+safe audit relais plan "${comparison[@]}" --service /srv/app --smoke smoke.json
+```
+
+The first call still checks the installed tree. A ready plan or a plan
+awaiting script review records `baseline_retained_at`. Keep the private
+`relais/` directory under safe's local cache until verification. It holds
+the original lockfile and scope of the comparison. Never publish this
+directory. A review requirement remains in force.
+
+The second call requires the same machine, project path, effective policy,
+signer, candidate and original inventory. Recollect expired observations.
+Relais rechecks both locks against fresh evidence and reads the service
+tree at the original location. A missing record, a smoke test predating
+the original measurement or any subsequent drift keeps the response open.
+Without `--deployment in-place` the original installation must remain
+available and the observer saves no deployment records.
+
 ### Measure time to protection
 
 The `measurements` object reports elapsed seconds from the actual response

@@ -57,6 +57,7 @@ completes audit sas collect --socket || fail "completion omits sas collect --soc
 grep -qx prefetch <<<"$(completed audit sas collect --socket "")" || fail "completion omits sas collect --socket prefetch"
 completes audit relais select --policy || fail "completion omits relais select --policy"
 completes audit relais plan --mitigation || fail "completion omits relais plan --mitigation"
+grep -qx in-place <<<"$(completed audit relais plan --deployment "")" || fail "completion omits in-place deployments"
 completes audit relais plan --baseline || fail "completion omits relais plan --baseline"
 # Every option the help advertises must be offered: the help is the list, so a new flag that is not offered is seen.
 for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit machine-audit .*' | grep -oE -- '--[a-z-]+' | sort -u); do

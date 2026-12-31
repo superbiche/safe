@@ -254,13 +254,13 @@ func TestMeasureTrustedResponseWhileWaitingForTheFix(t *testing.T) {
 		t.Fatal("wrong timeline", m)
 	}
 	e.write("mitigation.log", "different")
-	if _, err := e.runner.plan(e.args); err == nil {
+	if _, err := e.runner.plan(t.Context(), e.args); err == nil {
 		t.Fatal("counted an unverified mitigation")
 	}
 	e.write("mitigation.log", "passed")
 	events.BaseSHA256 = strings.Repeat("a", 64)
 	e.write("events.json", events)
-	if _, err := e.runner.plan(e.args); err == nil {
+	if _, err := e.runner.plan(t.Context(), e.args); err == nil {
 		t.Fatal("accepted a different incident")
 	}
 }

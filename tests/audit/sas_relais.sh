@@ -110,11 +110,21 @@ relais plan "${comparison[@]}" --archives archives > plan.json
 jq -e '.authority=="none" and .status=="ready" and .state=="open" and .observer_prompts==0 and .exception.status=="eligible" and .staged_occurrences==2' plan.json >/dev/null
 echo "ok - early proposal after checking the actual staged archives, with no install authority"
 
+cp -R 1.0.0 active
+inplace=(--project active --baseline 1.0.0.inventory "${trust[@]}" --policy policy.json --head 1.1.0/composer.lock --archives archives --deployment in-place)
+relais plan "${inplace[@]}" > before.json
+jq -e '.status=="ready" and .baseline_retained_at!=null' before.json >/dev/null
 jq '{schema_version:1,outcome:"passed",verified_at:(now|todateiso8601),inventory:.}' 1.1.0.inventory > smoke.json
 service=("${comparison[@]}" --archives archives --service 1.1.0 --smoke smoke.json)
 relais plan "${service[@]}" > live.json
 jq -e '.status=="effective" and .state=="closed" and .measurements.final_fix_seconds>=60' live.json >/dev/null
+cp -R 1.1.0/. active/
+relais plan "${inplace[@]}" --service active --smoke smoke.json > after.json
+jq -e --slurpfile before before.json '.status=="effective" and .state=="closed" and .baseline=="retained" and
+    .baseline_retained_at==$before[0].baseline_retained_at and .base_sha256==$before[0].base_sha256' after.json >/dev/null
+echo "ok - measured before deployment, verified on the same path after the update"
 printf 'drift\n' >> 1.1.0/vendor/fixture/lib/fixture.txt
 relais plan "${service[@]}" > drift.json
-jq -e '.status=="incomplete" and .state=="open" and .measurements.final_fix_seconds==null' drift.json >/dev/null
+jq -e '.status=="incomplete" and .state=="open" and .measurements.final_fix_seconds==null and
+    (.reasons|index("service_inventory_mismatch"))' drift.json >/dev/null
 echo "ok - the service must still match the exact tested installation"

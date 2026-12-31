@@ -32,27 +32,36 @@ func storeBundle(ctx context.Context, dir string, signed []byte, s sas.Snapshot)
 	bad := errors.New("cannot store the signed result, check the private directory and existing file")
 	digest := sas.Digest(signed)
 	name := digest + ".dsse.json"
+	err = publishFile(ctx, root, signed, func(tmp string) error {
+		return root.Link(tmp, name)
+	})
+	if err != nil && !(errors.Is(err, os.ErrExist) && sameBundle(root, name, signed)) {
+		if ctx.Err() != nil {
+			return zero, ctx.Err()
+		}
+		return zero, bad
+	}
+	return publication{SchemaVersion: sas.Schema, File: name, BundleSHA256: digest, ExpiresAt: s.ExpiresAt, ReleaseCounts: s.Counts()}, nil
+}
+
+// Keep the temporary file and the final link or rename under one open root.
+func publishFile(ctx context.Context, root *os.Root, content []byte, commit func(string) error) error {
 	tmp := ".partial-" + rand.Text()
 	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return zero, bad
+		return err
 	}
 	defer root.Remove(tmp)
-	if _, err = f.Write(signed); err == nil {
+	if _, err = f.Write(content); err == nil {
 		err = f.Sync()
 	}
-	if closeErr := f.Close(); err != nil || closeErr != nil {
-		return zero, bad
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
 	}
 	if err = ctx.Err(); err != nil {
-		return zero, err
+		return err
 	}
-	if err = root.Link(tmp, name); err != nil {
-		if !errors.Is(err, os.ErrExist) || !sameBundle(root, name, signed) {
-			return zero, bad
-		}
-	}
-	return publication{SchemaVersion: sas.Schema, File: name, BundleSHA256: digest, ExpiresAt: s.ExpiresAt, ReleaseCounts: s.Counts()}, nil
+	return commit(tmp)
 }
 
 // Re-signing identical input is idempotent. A collision, link or incomplete

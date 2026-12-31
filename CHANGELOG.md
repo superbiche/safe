@@ -10,6 +10,9 @@
   `--out-dir` retains separate snapshots even during an outage. Relais
   can prepare a local public watch draft from both lockfiles and keeps
   mitigation open when the advisory is still missing at disclosure.
+- For in-place deployments, `safe audit relais plan --deployment in-place`
+  can retain the measured baseline and original lock privately on the
+  same machine. Verification still requires the live tree and smoke test.
 
 - Composer update advice now puts the exact version on each operand so
   the gate recognizes the named security fix when the command is retried.

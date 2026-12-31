@@ -45,6 +45,7 @@ const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosyst
            [--bundle <signed.json> --trust <trusted-public.pem>]
            [--archives <local-composer-dir>]
            [--service <deployed-dir> --smoke <trusted-smoke.json>]
+           [--deployment in-place]
            [--events <response.json> [--mitigation <evidence-file>]]
 
 Offline observation only. Retain the inventory with the deployment record.
@@ -276,7 +277,7 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 	case "relais select", "relais plan":
 		optional := "baseline bundle trust"
 		if command == "relais plan" {
-			optional += " head service smoke archives events mitigation"
+			optional += " head service smoke archives events mitigation deployment"
 		}
 		o, err := parse(args, "project policy", optional)
 		if err != nil {
@@ -288,10 +289,13 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		if o["mitigation"] != "" && o["events"] == "" {
 			return nil, errors.New("provide a trusted event record with mitigation evidence")
 		}
+		if mode := o["deployment"]; mode != "" && (mode != "in-place" || o["baseline"] == "" || o["head"] == "") {
+			return nil, errors.New("use --deployment in-place with an explicit baseline and candidate lock")
+		}
 		if command == "relais select" {
 			return r.selectVersions(o)
 		}
-		return r.plan(o)
+		return r.plan(ctx, o)
 	}
 	return nil, errors.New("unknown subcommand")
 }
