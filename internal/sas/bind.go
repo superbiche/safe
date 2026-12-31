@@ -65,6 +65,7 @@ func (v Verified) BindDeployment(base, head []byte, now time.Time, disclosedAt s
 	}
 	s := v.snapshot
 	byID := map[projectlane.Identity]Result{}
+	aliases := s.aliases()
 	for _, r := range s.Results {
 		if a := r.Artifact; a != nil {
 			byID[projectlane.Identity{Name: a.Name, Version: a.Version}] = r
@@ -129,16 +130,11 @@ func (v Verified) BindDeployment(base, head []byte, now time.Time, disclosedAt s
 			if seen[key] {
 				continue
 			}
-			local, err := blocked(s.Ecosystem, entry.Name)
+			local, err := checkLocalBlocks(blocked, s.Ecosystem, key, aliases)
 			if err != nil {
 				return Binding{}, errors.New("local_blocklist_unreadable")
 			}
-			id := r.Reading()
-			if local {
-				id.Signals.Blocklist.Matched = true
-				id.Signals.Blocklist.Reasons = append([]string{"local_blocklist"}, id.Signals.Blocklist.Reasons...)
-			}
-			ev.Identities = append(ev.Identities, id)
+			ev.Identities = append(ev.Identities, r.LocalReading(local))
 			seen[key] = true
 		}
 	}
@@ -174,13 +170,16 @@ type Report struct {
 }
 
 type Candidate struct {
-	Name         string   `json:"name"`
-	Version      string   `json:"version,omitempty"`
-	EligibleAt   string   `json:"normal_age_at,omitempty"`
-	Checks       string   `json:"checks"`
-	LocalBlock   bool     `json:"local_block"`
-	HasFindings  bool     `json:"has_findings"`
-	CoverageGaps []string `json:"coverage_gaps"`
+	Name          string    `json:"name"`
+	Version       string    `json:"version,omitempty"`
+	NPMOptionalOf string    `json:"npm_optional_of,omitempty"`
+	NPMInstallAs  string    `json:"npm_install_as,omitempty"`
+	NPMGroup      *NPMGroup `json:"npm_group,omitempty"`
+	EligibleAt    string    `json:"normal_age_at,omitempty"`
+	Checks        string    `json:"checks"`
+	LocalBlock    bool      `json:"local_block"`
+	HasFindings   bool      `json:"has_findings"`
+	CoverageGaps  []string  `json:"coverage_gaps"`
 }
 
 func (v Verified) Report(policy projectlane.ReleasePolicy, blocked LocalBlock) (Report, error) {
@@ -198,10 +197,14 @@ func (v Verified) Report(policy projectlane.ReleasePolicy, blocked LocalBlock) (
 		return Report{}, err
 	}
 	report.ReleaseCounts = v.snapshot.Counts()
+	aliases := v.snapshot.aliases()
 	for _, r := range v.snapshot.Results {
 		c := Candidate{Name: r.Request.Name, Version: r.Request.Version, Checks: r.Gap, CoverageGaps: []string{r.Gap}}
+		if r.Request.NPMOptionalOf != "" {
+			c.NPMOptionalOf, c.NPMInstallAs, c.Version = r.Request.NPMOptionalOf, r.Request.installKey(), r.NPMOptionalVersion
+		}
 		if a := r.Artifact; a != nil {
-			local, err := blocked(a.Ecosystem, a.Name)
+			local, err := checkLocalBlocks(blocked, a.Ecosystem, releaseID(a), aliases)
 			if err != nil {
 				return Report{}, errors.New("local_blocklist_unreadable")
 			}
@@ -213,6 +216,7 @@ func (v Verified) Report(policy projectlane.ReleasePolicy, blocked LocalBlock) (
 		}
 		report.Candidates = append(report.Candidates, c)
 	}
+	report.summarizeOptionals()
 	return report, nil
 }
 

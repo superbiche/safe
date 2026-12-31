@@ -675,7 +675,10 @@ func stringList(raw json.RawMessage) []string {
 // of which names it matches. A constraint that cannot be read matches (nothing
 // is deselected on a constraint the verifier does not understand).
 func constraintMatches(raw json.RawMessage, value string) bool {
-	list := stringList(raw)
+	return constraintListMatches(stringList(raw), value)
+}
+
+func constraintListMatches(list []string, value string) bool {
 	if len(list) == 0 || len(list) == 1 && list[0] == "any" {
 		return true
 	}

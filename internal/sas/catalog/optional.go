@@ -22,9 +22,24 @@ type NPMOptional struct {
 	As   string
 }
 
-// npmOptionalVersions reads the exact version a release pins for each requested
-// companion. raw is the whole version manifest, already accepted by
-// parseManifest for the release asked. The answer has one element per request,
+func (r NPMOptional) key() string {
+	if r.As != "" {
+		return r.As
+	}
+	return r.Name
+}
+
+// Read the section from the same strictly decoded object as the archive
+// metadata. A second spelling makes the whole section ambiguous.
+func optionalSection(root map[string]json.RawMessage) json.RawMessage {
+	if strictjson.RejectVariants(root, "optionalDependencies") != nil {
+		return nil
+	}
+	return root["optionalDependencies"]
+}
+
+// optionalPins reads the exact version a release pins for each requested
+// companion. The answer has one element per request,
 // in order: the exact version, or "" when the manifest does not pin that
 // companion. One refused companion does not affect the others.
 //
@@ -34,33 +49,41 @@ type NPMOptional struct {
 // with a second spelling (another case) is ambiguous and refused. Only
 // optionalDependencies is read, and only for the companions requested: nothing
 // is discovered.
-func npmOptionalVersions(raw []byte, requests []NPMOptional) []string {
+func optionalPins(raw json.RawMessage, requests []NPMOptional) []string {
 	versions := make([]string, len(requests))
-	root, err := strictjson.ParseObject(raw)
-	if err != nil || strictjson.RejectVariants(root, "optionalDependencies") != nil {
+	var optional map[string]json.RawMessage
+	if json.Unmarshal(raw, &optional) != nil {
 		return versions
 	}
-	var optional map[string]json.RawMessage
-	if json.Unmarshal(root["optionalDependencies"], &optional) != nil {
-		return versions
+	// Count variants in one pass. A registry can return many more
+	// unrelated keys than the watch requested.
+	spellings := make(map[string]int, len(requests))
+	for _, r := range requests {
+		spellings[strictjson.FoldName(r.key())] = 0
+	}
+	for name := range optional {
+		folded := strictjson.FoldName(name)
+		if _, ok := spellings[folded]; ok {
+			spellings[folded]++
+		}
 	}
 	for i, request := range requests {
-		versions[i] = npmOptionalVersion(optional, request)
+		key := request.key()
+		if spellings[strictjson.FoldName(key)] == 1 {
+			versions[i] = npmOptionalVersion(optional[key], request)
+		}
 	}
 	return versions
 }
 
-func npmOptionalVersion(optional map[string]json.RawMessage, request NPMOptional) string {
-	key := request.As
-	if key == "" {
-		key = request.Name
-	}
+func npmOptionalVersion(raw json.RawMessage, request NPMOptional) string {
+	key := request.key()
 	eco, ok := projectlane.EcosystemOf(ecosystemNPM)
-	if !ok || !eco.ValidName(request.Name) || !eco.ValidName(key) || strictjson.RejectVariants(optional, key) != nil {
+	if !ok || !eco.ValidName(request.Name) || !eco.ValidName(key) {
 		return ""
 	}
 	var spec string
-	if json.Unmarshal(optional[key], &spec) != nil {
+	if json.Unmarshal(raw, &spec) != nil {
 		return ""
 	}
 	version, aliased := strings.CutPrefix(spec, "npm:"+request.Name+"@")

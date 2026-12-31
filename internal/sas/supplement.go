@@ -48,6 +48,7 @@ func (o Origin) Supplement(ctx context.Context, w Watch, s Snapshot, checks Loca
 	if err := checks.apply(run, w.Ecosystem, batch, readings); err != nil {
 		return Snapshot{}, err
 	}
+	s.checkAliasBlocks(checks.Blocked, indices, readings)
 	if err := run.Err(); err != nil {
 		return Snapshot{}, err
 	}

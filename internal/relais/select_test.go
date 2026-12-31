@@ -43,7 +43,7 @@ func TestPreselectionChecksTheScopedFixBeforeAgeFiltering(t *testing.T) {
 			s := fixScenario()
 			old, next := s.readings["demo-child@2.0.0"], s.readings["demo-child@2.0.1"]
 			tc.edit(&s.policy, next)
-			result, err := Screen(s.policy, instant(t, testNow), *old, *next, false)
+			result, err := Screen(s.policy, instant(t, testNow), *old, *next, SelectionChecks{})
 			if err != nil || result.Status != tc.want || result.NormalAgeAt != "2026-01-15T00:00:00Z" || !result.BeforeCooldown {
 				t.Fatal(result, err)
 			}
@@ -60,4 +60,37 @@ func TestAgeDoesNotTurnAnAffectedReleaseIntoAFix(t *testing.T) {
 	}
 	has(t, "removal", d.Prepared.Reasons, "candidate_still_affected")
 	eq(t, "mitigate while candidate remains affected", d.Mitigation.Status, MitigationRecommended)
+}
+
+func TestPreselectionChecksWatchedExecutables(t *testing.T) {
+	for _, test := range []struct{ label, want string }{
+		{"same advisory", StatusUnavailable}, {"new advisory on alias", StatusBlocked},
+		{"malware", StatusBlocked}, {"missing", StatusIncomplete}, {"young", StatusWaiting}, {"immediate", NeedsDelta},
+	} {
+		t.Run(test.label, func(t *testing.T) {
+			s := fixScenario()
+			old := s.readings["demo-child@2.0.0"]
+			next := s.reading("demo-child@2.0.1", oldPub)
+			exe := s.reading("demo-child@2.0.1-linux-x64", youngPub)
+			switch test.label {
+			case "same advisory":
+				exe.Signals.Grype.Advisories = []cidelta.AdvisoryHit{hit(aliasID, "critical")}
+			case "new advisory on alias":
+				exe.Signals.OSV.Advisories = []cidelta.AdvisoryHit{hit("DEMO-new", "high")}
+			case "malware":
+				exe.Signals.OSV.Advisories = []cidelta.AdvisoryHit{{ID: "MAL-2026-1", Severity: "critical", Malware: true, Aliases: []string{}}}
+			case "missing":
+				exe.Signals.Socket = cidelta.SocketSignal{Status: "missing", Reason: "cache miss", Finding: "none", Reasons: []string{}}
+			case "young":
+				s.policy.Enforce = true
+			case "immediate":
+				s.policy.Tier, s.policy.ExposureAt, s.policy.DisclosedAt = TierImmediate, "", "2026-01-08T01:00:00Z"
+			}
+			checks := SelectionChecks{Companions: []cidelta.IdentityReading{*exe}}
+			result, err := Screen(s.policy, instant(t, testNow), *old, *next, checks)
+			if err != nil || result.Status != test.want || !result.BeforeCooldown || result.NormalAgeAt != "2026-01-15T00:00:00Z" {
+				t.Fatal(result, err)
+			}
+		})
+	}
 }

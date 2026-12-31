@@ -38,10 +38,47 @@ type selection struct {
 
 type candidate struct {
 	relais.Screening
-	Version     string `json:"version"`
-	Source      string `json:"source"`
-	SHA256      string `json:"sha256"`
-	PublishedAt string `json:"published_at"`
+	NPMGroup    *sas.NPMGroup `json:"npm_group,omitempty"`
+	Version     string        `json:"version"`
+	Source      string        `json:"source"`
+	SHA256      string        `json:"sha256"`
+	PublishedAt string        `json:"published_at"`
+}
+
+// A release can be listed twice, once on its own and once under an
+// installation alias. Never offer the executable in place of its launcher.
+func payloadVersions(feed sas.Report, groups map[int][]int, name string) map[string]bool {
+	versions := make(map[string]bool)
+	for root, members := range groups {
+		if feed.Snapshot.Results[root].Request.Name != name {
+			continue
+		}
+		for _, i := range members {
+			r := feed.Snapshot.Results[i]
+			if r.Request.Name == name && r.NPMOptionalVersion != "" {
+				versions[r.NPMOptionalVersion] = true
+			}
+		}
+	}
+	return versions
+}
+
+func companionChecks(feed sas.Report, members []int, disabled bool, old, next *sas.Artifact) relais.SelectionChecks {
+	checks := relais.SelectionChecks{SocketDisabled: disabled}
+	seen := map[projectlane.Identity]bool{{Name: old.Name, Version: old.Version}: true, {Name: next.Name, Version: next.Version}: true}
+	for _, i := range members {
+		r := feed.Snapshot.Results[i]
+		if r.Artifact == nil {
+			checks.MissingCompanion = true
+			continue
+		}
+		key := projectlane.Identity{Name: r.Artifact.Name, Version: r.Artifact.Version}
+		if !seen[key] {
+			checks.Companions = append(checks.Companions, r.LocalReading(feed.Candidates[i].LocalBlock))
+			seen[key] = true
+		}
+	}
+	return checks
 }
 
 func (r Runner) selectVersions(ctx context.Context, o options) (selection, error) {
@@ -114,9 +151,14 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 	if feed.Snapshot.Ecosystem != p.Ecosystem {
 		return stop("policy_ecosystem_mismatch")
 	}
+	groups := feed.Snapshot.OptionalPackages()
+	payloads := payloadVersions(feed, groups, p.Name)
+	isLauncher := func(r sas.Result) bool {
+		return r.Request.Name == p.Name && r.Request.NPMOptionalOf == "" && (r.Artifact == nil || !payloads[r.Artifact.Version])
+	}
 	var old sas.Result
 	for i, result := range feed.Snapshot.Results {
-		if result.Request.Name != p.Name {
+		if !isLauncher(result) {
 			continue
 		}
 		if feed.Candidates[i].LocalBlock {
@@ -161,8 +203,8 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 		}
 	}
 	seen := map[string]bool{}
-	for _, result := range feed.Snapshot.Results {
-		if result.Request.Name != p.Name {
+	for i, result := range feed.Snapshot.Results {
+		if !isLauncher(result) {
 			continue
 		}
 		a := result.Artifact
@@ -176,11 +218,12 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 			continue
 		}
 		seen[a.Version] = true
-		assessment, err := relais.Screen(p, now, old.Reading(), result.Reading(), disabled)
+		checks := companionChecks(feed, groups[i], disabled, old.Artifact, a)
+		assessment, err := relais.Screen(p, now, old.Reading(), result.Reading(), checks)
 		if err != nil {
 			return selection{}, err
 		}
-		out.Candidates = append(out.Candidates, candidate{Screening: assessment, Version: a.Version, Source: a.Source, SHA256: a.SHA256, PublishedAt: a.PublishedAt})
+		out.Candidates = append(out.Candidates, candidate{Screening: assessment, NPMGroup: feed.Candidates[i].NPMGroup, Version: a.Version, Source: a.Source, SHA256: a.SHA256, PublishedAt: a.PublishedAt})
 	}
 	if len(out.Candidates) == 0 {
 		return stop("no_fix_candidate")

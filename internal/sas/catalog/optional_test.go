@@ -4,7 +4,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/strictjson"
 )
+
+func npmOptionalVersions(raw []byte, requests []NPMOptional) []string {
+	root, _ := strictjson.ParseObject(raw)
+	return optionalPins(optionalSection(root), requests)
+}
 
 const (
 	codexName    = "@openai/codex"
@@ -23,7 +30,7 @@ const codexManifest = `{
 }`
 
 func TestNPMOptionalVersionsCodexAlias(t *testing.T) {
-	if _, err := parseManifest([]byte(codexManifest)); err != nil {
+	if _, err := parseManifest([]byte(codexManifest), "linux/amd64"); err != nil {
 		t.Fatal(err)
 	}
 	got := npmOptionalVersions([]byte(codexManifest), []NPMOptional{
@@ -114,6 +121,7 @@ func TestNPMOptionalVersionsRefusedValues(t *testing.T) {
 
 func TestNPMOptionalVersionsRefusedDocuments(t *testing.T) {
 	for _, raw := range []string{
+		`{"optionalDependencies":{"pkg":"1.0.0","pKg":"2.0.0"}}`,
 		``, `null`, `[]`, `"1.0.0"`, `{}`, `{`,
 		`{"optionalDependencies": null}`,
 		`{"optionalDependencies": []}`,

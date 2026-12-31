@@ -38,7 +38,8 @@ The capability response has four groups.
 - `top_level` includes package-audit, repo-audit, machine-audit, tools-scan, diff, status, sas and relais.
 - `ioc` covers lookup, list scanning and updates.
 - `setup` covers machine setup and scanner bundle creation.
-- `sas` includes `supplement` on hosts that can complete a collector's observation.
+- `sas` includes `supplement` on hosts that can complete a collector's
+  observation and `npm-optionals` for watches with explicit platform packages.
 
 ## Public qualification and local maintenance
 

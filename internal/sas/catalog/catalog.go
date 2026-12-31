@@ -91,6 +91,8 @@ var (
 	// (no eligible stable release, a deprecated version, an unsupported source
 	// or digest kind).
 	ErrUnsupported = errors.New("release not supported by the collector")
+	// ErrPlatform: a watched executable's target cannot be established.
+	ErrPlatform = errors.New("npm target platform unverified")
 	// ErrIntegrity: the bytes served do not match the digest the registry declares.
 	ErrIntegrity = errors.New("archive integrity mismatch")
 )
@@ -101,6 +103,9 @@ type Request struct {
 	Ecosystem string
 	Name      string
 	Version   string
+	// NPMPlatform constrains an explicitly watched launcher or companion.
+	// Ordinary archive collection is independent of the target.
+	NPMPlatform string
 }
 
 // Release is what the public registry publishes for one exact release.
@@ -131,6 +136,28 @@ type collector struct {
 	meta    *http.Client
 	archive *http.Client
 	stage   io.Writer
+	npmPins func(json.RawMessage)
+}
+
+// LookupNPMOptionals reads approved optional dependency specs from the same
+// version manifest used to check the parent tarball. Empty entries mean no
+// exact pin for that registry name and install key. The caller still has to
+// collect and verify each such archive independently.
+func LookupNPMOptionals(ctx context.Context, req Request, now time.Time, requested []NPMOptional) (Release, []string, error) {
+	c := newCollector(nil)
+	defer c.meta.CloseIdleConnections()
+	defer c.archive.CloseIdleConnections()
+	return c.withOptionals(ctx, req, now, requested)
+}
+
+func (c collector) withOptionals(ctx context.Context, req Request, now time.Time, requested []NPMOptional) (Release, []string, error) {
+	if req.Ecosystem != ecosystemNPM {
+		return Release{}, nil, ErrRequest
+	}
+	var pins []string
+	c.npmPins = func(raw json.RawMessage) { pins = optionalPins(raw, requested) }
+	release, err := c.lookup(ctx, req, now)
+	return release, pins, err
 }
 
 // newCollector builds the clients over transport, nil for the default one: no
@@ -249,7 +276,7 @@ func (c collector) npm(ctx context.Context, eco projectlane.Ecosystem, req Reque
 	if err != nil {
 		return Release{}, err
 	}
-	manifest, err := parseManifest(raw)
+	manifest, err := parseManifest(raw, req.NPMPlatform)
 	if err != nil {
 		return Release{}, err
 	}
@@ -278,6 +305,9 @@ func (c collector) npm(ctx context.Context, eco projectlane.Ecosystem, req Reque
 	if manifest.Dist.Shasum != "" && hex.EncodeToString(sums.sha1) != manifest.Dist.Shasum {
 		return Release{}, fail(ErrIntegrity, "the tarball's sha1 differs from the registry's shasum")
 	}
+	if c.npmPins != nil {
+		c.npmPins(manifest.optional)
+	}
 	return Release{
 		Ecosystem: ecosystemNPM, Name: req.Name, Version: version, Source: tarball,
 		Integrity:   "sha512-" + base64.StdEncoding.EncodeToString(want),
@@ -287,9 +317,10 @@ func (c collector) npm(ctx context.Context, eco projectlane.Ecosystem, req Reque
 }
 
 type npmManifest struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Dist    struct {
+	optional json.RawMessage
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	Dist     struct {
 		Tarball   string `json:"tarball"`
 		Integrity string `json:"integrity"`
 		Shasum    string `json:"shasum"`
@@ -297,7 +328,7 @@ type npmManifest struct {
 }
 
 // parseManifest reads a version manifest, whose member names are exact.
-func parseManifest(raw []byte) (npmManifest, error) {
+func parseManifest(raw []byte, platform string) (npmManifest, error) {
 	var manifest npmManifest
 	var dist map[string]json.RawMessage
 	root, err := strictjson.ParseObject(raw)
@@ -307,6 +338,11 @@ func parseManifest(raw []byte) (npmManifest, error) {
 		json.Unmarshal(raw, &manifest) != nil {
 		return npmManifest{}, fail(ErrMetadata, "the npm version manifest is not one complete document")
 	}
+	if platform != "" && (strictjson.RejectVariants(root, "os", "cpu", "libc") != nil ||
+		!projectlane.NPMPlatformMatches(platform, root["os"], root["cpu"], root["libc"])) {
+		return npmManifest{}, ErrPlatform
+	}
+	manifest.optional = optionalSection(root)
 	return manifest, nil
 }
 

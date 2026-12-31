@@ -1,10 +1,15 @@
 package maintenance
 
 import (
+	"context"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/superbiche/safe/internal/relais"
+	"github.com/superbiche/safe/internal/sas"
+	"github.com/superbiche/safe/internal/sas/catalog"
 )
 
 func (e *example) selectCandidates() selection {
@@ -55,6 +60,63 @@ func TestSelectionRemainsOpenOnGaps(t *testing.T) {
 			d := e.selectCandidates()
 			if len(d.Candidates) != 0 || d.Mitigation != relais.MitigationRecommended || len(d.Reasons) != 1 || d.Reasons[0] != reason {
 				t.Fatal(d)
+			}
+		})
+	}
+}
+
+func TestLauncherSelectionNeverOffersThePlatformBinary(t *testing.T) {
+	for _, test := range []struct{ label, want, reason string }{
+		{"observed", relais.NeedsDelta, "verify_complete_delta"},
+		{"late", relais.StatusIncomplete, "optional_package_incomplete"},
+		{"blocked", relais.StatusBlocked, "blocklist_match_in_evidence"},
+		{"local", relais.StatusBlocked, "blocklist_match_in_evidence"},
+	} {
+		t.Run(test.label, func(t *testing.T) {
+			e := setup(t)
+			delete(e.policy, "to")
+			delete(e.policy, "scripts")
+			const binary = "1.1.0-linux-x64"
+			public := []sas.Target{
+				{Name: "fix", Version: "1.0.0"}, {Name: "fix", Version: "1.1.0"}, {Name: "fix", Priority: true},
+				{Name: "fix", NPMOptionalOf: "fix", NPMInstallAs: "payload"},
+			}
+			if test.label != "late" {
+				public = append(public, sas.Target{Name: "fix", Version: binary})
+			}
+			o := &e.runner.Origin
+			lookup := o.Lookup
+			o.LookupOptionals = func(ctx context.Context, r sas.Target, _ []catalog.NPMOptional, now time.Time) (sas.Artifact, []string, error) {
+				a, err := lookup(ctx, "npm", r, now)
+				return a, []string{binary}, err
+			}
+			o.AliasBlocked = func(_, name string) (bool, error) { return name == "payload" && test.label == "blocked", nil }
+			o.Lookup = func(ctx context.Context, eco string, r sas.Target, now time.Time) (sas.Artifact, error) {
+				if r.Version == binary && test.label == "late" {
+					return sas.Artifact{}, catalog.ErrUnlisted
+				}
+				a, err := lookup(ctx, eco, r, now)
+				if r.Version == binary {
+					a.PublishedAt = "2026-12-30T09:49:00Z"
+				}
+				return a, err
+			}
+			watch := sas.Watch{SchemaVersion: 1, Ecosystem: "npm", Platform: runtime.GOOS + "/" + runtime.GOARCH, Public: public}
+			w := e.write("public.json", watch)
+			obs := e.run("sas collect", "--watch", w).(sas.Snapshot)
+			e.args["bundle"] = e.write("new.json", e.run("sas sign", "--watch", w, "--input", e.write("obs.json", obs), "--key", e.dir+"/keys/private.pem"))
+			if test.label == "local" {
+				e.runner.Blocked = func(_, name string) (bool, error) { return name == "payload", nil }
+			}
+			d := e.selectCandidates()
+			if len(d.Candidates) != 1 || d.Candidates[0].Version != "1.1.0" || d.Candidates[0].Status != test.want || !slices.Contains(d.Candidates[0].Reasons, test.reason) {
+				t.Fatalf("wrong replacement or lost platform checks: %+v", d)
+			}
+			c := d.Candidates[0]
+			if c.NPMGroup == nil || c.NPMGroup.NormalAgeAt != c.NormalAgeAt ||
+				test.label == "late" && c.NormalAgeAt != "" ||
+				test.label != "late" && c.NormalAgeAt != "2027-01-06T09:49:00Z" {
+				t.Fatal("age does not cover the requested releases", c)
 			}
 		})
 	}

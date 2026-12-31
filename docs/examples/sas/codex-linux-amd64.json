@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "platform": "linux/amd64",
+  "ecosystem": "npm",
+  "public": [
+    {"name": "@openai/codex", "priority": true},
+    {
+      "name": "@openai/codex",
+      "npm_optional_of": "@openai/codex",
+      "npm_install_as": "@openai/codex-linux-x64"
+    }
+  ]
+}
