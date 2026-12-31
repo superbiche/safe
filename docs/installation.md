@@ -1,9 +1,10 @@
 # Installation
 
-You need Bash 5+ and a local Go toolchain that satisfies the checkout's
-[go.mod](../go.mod). The installer builds one static program, offline: it
-downloads neither a module nor a newer compiler. For the npm project lane, use
-npm 11.17.0 or newer and check readiness with `safe doctor`.
+You need Bash 5+ and a local Go toolchain that meets the version in the
+`go` directive of `go.mod` at the root of your checkout. The installer
+builds one static program offline without downloading modules or a
+newer compiler. For the npm project lane, use npm 11.17.0 or newer and
+check readiness with `safe doctor`.
 
 Inspect and scan the checkout before running the installer.
 
