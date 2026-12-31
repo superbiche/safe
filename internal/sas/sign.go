@@ -122,8 +122,9 @@ func Sign(s Snapshot, w Watch, privatePEM []byte, now time.Time, public Public) 
 	return raw, nil
 }
 
-// Verified is produced only by Verify. No consumer should treat an unsigned
-// observation (including a re-encoded human-readable report) as evidence.
+// Verified is produced only by Verify and Newest, after every check.
+// No consumer should treat an unsigned observation (including a re-encoded
+// human-readable report) as evidence.
 type Verified struct {
 	snapshot Snapshot
 	digest   string
@@ -133,21 +134,32 @@ type Verified struct {
 func (v Verified) Digest() string { return v.digest }
 func (v Verified) KeyID() string  { return v.keyID }
 
-func Verify(raw []byte, key ed25519.PublicKey, platform string, now time.Time, public Public) (Verified, error) {
+// authenticate checks the signer, the signature and the canonical payload
+// only. Its snapshot can be expired, protected or under an unknown policy and
+// is never evidence before Validate.
+func authenticate(raw []byte, key ed25519.PublicKey) (Snapshot, string, error) {
 	var e envelope
 	invalid := errors.New("unverified Sas envelope or unexpected signer")
 	if len(key) != ed25519.PublicKeySize || Decode(raw, &e) != nil || e.Type != payloadType || len(e.Signatures) != 1 || e.Signatures[0].ID != Digest(key) {
-		return Verified{}, invalid
+		return Snapshot{}, "", invalid
 	}
 	body, err := base64.StdEncoding.Strict().DecodeString(e.Payload)
 	if err != nil || base64.StdEncoding.EncodeToString(body) != e.Payload {
-		return Verified{}, invalid
+		return Snapshot{}, "", invalid
 	}
 	sig, err := base64.StdEncoding.Strict().DecodeString(e.Signatures[0].Value)
 	if err != nil || base64.StdEncoding.EncodeToString(sig) != e.Signatures[0].Value || !ed25519.Verify(key, pae(e.Type, body), sig) {
-		return Verified{}, invalid
+		return Snapshot{}, "", invalid
 	}
 	s, err := parseCanonical(body)
+	if err != nil {
+		return Snapshot{}, "", err
+	}
+	return s, Digest(body), nil
+}
+
+func Verify(raw []byte, key ed25519.PublicKey, platform string, now time.Time, public Public) (Verified, error) {
+	s, digest, err := authenticate(raw, key)
 	if err != nil {
 		return Verified{}, err
 	}
@@ -157,5 +169,5 @@ func Verify(raw []byte, key ed25519.PublicKey, platform string, now time.Time, p
 	if err := s.Validate(now, public); err != nil {
 		return Verified{}, err
 	}
-	return Verified{snapshot: s, digest: Digest(body), keyID: e.Signatures[0].ID}, nil
+	return Verified{snapshot: s, digest: digest, keyID: Digest(key)}, nil
 }
