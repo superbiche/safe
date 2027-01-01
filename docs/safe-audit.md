@@ -46,6 +46,8 @@ The capability response has five groups.
   `packagist` adds an optional Composer advisory source.
 - `relais` includes `compare` for local comparisons of installed Composer
   files with signed archives in projects with partial public coverage.
+  `campaign` selects exact Composer and npm versions for maintenance
+  and rechecks the resolved project.
 
 ## Public qualification and local maintenance
 

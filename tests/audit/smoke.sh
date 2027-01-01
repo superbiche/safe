@@ -34,6 +34,7 @@ pass "the installer and the uninstaller are valid Bash"
 
 help_output="$("$SAFE_AUDIT" --help)"
 grep -q 'safe audit capabilities \[--json\]' <<<"$help_output" || fail "help omits capabilities"
+grep -Fq 'safe audit relais <inventory|watch|select|compare|campaign|plan> --help' <<<"$help_output" || fail "help omits a Relais subcommand"
 grep -q 'safe audit machine-audit \[--verbose\]' <<<"$help_output" || fail "help omits machine-audit --verbose"
 grep -q '\[--deps-only | --full\]' <<<"$help_output" || fail "help omits scan mode options"
 grep -q '\[--no-cache\]' <<<"$help_output" || fail "help omits scan --no-cache"

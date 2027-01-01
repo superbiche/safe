@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.4.0 - 2027-01-01
+
 - Added `safe audit relais campaign` to choose exact Composer and npm
   upgrades before a resolver filters releases by age. It checks project
   and parent constraints, can prepare exact pin edits for a Renovate lookup and
