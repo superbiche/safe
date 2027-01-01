@@ -7,6 +7,20 @@ import (
 	"github.com/superbiche/safe/internal/wrapper"
 )
 
+func TestManagerCheckSettingIsRunnerOnly(t *testing.T) {
+	if p := Dispatch("safe-run", []string{"--manager-checks", "warn"}); p.Action != "manager-checks" || p.Startup != "defer" {
+		t.Fatal(p)
+	}
+	for _, name := range []string{"npx", "bunx", "uvx"} {
+		if p := Dispatch(name, []string{"--manager-checks", "warn"}); p.Action == "manager-checks" {
+			t.Fatal(p)
+		}
+	}
+	if p := Dispatch("safe-run", []string{"manager-checks", "warn"}); p.Action != "package" {
+		t.Fatal(p)
+	}
+}
+
 func TestRunnerTarget(t *testing.T) {
 	for _, name := range wrapper.Tools {
 		for _, c := range []struct {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/pkgaudit"
 	"github.com/superbiche/safe/internal/projectlane"
@@ -24,6 +25,16 @@ import (
 // notGated is that line. how is the way to have it checked.
 func (g *Gate) notGated(what, how string) {
 	g.errorf("safe: %s — not audit-gated; %s", what, how)
+}
+
+// Only the operator's run configuration selects warning mode. Every
+// unknown or malformed value keeps all three checks enabled.
+func (g *Gate) warnManagerCheck(what string) bool {
+	if g.Config("install", "manager_checks") != "warn" {
+		return false
+	}
+	g.notGated(what, "manager checks are in warning mode (operator: safe run --manager-checks enforce)")
+	return true
 }
 
 // asksHelp: the command prints its help. Words after "--" are not options.
@@ -66,7 +77,7 @@ func (g *Gate) sayPnpmSwitch(args []string, command string) {
 	root, workspace := dir, (*yamlsubset.Node)(nil)
 	if !slices.Contains(args, "--ignore-workspace") {
 		for _, above := range upward(dir) {
-			if raw, err := os.ReadFile(above + "/pnpm-workspace.yaml"); err == nil {
+			if raw, err := jsonfile.ReadRegular(above + "/pnpm-workspace.yaml"); err == nil {
 				root = above
 				if documents, err := yamlsubset.Parse(raw); err == nil && len(documents) == 1 {
 					workspace = documents[0]
@@ -117,12 +128,12 @@ func (g *Gate) sayPnpmSwitch(args []string, command string) {
 			return
 		}
 	}
-	g.notGated("pnpm: this project pins pnpm@"+laneredact.Text(version)+" ("+field+"), which is not on this machine, and pnpm can download it and run it in its own place", pinCheck("pnpm", version))
+	g.notGated("pnpm: this project pins pnpm@"+laneredact.Text(version)+" ("+field+"), which pnpm can download and run when missing", pinCheck("pnpm", version))
 }
 
 // pnpmPin is the pnpm that a package.json pins. devEngines comes first.
 func pnpmPin(root string) (version, field, onFail string) {
-	raw, err := os.ReadFile(root + "/package.json")
+	raw, err := jsonfile.ReadRegular(root + "/package.json")
 	if err != nil {
 		return "", "", ""
 	}
@@ -175,7 +186,7 @@ func (g *Gate) pnpmSetting(args []string, workspace *yamlsubset.Node, name, key 
 			return value
 		}
 	}
-	raw, _ := os.ReadFile(g.ProjectDir() + "/.npmrc")
+	raw, _ := jsonfile.ReadRegular(g.ProjectDir() + "/.npmrc")
 	value := ""
 	for line := range strings.Lines(string(raw)) {
 		if option, set, ok := strings.Cut(line, "="); ok && strings.TrimSpace(option) == name {
@@ -188,7 +199,7 @@ func (g *Gate) pnpmSetting(args []string, workspace *yamlsubset.Node, name, key 
 // pnpmLocked is the pnpm that the first document of the lockfile holds for a
 // range.
 func pnpmLocked(root string) string {
-	raw, err := os.ReadFile(root + "/pnpm-lock.yaml")
+	raw, err := jsonfile.ReadRegular(root + "/pnpm-lock.yaml")
 	if err != nil {
 		return ""
 	}
@@ -240,7 +251,9 @@ func (g *Gate) runningVersion(name string) string {
 	}
 	path := g.absolute(d.Path)
 	if d.Argv0 != "" {
-		if path, _ = g.managed(d, name); path == "" {
+		// Reuse a previous Corepack lookup. A warning must never start
+		// another version manager just to learn its current version.
+		if path = g.Session.managed[g.Dir+"\x00"+name]; path == "" {
 			return ""
 		}
 	}
@@ -252,7 +265,7 @@ func (g *Gate) runningVersion(name string) string {
 	// A script in node_modules/.bin starts the package beside it.
 	for _, dir := range append([]string{filepath.Dir(filepath.Dir(real)) + "/" + name}, dirs[:min(len(dirs), 4)]...) {
 		var manifest struct{ Name, Version string }
-		raw, err := os.ReadFile(dir + "/package.json")
+		raw, err := jsonfile.ReadRegular(dir + "/package.json")
 		if err == nil && json.Unmarshal(raw, &manifest) == nil && (manifest.Name == name || manifest.Name == "@pnpm/exe") {
 			return manifest.Version
 		}
@@ -463,7 +476,7 @@ func (g *Gate) sayBunInstall(before, after []string) {
 // packageScript: "bun run" takes a script of package.json before a file.
 func (g *Gate) packageScript(name string) bool {
 	var manifest struct{ Scripts map[string]any }
-	raw, err := os.ReadFile(g.Path("package.json"))
+	raw, err := jsonfile.ReadRegular(g.Path("package.json"))
 	return err == nil && json.Unmarshal(raw, &manifest) == nil && manifest.Scripts[name] != nil
 }
 
@@ -481,7 +494,7 @@ func (g *Gate) bunInstalls(options []string) string {
 	env, mode := g.Host.Caller, "auto"
 	// The file of the project wins over the one of the user.
 	for _, file := range []string{or(env.Get("XDG_CONFIG_HOME"), env.Get("HOME")) + "/.bunfig.toml", g.Path("bunfig.toml")} {
-		raw, err := os.ReadFile(file)
+		raw, err := jsonfile.ReadRegular(file)
 		if err != nil {
 			continue
 		}
@@ -568,7 +581,7 @@ func importedPackages(dir, code, file string) []string {
 		}
 		seen[file] = true
 		if info, err := os.Stat(file); err == nil && info.Size() <= importBytes {
-			raw, _ := os.ReadFile(file)
+			raw, _ := jsonfile.ReadRegular(file)
 			read(string(raw), filepath.Dir(file))
 		}
 	}

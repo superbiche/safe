@@ -107,8 +107,10 @@ type pythonInstall struct {
 	// packages are audited. local are paths of this machine, files the
 	// requirement and constraint files, in the order of the command, and
 	// scripts the Python files whose own text names packages.
-	packages, local, files, scripts []string
-	sources                         Selectors
+	packages, local, files, scripts  []string
+	sources                          Selectors
+	pipSettings                      map[string]string
+	privatePipInputs, pipSourceBound bool
 	// project: the command takes the project scan. all: it names every tool.
 	project, editable, all      bool
 	directory, projectDir, from string
@@ -135,6 +137,11 @@ func (g *Gate) readPython(command, label string, args []string) (*pythonInstall,
 	}
 	if code := p.read(args); code != 0 {
 		return p, code
+	}
+	if p.pipSettings != nil {
+		if code := p.configuredPipInputs(); code != 0 {
+			return p, code
+		}
 	}
 	there := g.at(p.directory)
 	for _, spec := range p.with {
@@ -165,34 +172,29 @@ func (p *pythonInstall) refuse(format string, args ...any) int {
 func (p *pythonInstall) environment(args []string) int {
 	env := p.gate.Host.Caller
 	if p.command == pipInstall {
-		const listed = "--requirement --constraint --build-constraint --requirements-from-script --editable --group"
-		var configured map[string]string
-		if !(Flags{Value: spellings(pythonOptions[pipInstall].value)}).has(args, "-h", "--help") {
-			configured = p.gate.pipConfigured(slices.Contains(args, "--isolated"))
+		flags := Flags{Value: spellings(pythonOptions[pipInstall].value)}
+		isolated := flags.has(args, "--isolated")
+		if !flags.has(args, "-h", "--help") {
+			p.pipSettings = p.gate.pipConfigured(isolated)
+			if p.pipSettings != nil && !isolated {
+				for _, key := range []string{"index-url", "extra-index-url", "find-links", "no-index"} {
+					if value := env.Get("PIP_" + strings.ToUpper(strings.ReplaceAll(key, "-", "_"))); value != "" {
+						p.pipSettings[key] = value
+					}
+				}
+			}
 		}
 		for _, name := range env.Names() {
 			setting, ours := strings.CutPrefix(name, "PIP_")
 			option := "--" + strings.ReplaceAll(strings.ToLower(setting), "_", "-")
-			if !ours || !slices.Contains(words(listed), option) {
+			if !ours || !slices.Contains(words(pipInputs), option) {
 				continue
 			}
-			if env.Get(name) != "" {
+			if !isolated && env.Get(name) != "" {
 				// It replaces the one of the files.
-				delete(configured, option[2:])
+				delete(p.pipSettings, option[2:])
 			}
 			for _, value := range words(env.Get(name)) {
-				if code := p.take(option, value); code != 0 {
-					return code
-				}
-			}
-		}
-		for _, option := range words(listed) {
-			value := configured[option[2:]]
-			if value == "" {
-				continue
-			}
-			p.gate.errorf("safe: %s: pip's configuration file sets '%s'; what it names is gated as if the command named it", p.label, option[2:])
-			for _, value := range words(value) {
 				if code := p.take(option, value); code != 0 {
 					return code
 				}
@@ -210,6 +212,52 @@ func (p *pythonInstall) environment(args []string) int {
 			p.files = append(p.files, words(env.Get(name))...)
 		}
 	}
+	return 0
+}
+
+const pipInputs = "--requirement --constraint --build-constraint --requirements-from-script --editable --group"
+
+// Add only file settings that survived the environment and command line.
+// Keep the original argument and environment checks even in warning mode.
+func (p *pythonInstall) configuredPipInputs() int {
+	var active []string
+	for _, option := range words(pipInputs) {
+		if p.pipSettings[option[2:]] != "" {
+			active = append(active, option)
+		}
+	}
+	if len(active) == 0 {
+		return 0
+	}
+	warn := p.gate.warnManagerCheck(p.label + ": dependencies from pip configuration")
+	if sources := pkgaudit.PipConfigSources(p.pipSettings); len(sources) > 0 {
+		// A public project scan of configuration-only inputs could publish
+		// private names. Still check explicit specs against their actual
+		// sources. Configuration is never an explicit private-origin grant.
+		p.privatePipInputs = !warn
+		p.pipSourceBound = true
+		if strings.TrimSpace(p.pipSettings["find-links"]) != "" {
+			p.sources.FindLinks = true
+		}
+		for _, source := range sources {
+			p.sources.AddRegistry(source)
+		}
+		return 0
+	}
+	if warn {
+		return 0
+	}
+	files, scripts := p.files, p.scripts
+	p.files, p.scripts = nil, nil
+	for _, option := range active {
+		p.gate.errorf("safe: %s: pip's configuration file sets '%s'; what it names is gated as if the command named it", p.label, option[2:])
+		for _, value := range words(p.pipSettings[option[2:]]) {
+			if code := p.take(option, value); code != 0 {
+				return code
+			}
+		}
+	}
+	p.files, p.scripts = append(p.files, files...), append(p.scripts, scripts...)
 	return 0
 }
 
@@ -392,11 +440,24 @@ func (p *pythonInstall) take(name, value string) int {
 		}
 		p.project = true
 	case "--index-url", "--extra-index-url", "--default-index", "--index":
+		if p.pipSettings != nil {
+			if name == "--index-url" {
+				p.pipSettings["index-url"] = value
+			} else if name == "--extra-index-url" {
+				p.pipSettings["extra-index-url"] += " " + value
+			}
+		}
 		p.sources.AddRegistry(value)
 	case "--find-links":
+		if p.pipSettings != nil {
+			p.pipSettings["find-links"] += " " + value
+		}
 		p.sources.AddRegistry(value)
 		p.sources.FindLinks = true
 	case "--no-index":
+		if p.pipSettings != nil {
+			p.pipSettings["no-index"] = "true"
+		}
 		p.sources.AddRegistry("local:no-index")
 	case "--directory":
 		p.directory = value
@@ -622,9 +683,16 @@ func (p *pythonInstall) check(g *Gate, isolate bool) int {
 	}
 	// The installer can do without its configuration only when nothing else
 	// in the command needs it.
-	isolate = isolate && !p.project && len(p.local) == 0 && len(p.scripts) == 0
+	isolate = isolate && !p.pipSourceBound && !p.project && len(p.local) == 0 && len(p.scripts) == 0
 	g.Selectors.PythonIsolated = isolate
 	code := g.CheckMany("python", p.packages...)
+	if code == 0 && p.privatePipInputs {
+		var d Document
+		d.Private.Decision = "private_route_unmodelled"
+		d.Private.Detail = "pip configuration adds dependencies from a non-default source; a public scan could disclose private package names"
+		d.Private.Hint = "review the configured requirements and their sources at an operator terminal"
+		return g.PrivateTerminus(PrivateDecision, "configured dependencies", "python", p.label, d)
+	}
 	if code == 0 && isolate && g.Session.PrivatePython {
 		g.isolatePython()
 	}

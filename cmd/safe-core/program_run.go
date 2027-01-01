@@ -70,6 +70,8 @@ func (r *runner) run() int {
 		return r.packageRun()
 	case "install":
 		return nativeInstall(r.r, r.words[1:], r.stdin, r.stdout, r.stderr)
+	case "manager-checks":
+		return r.managerChecks()
 	case "block", "audit", "status", "link", "unlink":
 		return r.management()
 	}

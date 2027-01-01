@@ -172,7 +172,10 @@ func (t *jsTool) checkRewrite(g *Gate, args []string) ([]string, int) {
 		case "pnpm store":
 			// It puts the packages in the store for a later install.
 			at := operandIndices(after, t.value)
-			if len(at) == 0 || after[at[0]] != "add" {
+			if len(at) < 2 || after[at[0]] != "add" || asksHelp(after) {
+				return args, 0
+			}
+			if g.warnManagerCheck("pnpm store add: packages for the local store") {
 				return args, 0
 			}
 			return args, t.checkPackages(g, after[at[0]+1:], false, "pnpm store add")

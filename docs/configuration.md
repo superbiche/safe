@@ -273,6 +273,7 @@ pass and warnings under `environment.release_follow`.
 {
   "install": {
     "auto_allow": true,
+    "manager_checks": "enforce",
     "auto_allow_tolerate": [],
     "trusted_registries": [],
     "auto_allow_ttl_days": 30,
@@ -295,6 +296,15 @@ pass and warnings under `environment.release_follow`.
 
 - `auto_allow`: record clean checks in `install-known.json` (GO still
   proceeds either way).
+- `manager_checks` defaults to `enforce`. At an operator terminal,
+  `safe run --manager-checks warn` immediately switches three checks to
+  warnings on this machine. These cover `pnpm store add`, requirements
+  supplied by pip configuration and script resolution during `uv lock`,
+  `uv export` and `uv tree`. Other gates keep working, including explicit
+  requirements, `uv run` and `uv sync`. Read the mode with
+  `safe run --manager-checks status` and restore enforcement with
+  `safe run --manager-checks enforce`. Only the exact value `warn` in a
+  valid configuration selects warning mode. The switch records no trust.
 - `auto_allow_tolerate`: opt-in WARN causes (e.g. `socket_unavailable`) that
   may proceed when no advisory affects the resolved version. Default: none.
 - `trusted_registries`: package sources (URL prefixes) the operator trusts

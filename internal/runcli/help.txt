@@ -6,6 +6,8 @@ USAGE
   safe run private-registry <subcommand> [...]
   safe run block <subcommand> [...]
   safe run install [-w -n] [--allow-scripts] <pkg>...
+  safe run --manager-checks status|warn|enforce   Operator changes only the
+      pnpm store add, pip.conf requirement and uv script resolution checks
   safe-npx / safe-bunx / safe-uvx / safe-pipx-run  (symlinks)
   npx / bunx / uvx                                 (after `safe run link`)
   pipx                                             (not auto-linked; use `safe-pipx-run`)

@@ -1,6 +1,8 @@
 package pkgaudit
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -31,6 +33,29 @@ func PipSettings(command string, files []string) map[string]string {
 		}
 	}
 	return settings
+}
+
+// PipConfigSources returns the non-default sources in the same snapshot
+// as pip's requirement settings. Only an identity may cross the command
+// line. Do not copy credentials, a URL query or an arbitrary local path.
+func PipConfigSources(settings map[string]string) []string {
+	var sources []string
+	for _, key := range []string{"index-url", "extra-index-url", "find-links"} {
+		for _, raw := range strings.Fields(settings[key]) {
+			source := canonicalSource(raw)
+			if key != "find-links" && publicDefault("python", source) {
+				continue
+			}
+			if !strings.HasPrefix(source, "https://") && !strings.HasPrefix(source, "http://") || strings.Contains(source, "@") {
+				source = fmt.Sprintf("local:pip-config-%x", sha256.Sum256([]byte(source)))
+			}
+			sources = append(sources, source)
+		}
+	}
+	if pythonTrue(settings["no-index"]) {
+		sources = append(sources, noIndex)
+	}
+	return sources
 }
 
 // NpmSatisfies reports whether an npm range admits a version. A range that

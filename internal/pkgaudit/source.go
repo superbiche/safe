@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/laneredact"
 )
 
@@ -157,7 +158,7 @@ func npmSetting(files []string, key string) string {
 }
 
 func scanLines(file string, line func(string)) {
-	raw, err := os.ReadFile(file)
+	raw, err := jsonfile.ReadRegular(file)
 	if err != nil {
 		return
 	}

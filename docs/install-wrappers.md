@@ -496,6 +496,24 @@ audits the packages it puts in the store, as `pnpm add -g` does. pnpm also
 switches to the release a project pins before a command: see
 [Code That Is Fetched Without A Gate](#code-that-is-fetched-without-a-gate).
 
+### Switch three package checks back to warnings
+
+The default is to audit packages added to the pnpm store, dependencies
+from pip configuration, and script dependencies that `uv lock`,
+`uv export` or `uv tree` must resolve. For these three checks alone
+the operator can immediately restore warning-only behavior on this host.
+
+```bash
+safe run --manager-checks warn
+```
+
+Use `safe run --manager-checks status` to read the setting. Use
+`safe run --manager-checks enforce` at the operator terminal to restore
+the default. No restart is needed. A client project, command argument
+or environment variable cannot switch the checks off. A package or
+requirement file also named explicitly is still subject to the existing
+checks.
+
 ## Code That Is Fetched Without A Gate
 
 Some commands fetch code that no word of the command names, or from a place that
@@ -515,18 +533,21 @@ already, or when the command cannot fetch it.
 | `composer self-update` | Composer's own release | `--rollback`, `--set-channel-only`, `--update-keys` |
 | a `vp` command that starts the manager of the project | that manager, in the release the project pins, else the newest | vp holds the release |
 
-The gate finds the packages of a Bun program in its text and in the local files
-it imports. A name that is computed while the program runs is not seen.
+The gate looks for literal imports in a Bun program and its local files.
+It reads at most 200 files of up to 1 MiB each. Names computed at run time
+are outside this check. Bun supplies its own [implementation of
+`ws`](https://bun.com/blog/release-notes/bun-v1.4.4). A plain import of
+that module alone gets no notice.
 
 One route is not seen at all: a plugin that `.yarnrc.yml` declares with an
 address and whose file is missing. Any command of Yarn downloads it.
 
-Whether one of these routes must be gated is an open operator decision. Two
-facts weigh on it. A release of uv, Bun or Composer and a Yarn plugin come from
-outside the registries that the audit reads, so a gate could only ask or refuse.
-The manager that pnpm or vp fetches is a package of npm and could be audited,
-but every command of a project, `pnpm run` included, would then wait for that
-audit the first time.
+These routes remain warnings. A release of uv, Bun or Composer and a
+Yarn plugin come from outside the registries the audit reads. Checking
+a manager that pnpm or vp might fetch would also delay ordinary commands
+such as `pnpm run`. The warning does not start a version manager to learn
+its version. A shim with no previously resolved path can therefore leave
+the running version unknown.
 
 ## Managers That Start Other Managers
 
@@ -634,6 +655,14 @@ it, and a line on stderr says so. The gate reads the files in pip's order (the
 machine's, the user's, the one of pip's environment, and `PIP_CONFIG_FILE` in the
 place of the user's). A `PIP_*` variable replaces the same option of a file, and
 `--isolated` leaves the user's out. uv reads none of them.
+
+For dependencies supplied by a configuration file the same reading
+accounts for the index, additional indexes, find-links and no-index
+settings. A non-default source can include private package names.
+The gate keeps these implicit inputs out of the public project scan
+and asks the operator once for this command (exit 102 unattended).
+Packages named on the command line still get their own checks with
+the source identity. The configuration supplies no private-origin grant.
 
 `uv tool upgrade` audits what the upgrade can change: the package of each named
 tool (`--all` for every one) and those it was installed with, as uv recorded

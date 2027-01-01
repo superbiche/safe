@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/tomlread"
 )
 
@@ -93,6 +94,9 @@ func (g *Gate) uvCheckRewrite(args []string) ([]string, int) {
 		directory, _ := optionValue(args, "--directory")
 		there := g.at(or(directory, g.Host.Caller.Get("UV_WORKING_DIR")))
 		if scriptIsLocked(there.Path(script), all) {
+			return args, 0
+		}
+		if g.warnManagerCheck("uv " + command + ": script dependencies") {
 			return args, 0
 		}
 		g.Selectors = ReadSelectors("python", args)
@@ -255,7 +259,7 @@ func (g *Gate) auditScript(there *Gate, label, file string, uv bool, options []s
 	if uv && !slices.ContainsFunc(options, func(option string) bool {
 		return option == "-U" || strings.HasPrefix(option, "--upgrade") || option == "-P"
 	}) {
-		lock, _ = os.ReadFile(there.Path(file) + ".lock")
+		lock, _ = jsonfile.ReadRegular(there.Path(file) + ".lock")
 	}
 	return g.auditBlock(label, "the script "+ShellWord(file), text, lock, uv)
 }
@@ -313,8 +317,8 @@ func scriptIsLocked(file string, args []string) bool {
 			return false
 		}
 	}
-	lock, err := os.ReadFile(file + ".lock")
-	text, unread := os.ReadFile(file)
+	lock, err := jsonfile.ReadRegular(file + ".lock")
+	text, unread := jsonfile.ReadRegular(file)
 	if err != nil || unread != nil {
 		return false
 	}

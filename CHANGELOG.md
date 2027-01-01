@@ -6,13 +6,16 @@
   `uv tree` with `--script` audit the packages the script names when uv has to
   resolve them. The requirements, constraints, editables and groups that
   `pip.conf` sets for `pip install`, `download`, `wheel` and `lock` are gated as
-  if the command named them.
+  if the command named them. A non-default pip source keeps configuration-only
+  inputs out of public scans and requires an operator decision. An operator
+  can switch just these three checks back to warnings immediately with
+  `safe run --manager-checks warn` and restore them with
+  `safe run --manager-checks enforce`.
 - Commands that fetch code outside the gate now say so on one stderr line, and
   go on as before: pnpm's switch to the release a project pins, the manager that
   `vp` starts, `yarn plugin import`, what Bun installs for a program that runs
   without `node_modules`, and the self-updates of uv, Bun and Composer. Nothing
-  is said when the code is on the machine already. Whether to gate one of them
-  is an open decision (`docs/install-wrappers.md`).
+  is said when the manager version is known to be present.
 - `bun --no-install`, `-i`, `--prefer-offline` and `--prefer-latest` before a
   file are no longer refused as unknown options.
 

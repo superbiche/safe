@@ -2483,6 +2483,18 @@ case_manager_ingress_is_said_or_gated() {
   done
   SAFE_INSTALL_TEST_SCRIPT='uv tree --script tool.py --frozen' run_zsh
   assert_status 0 "$FUNCNAME frozen" || return
+  mkdir -p "${HOME_DIR}/.config/safe/run"
+  printf '%s\n' '{"install":{"manager_checks":"warn"}}' > "${HOME_DIR}/.config/safe/run/config.json"
+  for script in 'pnpm store add sample@1.2.3' 'uv lock --script tool.py'; do
+    : > "${LOG_FILE}"
+    SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
+    assert_status 0 "$FUNCNAME warn ${script}" || return
+    assert_err_contains_fragment 'not audit-gated' "$FUNCNAME warn ${script}" || return
+    assert_log_has "$(printf 'REAL\t%s' "${script%% *}")" "$FUNCNAME warn ${script}" || return
+    assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME warn ${script}" || return
+  done
+  SAFE_INSTALL_TEST_SCRIPT='pnpm add -g blockme@1.0.0' run_zsh
+  assert_status 104 "$FUNCNAME existing gate" || return
   pass "$FUNCNAME"
 }
 

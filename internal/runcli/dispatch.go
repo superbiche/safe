@@ -82,6 +82,9 @@ func (p Plan) route(name string, args []string) Plan {
 			return p
 		}
 		switch args[0] {
+		case "--manager-checks":
+			p.Action, p.Startup = "manager-checks", "defer"
+			return p
 		case "host-allow", "private-registry", "scripts-allow", "one-shot-project", "block", "audit", "status", "link", "unlink", "install":
 			p.Action = args[0]
 			p.Operation = p.management(args[1:])

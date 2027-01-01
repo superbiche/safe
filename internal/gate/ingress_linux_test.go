@@ -218,6 +218,9 @@ func TestBunSaysWhatItInstallsWhileAProgramRuns(t *testing.T) {
 		{"bun main.ts", with("work/node_modules/x", ""), nil, ""},
 		{"bun main.ts", with("node_modules/x", ""), nil, ""},
 		{"bun local.ts", with(), nil, ""},
+		// Bun supplies ws itself. A separate import still needs a notice.
+		{"bun local.ts", with("work/local.ts", "import WebSocket from 'ws'"), nil, ""},
+		{"bun local.ts", with("work/local.ts", "import 'ws'; import 'zod'"), nil, "(zod)"},
 		{"bun --no-install main.ts", with(), nil, ""},
 		{"bun run --no-install main.ts", with(), nil, ""},
 		{"bun --install=disable main.ts", with(), nil, ""},
@@ -326,6 +329,106 @@ func TestPipReadsItsConfigurationInOrder(t *testing.T) {
 	}
 	if code, _, scanned, _ := m.run("pip", "install --help", home...); code != 0 || scanned {
 		t.Errorf("help: %d %v\n%s", code, scanned, m.read("stderr"))
+	}
+}
+
+// The operator's setting is confined to the three new checks. Explicit
+// packages and requirement files still take the existing paths.
+func TestManagerCheckRollback(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		line, audited, scanned string
+		warn                   bool
+	}{
+		{"pnpm store add a@1.2.3", "", "", true},
+		{"pnpm store path", "", "", false},
+		{"pnpm add -g a@1.2.3", "a@1.2.3", "", false},
+		{"uv lock --script t.py", "", "", true},
+		{"uv export --script t.py", "", "", true},
+		{"uv tree --script t.py", "", "", true},
+		{"uv lock --offline --script t.py", "", "", false},
+		{"uv run t.py", "a@1.2.3", "", false},
+		{"pip install b==1.0 -r deps/dev.txt", "b@1.0", "deps/dev.txt", true},
+		{"pip install b==1.0 --isolated", "b@1.0", "", false},
+		{"pip install --help", "", "", false},
+	} {
+		m := python(t)
+		m.file("config/run/config.json", `{"install":{"manager_checks":"warn"}}`)
+		m.file("work/t.py", "# /// script\n# dependencies = ['a==1.2.3']\n# ///\n")
+		m.file("home/.config/pip/pip.conf", "[install]\nrequirement=req.txt\n")
+		tool, args, _ := strings.Cut(tc.line, " ")
+		code, audited, _, _ := m.run(tool, args, "HOME="+m.root+"/home", "XDG_CONFIG_DIRS="+m.root+"/none", "PATH=/usr/bin:/bin")
+		warnings := strings.Count(m.read("stderr"), "not audit-gated")
+		if code != 0 || strings.Join(audited, " ") != tc.audited || m.scannedFiles() != tc.scanned || (warnings == 1) != tc.warn || warnings > 1 {
+			t.Errorf("%s: %d audited %v scanned %q stderr %q", tc.line, code, audited, m.scannedFiles(), m.read("stderr"))
+		}
+	}
+	for _, cfg := range []string{`{"install":{"manager_checks":"enforce"}}`, `{"install":{"manager_checks":false}}`, `{"install":{"manager_checks":"warn","manager_checks":"warn"}}`} {
+		m := newMachine(t)
+		m.file("config/run/config.json", cfg)
+		_, audited, _, _ := m.run("pnpm", "store add a@1.2.3", m.quiet()...)
+		if !slices.Equal(audited, []string{"a@1.2.3"}) {
+			t.Fatal(cfg, audited)
+		}
+	}
+}
+
+func TestConfiguredPipPrivateSources(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ command, section, source, expect string }{
+		{"install", "global", "index-url=https://demo:DO_NOT_ECHO@private.example/simple?key=DO_NOT_ECHO", "https://private.example/simple"},
+		{"download", "download", "extra-index-url=https://private.example/extra", "https://private.example/extra"},
+		{"wheel", "wheel", "find-links=https://private.example/wheels", "https://private.example/wheels"},
+		{"lock", "lock", "no-index=yes", "local:no-index"},
+	} {
+		m := python(t)
+		m.file("xdg/pip/pip.conf", "["+tc.section+"]\nrequirement=req.txt\n"+tc.source+"\n")
+		code, audited, scanned, _ := m.run("pip", tc.command+" b==1.0", "HOME="+m.root+"/home", "XDG_CONFIG_HOME="+m.root+"/xdg", "XDG_CONFIG_DIRS="+m.root+"/none", "PATH=/usr/bin:/bin")
+		calls := m.read("calls")
+		if code != host.Operator || scanned || !slices.Equal(audited, []string{"b@1.0"}) || !strings.Contains(calls, "--registry "+tc.expect) ||
+			strings.Contains(calls, "--python-isolated") || strings.Contains(calls+m.read("stderr"), "DO_NOT_ECHO") {
+			t.Errorf("%s: %d, scanned %v audited %v, source %t isolated %t", tc.command, code, scanned, audited, strings.Contains(calls, tc.expect), strings.Contains(calls, "--python-isolated"))
+		}
+	}
+}
+
+func TestConfiguredPipPrivateSelection(t *testing.T) {
+	t.Parallel()
+	const public = "https://pypi.org/simple"
+	const private = "https://private.example/simple"
+	for _, tc := range []struct {
+		setting, env, flags, source string
+		flat, warn                  bool
+	}{
+		{"index-url=" + private, "", "-i " + public, "", false, false},
+		{"index-url=" + private, "PIP_INDEX_URL=" + public, "", "", false, false},
+		{"index-url=" + public, "PIP_INDEX_URL=" + private, "", private, false, false},
+		{"index-url=" + public, "", "--extra-index-url " + private, private, false, false},
+		{"index-url=" + public, "", "--no-index", "local:no-index", false, false},
+		{"index-url=" + private, "", "", private, false, true},
+		{"find-links=" + private, "", "", private, true, false},
+		{"find-links=" + private, "", "", private, true, true},
+	} {
+		m := python(t)
+		m.file("xdg/pip/pip.conf", "[install]\nrequirement=req.txt\n"+tc.setting+"\n")
+		if tc.warn {
+			m.file("config/run/config.json", `{"install":{"manager_checks":"warn"}}`)
+		}
+		env := []string{"HOME=" + m.root + "/home", "XDG_CONFIG_HOME=" + m.root + "/xdg", "XDG_CONFIG_DIRS=" + m.root + "/none", "PATH=/usr/bin:/bin"}
+		if tc.env != "" {
+			env = append(env, tc.env)
+		}
+		code, audited, scanned, _ := m.run("pip", strings.TrimSpace("install b==1.0 "+tc.flags), env...)
+		calls := m.read("calls")
+		want := 0
+		if tc.source != "" && !tc.warn {
+			want = host.Operator
+		}
+		if code != want || scanned != (tc.source == "") || !slices.Equal(audited, []string{"b@1.0"}) ||
+			(tc.source != "" && !strings.Contains(calls, tc.source)) || (tc.source == "" && strings.Contains(calls, private)) ||
+			strings.Contains(calls, "--find-links-selected") != tc.flat || strings.Contains(m.read("stderr"), "not audit-gated") != tc.warn {
+			t.Errorf("%+v: exit %d, scanned %v, audited %v, flat %v", tc, code, scanned, audited, strings.Contains(calls, "--find-links-selected"))
+		}
 	}
 }
 

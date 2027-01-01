@@ -101,6 +101,7 @@ safe run block list
 safe run block import <url-or-file>
 safe run audit [--blocked] [--since 24h]
 safe run status
+safe run --manager-checks status|warn|enforce
 safe run link [--force]
 safe run unlink
 safe run install [-w -n] [--allow-scripts] <pkg>...
