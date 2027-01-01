@@ -72,6 +72,10 @@ func (r Runner) responsePolicy(path string, requireScripts bool) (relais.Policy,
 	if err != nil {
 		return relais.Policy{}, err
 	}
+	return r.parseResponsePolicy(raw, requireScripts)
+}
+
+func (r Runner) parseResponsePolicy(raw []byte, requireScripts bool) (relais.Policy, error) {
 	p, err := relais.ParsePolicy(raw)
 	if err != nil {
 		return relais.Policy{}, err

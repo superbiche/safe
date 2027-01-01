@@ -113,6 +113,44 @@ func Match(ctx context.Context, project string, archives *os.Root, release catal
 	return len(cmp.matched), nil
 }
 
+// Manifest reads only the root package metadata. Use the same archive,
+// path, checksum and expansion limits as the installed-file comparison.
+// No entry is extracted or run.
+func Manifest(ctx context.Context, archives *os.Root, release catalog.Release) ([]byte, error) {
+	if ctx == nil || archives == nil {
+		return nil, ErrInvalidRequest
+	}
+	_, _, sha256Hex, sha1Hex, err := validateRelease(release)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := readVerifiedArchive(ctx, archives, sha256Hex, sha1Hex)
+	if err != nil {
+		return nil, err
+	}
+	files, err := indexArchive(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	const limit = 1 << 20
+	entry := files[rootManifestName]
+	if entry.UncompressedSize64 > limit {
+		return nil, ErrArchive
+	}
+	f, err := entry.Open()
+	if err != nil {
+		return nil, ErrArchive
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if closeErr := f.Close(); err != nil || closeErr != nil || len(data) > limit {
+		return nil, ErrArchive
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 func validateRelease(release catalog.Release) (vendorName, pkgName, sha256Hex, sha1Hex string, err error) {
 	if release.Ecosystem != ecosystemComposer {
 		return "", "", "", "", ErrInvalidRequest

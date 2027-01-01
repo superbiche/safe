@@ -131,6 +131,7 @@ Check `sas.pack` on the Linux host preparing a disposable collector.
 Check `sas.probe` and `sas.unavailable` on a watch producer.
 Check `sas.packagist` across the collection and verification chain and
 `relais.compare` on the local consumer before comparing a mixed Composer project.
+Check `relais.campaign` before [selecting maintenance versions](sas-relais.md#choose-versions-for-a-maintenance-campaign).
 The `sas.npm-optionals` capability means the host understands companion
 packages in an npm watch. It is a watch format feature.
 Check `sas.installed` for offline comparison of installed manifests
@@ -160,6 +161,7 @@ safe audit sas installed --tool <name@version> --node-modules <dir> (--bundle <s
 safe audit relais watch --project <dir> --ecosystem <npm|composer> [--head <candidate-lock>] [--known-public <trusted-npm-watch>]
 safe audit relais inventory --project <dir> --ecosystem npm|composer [--profile <production|production-legacy-peers>]
 safe audit relais select --project <dir> --policy <file> [--baseline <inventory>] [(--bundle <file> | --feed <mirror-dir> --watch <trusted-public-list>) --trust <public.pem>]
+safe audit relais campaign --project <dir> --policy <file> [--candidates <versions.json>] [--pins update] [--candidate <resolved-dir>] [--baseline <inventory>] [--scope subset] [--archives <composer-dir>] [(--bundle <file> | --feed <mirror-dir> --watch <trusted-public-list>) --trust <public.pem>]
 safe audit relais compare --project <dir> --policy <file> --archives <composer-dir> [--head <lock>] [(--bundle <file> | --feed <mirror-dir> --watch <trusted-public-list>) --trust <public.pem>] [--events <file> [--mitigation <evidence>]]
 safe audit relais plan --project <dir> --policy <file> [--head <lock>] [--baseline <inventory>] [(--bundle <file> | --feed <mirror-dir> --watch <trusted-public-list>) --trust <public.pem>] [--archives <composer-dir>] [--service <dir> --smoke <file>] [--deployment in-place [--baseline-lock <original-lock>]] [--events <file> [--mitigation <evidence>]]
 safe audit ioc <identifier> [--all | --machine <csv>]

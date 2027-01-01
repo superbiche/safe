@@ -155,6 +155,23 @@ func assertSafeError(t *testing.T, err, want error, f fixture, extraForbidden ..
 	}
 }
 
+func TestManifestRequiresMeasuredBoundedArchive(t *testing.T) {
+	files := map[string][]byte{"composer.json": []byte(`{"name":"acme/lib","provide":{"acme/api":"1.0"}}`)}
+	f := newFixture(t, "acme/lib", files, nil)
+	got, err := Manifest(t.Context(), f.archives, f.release)
+	if err != nil || !bytes.Equal(got, files["composer.json"]) {
+		t.Fatal(err)
+	}
+	wrong := f.release
+	wrong.SHA256 = strings.Repeat("a", 64)
+	_, err = Manifest(t.Context(), f.archives, wrong)
+	assertSafeError(t, err, ErrArchive, f)
+	files["composer.json"] = bytes.Repeat([]byte("X"), (1<<20)+1)
+	f = newFixture(t, "acme/lib", files, nil)
+	_, err = Manifest(t.Context(), f.archives, f.release)
+	assertSafeError(t, err, ErrArchive, f)
+}
+
 func TestMatchSuccess(t *testing.T) {
 	large := bytes.Repeat([]byte("composer-stream-chunk-0123456789\n"), 3000) // ~99 KiB, > 3 chunks
 	files := map[string][]byte{

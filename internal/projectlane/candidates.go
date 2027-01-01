@@ -344,6 +344,10 @@ func (p parts) number(i int) string {
 	return "0"
 }
 
+// SameMajor applies the proposal boundary, including the minor before 1.0.
+// Callers validate the two releases in their ecosystem first.
+func (e Ecosystem) SameMajor(a, b string) bool { return e.major(a) == e.major(b) }
+
 // major is what a version shares with those that promise not to break it: the
 // first number, and the second one too before 1.0.
 func (e Ecosystem) major(version string) string {

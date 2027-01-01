@@ -903,6 +903,186 @@ checkout. Keep the original deployment untouched. Carry the version in
 priority tool or a blocking incompatibility has no security exception.
 Use `routine` for a compatibility update. Its review stays separate.
 
+### Choose versions for a maintenance campaign
+
+For Preventive Maintenance for Technology (PMT), run `campaign` where a
+maintainer or bot chooses a version, **before filtering releases by age**.
+It reads the installed project, a trusted Sas observation and the
+campaign's candidates locally. It never contacts a registry, launches
+Renovate, runs scripts or edits a checkout. The existing `select`,
+`compare` and `plan` workflows remain available.
+
+Start with a selection policy as above, or an array of up to 16 policies
+for one project, ecosystem and effective cooldown. Name each installed
+package once with its exact `from` and no `to`. Include indirect targets.
+The following illustrative batch combines a security fix and a routine
+change. Use real incident dates and identifiers from the campaign record.
+
+```json
+[
+  {
+    "ecosystem": "composer", "name": "example/client", "from": "2.3.0",
+    "tier": "emergency", "cooldown_days": 7, "advisory": "DEMO-1",
+    "exposure_at": "2026-12-30T09:30:00Z"
+  },
+  {
+    "ecosystem": "composer", "name": "example/stream", "from": "1.5.0",
+    "tier": "routine", "cooldown_days": 7
+  }
+]
+```
+
+By default all observed releases of the named targets are in scope.
+To narrow a shared feed to this campaign, supply `--candidates versions.json`
+with up to 1,024 distinct exact pairs. Keep the signed version spelling,
+including any Composer `v` prefix. An empty array selects nothing.
+This private input cannot authorize a registry lookup or add evidence.
+An omitted target has no allowed upgrade in a supplied list.
+
+```json
+[
+  {"name":"example/client","version":"2.3.1"},
+  {"name":"example/client","version":"2.4.0"},
+  {"name":"example/stream","version":"1.5.2"}
+]
+```
+
+Use a private working directory outside the application. Start with an
+independently trusted public key and a fresh observation covering the
+installed and proposed releases.
+
+```bash
+safe audit capabilities --json | jq -e '.capabilities["relais.campaign"]'
+inputs=(--project /srv/current --baseline deployed.json
+        --archives /srv/sas/archives --candidates versions.json
+        --bundle snapshot.dsse.json --trust /etc/sas/public.pem --pins update)
+safe audit relais campaign "${inputs[@]}" --policy targets.json > selection.json
+jq '.targets[] | {name, from, choice, unobserved_versions, reasons, coverage_gaps}' selection.json
+jq -e '.resolution.requests' selection.json
+```
+
+For a mixed Composer project, replace `--baseline deployed.json` with
+`--scope subset`. Use the [Packagist and staged archive procedure](#compare-public-distributions-in-a-mixed-composer-project).
+For npm use `package-lock.json` v2 or v3 and omit `--archives`. Use
+`--feed` with `--watch` instead of `--bundle` for a signed local mirror.
+A successful command means the report was produced. Check `holds` and
+every target independently.
+
+* **Routine.** The newest compatible stable upgrade past the cooldown
+  wins. The campaign defaults to seven days. The local policy can extend
+  it. A scoped advisory selects the lowest compatible fix, preferring
+  one that already satisfies the normal age requirement.
+* **Emergency.** The 72-hour objective runs from `exposure_at`. A named
+  fix may be proposed earlier if the local policy permits. Keep working
+  on mitigation while the fix remains unverified, even past the deadline.
+* **Immediate.** Use `announced_for` for preparation and `disclosed_at`
+  for the actual disclosure. Refresh the evidence after disclosure.
+  There is no additional 72-hour delay. A priority flag, an unrelated
+  package or a missing signal cannot confer this treatment.
+
+`choice.normal` and `choice.expedited` identify the normal or early
+proposal, when available. `next` and `next_at` show the first upcoming
+age boundary for a measured, compatible option. Recheck at that time.
+The options retain screening reasons and constraint exclusions. A
+release missing from the signed observation appears in
+`unobserved_versions`. A target without a proposal stays open. It does
+not prevent an independent target from receiving a proposal.
+
+Relais checks root and locked parent constraints, Composer conflicts,
+and required virtual packages against staged manifests. It recognizes
+stable numeric releases, exact versions, wildcards, caret and tilde
+ranges, comparison bounds, intersections and unions. It holds ambiguous
+npm copies, affected overrides, unknown expressions, downgrades and
+major changes (also minor changes below 1.0). By default exact root
+pins stay fixed. `--pins update` may replace only a matching exact pin.
+It cannot widen a range or alter a parent's requirement. An incompatible
+fix needs a separate migration or an explicit proposal for review.
+Platform requirements, plugins and the full dependency solution still
+belong to the real resolver.
+
+#### Hand the choice to the resolver
+
+Only `resolution.requests` contains inputs to use now. Retain the report's
+project and snapshot digests, signer and expiry. Each request includes
+the exact `from`, `to`, source, integrity and archive digest. Resolve in
+an isolated checkout of that same base. For a root pin, first apply
+the proposed `edits` only if the expected old value still matches.
+Keep changes in that checkout.
+
+* **Composer** supplies the [partial update operand](https://getcomposer.org/doc/03-cli.md#update-u-upgrade),
+  the package and exact version joined by a colon. An exact constraint
+  must fit the root requirement after the proposed pin edits. When staged
+  archives are required, only verified versions take part in the choice.
+  Full deployment reports mark an excluded option with
+  `unverified_staged_archives`. A subset report omits an unverifiable
+  candidate and includes `unverified_staged_candidate` in `coverage_gaps`.
+* **npm** supplies an `operand` only when changing an exact root pin.
+  Keep the original dependency section and exact spelling in `edits`.
+  [npm's default save behaviour](https://docs.npmjs.com/cli/v11/commands/npm-install/#save-exact)
+  can introduce a range. For an existing range or an indirect dependency,
+  pass `name` and `to` to the campaign's lock-only resolver. Keep
+  `package.json` unchanged. If the resolver cannot target that version
+  without adding a root or changing a range, leave the item open.
+
+For direct pins the report also contains a [self-hosted Renovate lookup](https://docs.renovatebot.com/self-hosted-configuration/#dryrun).
+This fragment is for one isolated global dry run on the original project.
+It matches the root file, manager, package and old value and limits
+[`allowedVersions`](https://docs.renovatebot.com/configuration-options/#packagerulesallowedversions)
+to the proposed version. Keep the existing profile, registry controls and
+any stricter restrictions. Do not persist the preview in a repository or
+replace a runner's whole configuration with it. Renovate can contact
+registries even during lookup. Use only its approved environment.
+
+```bash
+jq -e '.resolution.renovate_lookup' selection.json > lookup.json
+```
+
+The preview preserves the runner's age policy. A young fix can still be
+absent or have `pendingChecks` in the lookup. A proposal grants no exception.
+Inspect only the requested names and versions. Other packages can appear
+in a normal lookup.
+
+Resolve each early fix separately. In a combined lock, an unrelated
+routine change still has to wait for the young release. To isolate one
+early fix, take its exact pair from the proposal and use the resulting
+file as `--candidates` for both a fresh selection and its recheck. Keep
+the other policies in the batch so an unexpected change stays visible.
+
+```bash
+jq -e --arg target example/client '
+  [.resolution.requests[] | select(.name == $target and .before_cooldown)
+   | {name, version: .to}] | select(length == 1)
+' selection.json > incident-versions.json
+```
+
+#### Recheck the result
+
+Put the planned script package names in `scripts.json` as a JSON
+array. Include repeated execution on resident packages. Use `[]` only
+when no scripts will run. Record this one plan on all targets.
+
+```bash
+jq --slurpfile scripts scripts.json 'map(.scripts = $scripts[0])' targets.json > review.json
+safe audit relais campaign "${inputs[@]}" --policy review.json \
+  --candidate /srv/isolated-candidate > checked.json
+jq '{holds, targets: [.targets[] | {name, reasons, recheck}]}' checked.json
+```
+
+The recheck repeats selection from trusted inputs. It never accepts a
+prior report as a grant. Supply both the manifest and lock in the candidate
+directory. A different pin, an unexpected manifest change, a new incompatible
+parent constraint or an unverified artifact keeps the result open. A named
+target without a proposal must keep its original occurrences. If it moves,
+`unselected_target_changed` appears in its reasons and the batch's `holds`.
+The same hold applies when a new requirement or conflict makes that
+target incompatible, even if a different constraint was already unknown.
+The resolver must check the complete graph, including unnamed packages.
+Any such mismatch invalidates readiness across the same candidate lock. Inspect
+`recheck.target`, `changes`, `script_reviews` and `coverage_gaps`. Each
+security policy applies only to its own change. A mixed comparison always
+retains `partial_graph_scope`. Keep the usual install gate, CI, review
+and smoke checks. Only the service verification step can close a response.
+
 ### Compare public distributions in a mixed Composer project
 
 Use `compare` when local dependencies, metapackages or incomplete public

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added `safe audit relais campaign` to choose exact Composer and npm
+  upgrades before a resolver filters releases by age. It checks project
+  and parent constraints, can prepare exact pin edits for a Renovate lookup and
+  rechecks the resolved manifest, lock and script plan. It never writes
+  a project, runs a resolver or authorizes an installation.
+
 - Added an opt-in Packagist advisory check for public Composer releases
   with `safe audit sas collect --packagist advisories`. All versions of a
   package use the same response. Missing evidence remains visible.
