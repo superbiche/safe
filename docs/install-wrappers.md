@@ -443,8 +443,8 @@ Non-install and non-exec commands pass through unchanged. A bare `yarn`
 installs, but `yarn --version`, `yarn -v`, `yarn --help` and `yarn -h` only
 print and pass through. So do `bun -e <code>` / `--eval <code>` and
 `-p` / `--print <code>`: the code is the flag's separate value, parsed like
-the `=` form (`bun -e` still lets bun auto-install what the code imports;
-that boundary is the same for both spellings).
+the `=` form. What Bun installs for the code it runs is said, not gated: see
+[Code That Is Fetched Without A Gate](#code-that-is-fetched-without-a-gate).
 
 `pack` (`npm pack`, `pnpm pack`) builds a tarball and installs nothing, so it
 passes through; `--pack-destination` takes a value, never a package.
@@ -496,9 +496,63 @@ the setting `saveTypes` off the same way it turns `verify-deps-before-run` to
 `warn`.
 
 `pnpm self-update`, `pnpm with <version>`, `yarn set version` and `yarn policies
-set-version` audit the release of the manager they fetch. pnpm also switches to
-the release a project pins (`packageManager`, `devEngines`) before any command:
-that switch is not gated, and pnpm 11 and later check npm's signature on it.
+set-version` audit the release of the manager they fetch. `pnpm store add`
+audits the packages it puts in the store, as `pnpm add -g` does. pnpm also
+switches to the release a project pins before a command: see
+[Code That Is Fetched Without A Gate](#code-that-is-fetched-without-a-gate).
+
+### Switch three package checks back to warnings
+
+The default is to audit packages added to the pnpm store, dependencies
+from pip configuration, and script dependencies that `uv lock`,
+`uv export` or `uv tree` must resolve. For these three checks alone
+the operator can immediately restore warning-only behavior on this host.
+
+```bash
+safe run --manager-checks warn
+```
+
+Use `safe run --manager-checks status` to read the setting. Use
+`safe run --manager-checks enforce` at the operator terminal to restore
+the default. No restart is needed. A client project, command argument
+or environment variable cannot switch the checks off. A package or
+requirement file also named explicitly is still subject to the existing
+checks.
+
+## Code That Is Fetched Without A Gate
+
+Some commands fetch code that no word of the command names, or from a place that
+no audit covers. They go on as they always did. The gate writes one line on
+stderr that says what can be fetched and ends in `not audit-gated` with what to
+do about it. The line changes neither the exit status nor stdout, asks nothing
+and contacts no service. There is no line when the code is on the machine
+already, or when the command cannot fetch it.
+
+| Command | What is fetched | No line when |
+| --- | --- | --- |
+| a `pnpm` command in a project that pins another release (`packageManager`, `devEngines.packageManager`) | that release of pnpm, which then runs the command. pnpm 11 and later check npm's signature on it | pnpm holds the release, it is the one that runs, the setting `managePackageManagerVersions` is off or `pmOnFail` is not `download`, or this release of pnpm does not switch for the command |
+| `yarn plugin import <name or address>`, `from sources` | a plugin that every later command of Yarn runs, from Yarn's repository or the address | the plugin is a local file |
+| `bun <file>`, `bun run <file>`, `bun -e`, `bun -p` | the packages the code imports, when no `node_modules` is there | there is a `node_modules`, the code imports no package, or `--no-install`, `--install=disable` or `install.auto` turns it off |
+| `uv self update` | uv's own release | `--dry-run`, `--offline` |
+| `bun upgrade` | Bun's own release | |
+| `composer self-update` | Composer's own release | `--rollback`, `--set-channel-only`, `--update-keys` |
+| a `vp` command that starts the manager of the project | that manager, in the release the project pins, else the newest | vp holds the release |
+
+The gate looks for literal imports in a Bun program and its local files.
+It reads at most 200 files of up to 1 MiB each. Names computed at run time
+are outside this check. Bun supplies its own [implementation of
+`ws`](https://bun.com/blog/release-notes/bun-v1.4.4). A plain import of
+that module alone gets no notice.
+
+One route is not seen at all: a plugin that `.yarnrc.yml` declares with an
+address and whose file is missing. Any command of Yarn downloads it.
+
+These routes remain warnings. A release of uv, Bun or Composer and a
+Yarn plugin come from outside the registries the audit reads. Checking
+a manager that pnpm or vp might fetch would also delay ordinary commands
+such as `pnpm run`. The warning does not start a version manager to learn
+its version. A shim with no previously resolved path can therefore leave
+the running version unknown.
 
 ## Managers That Start Other Managers
 
@@ -515,7 +569,8 @@ found` (127) when it is not.
   release named by an address is refused.
 - **`vp`** (Vite+) and **`vpx`** run the project's own manager. The gate reads
   their install commands, `vp create`, `vp dlx`, `vp exec`, `vp upgrade` and the
-  `vp env` commands that fetch a manager.
+  `vp env` commands that fetch a manager. The copy that vp fetches to run a
+  command of the project is said and not gated.
 
 Any `-r` file on `pip install`, `uv pip install` or `uv add` — whatever its
 basename — every file of `uv pip sync`, and the `--with-requirements` files
@@ -583,19 +638,36 @@ A Python script can carry its own dependencies, in a
 [`# /// script`](https://packaging.python.org/en/latest/specifications/inline-script-metadata/)
 block. The gate audits each package the block names wherever the tool reads it:
 `uv run` (with `--script`, `--gui-script`, or the script on standard input),
-`uv sync --script`, pip's `--requirements-from-script`, and a script given as a
+`uv sync`, `uv lock`, `uv export` and `uv tree` with `--script`, pip's
+`--requirements-from-script`, and a script given as a
 requirements file to uv. The indexes of the block's `[tool.uv]` table are the
 sources of the audit, and the versions of the script's lockfile
 (`<script>.lock`) are the ones audited while the block still asks for them. A
-script at an address is refused: download it and run the file.
+script at an address is refused: download it and run the file. `uv lock`,
+`uv export` and `uv tree` are not audited when they have nothing to resolve: with
+`--frozen`, `--check-exists` or `--offline`, or when the lockfile answers for all
+that the block names and no option asks uv to choose again.
 
 pip and uv also read options from the environment. The files and packages that
 `PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `PIP_BUILD_CONSTRAINT`, `PIP_EDITABLE`,
 `PIP_GROUP`, `PIP_REQUIREMENTS_FROM_SCRIPT`, `UV_CONSTRAINT`, `UV_OVERRIDE` and
 `UV_BUILD_CONSTRAINT` name are gated as if they were on the command line, and
-`UV_WORKING_DIR` and `UV_PROJECT` move the project as their options do. pip's
-configuration file (`pip.conf`) can name requirements too: the gate does not
-read it.
+`UV_WORKING_DIR` and `UV_PROJECT` move the project as their options do.
+
+pip's configuration files (`pip.conf`) can set the same options, in `[global]` or
+in the section of the command. What they name is gated as if the command named
+it, and a line on stderr says so. The gate reads the files in pip's order (the
+machine's, the user's, the one of pip's environment, and `PIP_CONFIG_FILE` in the
+place of the user's). A `PIP_*` variable replaces the same option of a file, and
+`--isolated` leaves the user's out. uv reads none of them.
+
+For dependencies supplied by a configuration file the same reading
+accounts for the index, additional indexes, find-links and no-index
+settings. A non-default source can include private package names.
+The gate keeps these implicit inputs out of the public project scan
+and asks the operator once for this command (exit 102 unattended).
+Packages named on the command line still get their own checks with
+the source identity. The configuration supplies no private-origin grant.
 
 `uv tool upgrade` audits what the upgrade can change: the package of each named
 tool (`--all` for every one) and those it was installed with, as uv recorded

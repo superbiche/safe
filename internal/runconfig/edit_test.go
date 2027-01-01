@@ -7,6 +7,42 @@ import (
 	"testing"
 )
 
+func TestManagerCheckConfigEdit(t *testing.T) {
+	file := t.TempDir() + "/config.json"
+	for _, input := range []string{`{"install":{"project_lane":false},"large":123456789012345678901234567890}`, `{"large":123456789012345678901234567890}`} {
+		if err := os.WriteFile(file, []byte(input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, mode := range []string{"warn", "enforce"} {
+			if err := SetManagerChecks(file, mode); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Read(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			install := cfg["install"].(map[string]any)
+			if install["manager_checks"] != mode || strings.Contains(input, "project_lane") && install["project_lane"] != false || cfg["large"] != json.Number("123456789012345678901234567890") {
+				t.Fatal("other settings changed")
+			}
+		}
+	}
+	for _, input := range []string{`{"install":null}`, `{"install":false}`, `{"install":{},"install":{}}`, "{"} {
+		if err := os.WriteFile(file, []byte(input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SetManagerChecks(file, "warn"); err == nil {
+			t.Fatal("accepted malformed configuration")
+		}
+		if raw, _ := os.ReadFile(file); string(raw) != input {
+			t.Fatal("overwrote invalid configuration")
+		}
+	}
+	if err := SetManagerChecks(file, "disable"); err == nil {
+		t.Fatal("accepted unknown mode")
+	}
+}
+
 func TestEditRunner(t *testing.T) {
 	const original = `{"runners":{"keep":true,"npx-volta_real":"old","pipx_real":"old"},"install":{"project_lane":false},"large":123456789012345678901234567890}`
 	file := t.TempDir() + "/config"

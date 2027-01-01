@@ -15,9 +15,10 @@ _safe() {
       run)
         if (( COMP_CWORD == 2 )); then
           words="host-allow scripts-allow private-registry block link unlink audit status install version help
-            --strict --node22 --py312 --proxy --write --network --allow-secrets --yes"
+            --strict --node22 --py312 --proxy --write --network --allow-secrets --yes --manager-checks"
         elif (( COMP_CWORD == 3 )); then
           case "${COMP_WORDS[2]}" in
+            --manager-checks) words="status warn enforce" ;;
             host-allow) words="add update remove list review export import follow" ;;
             scripts-allow) words="add remove list" ;;
             private-registry) words="add remove list export follow forget-origin" ;;

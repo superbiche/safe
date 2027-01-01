@@ -202,6 +202,7 @@ func (g *Gate) composerCheckRewrite(args []string) ([]string, int) {
 			return nil, refuse(" create-project — name the <vendor/package> to create from so safe can audit it before Composer fetches it; to allow: pass <vendor/package>[:<version>]")
 		}
 	default:
+		g.sayComposerSelf(g.Subcommand, c.before, c.after)
 		return args, 0
 	}
 

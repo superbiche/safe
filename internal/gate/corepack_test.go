@@ -186,7 +186,7 @@ func TestCorepackRefusals(t *testing.T) {
 }
 
 // The version manager is asked which program runs only when one of its Nodes
-// has corepack's.
+// has Corepack. A notice cannot start another program.
 func TestCorepackBehindTheVersionManager(t *testing.T) {
 	t.Parallel()
 	m := withCorepack(t, `{"packageManager":"pnpm@9.1.0"}`)

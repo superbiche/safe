@@ -5,6 +5,7 @@ internal/dispatch/doctor.go	fmt.Sscan(h.Caller.Get(name), &seconds)	a deadline o
 internal/dispatch/start.go	value := h.Caller.Get(name)	every name the caller set, to say on one line which of them safe ignores; no value is used
 internal/gate/corepack.go	c.gate.Host.Caller.Lookup(name)	the COREPACK_* setting the delegate itself will read
 internal/gate/pnpm.go	g.Host.Caller.Get(name)	the spellings pnpm accepts for one npm_config/pnpm_config setting the delegate itself will read
+internal/gate/ingress.go	g.Host.Caller.Get(variable)	the spellings pnpm accepts for one of two settings the delegate itself will read, to say whether it fetches the release a project pins
 internal/gate/misegate/query.go	r.g.Caller().Get(name)	a package-source name the delegate itself will read, when the configuration of mise does not set it
 internal/gate/npmgate/scripts.go	c.Host.Caller.Get(ignoreScripts)	a constant: the npm_config spelling of ignore-scripts, read to hold scripts back and never to allow them
 internal/host/host.go	value := h.Caller.Get(name); value != ""	the proxy and certificate names for a program that has no installation beside it

@@ -68,6 +68,40 @@ func (cfg Config) editRunner(op, runner, value string) error {
 	return nil
 }
 
+// SetManagerChecks updates only install.manager_checks. Read the current
+// configuration under the same lock as the other runner settings.
+func SetManagerChecks(file, mode string) error {
+	if mode != "warn" && mode != "enforce" {
+		return os.ErrInvalid
+	}
+	return jsonfile.WithRegularLock(file, func() error {
+		raw, err := jsonfile.ReadRegular(file)
+		snapshot := raw
+		if os.IsNotExist(err) {
+			if _, err := os.Lstat(file); !os.IsNotExist(err) {
+				return os.ErrInvalid
+			}
+			snapshot = []byte(defaults)
+		} else if err != nil {
+			return err
+		}
+		cfg, err := parseConfig(snapshot)
+		if err != nil {
+			return err
+		}
+		install, ok := cfg["install"].(map[string]any)
+		if !ok {
+			if _, exists := cfg["install"]; exists {
+				return os.ErrInvalid
+			}
+			install = make(map[string]any)
+			cfg["install"] = install
+		}
+		install["manager_checks"] = mode
+		return jsonfile.ReplaceValue(file, raw, cfg)
+	})
+}
+
 // EditSigners prepares the complete configuration from the locked snapshot.
 // The runner checks the primary key before taking the writer lock.
 func EditSigners(raw []byte, action, fingerprint string) (Config, error) {

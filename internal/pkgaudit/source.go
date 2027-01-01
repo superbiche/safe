@@ -122,7 +122,7 @@ func sourceSet(sources []string) []string {
 }
 
 func scanLines(file string, line func(string)) {
-	raw, err := os.ReadFile(file)
+	raw, err := jsonfile.ReadRegular(file)
 	if err != nil {
 		return
 	}

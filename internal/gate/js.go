@@ -111,6 +111,13 @@ func (t *jsTool) checkRewrite(g *Gate, args []string) ([]string, int) {
 	asked := ""
 	if t.name == "pnpm" {
 		asked = g.holdPnpmChecks(args)
+		g.sayPnpmSwitch(args, g.Subcommand)
+	}
+	switch t.name {
+	case "bun":
+		g.sayBunInstall(before, after)
+	case "vp":
+		g.sayVpManager(after)
 	}
 	// Some commands hold another one, which can hold one too.
 	for holds := true; holds; {
@@ -162,6 +169,19 @@ func (t *jsTool) checkRewrite(g *Gate, args []string) ([]string, int) {
 		case "pnpm self-update":
 			version := append(operands(after, t.value), "*")[0]
 			return args, g.CheckMany("npm", managerRelease("pnpm", strings.TrimPrefix(version, "pnpm@")))
+		case "pnpm store":
+			// It puts the packages in the store for a later install.
+			at := operandIndices(after, t.value)
+			if len(at) < 2 || after[at[0]] != "add" || asksHelp(after) {
+				return args, 0
+			}
+			if g.warnManagerCheck("pnpm store add: packages for the local store") {
+				return args, 0
+			}
+			return args, t.checkPackages(g, after[at[0]+1:], false, "pnpm store add")
+		case "yarn plugin":
+			g.sayYarnPlugin(after)
+			return args, 0
 		case "yarn set", "yarn policies":
 			return args, g.yarnRelease(after)
 		case "vp pm":
@@ -202,6 +222,9 @@ func (t *jsTool) checkRewrite(g *Gate, args []string) ([]string, int) {
 		return args, 0
 	}
 	if installs {
+		if t.name == "bun" && g.Subcommand == "upgrade" && len(operands(after, t.value)) == 0 && !asksHelp(after) {
+			g.notGated("bun upgrade: Bun downloads its own release from GitHub and replaces itself", "review the release if in doubt")
+		}
 		return args, t.install(g, g.Subcommand, args, after)
 	}
 	if asked == "install" {

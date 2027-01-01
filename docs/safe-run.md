@@ -27,6 +27,12 @@ Only the direct entry treats a leading command name such as `help`, `status`
 or `install` as a management command. Runner symlinks treat these words as
 package names. Use `--help` or `--version` before the package on either entry.
 
+Use `safe run --manager-checks status` to see how this host handles
+`pnpm store add`, dependencies from pip configuration and script resolution
+by `uv lock`, `uv export` and `uv tree`. An operator at a terminal can
+[switch these checks to warnings](install-wrappers.md#switch-three-package-checks-back-to-warnings)
+or restore the default with `safe run --manager-checks enforce`.
+
 Runner flags apply in order until the package or the first `--`. For example,
 `safe run -w --strict cowsay@1.6.0 -- --help` restores the strict sandbox
 and sends `--help` to cowsay. The runner consumes only the first `--`, even

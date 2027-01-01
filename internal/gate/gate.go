@@ -107,6 +107,9 @@ type Session struct {
 	outsideSandbox bool // they were asked, and said no
 	outcome        int
 	missingSaid    bool
+	// managed are the programs the version manager said that it starts, by
+	// directory and name.
+	managed map[string]string
 }
 
 // Passed is a package the gate let through.
