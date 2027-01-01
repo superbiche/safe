@@ -275,6 +275,39 @@ func TestCredentialsInRegistryURLsNeverLeakToOutputFilesOrCurlArgv(t *testing.T)
 	}
 }
 
+func TestNpmMemberDoesNotOverrideWorkspaceUserRegistry(t *testing.T) {
+	for _, key := range []string{"registry", "@inner:registry"} {
+		for _, ancestor := range []string{
+			`{"workspaces":["packages/*"]}`,
+			`{"workspaces":{"packages":["packages/*"]}}`,
+			"not a manifest",
+		} {
+			d := newDesk(t)
+			d.write("root/package.json", ancestor)
+			d.write("root/packages/web/package.json", `{"name":"web"}`)
+			d.write("root/packages/web/.npmrc", key+"="+publicNpm+"/\n")
+			d.write("home/.npmrc", key+"=https://npm.corp.example/\n")
+			q := d.question(t, auditcli.PackageArgs{Spec: "@inner/pkg", Ecosystem: "npm", ProjectDir: d.path("root/packages/web")})
+			if !slices.Equal(q.sources, []string{"https://npm.corp.example"}) {
+				t.Errorf("workspace %q, %s: got %q", ancestor, key, q.sources)
+			}
+		}
+	}
+}
+
+func TestYarnClassicAdjacentSettings(t *testing.T) {
+	d := newDesk(t)
+	d.write("proj/.yarnrc", "network-timeout:600000\nyarn-offline-mirror:\"./cache\"\n\"@inner:registry\":\"https://npm.corp.example/\"\n")
+	q := d.question(t, auditcli.PackageArgs{Spec: "left", Ecosystem: "npm", ProjectDir: d.path("proj")})
+	if len(q.sources) != 0 {
+		t.Errorf("irrelevant settings held a public name: %q", q.sources)
+	}
+	s, err := d.npmSettingsOf(d.path("proj"))
+	if err != nil || !s.public("left") || s.public("@inner/pkg") {
+		t.Fatalf("lock prefetch lost settings: %v %v", s, err)
+	}
+}
+
 func TestNpmProjectAndUserSettings(t *testing.T) {
 	const private = "https://npm.corp.example"
 	for _, tt := range []struct {

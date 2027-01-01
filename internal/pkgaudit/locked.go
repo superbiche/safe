@@ -478,9 +478,6 @@ func nextYarnrcToken(s string, key bool) (tok string, quoted bool, rest string, 
 	if s == "" {
 		return "", false, "", errors.New("unexpected end of line")
 	}
-	if key && strings.HasPrefix(s, "registry:") {
-		return "registry", false, s[len("registry"):], nil
-	}
 	switch s[0] {
 	case '"':
 		escaped := false
@@ -533,6 +530,9 @@ func nextYarnrcToken(s string, key bool) (tok string, quoted bool, rest string, 
 		return "", false, "", errors.New("unterminated quoted string")
 	default:
 		end := strings.IndexAny(s, " \t")
+		if key && s[0] != '@' {
+			end = strings.IndexAny(s, " \t:")
+		}
 		if end < 0 {
 			tok = s
 		} else {

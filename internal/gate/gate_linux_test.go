@@ -237,6 +237,27 @@ func TestAnAgentIsNotAskedAtATerminal(t *testing.T) {
 
 const oneVersion = `{"package":"x","resolved_versions":["1.0.0"],"source_identity":"implicit-default","block":{"class":%q,"advisories":["GHSA-1"]}}`
 
+func TestUnreadableRegistryRepairHint(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		repair bool
+	}{
+		{"explicit:unreadable:.yarnrc", true},
+		{"explicit:https://registry.npmjs.org unreadable:.npmrc", true},
+		{"explicit:https://corp.example/unreadable:.npmrc", false},
+		{"implicit-default", false},
+	} {
+		m := newMachine(t)
+		m.file("document", strings.Replace(fmt.Sprintf(oneVersion, ""), "implicit-default", tc.source, 1))
+		code, last := m.check("10", "x@1.0.0", "npm")
+		if code != 100 || m.decisions() != "REFUSED_WARN" ||
+			strings.Contains(last, "repair the registry configuration") != tc.repair ||
+			strings.Contains(last, "host-allow add") == tc.repair {
+			t.Errorf("%s: %d %q", tc.source, code, last)
+		}
+	}
+}
+
 func TestTheOperatorAnswers(t *testing.T) {
 	for _, c := range []struct {
 		name, status, class, typed string

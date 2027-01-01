@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `safe audit` now also reads Yarn Classic `.yarnrc` (`registry` and `"@scope:registry"`), walks ancestor `.npmrc` files in the package-audit selection flow (matching the lockfile prefetch precedence), and fails closed on unreadable or malformed `.npmrc` and `.yarnrc` files instead of silently ignoring read errors.
+- `safe audit` reads Yarn Classic `.yarnrc` and ancestor `.npmrc` files. A possible npm workspace member cannot hide a private user registry. Unreadable or malformed settings stop public resolution and point to the file to repair.
 
 ## 2.4.0 - 2027-01-01
 

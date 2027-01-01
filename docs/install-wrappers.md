@@ -294,6 +294,11 @@ elsewhere. When only the wrappers were installed, they say once that there is no
 check and continue. With an auditor, package install checks fail closed: `WARN`,
 `BLOCK`, timeouts, and audit failures stop before the real install command runs.
 
+When an npm-family registry file cannot be read or parsed, the package audit
+identifies its location without printing its contents. An unattended WARN
+refusal directs the caller to repair the configuration and retry. A host
+grant cannot establish which registry the package manager would use.
+
 When an audit ends with no result at all (the auditor broke, or ran out of time),
 a session without an operator is refused with exit 100. At the operator's
 terminal the gate says what is missing and how to repair it, then asks whether

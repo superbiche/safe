@@ -1021,8 +1021,10 @@ that exact version's affected ranges.
   selectors, and `.npmrc`, `pnpm-workspace.yaml`, `.yarnrc.yml`, `.yarnrc`, and
   `bunfig.toml` / `.bunfig.toml` from the project directory upward plus
   user, home, XDG and global locations. For npm with an explicit project
-  directory and readable `package.json`, the project's `.npmrc` takes precedence
-  over matching user and global keys. Other scopes, ancestor settings and
+  directory, a readable `package.json` and no possible ancestor workspace,
+  the project's `.npmrc` takes precedence over matching user and global keys.
+  An ancestor declaring workspaces or an unreadable ancestor manifest keeps
+  private user and global settings in consideration. Other scopes, ancestor settings and
   other managers' registries still count. A private entry wins where the
   manager or workspace is ambiguous. An alternate userconfig does not replace
   a project's own `.npmrc`, even when the project is the home directory.
@@ -1420,7 +1422,7 @@ Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
   it and of the home, and `~/.config/pnpm/rc`. A scope that one of them sends to
   another registry stays out, and so does the whole lockfile when one of these
   files cannot be read or parsed, including empty or malformed registry entries.
-  Both readers accept Yarn Classic `key value` and `key: value` scalar entries in
+  Both readers accept Yarn Classic `key value`, `key: value` and `key:value` scalar entries in
   `.yarnrc`. Nested blocks and `=` assignments are unsupported. `${VAR}`
   placeholders in a registry URL are not
   expanded and stay non-public. A registry that only an environment variable

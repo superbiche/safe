@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/callerenv"
+	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/laneredact"
 )
 
@@ -130,6 +131,29 @@ func scanLines(file string, line func(string)) {
 	}
 }
 
+// npm ignores a member's .npmrc. Without running workspace discovery we can
+// only give a project precedence when no ancestor could own it.
+func standaloneNpmProject(dirs []string) bool {
+	for i, dir := range dirs {
+		raw, err := jsonfile.ReadRegular(filepath.Join(dir, "package.json"))
+		if i != 0 && errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false
+		}
+		doc, err := decode(raw)
+		manifest, ok := doc.(map[string]any)
+		if err != nil || !ok {
+			return false
+		}
+		if _, workspace := manifest["workspaces"]; i != 0 && workspace {
+			return false
+		}
+	}
+	return true
+}
+
 // npmConfigSettings reads all registry settings files of npm, pnpm, Yarn and
 // Bun from the project directory upward, along with user, home, XDG and global
 // config files. unreadable is the base name of the first existing file that
@@ -175,9 +199,10 @@ func (s *selection) npmConfigSettings() (settings npmSettings, unreadable string
 	// Only npm with an identified project has project-over-user precedence.
 	// Keep looking for other scopes, ancestor/workspace settings, manager files
 	// and read errors. A lockfile alone cannot establish this precedence.
+	ancestors := ancestorDirs(s.projectDir)
 	var overrides npmSettings
 	projectFile := func(raw []byte) error {
-		if s.installer != "npm" || s.projectDir == "" || readJSON(s.project("package.json")) == nil {
+		if s.installer != "npm" || s.projectDir == "" || !standaloneNpmProject(ancestors) {
 			return settings.npmrc(raw)
 		}
 		if err := overrides.npmrc(raw); err != nil {
@@ -236,7 +261,6 @@ func (s *selection) npmConfigSettings() (settings npmSettings, unreadable string
 	if userNpmrc != "" {
 		homeFile = nil
 	}
-	ancestors := ancestorDirs(s.projectDir)
 	for i, dir := range ancestors {
 		switch {
 		case i == 0:
