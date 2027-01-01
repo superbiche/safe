@@ -432,6 +432,13 @@ func (a *campaignRun) unselectedChange(ctx context.Context, o options, name stri
 		return "unselected_target_changed"
 	}
 	if len(old) == 0 {
+		// A stale campaign row may name a package absent from both
+		// inventories. It can still be newly required by this update.
+		for _, missing := range a.head.index.MissingSince(a.base.index) {
+			if missing.Name == name {
+				return requirements.IssueParentMissing
+			}
+		}
 		return ""
 	}
 	// If there is no single version, do not infer compatibility with

@@ -98,6 +98,29 @@ func TestCampaignRechecksRefusedTarget(t *testing.T) {
 	}
 }
 
+func TestCampaignRechecksAbsentNamedTarget(t *testing.T) {
+	e := setup(t)
+	args := e.npmCampaign()
+	stale := map[string]any{
+		"tier": "routine", "ecosystem": "npm", "name": "ghost", "from": "1.0.0", "scripts": []string{},
+	}
+	batch := []map[string]any{e.policy, stale}
+	if got := e.campaignRun(args, batch, "--candidate", e.dir+"/candidate"); len(got.Holds) != 0 {
+		t.Fatal(got.Holds)
+	}
+	lock := npmLock("1.1.0")
+	fix := lock["packages"].(map[string]any)["node_modules/fix"].(map[string]any)
+	fix["dependencies"] = map[string]string{"ghost": "^1"}
+	e.write("candidate/package-lock.json", lock)
+	got := e.campaignRun(args, batch, "--candidate", e.dir+"/candidate")
+	d := got.Targets[0].Recheck
+	if !slices.Equal(got.Holds, []string{"unselected_target_changed"}) ||
+		!slices.Contains(got.Targets[1].Reasons, "parent_target_missing") ||
+		d == nil || d.Status != relais.StatusIncomplete || len(d.Exception.Covers) != 0 {
+		t.Fatal(got.Holds, got.Targets[1].Reasons, d)
+	}
+}
+
 func TestCampaignRechecksUnnamedDependencies(t *testing.T) {
 	for _, test := range []struct {
 		name, before, after, version, hold string

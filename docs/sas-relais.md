@@ -1076,6 +1076,7 @@ target without a proposal must keep its original occurrences. If it moves,
 `unselected_target_changed` appears in its reasons and the batch's `holds`.
 The same hold applies when a new requirement or conflict makes that
 target incompatible, even if a different constraint was already unknown.
+This includes a newly required target missing from both locks.
 Relais also checks changed occurrences outside the target list and new
 restrictions on unchanged copies. It follows each npm parent to its
 visible copy. A nested version need not satisfy the root's constraint
