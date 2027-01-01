@@ -145,31 +145,42 @@ func UpdatedPin(eco, expression, version string) string {
 	return strings.Replace(expression, old, version, 1)
 }
 
-// ResolvedConstraintGap checks the new parents as well as the root. The
-// resolver may have changed either side of an edge since preselection.
-func ResolvedConstraintGap(eco string, req requirements.Requirements, version string) string {
-	if req.Issue != "" {
+// ResolvedConstraintGap checks every requirement for a selected target.
+// Only an unchanged resident can supply previous requirements. In that
+// case check each added restriction separately, so a pre-existing gap
+// cannot hide a new incompatible parent or conflict.
+func ResolvedConstraintGap(eco string, req requirements.Requirements, version string, previous *requirements.Requirements) string {
+	if req.Issue != "" && (previous == nil || previous.Issue != req.Issue) {
 		return req.Issue
 	}
-	if len(req.Root) == 0 && len(req.Require) == 0 {
+	if len(req.Root) == 0 && len(req.Require) == 0 &&
+		(previous == nil || len(previous.Root)+len(previous.Require) != 0) {
 		return "no_project_requirement"
 	}
-	check := func(expression string, conflict bool) bool {
+	var old requirements.Requirements
+	if previous != nil {
+		old = *previous
+	}
+	check := func(expression string, conflict bool, prior []string) bool {
+		// The index returns sorted, distinct parent expressions.
+		if _, found := slices.BinarySearch(prior, expression); found {
+			return true
+		}
 		matches, known := ranges.Match(eco, expression, version)
 		return known && matches != conflict
 	}
 	for _, root := range req.Root {
-		if !check(root.Expression, false) {
+		if !slices.Contains(old.Root, root) && !check(root.Expression, false, nil) {
 			return "resolved_root_constraint_mismatch"
 		}
 	}
 	for _, expr := range req.Require {
-		if !check(expr, false) {
+		if !check(expr, false, old.Require) {
 			return "resolved_parent_constraint_mismatch"
 		}
 	}
 	for _, expr := range req.Conflict {
-		if !check(expr, true) {
+		if !check(expr, true, old.Conflict) {
 			return "resolved_project_conflict"
 		}
 	}

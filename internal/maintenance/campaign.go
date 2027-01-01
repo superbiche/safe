@@ -399,28 +399,42 @@ func resolutionFor(p relais.Policy, req requirements.Requirements, c candidate, 
 	return out
 }
 
-func (a *campaignRun) constraintGap(ctx context.Context, o options, project campaignProject, name, version string) string {
-	req := project.index.For(name)
+func (a *campaignRun) constraints(ctx context.Context, o options, project campaignProject, name, version string) requirements.Requirements {
 	if a.base.index.HasContracts(name) || a.head.index.HasContracts(name) {
-		req = a.contracts(ctx, o, project.index, name, version)
+		verified := a.contracts(ctx, o, project.index, name, version)
+		if verified.Issue == "" {
+			return verified
+		}
+		// Retain the gap as well as direct restrictions on the name
+		// that can be compared without trusting the virtual contract.
+		req := project.index.For(name)
+		req.Issue = verified.Issue
+		return req
 	}
-	return relais.ResolvedConstraintGap(a.Ecosystem, req, version)
+	return project.index.For(name)
 }
 
 func (a *campaignRun) unselectedChange(ctx context.Context, o options, name string) string {
 	// Compare with the actual base, even if the policy's from is stale.
-	if !slices.Equal(a.base.occurrences(name), a.head.occurrences(name)) {
+	old := a.base.occurrences(name)
+	if !slices.Equal(old, a.head.occurrences(name)) {
 		return "unselected_target_changed"
 	}
-	// An upgraded parent can require a different version of an unchanged
-	// target. Do not turn a pre-existing constraint gap into a new hold.
-	if version := a.base.index.Version(name); version != "" {
-		if why := a.constraintGap(ctx, o, a.head, name, version); why != "" &&
-			a.constraintGap(ctx, o, a.base, name, version) == "" {
-			return why
+	if len(old) == 0 {
+		return ""
+	}
+	// If there is no single version, do not infer compatibility with
+	// a new constraint from whichever copy the parser encountered last.
+	version := old[0].Version
+	for _, entry := range old {
+		if entry.Name != name || entry.Version != version {
+			version = ""
+			break
 		}
 	}
-	return ""
+	previous := a.constraints(ctx, o, a.base, name, version)
+	current := a.constraints(ctx, o, a.head, name, version)
+	return relais.ResolvedConstraintGap(a.Ecosystem, current, version, &previous)
 }
 
 func (a *campaignRun) checkResolved(ctx context.Context, r Runner, o options, policies []relais.Policy) error {
@@ -455,7 +469,8 @@ func (a *campaignRun) checkResolved(ctx context.Context, r Runner, o options, po
 		if a.head.index.Version(p.Name) != p.To || d.Target.Status != relais.TargetPresent {
 			t.Reasons = append(t.Reasons, "selected_target_not_verified")
 		}
-		if why := a.constraintGap(ctx, o, a.head, p.Name, p.To); why != "" {
+		resolved := a.constraints(ctx, o, a.head, p.Name, p.To)
+		if why := relais.ResolvedConstraintGap(a.Ecosystem, resolved, p.To, nil); why != "" {
 			t.Reasons = append(t.Reasons, why)
 		}
 		if len(t.Reasons) > 0 {

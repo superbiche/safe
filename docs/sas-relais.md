@@ -1013,6 +1013,9 @@ Keep changes in that checkout.
   the package and exact version joined by a colon. An exact constraint
   must fit the root requirement after the proposed pin edits. When staged
   archives are required, only verified versions take part in the choice.
+  Full deployment reports mark an excluded option with
+  `unverified_staged_archives`. A subset report omits an unverifiable
+  candidate and includes `unverified_staged_candidate` in `coverage_gaps`.
 * **npm** supplies an `operand` only when changing an exact root pin.
   Keep the original dependency section and exact spelling in `edits`.
   [npm's default save behaviour](https://docs.npmjs.com/cli/v11/commands/npm-install/#save-exact)
@@ -1071,6 +1074,9 @@ directory. A different pin, an unexpected manifest change, a new incompatible
 parent constraint or an unverified artifact keeps the result open. A named
 target without a proposal must keep its original occurrences. If it moves,
 `unselected_target_changed` appears in its reasons and the batch's `holds`.
+The same hold applies when a new requirement or conflict makes that
+target incompatible, even if a different constraint was already unknown.
+The resolver must check the complete graph, including unnamed packages.
 Any such mismatch invalidates readiness across the same candidate lock. Inspect
 `recheck.target`, `changes`, `script_reviews` and `coverage_gaps`. Each
 security policy applies only to its own change. A mixed comparison always

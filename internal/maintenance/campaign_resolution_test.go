@@ -140,6 +140,57 @@ func TestCampaignRechecksUnselectedComposerTarget(t *testing.T) {
 	}
 }
 
+func TestCampaignExistingGapDoesNotHideNewConstraints(t *testing.T) {
+	c := composerCase(t)
+	// This unsupported stability flag predates the campaign. Leave the
+	// installed target alone and vary only its parent's requirements.
+	manifest := `{"require":{"acme/lib":"^1.0@stable"}}`
+	c.write("1.0.0/composer.json", manifest)
+	c.write("candidate/composer.json", manifest)
+	args := append(slices.Clone(c.args), "--scope", "subset", "--candidates", c.write("empty.json", `[]`))
+	raw, err := os.ReadFile(c.dir + "/1.0.0/composer.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ section, expression, reason string }{
+		{"conflict", "<1.4", "resolved_project_conflict"},
+		{"conflict", "^2", ""},
+		{"require", "^2", "resolved_parent_constraint_mismatch"},
+		{"require", "^1", ""},
+	} {
+		var lock map[string]any
+		if err := json.Unmarshal(raw, &lock); err != nil {
+			t.Fatal(err)
+		}
+		parent := lock["packages"].([]any)[1].(map[string]any)
+		parent[test.section] = map[string]string{"acme/lib": test.expression}
+		c.write("candidate/composer.lock", lock)
+		got := c.campaignRun(args, c.policy, "--candidate", c.dir+"/candidate")
+		if test.reason == "" {
+			if len(got.Holds) != 0 {
+				t.Fatal(test, got.Holds)
+			}
+		} else if !slices.Equal(got.Holds, []string{"unselected_target_changed"}) || !slices.Contains(got.Targets[0].Reasons, test.reason) {
+			t.Errorf("%v: holds %v, reasons %v", test, got.Holds, got.Targets[0].Reasons)
+		}
+	}
+	// A lock may declare a virtual package that the ZIP did not provide.
+	// That unrelated evidence gap cannot erase a new direct conflict.
+	var lock map[string]any
+	if err := json.Unmarshal(raw, &lock); err != nil {
+		t.Fatal(err)
+	}
+	rows := lock["packages"].([]any)
+	rows[0].(map[string]any)["provide"] = map[string]string{"acme/interface": "1.0.0"}
+	c.write("1.0.0/composer.lock", lock)
+	rows[1].(map[string]any)["conflict"] = map[string]string{"acme/lib": "<1.4"}
+	c.write("candidate/composer.lock", lock)
+	got := c.campaignRun(args, c.policy, "--candidate", c.dir+"/candidate")
+	if !slices.Contains(got.Targets[0].Reasons, "resolved_project_conflict") {
+		t.Fatal(got.Holds, got.Targets[0].Reasons)
+	}
+}
+
 func TestCampaignRanksOnlyStagedComposerReleases(t *testing.T) {
 	c := composerCase(t)
 	c.write("1.0.0/composer.json", `{"require":{"acme/lib":"^1"}}`)

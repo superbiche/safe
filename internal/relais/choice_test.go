@@ -7,6 +7,33 @@ import (
 	"github.com/superbiche/safe/internal/relais/requirements"
 )
 
+func TestResolvedConstraintsIgnoreOnlyUnchangedRestrictions(t *testing.T) {
+	before := requirements.Requirements{
+		Root:     []requirements.Rule{{Section: "require", Expression: "^1@stable"}},
+		Require:  []string{"<1.0", "^1"},
+		Conflict: []string{"<1.1"},
+	}
+	if got := ResolvedConstraintGap("composer", before, "1.0.0", nil); got != "resolved_root_constraint_mismatch" {
+		t.Fatal("a selected target still needs every constraint", got)
+	}
+	for _, test := range []struct {
+		parent, conflict []string
+		version, want    string
+	}{
+		{before.Require, before.Conflict, "1.0.0", ""},
+		{[]string{"<1.0", "^1", "~1.0"}, []string{"<1.1", "^2"}, "1.0.0", ""},
+		{[]string{"<1.0", "^1", "^2"}, before.Conflict, "1.0.0", "resolved_parent_constraint_mismatch"},
+		{before.Require, []string{"<1.1", "^1"}, "1.0.0", "resolved_project_conflict"},
+		{before.Require, []string{"^2"}, "", "resolved_project_conflict"},
+	} {
+		after := before
+		after.Require, after.Conflict = test.parent, test.conflict
+		if got := ResolvedConstraintGap("composer", after, test.version, &before); got != test.want {
+			t.Errorf("%v: %s", test, got)
+		}
+	}
+}
+
 func TestChoiceIndependentOfFeedOrder(t *testing.T) {
 	policy := Policy{Ecosystem: "composer", From: "v7.16.3", Tier: TierRoutine}
 	req := requirements.Requirements{
