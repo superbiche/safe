@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe audit` now also reads Yarn Classic `.yarnrc` (`registry` and `"@scope:registry"`), walks ancestor `.npmrc` files in the package-audit selection flow (matching the lockfile prefetch precedence), and fails closed on unreadable or malformed `.npmrc` and `.yarnrc` files instead of silently ignoring read errors.
+
 ## 2.4.0 - 2027-01-01
 
 - Added `safe audit relais campaign` to choose exact Composer and npm
