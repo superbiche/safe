@@ -123,7 +123,7 @@ sig = "5e2c2fd08cefd2c6"
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "internal/auditcli/help.txt"
-sig = "22db100ae7720c2e"
+sig = "335f192bf5cdf3a1"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
