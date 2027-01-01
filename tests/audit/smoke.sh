@@ -63,6 +63,7 @@ completes audit sas collect --socket || fail "completion omits sas collect --soc
 grep -qx prefetch <<<"$(completed audit sas collect --socket "")" || fail "completion omits sas collect --socket prefetch"
 completes audit relais select --policy || fail "completion omits relais select --policy"
 completes audit relais compare --archives || fail "completion omits relais compare --archives"
+completes audit relais campaign --candidate || fail "completion omits relais campaign --candidate"
 completes audit relais plan --mitigation || fail "completion omits relais plan --mitigation"
 grep -qx in-place <<<"$(completed audit relais plan --deployment "")" || fail "completion omits in-place deployments"
 completes audit relais plan --baseline || fail "completion omits relais plan --baseline"
@@ -148,7 +149,8 @@ jq -e --arg version "$audit_version" '
     "sas.probe": true,
     "sas.unavailable": true,
     "sas.packagist": true,
-    "relais.compare": true
+    "relais.compare": true,
+    "relais.campaign": true
   }
   and .versions == {}
   and .groups == {
@@ -171,7 +173,7 @@ jq -e --arg version "$audit_version" '
       "machine": true,
       "create-bundle": true
     },
-    "relais": {"compare": true},
+    "relais": {"compare": true, "campaign": true},
     "sas": {
       "supplement": true,
       "npm-optionals": true,

@@ -38,7 +38,7 @@ mkdir archives
 for version in 1.0.0 1.1.0; do
   mkdir -p "$version/vendor/composer" "$version/vendor/fixture/lib"
   printf '%s\n' "$version" > "$version/vendor/fixture/lib/fixture.txt"
-  printf '{}\n' > "$version/composer.json"
+  printf '{"require":{"fixture/lib":"^1.0"}}\n' > "$version/composer.json"
   touch "$version/vendor/autoload.php" "$version/vendor/composer/autoload_real.php"
   src="$version/vendor/fixture/lib/fixture.txt"
   sha="$(sha256sum "$src" | cut -d' ' -f1)"
@@ -222,7 +222,22 @@ jq '{name:"fixture/lib",ecosystem,tier:"immediate",advisory:"DEMO-ALIAS",from:"1
 base=(--project 1.0.0 --baseline 1.0.0.inventory)
 relais select "${base[@]}" "${trust[@]}" --policy response.json > selected.json
 jq -e '.authority=="none" and .requires_archives and .candidates[0].before_cooldown and .candidates[0].status=="needs_delta"' selected.json >/dev/null
-jq --slurpfile choice selected.json '.+{to:$choice[0].candidates[0].version,scripts:[]}' response.json > policy.json
+campaign=("${base[@]}" "${trust[@]}" --archives archives)
+printf '%s\n' '[{"name":"fixture/lib","version":"1.0.2"}]' > chosen-versions.json
+relais campaign "${campaign[@]}" --policy response.json --candidates chosen-versions.json |
+  jq -e '(has("resolution")|not) and .targets[0].unobserved_versions==["1.0.2"]' >/dev/null
+relais campaign "${campaign[@]}" --policy response.json > choice.json
+jq -e '.state=="open" and .authority=="none" and .observer_prompts==0 and
+    .resolution.recheck_required and .resolution.requests[0].operand=="fixture/lib:1.1.0" and
+    .targets[0].choice.expedited=="1.1.0" and .holds==[]' choice.json >/dev/null
+reject relais campaign "${campaign[@]}" --policy response.json --candidate 1.1.0
+jq '.+{scripts:[]}' response.json > resolved.json
+relais campaign "${campaign[@]}" --policy resolved.json --candidate 1.1.0 |
+  jq -e '.stage=="recheck" and .state=="open" and (has("resolution")|not) and
+    .targets[0].recheck.target.status=="present" and .targets[0].recheck.status=="ready" and
+    .targets[0].recheck.authority=="none"' >/dev/null
+jq --slurpfile choice choice.json '.+{to:$choice[0].resolution.requests[0].to,scripts:[]}' response.json > policy.json
+echo "ok - campaign selects before age filtering and rechecks the resolved project without a grant"
 partial=(--project 1.0.0 --archives archives --policy policy.json)
 reject relais compare "${partial[@]}" --service 1.1.0
 reject relais compare "${partial[@]}" --baseline 1.0.0.inventory

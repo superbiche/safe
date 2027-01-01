@@ -21,6 +21,8 @@ its cooldown ends or assess a security fix for a deployed application.
 Sas shares signed checks on public releases. Relais compares the candidate
 with the installed version and verifies the result in service. Both run
 in observation mode. They grant no exceptions and install nothing.
+For a maintenance batch, [select exact versions before resolution](docs/sas-relais.md#choose-versions-for-a-maintenance-campaign)
+and recheck the resolved manifest and lock with `safe audit relais campaign`.
 
 ## Quick Start
 

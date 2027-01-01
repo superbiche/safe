@@ -12,6 +12,40 @@ func composerLock(packages, dev string) string {
 	return `{"packages":[` + packages + `],"packages-dev":[` + dev + `]}`
 }
 
+func TestFixedVirtualAPINeedsBothArchivesAndConstraints(t *testing.T) {
+	const old = `{"name":"v/lib","version":"7.1","provide":{"v/client":"1.0"}}`
+	for _, tc := range []struct{ restriction, want string }{
+		{`"require":{"v/client":"^1"}`, ""},
+		{`"require":{"v/client":"^2"}`, IssueProvides},
+		{`"require":{"v/client":"@dev"}`, IssueProvides},
+		{`"conflict":{"v/client":"^1"}`, IssueProvides},
+		{`"conflict":{"v/client":"^2"}`, ""},
+	} {
+		lock := composerLock(old+`,{"name":"v/peer","version":"2",`+tc.restriction+`}`, "")
+		idx, err := Parse(Composer, []byte(`{"require":{"v/lib":"^7"}}`), []byte(lock))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !idx.HasContracts("v/lib") || idx.For("v/lib").Issue != IssueProvides {
+			t.Fatal(idx)
+		}
+		seen := idx.ForDistribution("v/lib", []byte(old))
+		if seen.Issue != tc.want || len(seen.Require) != 0 || len(seen.Conflict) != 0 {
+			t.Fatal(tc, seen)
+		}
+		for _, bad := range []string{
+			`{"name":"v/lib"}`, `{"name":"v/lib","provide":{"v/client":"2.0"}}`,
+			`{"name":"v/lib","replace":{"v/client":"1.0"}}`,
+			`{"name":"v/peer","provide":{"v/client":"1.0"}}`,
+			`{"name":"v/lib","provide":{"v/client":"1.0"},"provide":{}}`,
+		} {
+			if why := idx.ForDistribution("v/lib", []byte(bad)).Issue; why != "provider_contract_mismatch" {
+				t.Fatal(bad, why)
+			}
+		}
+	}
+}
+
 func npmLock(root, packages string) string {
 	if packages != "" {
 		packages = "," + packages

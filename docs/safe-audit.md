@@ -61,7 +61,10 @@ drafts exact requests from local locks for review. It contacts no
 registry and publishes nothing. Its private draft cannot serve directly
 as an origin watchlist. Scoped npm names require a separate trusted
 list via `--known-public`. `safe audit relais select`
-lists possible replacements before age filtering. `safe audit relais plan`
+lists possible replacements before age filtering.
+[`safe audit relais campaign`](sas-relais.md#choose-versions-for-a-maintenance-campaign)
+chooses exact versions for a maintenance batch, produces resolver inputs
+and rechecks the resolved project. `safe audit relais plan`
 uses the local project, a trusted inventory and a proposed lockfile.
 For a mixed Composer project, collect with `--packagist advisories` and
 `--archives` on an approved list. Then use

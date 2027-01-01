@@ -56,13 +56,17 @@ type advisoryChange struct {
 }
 
 func (r Runner) compareComposer(ctx context.Context, o options) (composerComparison, error) {
+	p, err := r.responsePolicy(o["policy"], o["head"] != "")
+	if err != nil {
+		return composerComparison{}, err
+	}
+	return r.compareComposerPolicy(ctx, o, p)
+}
+
+func (r Runner) compareComposerPolicy(ctx context.Context, o options, p relais.Policy) (composerComparison, error) {
 	out := composerComparison{
 		decision:        decision{Baseline: "unmeasured", Coverage: []string{}},
 		PackageExposure: "unverified", Installed: []measuredComposer{}, SourceInstalls: []string{}, Unmeasured: []composerGap{}, Candidates: []candidate{},
-	}
-	p, err := r.responsePolicy(o["policy"], o["head"] != "")
-	if err != nil {
-		return out, err
 	}
 	if p.Ecosystem != cidelta.EcosystemComposer || p.Name == "" && o["head"] == "" {
 		return out, errors.New("compare requires a Composer policy and either an exact installed target or a candidate lock")

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/superbiche/safe/internal/relais/ranges"
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
@@ -86,8 +87,7 @@ type edge struct {
 
 // standIn is a name that a Composer package replaces or provides.
 type standIn struct {
-	name string
-	same bool // replaced at the package's own version
+	name, relation, version string
 }
 
 type locked struct {
@@ -139,6 +139,56 @@ func Parse(eco string, manifest, lock []byte) (*Index, error) {
 // For returns the restrictions on a name already canonicalized by the caller.
 // The result shares no memory with the index.
 func (x *Index) For(name string) Requirements {
+	return x.restrictions(name, false)
+}
+
+// HasContracts reports Composer names provided or replaced by this package.
+func (x *Index) HasContracts(name string) bool { return len(x.standIns[name]) != 0 }
+
+// ForDistribution compares locked virtual dependencies with the actual
+// manifest in an authenticated Composer ZIP. A package version such as 7.1
+// must never be compared directly to a provided API version such as 1.0.
+func (x *Index) ForDistribution(name string, manifest []byte) Requirements {
+	mismatch := Requirements{Issue: "provider_contract_mismatch"}
+	doc, ok := document(Composer, manifest)
+	if !ok || !doc.exact("name", "provide", "replace") {
+		return mismatch
+	}
+	pkg, ok := doc.text("name")
+	if !ok || strings.ToLower(pkg) != name {
+		return mismatch
+	}
+	expected := map[standIn]bool{}
+	for _, s := range x.standIns[name] {
+		if expected[s] {
+			return mismatch
+		}
+		expected[s] = true
+	}
+	for _, relation := range []string{"provide", "replace"} {
+		links, ok := doc.links(relation, true)
+		if !ok {
+			return mismatch
+		}
+		for key, version := range links {
+			key = strings.ToLower(key)
+			if key == name || !strings.Contains(key, "/") {
+				continue
+			}
+			s := standIn{key, relation, version}
+			if !expected[s] {
+				return mismatch
+			}
+			delete(expected, s)
+		}
+	}
+	if len(expected) != 0 {
+		return mismatch
+	}
+	return x.restrictions(name, true)
+}
+
+func (x *Index) restrictions(name string, authenticated bool) Requirements {
 	if x == nil {
 		return Requirements{Issue: IssueAbsent}
 	}
@@ -172,9 +222,14 @@ func (x *Index) For(name string) Requirements {
 			if e.parent == name {
 				continue
 			}
-			if !s.same {
-				hold(IssueProvides)
-				break
+			if s.relation != "replace" || s.version != "self.version" {
+				version, exact := ranges.Pin(Composer, s.version)
+				ok, known := ranges.Match(Composer, e.expression, version)
+				if !authenticated || !exact || !known || ok == (e.kind == kindConflict) ||
+					e.kind != kindConflict && e.prod && target.dev {
+					hold(IssueProvides)
+				}
+				continue
 			}
 			if special := composerIssue(e.expression); special != "" {
 				hold(special)
@@ -201,6 +256,12 @@ func (x *Index) For(name string) Requirements {
 	out.Conflict = slices.Compact(out.Conflict)
 	out.Issue = issue
 	return out
+}
+
+// Version returns the locked spelling. Only use it with a restriction set
+// without an Issue, which rules out ambiguous versions and aliases.
+func (x *Index) Version(name string) string {
+	return x.locked[name].version
 }
 
 var rootSections = []string{
@@ -352,7 +413,7 @@ func (x *Index) composerRelations(from object, parent string) bool {
 			// Names without a vendor are platform packages such as ext-mbstring.
 			if parent != "" && strings.Contains(name, "/") {
 				x.standIns[parent] = append(x.standIns[parent], standIn{
-					name, relation.section == "replace" && expression == "self.version",
+					name, relation.section, expression,
 				})
 			}
 		}

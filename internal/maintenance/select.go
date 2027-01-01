@@ -156,6 +156,10 @@ func (r Runner) selectVersions(ctx context.Context, o options) (selection, error
 	if err != nil {
 		return selection{}, err
 	}
+	return r.selectPolicy(ctx, o, p)
+}
+
+func (r Runner) selectPolicy(ctx context.Context, o options, p relais.Policy) (selection, error) {
 	if p.Name == "" {
 		return selection{}, errors.New("selection requires an exact installed name and version")
 	}
