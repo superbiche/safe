@@ -898,6 +898,120 @@ func TestManagerConfigsRouteNpmScopesAndDefaults(t *testing.T) {
 			wantSrc:   []string{"unreadable:.npmrc"},
 			wantAudit: exitWarn,
 		},
+		{
+			name: "empty scoped registry= in .npmrc fails closed",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc": "@inner:registry=\n",
+			},
+			wantReg:   "unreadable:.npmrc",
+			wantSrc:   []string{"unreadable:.npmrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .yarnrc npmrc equals with space after = fails closed",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "registry= https://yarn1.corp.example/\n",
+			},
+			wantReg:   "unreadable:.yarnrc",
+			wantSrc:   []string{"unreadable:.yarnrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .yarnrc scoped npmrc equals with space after = fails closed",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "@inner:registry= https://yarn1.corp.example/\n",
+			},
+			wantReg:   "unreadable:.yarnrc",
+			wantSrc:   []string{"unreadable:.yarnrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .npmrc unterminated quote on public registry fails closed",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc": "registry=\"https://registry.npmjs.org/\n",
+			},
+			wantReg:   "unreadable:.npmrc",
+			wantSrc:   []string{"unreadable:.npmrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .npmrc mismatched quote on scoped registry fails closed",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc": "@inner:registry=\"https://registry.npmjs.org/'\n",
+			},
+			wantReg:   "unreadable:.npmrc",
+			wantSrc:   []string{"unreadable:.npmrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "NUL byte in .npmrc fails closed",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc": "registry=https://registry.npmjs.org/\x00\n",
+			},
+			wantReg:   "unreadable:.npmrc",
+			wantSrc:   []string{"unreadable:.npmrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "NUL byte in .yarnrc fails closed",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "registry \"https://registry.yarnpkg.com/\"\x00\n",
+			},
+			wantReg:   "unreadable:.yarnrc",
+			wantSrc:   []string{"unreadable:.yarnrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "empty and comment-only .npmrc and .yarnrc stay public",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc":  "# empty npmrc\n; comment\n\n",
+				"proj/.yarnrc": "# empty yarnrc\n\n",
+				"home/.npmrc":  "",
+			},
+			wantReg:   publicNpm,
+			wantSrc:   nil,
+			wantAudit: exitLocalApproval,
+		},
+		{
+			name: "standing npm credentials and non-registry settings stay public and do not leak",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"home/.npmrc":  "//registry.npmjs.org/:_authToken=" + madeUp + "\n//npm.corp.example/:_authToken=${CORP_TOKEN}\ninit-author-name=O'Brien\nignore-scripts=true\nsave-exact\n",
+				"proj/.yarnrc": "\"//npm.corp.example/:_authToken\" \"" + madeUp + "\"\nyarn-path \".yarn/releases/yarn-1.22.19.cjs\"\n",
+			},
+			wantReg:   publicNpm,
+			wantSrc:   nil,
+			wantAudit: exitLocalApproval,
+		},
+		{
+			name: "UTF-8 BOM in .npmrc and .yarnrc is stripped before parsing",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc":  "\xef\xbb\xbfregistry=\"https://bom-default.corp.example/\"\n",
+				"proj/.yarnrc": "\xef\xbb\xbf\"@inner:registry\" \"https://bom-scope.corp.example/\"\n",
+			},
+			wantReg:   "https://bom-scope.corp.example",
+			wantSrc:   []string{"https://bom-scope.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "Yarn Classic .yarnrc credentialed registry URL is stripped from sources and output",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "registry \"https://alice@corp.example:" + madeUp + "@yarn1.corp.example/?tok=" + madeUp + "\"\n",
+			},
+			wantReg:   "https://alice@corp.example:" + madeUp + "@yarn1.corp.example/?tok=" + madeUp,
+			wantSrc:   []string{"https://yarn1.corp.example"},
+			wantAudit: exitWarn,
+		},
 	} {
 		t.Run(one.name, func(t *testing.T) {
 			d := newDesk(t, one.environ...)
@@ -1011,12 +1125,13 @@ func TestUnreadableNpmrcAndYarnrcFailClosed(t *testing.T) {
 	// A directory named .npmrc or .yarnrc fails os.ReadFile with EISDIR even
 	// when tests run as root.
 	for _, one := range []struct {
-		name     string
-		spec     string
-		dirPath  string // directory created in place of the config file
-		project  string
-		userCfg  string
-		wantBase string
+		name      string
+		spec      string
+		dirPath   string // directory created in place of the config file
+		project   string
+		userCfg   string
+		globalCfg string
+		wantBase  string
 	}{
 		{
 			name:     "project .npmrc is a directory",
@@ -1048,6 +1163,14 @@ func TestUnreadableNpmrcAndYarnrcFailClosed(t *testing.T) {
 			wantBase: "alt.npmrc",
 		},
 		{
+			name:      "globalconfig .npmrc is a directory",
+			spec:      "left@1.0.0",
+			dirPath:   "global.npmrc",
+			project:   "proj",
+			globalCfg: "global.npmrc",
+			wantBase:  "global.npmrc",
+		},
+		{
 			name:     "project .yarnrc is a directory",
 			spec:     "@inner/pkg@1.0.0",
 			dirPath:  "proj/.yarnrc",
@@ -1066,6 +1189,9 @@ func TestUnreadableNpmrcAndYarnrcFailClosed(t *testing.T) {
 			args := auditcli.PackageArgs{Spec: one.spec, Ecosystem: "npm", ProjectDir: d.path(one.project)}
 			if one.userCfg != "" {
 				args.UserConfig = d.path(one.userCfg)
+			}
+			if one.globalCfg != "" {
+				args.GlobalConfig = d.path(one.globalCfg)
 			}
 			q := d.question(t, args)
 			want := "unreadable:" + one.wantBase
@@ -1086,6 +1212,9 @@ func TestUnreadableNpmrcAndYarnrcFailClosed(t *testing.T) {
 			cliArgs := []string{one.spec, "--ecosystem", "npm", "--project-dir", d.path(one.project), "--gate", "install"}
 			if one.userCfg != "" {
 				cliArgs = append(cliArgs, "--npm-userconfig", d.path(one.userCfg))
+			}
+			if one.globalCfg != "" {
+				cliArgs = append(cliArgs, "--npm-globalconfig", d.path(one.globalCfg))
 			}
 			if code, _, errOut := d.run(d.Package, cliArgs...); code != exitWarn {
 				t.Errorf("package-audit exit %d, want %d\n%s", code, exitWarn, errOut)

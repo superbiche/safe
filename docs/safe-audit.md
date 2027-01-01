@@ -1017,7 +1017,14 @@ that exact version's affected ranges.
 - An unpinned npm spec resolves through the registry packument: dist-tag for
   installs, and with `--op update` the **in-range** target derived from the
   project's `package.json` and lockfile ranges (what `npm update` would
-  install, not the dist-tag).
+  install, not the dist-tag). Registry selection reads CLI flags, environment
+  selectors, and `.npmrc`, `pnpm-workspace.yaml`, `.yarnrc.yml`, `.yarnrc`, and
+  `bunfig.toml` / `.bunfig.toml` from the project directory upward plus
+  user/home/XDG/global locations; unreadable or malformed config files fail
+  closed without querying the public npm registry (`${VAR}` registry values are
+  not expanded and stay non-public, `.yarnrc` accepts Yarn Classic `key value`
+  lines only, and `bun --config=<file>` is refused by the wrapper rather than
+  read here).
 - pip/uv, cargo, composer, and go unpinned specs resolve to the registry's
   latest release. A go spec does so only where `GOPROXY` starts with the public
   proxy, as it does by default: with `direct`, `off` or another proxy first, the
@@ -1407,8 +1414,12 @@ Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
   `pnpm-workspace.yaml` and `bunfig.toml` of the project, of the directories above
   it and of the home, and `~/.config/pnpm/rc`. A scope that one of them sends to
   another registry stays out, and so does the whole lockfile when one of these
-  files cannot be read. A registry that only an environment variable names is not
-  seen: register its namespace (`safe run private-registry add`).
+  files cannot be read or parsed (including empty or malformed registry entries;
+  `.yarnrc` is read as Yarn Classic `key value` lines and fails closed on YAML
+  blocks or `=` syntax). `${VAR}` placeholders in a registry URL are not
+  expanded and stay non-public. A registry that only an environment variable
+  names is not seen by lockfile prefetch: register its namespace
+  (`safe run private-registry add`).
 - **What it says.** One line of counts. A rate limit or an outage is part of that
   line, and the exit status stays 0. It asks nothing. A package that Socket knows
   as malware is named with the lockfiles that hold it and its page on socket.dev,

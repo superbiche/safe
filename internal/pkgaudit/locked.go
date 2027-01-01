@@ -248,6 +248,24 @@ func (a *Auditor) npmSettingsOf(dir string) (npmSettings, error) {
 	return s, nil
 }
 
+func unquoteNpmrc(raw string) (string, error) {
+	s := strings.Trim(raw, " \t")
+	if s == "" {
+		return "", nil
+	}
+	first, last := s[0], s[len(s)-1]
+	if first == '"' || first == '\'' {
+		if len(s) < 2 || last != first {
+			return "", errors.New("unterminated quote")
+		}
+		return strings.Trim(s[1:len(s)-1], " \t"), nil
+	}
+	if last == '"' || last == '\'' {
+		return "", errors.New("unmatched quote")
+	}
+	return s, nil
+}
+
 func (s *npmSettings) npmrc(raw []byte) error {
 	raw = bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})
 	if bytes.IndexByte(raw, 0) >= 0 {
@@ -267,13 +285,28 @@ func (s *npmSettings) npmrc(raw []byte) error {
 		if !ok {
 			continue
 		}
-		key, value = strings.Trim(key, " \t\"'"), strings.Trim(value, " \t\"'")
-		if scope, ok := strings.CutSuffix(key, ":registry"); ok && strings.HasPrefix(scope, "@") {
-			if norm := normalizeScope(scope); norm != "" {
-				scopes[norm] = value
+		rawKey := strings.Trim(key, " \t")
+		k, keyErr := unquoteNpmrc(rawKey)
+		if keyErr != nil {
+			if strings.Contains(strings.ToLower(rawKey), "registry") {
+				return keyErr
 			}
-		} else if key == "registry" {
-			defaultReg, defaultSet = value, true
+			continue
+		}
+		if scope, isScoped := strings.CutSuffix(k, ":registry"); isScoped && strings.HasPrefix(scope, "@") {
+			v, err := unquoteNpmrc(value)
+			if err != nil {
+				return err
+			}
+			if norm := normalizeScope(scope); norm != "" {
+				scopes[norm] = v
+			}
+		} else if k == "registry" {
+			v, err := unquoteNpmrc(value)
+			if err != nil {
+				return err
+			}
+			defaultReg, defaultSet = v, true
 		}
 	}
 	if defaultSet {
@@ -407,6 +440,9 @@ func parseYarnrcClassicLine(line string) (key, val string, ok bool, err error) {
 	}
 	if !keyQuoted && strings.HasSuffix(key, ":") {
 		return "", "", false, errors.New("unexpected YAML-style key")
+	}
+	if !keyQuoted && strings.Contains(key, "=") {
+		return "", "", false, errors.New("unexpected '=' in key")
 	}
 	rest = strings.TrimLeft(rest, " \t")
 	if rest == "" || rest[0] == '#' {
