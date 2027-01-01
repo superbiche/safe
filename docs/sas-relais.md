@@ -1076,8 +1076,23 @@ target without a proposal must keep its original occurrences. If it moves,
 `unselected_target_changed` appears in its reasons and the batch's `holds`.
 The same hold applies when a new requirement or conflict makes that
 target incompatible, even if a different constraint was already unknown.
-The resolver must check the complete graph, including unnamed packages.
-Any such mismatch invalidates readiness across the same candidate lock. Inspect
+Relais also checks changed occurrences outside the target list and new
+restrictions on unchanged copies. It follows each npm parent to its
+visible copy. A nested version need not satisfy the root's constraint
+on a different copy. Composer requirements and conflicts apply to the
+locked name. An existing gap on an unchanged copy does not stop another
+fix. Two batch holds distinguish the outcomes.
+
+* `unnamed_constraint_mismatch` means a supported requirement excludes
+  the version, or a supported conflict includes it.
+* `unnamed_constraint_unverified` means the relationship cannot be
+  established, for example when a new range is unsupported.
+
+Both remove readiness and any early age credit across the same candidate
+lock. Existing blocks stand. Regenerate the candidate with the real
+resolver and repeat the recheck. The resolver remains responsible for the
+complete solution, including missing packages and platform requirements.
+The report grants no exception and adds no install prompt. Inspect
 `recheck.target`, `changes`, `script_reviews` and `coverage_gaps`. Each
 security policy applies only to its own change. A mixed comparison always
 retains `partial_graph_scope`. Keep the usual install gate, CI, review

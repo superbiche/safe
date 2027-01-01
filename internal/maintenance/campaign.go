@@ -437,10 +437,38 @@ func (a *campaignRun) unselectedChange(ctx context.Context, o options, name stri
 	return relais.ResolvedConstraintGap(a.Ecosystem, current, version, &previous)
 }
 
+// An otherwise eligible fix can share a stale or hand-combined lock
+// with an incompatible transitive update. Compare physical copies, not
+// a union of every parent's ranges for all versions of the same name.
+func (a *campaignRun) checkUnnamed(ctx context.Context, o options, named map[string]bool) {
+	base := make(map[string]cidelta.Archive, len(a.base.entries))
+	for _, entry := range a.base.entries {
+		base[entry.Path] = entry
+	}
+	for _, entry := range a.head.entries {
+		if named[entry.Name] || named[entry.Alias] {
+			continue
+		}
+		current := a.head.index.ForOccurrence(entry.Name, entry.Path)
+		var previous *requirements.Requirements
+		if base[entry.Path] == entry {
+			old := a.base.index.ForOccurrence(entry.Name, entry.Path)
+			previous = &old
+		} else if current.Issue == requirements.IssueProvides {
+			current = a.constraints(ctx, o, a.head, entry.Name, entry.Version)
+		}
+		if gap := relais.UnnamedConstraintGap(a.Ecosystem, current, entry.Version, previous); gap != "" {
+			a.Holds = append(a.Holds, gap)
+		}
+	}
+}
+
 func (a *campaignRun) checkResolved(ctx context.Context, r Runner, o options, policies []relais.Policy) error {
 	o = maps.Clone(o)
 	o["head"] = filepath.Join(o["candidate"], lockName(a.Ecosystem))
+	named := make(map[string]bool, len(policies))
 	for i, p := range policies {
+		named[p.Name] = true
 		t := &a.Targets[i]
 		p.To = t.Choice.Selected()
 		if p.To == "" {
@@ -478,6 +506,7 @@ func (a *campaignRun) checkResolved(ctx context.Context, r Runner, o options, po
 		}
 		t.Recheck = &d
 	}
+	a.checkUnnamed(ctx, o, named)
 	if len(a.Holds) == 0 {
 		return nil
 	}

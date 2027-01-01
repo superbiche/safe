@@ -185,6 +185,31 @@ func TestRequirements(t *testing.T) {
 	}
 }
 
+func TestNPMRestrictionsFollowTheInstalledCopy(t *testing.T) {
+	root := `{"dependencies":{"@scope/t":"1.0.0"}}`
+	lock := npmLock(root, `
+		"node_modules/@scope/t":{"version":"1.0.0"},
+		"node_modules/a":{"version":"1.0.0","optionalDependencies":{"@scope/t":"^2"}},
+		"node_modules/a/node_modules/@scope/t":{"version":"2.1.0"},
+		"node_modules/a/node_modules/b":{"version":"1.0.0","peerDependencies":{"@scope/t":"^2.1"}},
+		"node_modules/c":{"version":"1.0.0","dependencies":{"@scope/t":"~1.0.0"}}`)
+	index, err := Parse(NPM, []byte(root), []byte(lock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if index.For("@scope/t").Issue != IssueVersions {
+		t.Fatal("choosing one version by name would be ambiguous")
+	}
+	for path, want := range map[string]Requirements{
+		"node_modules/@scope/t":                {Root: []Rule{{"dependencies", "1.0.0"}}, Require: []string{"~1.0.0"}},
+		"node_modules/a/node_modules/@scope/t": {Require: []string{"^2", "^2.1"}},
+	} {
+		if got := index.ForOccurrence("@scope/t", path); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, want %+v", path, got, want)
+		}
+	}
+}
+
 func TestParseRefusesInvalidDocuments(t *testing.T) {
 	composer, npm := composerLock("", ""), npmLock(`{}`, "")
 	tests := []struct {

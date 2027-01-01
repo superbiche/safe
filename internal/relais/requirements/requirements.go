@@ -91,14 +91,16 @@ type standIn struct {
 }
 
 type locked struct {
-	version string
-	dev     bool
+	version  string
+	dev      bool
+	multiple bool // distinct versions under the same npm install name
 }
 
 // Index holds the relationships of one manifest and lock. It keeps no
 // reference to the input bytes and is safe for concurrent reads.
 type Index struct {
 	edges    map[string][]edge
+	npmAt    map[string][]edge // incoming edges grouped by resolved installation path
 	locked   map[string]locked
 	standIns map[string][]standIn
 	issues   map[string]string
@@ -139,7 +141,14 @@ func Parse(eco string, manifest, lock []byte) (*Index, error) {
 // For returns the restrictions on a name already canonicalized by the caller.
 // The result shares no memory with the index.
 func (x *Index) For(name string) Requirements {
-	return x.restrictions(name, false)
+	return x.restrictions(name, "", false)
+}
+
+// ForOccurrence returns restrictions for a physical lock entry. Unlike
+// choosing a version by name, checking an npm lock can distinguish an
+// ancestor's copy from a nested copy. Composer locks one copy per name.
+func (x *Index) ForOccurrence(name, path string) Requirements {
+	return x.restrictions(name, path, false)
 }
 
 // HasContracts reports Composer names provided or replaced by this package.
@@ -185,10 +194,10 @@ func (x *Index) ForDistribution(name string, manifest []byte) Requirements {
 	if len(expected) != 0 {
 		return mismatch
 	}
-	return x.restrictions(name, true)
+	return x.restrictions(name, "", true)
 }
 
-func (x *Index) restrictions(name string, authenticated bool) Requirements {
+func (x *Index) restrictions(name, path string, authenticated bool) Requirements {
 	if x == nil {
 		return Requirements{Issue: IssueAbsent}
 	}
@@ -196,7 +205,13 @@ func (x *Index) restrictions(name string, authenticated bool) Requirements {
 	issue := x.issues[name]
 	hold := func(code string) { issue = first(issue, code) }
 	target, present := x.locked[name]
-	for _, e := range x.edges[name] {
+	edges := x.edges[name]
+	if x.npmAt != nil && path != "" {
+		edges = x.npmAt[path]
+	} else if target.multiple {
+		hold(IssueVersions)
+	}
+	for _, e := range edges {
 		if e.parent == name {
 			if e.kind == kindRequire {
 				hold(IssueSelf)
@@ -349,7 +364,7 @@ func (x *Index) composerPackage(entry object, dev bool) bool {
 	if _, duplicate := x.locked[name]; duplicate {
 		return false
 	}
-	x.locked[name] = locked{version, dev}
+	x.locked[name] = locked{version: version, dev: dev}
 	for _, field := range []string{"dist", "source"} {
 		raw, found := entry[field]
 		if !found || isNull(raw) {
@@ -439,6 +454,7 @@ var (
 )
 
 func (x *Index) npm(manifest, lock object) error {
+	x.npmAt = make(map[string][]edge)
 	if !manifest.exact(npmFields...) {
 		return ErrManifest
 	}
@@ -549,11 +565,11 @@ func (x *Index) npmPackage(path string, entry object, packages map[string]object
 	if bundled || insideShrinkwrap(path, packages) {
 		x.flag(name, IssueBundled)
 	}
-	if previous, found := x.locked[name]; !link && (version == "" || found && previous.version != version) {
+	if !link && version == "" {
 		x.flag(name, IssueVersions)
 	}
-	if _, found := x.locked[name]; !found || !link {
-		x.locked[name] = locked{version: version}
+	if previous, found := x.locked[name]; !found || !link {
+		x.locked[name] = locked{version: version, multiple: previous.multiple || found && previous.version != version}
 	}
 
 	parent := name
@@ -589,19 +605,19 @@ func (x *Index) npmEdge(name string, e edge, from string, required bool, package
 	} else if strings.ContainsAny(e.expression, `:/\`) {
 		x.flag(name, IssueUnsupportedURL)
 	}
-	if !required {
-		return
-	}
 	for directory := from; ; directory = parentDirectory(directory) {
 		candidate := "node_modules/" + name
 		if directory != "" {
 			candidate = directory + "/" + candidate
 		}
 		if _, found := packages[candidate]; found {
+			x.npmAt[candidate] = append(x.npmAt[candidate], e)
 			return
 		}
 		if directory == "" {
-			x.flag(name, IssueParentMissing)
+			if required {
+				x.flag(name, IssueParentMissing)
+			}
 			return
 		}
 	}
