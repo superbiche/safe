@@ -83,6 +83,22 @@ func (g *Gate) uvCheckRewrite(args []string) ([]string, int) {
 		if there.Exists(uvProject...) {
 			return args, there.ScanProject()
 		}
+	case "lock", "export", "tree":
+		// They resolve what the script names, and can build a package to read
+		// what it needs. In a project they are the lane's, or only read.
+		script, ok := optionValue(args, "--script")
+		if !ok || asksHelp(all) || g.uvOffline(all) || g.uvFrozen(all) {
+			return args, 0
+		}
+		directory, _ := optionValue(args, "--directory")
+		there := g.at(or(directory, g.Host.Caller.Get("UV_WORKING_DIR")))
+		if scriptIsLocked(there.Path(script), all) {
+			return args, 0
+		}
+		g.Selectors = ReadSelectors("python", args)
+		return args, g.auditScript(there, "uv "+command, script, true, all)
+	case "self":
+		g.sayUvSelf(all, after)
 	case "run":
 		g.Selectors = ReadSelectors("python", before)
 		run := uvRun
@@ -273,6 +289,57 @@ func (g *Gate) auditBlock(label, subject string, text, lock []byte, uv bool) int
 		}
 	}
 	return g.CheckMany("python", specs...)
+}
+
+// uvFrozen: the lockfile is used as it is, or only looked for.
+func (g *Gate) uvFrozen(args []string) bool {
+	if slices.Contains(args, "--check-exists") || slices.Contains(args, "--frozen") {
+		return true
+	}
+	return g.isSet("UV_FROZEN") && !slices.Contains(args, "--no-frozen")
+}
+
+// relocks are options that can make uv choose again what a lockfile holds.
+var relocks = words(`-U --upgrade -P --upgrade-package --upgrade-group --refresh --refresh-package --resolution --prerelease --pre --fork-strategy
+	--exclude-newer --exclude-newer-package --no-sources --no-sources-package --index --default-index -i --index-url --extra-index-url -f
+	--find-links --no-index --index-strategy --config-file --no-config -p --python`)
+
+// scriptIsLocked reports whether the script's lockfile answers for every
+// package that the script names. uv then has nothing to fetch.
+func scriptIsLocked(file string, args []string) bool {
+	for _, word := range args {
+		name, _, _ := strings.Cut(word, "=")
+		if slices.Contains(relocks, name) || len(name) > 2 && name[1] != '-' && slices.Contains(words("-P -i -f -p"), name[:2]) {
+			return false
+		}
+	}
+	lock, err := os.ReadFile(file + ".lock")
+	text, unread := os.ReadFile(file)
+	if err != nil || unread != nil {
+		return false
+	}
+	block, found := scriptBlock(string(text))
+	doc, err := tomlread.Parse([]byte(block))
+	dependencies, whole := doc.Strings("dependencies")
+	if !found || err != nil || !whole {
+		return false
+	}
+	settings := doc.Table("tool", "uv")
+	for setting := range settings {
+		if setting != "sources" {
+			// Another one can have changed what the lockfile has to hold.
+			return false
+		}
+	}
+	locked, sources := lockedVersions(lock), settings.Table("sources")
+	for _, dependency := range dependencies {
+		for _, r := range readRequirement(dependency).sources(sources) {
+			if !r.local && (r.address != "" || locked[r.name+" "+r.specifier] == "") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // scriptBlock is the metadata a Python script carries in comments: from the

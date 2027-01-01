@@ -213,6 +213,7 @@ func (g *Gate) holdPnpmChecks(args []string) string {
 func pnpx(g *Gate, args []string) int {
 	g.Subcommand = "dlx"
 	g.Selectors = jsTools["pnpm"].selectors(args)
+	g.sayPnpmSwitch(args, g.Subcommand)
 	run := pnpmRun
 	run.Label, run.Ecosystem = "pnpx", "npm"
 	rewritten, code := g.ExecGateRewrite(run, args)

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `pnpm store add` now audits the packages it names. `uv lock`, `uv export` and
+  `uv tree` with `--script` audit the packages the script names when uv has to
+  resolve them. The requirements, constraints, editables and groups that
+  `pip.conf` sets for `pip install`, `download`, `wheel` and `lock` are gated as
+  if the command named them.
+- Commands that fetch code outside the gate now say so on one stderr line, and
+  go on as before: pnpm's switch to the release a project pins, the manager that
+  `vp` starts, `yarn plugin import`, what Bun installs for a program that runs
+  without `node_modules`, and the self-updates of uv, Bun and Composer. Nothing
+  is said when the code is on the machine already. Whether to gate one of them
+  is an open decision (`docs/install-wrappers.md`).
+- `bun --no-install`, `-i`, `--prefer-offline` and `--prefer-latest` before a
+  file are no longer refused as unknown options.
+
 ## 2.4.0 - 2027-01-01
 
 - Added `safe audit relais campaign` to choose exact Composer and npm

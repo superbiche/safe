@@ -165,18 +165,35 @@ func (g *Gate) isCorepack(name string) bool {
 		if !some {
 			return false
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		cmd := g.Host.AsCaller(ctx, d.Path, "which", name)
-		cmd.Dir = g.Dir
-		out, err := cmd.Output()
+		asked, err := g.managed(d, name)
 		if err != nil {
 			return true
 		}
-		path = strings.TrimSpace(string(out))
+		path = asked
 	}
 	real, err := filepath.EvalSymlinks(g.absolute(path))
 	return err == nil && strings.HasSuffix(filepath.Dir(real), corepackPrograms)
+}
+
+// managed asks the version manager which program its shim starts.
+// Its answer is kept for the command.
+func (g *Gate) managed(d Delegate, name string) (string, error) {
+	if path := g.Session.managed[g.Dir+"\x00"+name]; path != "" {
+		return path, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := g.Host.AsCaller(ctx, d.Path, "which", name)
+	cmd.Dir = g.Dir
+	out, err := cmd.Output()
+	path := strings.TrimSpace(string(out))
+	if err == nil {
+		if g.Session.managed == nil {
+			g.Session.managed = map[string]string{}
+		}
+		g.Session.managed[g.Dir+"\x00"+name] = path
+	}
+	return path, err
 }
 
 // pinnedManager audits the release that corepack runs for a command of a

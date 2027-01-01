@@ -2459,6 +2459,33 @@ case_uv_run_and_tool_run_gate() {
   pass "$FUNCNAME"
 }
 
+# A command that fetches code outside the gate says so and goes on. One whose
+# words or files name packages is gated, behind the lanes as well.
+case_manager_ingress_is_said_or_gated() {
+  local script
+  prepare_case "manager-ingress-said"
+  for script in 'yarn plugin import typescript' 'uv self update' 'composer self-update'; do
+    : > "${LOG_FILE}"
+    SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
+    assert_status 0 "$FUNCNAME ${script}" || return
+    assert_err_contains_fragment 'not audit-gated' "$FUNCNAME ${script}" || return
+    assert_log_has "$(printf 'REAL\t%s' "${script%% *}")" "$FUNCNAME ${script}" || return
+    assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME ${script}" || return
+  done
+  prepare_case "manager-ingress-gated"
+  printf '%s\n' '# /// script' '# dependencies = ["blockme"]' '# ///' > "${WORK_DIR}/tool.py"
+  for script in 'pnpm store add blockme@1.0.0' 'uv lock --script tool.py' 'uv export --script tool.py' 'uv tree --script tool.py'; do
+    : > "${LOG_FILE}"
+    SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
+    assert_status 104 "$FUNCNAME ${script}" || return
+    assert_log_has $'AUDIT\tpackage-audit\tblockme' "$FUNCNAME ${script}" || return
+    assert_log_not_contains_fragment 'REAL' "$FUNCNAME ${script}" || return
+  done
+  SAFE_INSTALL_TEST_SCRIPT='uv tree --script tool.py --frozen' run_zsh
+  assert_status 0 "$FUNCNAME frozen" || return
+  pass "$FUNCNAME"
+}
+
 case_uv_short_with_and_boundary() {
   prepare_case "uv-short-with-and-boundary"
   # -w is the short --with and must be audited (review High 3).
@@ -20164,6 +20191,7 @@ main() {
     case_pnpx_audits_like_dlx \
     case_dlx_and_x_audit \
     case_uv_run_and_tool_run_gate \
+    case_manager_ingress_is_said_or_gated \
     case_uv_short_with_and_boundary \
     case_uv_run_program_arg_not_audited \
     case_uv_tool_run_short_with_keeps_tool \

@@ -186,14 +186,15 @@ func TestCorepackRefusals(t *testing.T) {
 }
 
 // The version manager is asked which program runs only when one of its Nodes
-// has corepack's.
+// has corepack's, or when that tells whether pnpm fetches another release.
 func TestCorepackBehindTheVersionManager(t *testing.T) {
 	t.Parallel()
 	m := withCorepack(t, `{"packageManager":"pnpm@9.1.0"}`)
 	m.program("mise/mise", "#!/bin/sh\necho \"$*\" >>"+m.root+"/asked\necho "+m.root+"/data/installs/node/24/bin/pnpm\n")
 	m.program("shims/pnpm", "#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\n")
 	environ := []string{"PATH=" + m.root + "/shims:" + m.root + "/mise:/usr/bin:/bin", "HOME=" + m.root, "MISE_DATA_DIR=" + m.root + "/data"}
-	if code, audited, _, _ := m.run("pnpm", "run build", environ...); code != 0 || len(audited) != 0 || m.read("asked") != "" {
+	stays := append([]string{"npm_config_manage_package_manager_versions=false"}, environ...)
+	if code, audited, _, _ := m.run("pnpm", "run build", stays...); code != 0 || len(audited) != 0 || m.read("asked") != "" {
 		t.Error(code, audited, m.read("asked"), m.read("stderr"))
 	}
 	os.MkdirAll(m.root+"/data/installs/node/24/bin", 0o755)

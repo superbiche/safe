@@ -15,6 +15,7 @@ import (
 
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/laneredact"
+	"github.com/superbiche/safe/internal/pkgaudit"
 )
 
 // The install commands of pip and uv.
@@ -164,13 +165,34 @@ func (p *pythonInstall) refuse(format string, args ...any) int {
 func (p *pythonInstall) environment(args []string) int {
 	env := p.gate.Host.Caller
 	if p.command == pipInstall {
+		const listed = "--requirement --constraint --build-constraint --requirements-from-script --editable --group"
+		var configured map[string]string
+		if !(Flags{Value: spellings(pythonOptions[pipInstall].value)}).has(args, "-h", "--help") {
+			configured = p.gate.pipConfigured(slices.Contains(args, "--isolated"))
+		}
 		for _, name := range env.Names() {
 			setting, ours := strings.CutPrefix(name, "PIP_")
 			option := "--" + strings.ReplaceAll(strings.ToLower(setting), "_", "-")
-			if !ours || !slices.Contains(words("--requirement --constraint --build-constraint --requirements-from-script --editable --group"), option) {
+			if !ours || !slices.Contains(words(listed), option) {
 				continue
 			}
+			if env.Get(name) != "" {
+				// It replaces the one of the files.
+				delete(configured, option[2:])
+			}
 			for _, value := range words(env.Get(name)) {
+				if code := p.take(option, value); code != 0 {
+					return code
+				}
+			}
+		}
+		for _, option := range words(listed) {
+			value := configured[option[2:]]
+			if value == "" {
+				continue
+			}
+			p.gate.errorf("safe: %s: pip's configuration file sets '%s'; what it names is gated as if the command named it", p.label, option[2:])
+			for _, value := range words(value) {
 				if code := p.take(option, value); code != 0 {
 					return code
 				}
@@ -189,6 +211,42 @@ func (p *pythonInstall) environment(args []string) int {
 		}
 	}
 	return 0
+}
+
+// pipConfigured are the options that pip's configuration files set for the
+// command, in the order pip reads the files: the machine's, the user's, the
+// one of pip's own environment, then PIP_CONFIG_FILE, which takes the place of
+// the user's.
+func (g *Gate) pipConfigured(isolated bool) map[string]string {
+	env := g.Host.Caller
+	home, named := env.Get("HOME"), env.Get("PIP_CONFIG_FILE")
+	if named == os.DevNull {
+		return nil
+	}
+	var files []string
+	for _, dir := range strings.Split(or(env.Get("XDG_CONFIG_DIRS"), "/etc/xdg"), ":") {
+		if dir != "" {
+			files = append(files, dir+"/pip/pip.conf")
+		}
+	}
+	files = append(files, "/etc/pip.conf")
+	replaced := false
+	if named != "" {
+		_, err := os.Stat(g.Path(named))
+		replaced = err == nil
+	}
+	if !isolated && !replaced && home != "" {
+		files = append(files, home+"/.pip/pip.conf", or(env.Get("XDG_CONFIG_HOME"), home+"/.config")+"/pip/pip.conf")
+	}
+	if d, refusal := g.FindDelegate(g.Tool); refusal == nil && d.Argv0 == "" {
+		files = append(files, filepath.Dir(filepath.Dir(g.absolute(d.Path)))+"/pip.conf")
+	} else if environment := env.Get("VIRTUAL_ENV"); environment != "" {
+		files = append(files, environment+"/pip.conf")
+	}
+	if replaced {
+		files = append(files, g.Path(named))
+	}
+	return pkgaudit.PipSettings(g.Subcommand, files)
 }
 
 func (p *pythonInstall) read(args []string) int {

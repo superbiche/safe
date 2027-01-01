@@ -31,7 +31,7 @@ var globalFlags = map[string]Flags{
 	// of -e and -p in either form.
 	"bun": {
 		Value:  words("-e --eval -p --print"),
-		Switch: words("--version -v --help -h --silent --global -g --no-cache --no-progress"),
+		Switch: words("--version -v --help -h --silent --global -g --no-cache --no-progress --no-install -i --prefer-offline --prefer-latest"),
 	},
 	"yarn": {
 		Value: words(`--cwd --registry --modules-folder --cache-folder --preferred-cache-folder --global-folder --link-folder --mutex
