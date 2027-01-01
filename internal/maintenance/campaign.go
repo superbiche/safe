@@ -1,6 +1,7 @@
 package maintenance
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -22,25 +23,35 @@ import (
 // Campaigns sit on both sides of resolution. Never read a previous
 // selection as authority, even when rechecking a lock made from it.
 type campaignReport struct {
-	SchemaVersion      int              `json:"schema_version"`
-	Mode               string           `json:"mode"`
-	Authority          string           `json:"authority"`
-	Prompts            int              `json:"observer_prompts"`
-	State              string           `json:"state"`
-	Stage              string           `json:"stage"`
-	Scope              string           `json:"scope"`
-	Ecosystem          string           `json:"ecosystem"`
-	BaseSHA256         string           `json:"base_sha256,omitempty"`
-	ManifestSHA256     string           `json:"manifest_sha256,omitempty"`
-	CandidatesSHA256   string           `json:"candidates_sha256,omitempty"`
-	HeadSHA256         string           `json:"head_sha256,omitempty"`
-	HeadManifestSHA256 string           `json:"head_manifest_sha256,omitempty"`
-	Snapshot           string           `json:"snapshot_sha256,omitempty"`
-	KeyID              string           `json:"key_id,omitempty"`
-	ExpiresAt          string           `json:"expires_at,omitempty"`
-	Holds              []string         `json:"holds"`
-	Targets            []campaignTarget `json:"targets"`
-	Resolution         *resolution      `json:"resolution,omitempty"`
+	SchemaVersion      int               `json:"schema_version"`
+	Mode               string            `json:"mode"`
+	Authority          string            `json:"authority"`
+	Prompts            int               `json:"observer_prompts"`
+	State              string            `json:"state"`
+	Stage              string            `json:"stage"`
+	Scope              string            `json:"scope"`
+	Ecosystem          string            `json:"ecosystem"`
+	BaseSHA256         string            `json:"base_sha256,omitempty"`
+	ManifestSHA256     string            `json:"manifest_sha256,omitempty"`
+	CandidatesSHA256   string            `json:"candidates_sha256,omitempty"`
+	HeadSHA256         string            `json:"head_sha256,omitempty"`
+	HeadManifestSHA256 string            `json:"head_manifest_sha256,omitempty"`
+	Snapshot           string            `json:"snapshot_sha256,omitempty"`
+	KeyID              string            `json:"key_id,omitempty"`
+	ExpiresAt          string            `json:"expires_at,omitempty"`
+	Holds              []string          `json:"holds"`
+	ConstraintIssues   []constraintIssue `json:"constraint_issues,omitempty"`
+	Targets            []campaignTarget  `json:"targets"`
+	Resolution         *resolution       `json:"resolution,omitempty"`
+}
+
+// A one-based location in the candidate lock, without package names, paths
+// or raw requirements. For a missing dependency the entry is its parent
+// (zero for the project) and section identifies the parent's declarations.
+type constraintIssue struct {
+	Reason  string `json:"reason"`
+	Entry   int    `json:"entry"`
+	Section string `json:"section,omitempty"`
 }
 
 type campaignTarget struct {
@@ -445,7 +456,7 @@ func (a *campaignRun) checkUnnamed(ctx context.Context, o options, named map[str
 	for _, entry := range a.base.entries {
 		base[entry.Path] = entry
 	}
-	for _, entry := range a.head.entries {
+	for i, entry := range a.head.entries {
 		if named[entry.Name] || named[entry.Alias] {
 			continue
 		}
@@ -459,8 +470,35 @@ func (a *campaignRun) checkUnnamed(ctx context.Context, o options, named map[str
 		}
 		if gap := relais.UnnamedConstraintGap(a.Ecosystem, current, entry.Version, previous); gap != "" {
 			a.Holds = append(a.Holds, gap)
+			a.ConstraintIssues = append(a.ConstraintIssues, constraintIssue{Reason: gap, Entry: i + 1})
 		}
 	}
+	// A required copy may have disappeared entirely. It cannot be found by
+	// scanning the surviving entries, even if the parent is itself selected.
+	missing := a.head.index.MissingSince(a.base.index)
+	if len(missing) == 0 {
+		return
+	}
+	parent := make(map[string]int, len(a.head.entries))
+	for i, entry := range a.head.entries {
+		key := entry.Path
+		if a.Ecosystem == cidelta.EcosystemComposer {
+			key = entry.Name
+		}
+		parent[key] = i + 1
+	}
+	for _, m := range missing {
+		if named[m.Name] {
+			continue
+		}
+		const gap = "unnamed_required_missing"
+		a.Holds = append(a.Holds, gap)
+		a.ConstraintIssues = append(a.ConstraintIssues, constraintIssue{gap, parent[m.Parent], m.Section})
+	}
+	slices.SortFunc(a.ConstraintIssues, func(l, r constraintIssue) int {
+		return cmp.Or(cmp.Compare(l.Entry, r.Entry), strings.Compare(l.Reason, r.Reason), strings.Compare(l.Section, r.Section))
+	})
+	a.ConstraintIssues = slices.Compact(a.ConstraintIssues)
 }
 
 func (a *campaignRun) checkResolved(ctx context.Context, r Runner, o options, policies []relais.Policy) error {

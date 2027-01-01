@@ -96,6 +96,14 @@ type locked struct {
 	multiple bool // distinct versions under the same npm install name
 }
 
+// Missing is a required edge with no visible target. Parent is the npm
+// installation path or the canonical Composer name (empty at the root).
+// Treat a changed expression as a new requirement on the same parent.
+type Missing struct {
+	Name, Parent, Section string
+	expression            string
+}
+
 // Index holds the relationships of one manifest and lock. It keeps no
 // reference to the input bytes and is safe for concurrent reads.
 type Index struct {
@@ -104,6 +112,8 @@ type Index struct {
 	locked   map[string]locked
 	standIns map[string][]standIn
 	issues   map[string]string
+	missing  map[Missing]bool
+	supplied map[string]bool // Composer root, replacements and virtual packages
 }
 
 // Parse reads a composer.json with its composer.lock, or a package.json with
@@ -125,6 +135,7 @@ func Parse(eco string, manifest, lock []byte) (*Index, error) {
 		locked:   map[string]locked{},
 		standIns: map[string][]standIn{},
 		issues:   map[string]string{},
+		missing:  map[Missing]bool{},
 	}
 	var err error
 	if eco == Composer {
@@ -149,6 +160,18 @@ func (x *Index) For(name string) Requirements {
 // ancestor's copy from a nested copy. Composer locks one copy per name.
 func (x *Index) ForOccurrence(name, path string) Requirements {
 	return x.restrictions(name, path, false)
+}
+
+// MissingSince returns only newly unresolved edges. The caller must not
+// publish their names, paths or expressions. Order is unspecified.
+func (x *Index) MissingSince(base *Index) []Missing {
+	var out []Missing
+	for edge := range x.missing {
+		if !base.missing[edge] {
+			out = append(out, edge)
+		}
+	}
+	return out
 }
 
 // HasContracts reports Composer names provided or replaced by this package.
@@ -303,6 +326,7 @@ var (
 )
 
 func (x *Index) composer(manifest, lock object) error {
+	x.supplied = map[string]bool{}
 	if !manifest.exact(composerFields...) {
 		return ErrManifest
 	}
@@ -312,6 +336,7 @@ func (x *Index) composer(manifest, lock object) error {
 	}
 	if name != "" {
 		x.flag(strings.ToLower(name), IssueProject)
+		x.supplied[strings.ToLower(name)] = true
 	}
 	if !x.composerLinks(manifest, "", "require", kindRoot, true) ||
 		!x.composerLinks(manifest, "", "require-dev", kindRoot, false) ||
@@ -344,6 +369,18 @@ func (x *Index) composer(manifest, lock object) error {
 				return ErrLock
 			}
 			x.flag(strings.ToLower(name), IssueAlias)
+		}
+	}
+	// All providers must be known before checking requirements. Platform
+	// requirements (php, ext-*, etc.) are not packages in the lock.
+	for name, edges := range x.edges {
+		if _, ok := x.locked[name]; ok || x.supplied[name] || !strings.Contains(name, "/") {
+			continue
+		}
+		for _, e := range edges {
+			if e.kind != kindConflict {
+				x.missing[Missing{name, e.parent, e.section, e.expression}] = true
+			}
 		}
 	}
 	return nil
@@ -425,6 +462,7 @@ func (x *Index) composerRelations(from object, parent string) bool {
 				continue
 			}
 			x.flag(name, relation.issue)
+			x.supplied[name] = true
 			// Names without a vendor are platform packages such as ext-mbstring.
 			if parent != "" && strings.Contains(name, "/") {
 				x.standIns[parent] = append(x.standIns[parent], standIn{
@@ -503,6 +541,7 @@ func (x *Index) npm(manifest, lock object) error {
 
 func (x *Index) npmRoot(manifest, lockRoot object, packages map[string]object) error {
 	direct := map[string]bool{}
+	optional, _ := manifest.links("optionalDependencies", false) // validated below
 	for _, section := range npmSections {
 		declared, ok := manifest.links(section, false)
 		if !ok {
@@ -530,7 +569,8 @@ func (x *Index) npmRoot(manifest, lockRoot object, packages map[string]object) e
 				}
 				direct[name] = true
 			}
-			required := section == "dependencies" || section == "devDependencies"
+			_, overridden := optional[name]
+			required := section == "dependencies" && !overridden || section == "devDependencies"
 			x.npmEdge(name, edge{kind: k, section: section, expression: expression}, "", required, packages)
 		}
 	}
@@ -576,6 +616,7 @@ func (x *Index) npmPackage(path string, entry object, packages map[string]object
 	if declared != "" {
 		parent = declared
 	}
+	optional, _ := entry.links("optionalDependencies", false) // validated below
 	for _, section := range npmSections {
 		links, ok := entry.links(section, false)
 		if !ok {
@@ -588,8 +629,9 @@ func (x *Index) npmPackage(path string, entry object, packages map[string]object
 			if !installed {
 				x.flag(dependency, IssueLocalParent)
 			}
+			_, overridden := optional[dependency]
 			x.npmEdge(dependency, edge{kind: kindRequire, parent: parent, section: section, expression: expression},
-				path, section == "dependencies", packages)
+				path, section == "dependencies" && !overridden, packages)
 		}
 	}
 	return true
@@ -617,6 +659,7 @@ func (x *Index) npmEdge(name string, e edge, from string, required bool, package
 		if directory == "" {
 			if required {
 				x.flag(name, IssueParentMissing)
+				x.missing[Missing{name, from, e.section, e.expression}] = true
 			}
 			return
 		}

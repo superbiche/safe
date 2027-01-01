@@ -113,6 +113,8 @@ func TestCampaignRechecksUnnamedDependencies(t *testing.T) {
 		{"unsupported range", "stable", "stable", "1.2.0", "unnamed_constraint_unverified", false},
 		{"nested compatible", "~1.0.0", "^1.2", "1.2.0", "", true},
 		{"nested mismatch", "~1.0.0", "~1.0.0", "1.2.0", "unnamed_constraint_mismatch", true},
+		{"missing required", "^1", "^1", "", "unnamed_required_missing", false},
+		{"deliberate removal", "^1", "", "", "", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			e := setup(t)
@@ -136,8 +138,14 @@ func TestCampaignRechecksUnnamedDependencies(t *testing.T) {
 					// The root still needs the hoisted copy at exactly 1.0.0.
 					key = "node_modules/fix/" + key
 				}
-				rows["node_modules/fix"].(map[string]any)["dependencies"] = map[string]string{"resident": requirement}
-				rows[key] = map[string]any{"version": resident, "resolved": archive("resident", resident), "integrity": sri(resident)}
+				if requirement != "" {
+					rows["node_modules/fix"].(map[string]any)["dependencies"] = map[string]string{"resident": requirement}
+				}
+				if resident == "" {
+					delete(rows, key)
+				} else {
+					rows[key] = map[string]any{"version": resident, "resolved": archive("resident", resident), "integrity": sri(resident)}
+				}
 				e.write(dir+"/package.json", root)
 				e.write(dir+"/package-lock.json", lock)
 			}
@@ -155,6 +163,17 @@ func TestCampaignRechecksUnnamedDependencies(t *testing.T) {
 				}
 			} else if !slices.Equal(got.Holds, []string{test.hold}) || d.Status != relais.StatusIncomplete || len(d.Exception.Covers) != 0 {
 				t.Fatal(got.Holds, d.Status, d.Reasons, d.Exception)
+			}
+			var want []constraintIssue
+			switch test.hold {
+			case "":
+			case "unnamed_required_missing":
+				want = []constraintIssue{{test.hold, 1, "dependencies"}}
+			default:
+				want = []constraintIssue{{test.hold, 2, ""}}
+			}
+			if !slices.Equal(got.ConstraintIssues, want) {
+				t.Fatalf("locations %v, want %v", got.ConstraintIssues, want)
 			}
 		})
 	}
@@ -179,7 +198,10 @@ func TestCampaignRechecksUnnamedComposerDependencies(t *testing.T) {
 		parent := packages[0].(map[string]any)
 		parent["require"] = map[string]string{"acme/helper": require}
 		parent["conflict"] = map[string]string{"acme/helper": conflict}
-		lock["packages"] = append(packages[:2], map[string]any{"name": "acme/helper", "version": version})
+		lock["packages"] = packages[:2]
+		if version != "" {
+			lock["packages"] = append(packages[:2], map[string]any{"name": "acme/helper", "version": version})
+		}
 		c.write(dir+"/composer.lock", lock)
 	}
 	write("1.0.0", "1.0.0", "~1.0.0", "^2")
@@ -196,6 +218,12 @@ func TestCampaignRechecksUnnamedComposerDependencies(t *testing.T) {
 			test.hold != "" && !slices.Equal(got.Holds, []string{test.hold}) {
 			t.Fatal(test, got.Holds, got.Targets[0].Coverage)
 		}
+	}
+	write("1.2.0", "", "^1", "^2")
+	got := c.campaignRun(args, c.policy, "--candidate", c.dir+"/1.2.0")
+	if !slices.Equal(got.Holds, []string{"unnamed_required_missing"}) ||
+		!slices.Equal(got.ConstraintIssues, []constraintIssue{{"unnamed_required_missing", 1, "require"}}) {
+		t.Fatal(got.Holds, got.ConstraintIssues)
 	}
 }
 

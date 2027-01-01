@@ -210,6 +210,37 @@ func TestNPMRestrictionsFollowTheInstalledCopy(t *testing.T) {
 	}
 }
 
+func TestNewlyMissingRequirements(t *testing.T) {
+	index := func(eco, manifest, lock string) *Index {
+		t.Helper()
+		idx, err := Parse(eco, []byte(manifest), []byte(lock))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return idx
+	}
+	root := `{"dependencies":{"old":"^1","opt":"1"},"optionalDependencies":{"opt":"1"},"peerDependencies":{"peer":"1"}}`
+	child := `"node_modules/a":{"version":"1","dependencies":{"old":"^1","optional":"1"},"optionalDependencies":{"optional":"1"},"devDependencies":{"dev":"*"},"peerDependencies":{"peer":"*"}}`
+	npm := index(NPM, root, npmLock(root, child))
+	before := index(NPM, root, npmLock(root, ""))
+	// The root already had this gap, but the new parent does not.
+	if got := npm.MissingSince(before); !reflect.DeepEqual(got, []Missing{{"old", "node_modules/a", "dependencies", "^1"}}) {
+		t.Fatal(got)
+	}
+	if got := npm.MissingSince(npm); len(got) != 0 {
+		t.Fatal(got)
+	}
+	if got := before.MissingSince(index(NPM, "{}", npmLock("{}", ""))); !reflect.DeepEqual(got, []Missing{{"old", "", "dependencies", "^1"}}) {
+		t.Fatal(got)
+	}
+	composer := index(Composer, `{"name":"a/root","provide":{"a/root-api":"*"},"require":{"php":"^8","ext-json":"*"}}`, composerLock(
+		`{"name":"a/parent","version":"1","require":{"a/root":"^1","a/root-api":"*","a/virtual":"*","a/other":"*","a/lost":"^1"},"conflict":{"a/no":"*"}},
+		 {"name":"a/provider","version":"1","provide":{"a/virtual":"1"},"replace":{"a/other":"self.version"}}`, ""))
+	if got := composer.MissingSince(index(Composer, "{}", composerLock("", ""))); !reflect.DeepEqual(got, []Missing{{"a/lost", "a/parent", "require", "^1"}}) {
+		t.Fatal(got)
+	}
+}
+
 func TestParseRefusesInvalidDocuments(t *testing.T) {
 	composer, npm := composerLock("", ""), npmLock(`{}`, "")
 	tests := []struct {
