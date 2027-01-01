@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `safe audit relais campaign --candidate ... --renovate-selection ...`
+  compares a bot's resolved lock with a fresh selection and the original
+  proposal. A stale proposal holds the campaign. The read-only report
+  distinguishes pin edits, ranges, transitive changes and changes that
+  Relais did not request.
+
 - Relais now checks the parent constraints of indirect npm and Composer
   changes when rechecking a campaign. A conflicting lock, a newly missing
   requirement or an unverifiable change can no longer leave another target

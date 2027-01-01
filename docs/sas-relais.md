@@ -1068,6 +1068,37 @@ safe audit relais campaign "${inputs[@]}" --policy review.json \
 jq '{holds, constraint_issues, targets: [.targets[] | {name, reasons, recheck}]}' checked.json
 ```
 
+For a Renovate comparison, keep the original selection output outside
+the repository. Take the candidate manifest and lock from the same
+revision of the bot's change. Run the same command with the extra file.
+
+```bash
+safe audit relais campaign "${inputs[@]}" --policy review.json \
+  --candidate /srv/isolated-candidate --renovate-selection selection.json > bot-check.json
+jq '{holds, renovate, targets: [.targets[] | {name, baseline, reasons, recheck}]}' bot-check.json
+```
+
+`renovate.selection_sha256` identifies the bytes supplied. `reproduced` means
+the fresh selection matches that report, including the signed snapshot,
+the installed project and the proposed resolver inputs. It can also
+mean both selections made **no** request. `changed` adds the batch hold
+`renovate_selection_changed` and removes any credit for an early update.
+Repeat selection and lookup. `unavailable` means a hold already prevented
+the comparison. A malformed file or a recheck supplied as a selection
+is a command error. The saved document cannot supply a policy or authorize
+a request.
+
+Each target has a route (`pin` for a manifest edit, `range` for a direct
+dependency within its range, `transitive`, or `no_request`). Compare
+`selected` with `locked` and `occurrences`. `selected_version` means only
+that every copy has that version. A different source or integrity can
+still prevent the update. `changed_without_request` calls out a bot change
+outside the proposal. `other_changes` counts added, changed and removed
+lock entries outside the targets without printing their names.
+`script_packages` counts the supplied script plan. Keep the actual review
+of those scripts, the rest of the lock, CI and service checks separate.
+This command runs neither Renovate nor a package manager.
+
 The recheck repeats selection from trusted inputs. It never accepts a
 prior report as a grant. Supply both the manifest and lock in the candidate
 directory. A different pin, an unexpected manifest change, a new incompatible

@@ -236,6 +236,17 @@ relais campaign "${campaign[@]}" --policy resolved.json --candidate 1.1.0 |
   jq -e '.stage=="recheck" and .state=="open" and (has("resolution")|not) and
     .targets[0].recheck.target.status=="present" and .targets[0].recheck.status=="ready" and
     .targets[0].recheck.authority=="none"' >/dev/null
+reject relais campaign "${campaign[@]}" --policy response.json --renovate-selection choice.json
+relais campaign "${campaign[@]}" --policy resolved.json --candidate 1.1.0 --renovate-selection choice.json |
+  jq -e --arg sha "$(sha256sum choice.json | cut -d' ' -f1)" '
+    .renovate.selection=="reproduced" and .renovate.selection_sha256==$sha and
+    .renovate.targets[0].result=="selected_version" and .renovate.script_packages==0 and
+    .targets[0].recheck.status=="ready" and .authority=="none" and .observer_prompts==0' >/dev/null
+jq '.resolution.requests[0].to="9.9.9"' choice.json > different.json
+relais campaign "${campaign[@]}" --policy resolved.json --candidate 1.1.0 --renovate-selection different.json |
+  jq -e '.renovate.selection=="changed" and (.holds|index("renovate_selection_changed"))!=null and
+    .renovate.targets[0].selected=="1.1.0" and .targets[0].recheck.status=="incomplete"' >/dev/null
+echo "ok - Renovate handoff compares an earlier selection without trusting it"
 jq --slurpfile choice choice.json '.+{to:$choice[0].resolution.requests[0].to,scripts:[]}' response.json > policy.json
 echo "ok - campaign selects before age filtering and rechecks the resolved project without a grant"
 partial=(--project 1.0.0 --archives archives --policy policy.json)
