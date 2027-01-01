@@ -1075,7 +1075,8 @@ revision of the bot's change. Run the same command with the extra file.
 ```bash
 safe audit relais campaign "${inputs[@]}" --policy review.json \
   --candidate /srv/isolated-candidate --renovate-selection selection.json > bot-check.json
-jq '{holds, renovate, targets: [.targets[] | {name, baseline, reasons, recheck}]}' bot-check.json
+jq '{holds, renovate, targets: [.targets[] | {name, baseline, reasons,
+    status: .recheck.status, recheck_reasons: .recheck.reasons}]}' bot-check.json
 ```
 
 `renovate.selection_sha256` identifies the bytes supplied. `reproduced` means
@@ -1087,6 +1088,14 @@ Repeat selection and lookup. `unavailable` means a hold already prevented
 the comparison. A malformed file or a recheck supplied as a selection
 is a command error. The saved document cannot supply a policy or authorize
 a request.
+
+Run lookup and recheck within the same six-hour snapshot lifetime.
+An expired snapshot makes the comparison unavailable. A refreshed one
+changes the digest even if the selected versions stay the same. If the
+comparison reads `changed`, check the snapshot digest, the target order,
+the candidate list and the `--pins` setting before repeating selection
+and lookup. Keep the full reports private. The local recheck can name
+other packages, including the actual name behind a lockfile alias.
 
 Each target has a route (`pin` for a manifest edit, `range` for a direct
 dependency within its range, `transitive`, or `no_request`). Compare

@@ -18,7 +18,7 @@ sig = "01581b4deae62659"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "share/completions/safe.bash"
-sig = "d41216bd4a606cf9"
+sig = "24e728778da7c2ee"
 
 [[bindings]]
 doc = "docs/configuration.md"
