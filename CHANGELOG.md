@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `safe audit relais campaign --candidate ... --renovate-selection ...`
+  compares a bot's resolved lock with a fresh selection and the original
+  proposal. A stale proposal holds the campaign. The read-only report
+  distinguishes pin edits, ranges, transitive changes and changes that
+  Relais did not request.
+
 - `safe audit` reads Yarn Classic `.yarnrc` and ancestor `.npmrc` files. A possible npm workspace member cannot hide a private user registry. Unreadable or malformed settings stop public resolution and point to the file to repair.
 
 - Relais now checks the parent constraints of indirect npm and Composer

@@ -43,6 +43,7 @@ type campaignReport struct {
 	ConstraintIssues   []constraintIssue `json:"constraint_issues,omitempty"`
 	Targets            []campaignTarget  `json:"targets"`
 	Resolution         *resolution       `json:"resolution,omitempty"`
+	Renovate           *renovateReport   `json:"renovate,omitempty"`
 }
 
 // A one-based location in the candidate lock, without package names, paths
@@ -176,7 +177,15 @@ func (r Runner) campaign(ctx context.Context, o options) (campaignReport, error)
 			requests = append(requests, *request)
 		}
 	}
+	if file := o["renovate-selection"]; file != "" {
+		if err := a.compareRenovate(file, requests, len(policies[0].Scripts)); err != nil {
+			return campaignReport{}, err
+		}
+	}
 	if len(a.Holds) == 0 && a.Stage == "recheck" {
+		if a.Renovate != nil && a.Renovate.Selection == "changed" {
+			a.Holds = append(a.Holds, "renovate_selection_changed")
+		}
 		if !manifestMatches(a.base.manifest, a.head.manifest, requests) {
 			a.Holds = append(a.Holds, "candidate_manifest_mismatch")
 		}
@@ -185,7 +194,7 @@ func (r Runner) campaign(ctx context.Context, o options) (campaignReport, error)
 		}
 	}
 	if len(a.Holds) == 0 && a.Stage == "selection" && len(requests) > 0 {
-		a.Resolution = &resolution{RecheckRequired: true, Requests: requests, Renovate: lookupRules(eco, requests)}
+		a.Resolution = resolverInput(eco, requests)
 	}
 	if ctx.Err() != nil {
 		return campaignReport{}, ctx.Err()
@@ -552,6 +561,9 @@ func (a *campaignRun) checkResolved(ctx context.Context, r Runner, o options, po
 		t.Recheck = &d
 	}
 	a.checkUnnamed(ctx, o, named)
+	if a.Renovate != nil {
+		a.Renovate.OtherChanges = a.otherChanges(named)
+	}
 	if len(a.Holds) == 0 {
 		return nil
 	}

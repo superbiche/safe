@@ -67,7 +67,8 @@ const relaisHelp = `usage: safe audit relais inventory --project <dir> --ecosyst
        safe audit relais select --project <dir> --policy <policy.json>
            [--baseline <trusted-inventory.json>] [(--bundle <signed.json> | --feed <mirror-dir> --watch <trusted-public-list.json>) --trust <trusted-public.pem>]
        safe audit relais campaign --project <dir> --policy <policy-or-array.json>
-           [--candidates <versions.json>] [--pins update] [--candidate <resolved-dir>]
+           [--candidates <versions.json>] [--pins update]
+           [--candidate <resolved-dir> [--renovate-selection <selection.json>]]
            [--baseline <trusted-inventory.json>]
            [--scope subset] [--archives <local-composer-dir>]
            [(--bundle <signed.json> | --feed <mirror-dir> --watch <trusted-public-list.json>) --trust <trusted-public.pem>]
@@ -87,7 +88,9 @@ Campaign chooses exact resolver inputs from measured upgrades. Set name
 and from, omit to. Use --candidates to restrict selection to a local
 array of {name,version} pairs. Use --pins update for exact root pins, --scope subset
 for mixed Composer archives. Repeat with --candidate and explicit scripts
-to check the resolved manifest and lock. No command changes the project.
+to check the resolved manifest and lock. Add --renovate-selection to compare
+the original selection with fresh evidence and the bot's actual lock.
+No command changes the project.
 Compare checks installed Composer files against a signed public subset.
 Use collect --packagist advisories. A comparison always leaves the whole
 deployment open. Only plan checks the full deployment and service proof.
@@ -420,12 +423,15 @@ func (r Runner) execute(ctx context.Context, command string, args []string) (any
 		}
 		return r.inventoryForProfile(o["project"], o["ecosystem"], o["profile"])
 	case "relais campaign":
-		o, err := parse(args, "project policy", "pins candidates candidate baseline scope archives bundle trust feed watch")
+		o, err := parse(args, "project policy", "pins candidates candidate renovate-selection baseline scope archives bundle trust feed watch")
 		if err != nil {
 			return nil, err
 		}
 		if err := o.observationSource(true); err != nil {
 			return nil, err
+		}
+		if o["renovate-selection"] != "" && o["candidate"] == "" {
+			return nil, errors.New("--renovate-selection requires --candidate with the resolved manifest and lock")
 		}
 		return r.campaign(ctx, o)
 	case "relais compare":
