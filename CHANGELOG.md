@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe audit` reads Yarn Classic `.yarnrc` and ancestor `.npmrc` files. A possible npm workspace member cannot hide a private user registry. Unreadable or malformed settings stop public resolution and point to the file to repair.
+
 - Relais now checks the parent constraints of indirect npm and Composer
   changes when rechecking a campaign. A conflicting lock, a newly missing
   requirement or an unverifiable change can no longer leave another target

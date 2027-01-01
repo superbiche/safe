@@ -1,6 +1,8 @@
 package pkgaudit
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -164,23 +166,36 @@ func (s *npmSettings) set(scope, address string) {
 	}
 }
 
+func (s *npmSettings) mergeNpmrc(file, shadowed npmSettings) {
+	if file.defaultSet && !shadowed.defaultSet {
+		s.set("", file.defaultURL)
+	}
+	for scope, addr := range file.scopes {
+		if _, found := shadowed.scopes[scope]; !found {
+			s.set(scope, addr)
+		}
+	}
+}
+
 type npmConfigFile struct {
 	path string
 	read func([]byte) error
 }
 
-// npmConfigDirs returns directories to search for npm/pnpm/Yarn/Bun settings,
-// ordered from closest (dir and its ancestors up to root) to farthest (home,
-// when not already an ancestor).
-func npmConfigDirs(dir, home string) []string {
+func absOrClean(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return filepath.Clean(path)
+}
+
+// ancestorDirs returns dir and every ancestor directory up to the filesystem
+// root, ordered from closest to farthest.
+func ancestorDirs(dir string) []string {
 	if dir == "" {
 		dir = "."
 	}
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	} else {
-		dir = filepath.Clean(dir)
-	}
+	dir = absOrClean(dir)
 	var dirs []string
 	for {
 		dirs = append(dirs, dir)
@@ -190,12 +205,16 @@ func npmConfigDirs(dir, home string) []string {
 		}
 		dir = parent
 	}
+	return dirs
+}
+
+// npmConfigDirs returns directories to search for npm/pnpm/Yarn/Bun settings,
+// ordered from closest (dir and its ancestors up to root) to farthest (home,
+// when not already an ancestor).
+func npmConfigDirs(dir, home string) []string {
+	dirs := ancestorDirs(dir)
 	if home != "" {
-		if abs, err := filepath.Abs(home); err == nil {
-			home = abs
-		} else {
-			home = filepath.Clean(home)
-		}
+		home = absOrClean(home)
 		if !slices.Contains(dirs, home) {
 			dirs = append(dirs, home)
 		}
@@ -211,17 +230,18 @@ func (a *Auditor) npmSettingsOf(dir string) (npmSettings, error) {
 	var files []npmConfigFile
 	for _, d := range npmConfigDirs(dir, home) {
 		files = append(files,
-			npmConfigFile{d + "/.npmrc", s.npmrc},
-			npmConfigFile{d + "/pnpm-workspace.yaml", s.pnpmWorkspace},
-			npmConfigFile{d + "/.yarnrc.yml", s.yarnrc},
-			npmConfigFile{d + "/bunfig.toml", s.bunfig},
-			npmConfigFile{d + "/.bunfig.toml", s.bunfig},
+			npmConfigFile{filepath.Join(d, ".npmrc"), s.npmrc},
+			npmConfigFile{filepath.Join(d, "pnpm-workspace.yaml"), s.pnpmWorkspace},
+			npmConfigFile{filepath.Join(d, ".yarnrc.yml"), s.yarnrc},
+			npmConfigFile{filepath.Join(d, ".yarnrc"), s.yarnrcClassic},
+			npmConfigFile{filepath.Join(d, "bunfig.toml"), s.bunfig},
+			npmConfigFile{filepath.Join(d, ".bunfig.toml"), s.bunfig},
 		)
 	}
 	if home != "" {
 		files = append(files,
-			npmConfigFile{home + "/.config/pnpm/rc", s.npmrc},
-			npmConfigFile{home + "/.config/.bunfig.toml", s.bunfig},
+			npmConfigFile{filepath.Join(home, ".config", "pnpm", "rc"), s.npmrc},
+			npmConfigFile{filepath.Join(home, ".config", ".bunfig.toml"), s.bunfig},
 		)
 	}
 	for _, f := range files {
@@ -239,7 +259,29 @@ func (a *Auditor) npmSettingsOf(dir string) (npmSettings, error) {
 	return s, nil
 }
 
+func unquoteNpmrc(raw string) (string, error) {
+	s := strings.Trim(raw, " \t")
+	if s == "" {
+		return "", nil
+	}
+	first, last := s[0], s[len(s)-1]
+	if first == '"' || first == '\'' {
+		if len(s) < 2 || last != first {
+			return "", errors.New("unterminated quote")
+		}
+		return strings.Trim(s[1:len(s)-1], " \t"), nil
+	}
+	if last == '"' || last == '\'' {
+		return "", errors.New("unmatched quote")
+	}
+	return s, nil
+}
+
 func (s *npmSettings) npmrc(raw []byte) error {
+	raw = bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})
+	if bytes.IndexByte(raw, 0) >= 0 {
+		return errors.New("contains NUL byte")
+	}
 	// Within a single .npmrc file, the last assignment of a key wins.
 	var defaultReg string
 	var defaultSet bool
@@ -254,22 +296,51 @@ func (s *npmSettings) npmrc(raw []byte) error {
 		if !ok {
 			continue
 		}
-		key, value = strings.Trim(key, " \t\"'"), strings.Trim(value, " \t\"'")
-		if scope, ok := strings.CutSuffix(key, ":registry"); ok && strings.HasPrefix(scope, "@") {
-			if norm := normalizeScope(scope); norm != "" {
-				scopes[norm] = value
+		rawKey := strings.Trim(key, " \t")
+		k, keyErr := unquoteNpmrc(rawKey)
+		if keyErr != nil {
+			if strings.Contains(strings.ToLower(rawKey), "registry") {
+				return keyErr
 			}
-		} else if key == "registry" {
-			defaultReg, defaultSet = value, true
+			continue
+		}
+		if scope, isScoped := strings.CutSuffix(k, ":registry"); isScoped && strings.HasPrefix(scope, "@") {
+			v, err := unquoteNpmrc(value)
+			if err != nil {
+				return err
+			}
+			if norm := normalizeScope(scope); norm != "" {
+				scopes[norm] = v
+			}
+		} else if k == "registry" {
+			v, err := unquoteNpmrc(value)
+			if err != nil {
+				return err
+			}
+			defaultReg, defaultSet = v, true
 		}
 	}
 	if defaultSet {
+		if defaultReg == "" {
+			return errors.New("registry is empty")
+		}
 		s.set("", defaultReg)
 	}
 	for _, scope := range sortedKeys(scopes) {
+		if scopes[scope] == "" {
+			return errors.New("a scope registry is empty")
+		}
 		s.set(scope, scopes[scope])
 	}
 	return nil
+}
+
+func normalizeYarnRegistry(addr string) string {
+	addr = strings.TrimRight(strings.TrimSpace(addr), "/")
+	if addr == "https://registry.yarnpkg.com" {
+		return publicNpm
+	}
+	return addr
 }
 
 func (s *npmSettings) yarnrc(raw []byte) error {
@@ -283,20 +354,15 @@ func (s *npmSettings) yarnrc(raw []byte) error {
 	if document.Kind != yamlsubset.Map {
 		return errors.New("it is not a map")
 	}
-	normalizeYarn := func(addr string) string {
-		addr = strings.TrimRight(strings.TrimSpace(addr), "/")
-		if addr == "https://registry.yarnpkg.com" {
-			return publicNpm
-		}
-		return addr
-	}
 	if server := document.Get("npmRegistryServer"); server != nil && server.Kind != yamlsubset.Null {
 		if server.Kind != yamlsubset.Scalar {
 			return errors.New("npmRegistryServer is not a string")
 		}
-		if addr := normalizeYarn(server.String()); addr != "" {
-			s.set("", addr)
+		addr := normalizeYarnRegistry(server.String())
+		if addr == "" {
+			return errors.New("npmRegistryServer is empty")
 		}
+		s.set("", addr)
 	}
 	if scopes := document.Get("npmScopes"); scopes != nil && scopes.Kind != yamlsubset.Null {
 		if scopes.Kind != yamlsubset.Map {
@@ -314,15 +380,169 @@ func (s *npmSettings) yarnrc(raw []byte) error {
 				if server.Kind != yamlsubset.Scalar {
 					return errors.New("npmScopes.npmRegistryServer is not a string")
 				}
-				if addr := normalizeYarn(server.String()); addr != "" {
-					if norm := normalizeScope(scope); norm != "" {
-						s.set(norm, addr)
-					}
+				addr := normalizeYarnRegistry(server.String())
+				if addr == "" {
+					return errors.New("npmScopes.npmRegistryServer is empty")
+				}
+				if norm := normalizeScope(scope); norm != "" {
+					s.set(norm, addr)
 				}
 			}
 		}
 	}
 	return nil
+}
+
+// yarnrcClassic reads a Yarn Classic (v1) .yarnrc file (scalar entries,
+// with quoted or unquoted strings and # comments). Within a single file, the
+// last assignment of a key wins.
+func (s *npmSettings) yarnrcClassic(raw []byte) error {
+	raw = bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})
+	if bytes.IndexByte(raw, 0) >= 0 {
+		return errors.New("contains NUL byte")
+	}
+	var defaultReg string
+	var defaultSet bool
+	scopes := map[string]string{}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		key, value, ok, err := parseYarnrcClassicLine(strings.TrimSuffix(line, "\r"))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		if scope, isScoped := strings.CutSuffix(key, ":registry"); isScoped && strings.HasPrefix(scope, "@") {
+			if norm := normalizeScope(scope); norm != "" {
+				scopes[norm] = normalizeYarnRegistry(value)
+			}
+		} else if key == "registry" {
+			defaultReg, defaultSet = normalizeYarnRegistry(value), true
+		}
+	}
+	if defaultSet {
+		if defaultReg == "" {
+			return errors.New("registry is empty")
+		}
+		s.set("", defaultReg)
+	}
+	for _, scope := range sortedKeys(scopes) {
+		if scopes[scope] == "" {
+			return errors.New("a scope registry is empty")
+		}
+		s.set(scope, scopes[scope])
+	}
+	return nil
+}
+
+func parseYarnrcClassicLine(line string) (key, val string, ok bool, err error) {
+	rest := strings.TrimLeft(line, " \t")
+	if rest == "" || rest[0] == '#' {
+		return "", "", false, nil
+	}
+	var keyQuoted bool
+	key, keyQuoted, rest, err = nextYarnrcToken(rest, true)
+	if err != nil {
+		return "", "", false, err
+	}
+	if key == "" {
+		return "", "", false, errors.New("empty key")
+	}
+	if !keyQuoted && strings.Contains(key, "=") {
+		return "", "", false, errors.New("unexpected '=' in key")
+	}
+	rest = strings.TrimLeft(rest, " \t")
+	// Classic permits an optional colon before a scalar value. Only a
+	// separator outside the key's quotes is punctuation.
+	if !keyQuoted && strings.HasSuffix(key, ":") {
+		key = strings.TrimSuffix(key, ":")
+	} else if after, found := strings.CutPrefix(rest, ":"); found {
+		rest = strings.TrimLeft(after, " \t")
+	}
+	if key == "" || rest == "" || rest[0] == '#' || rest[0] == ':' {
+		return "", "", false, errors.New("missing value")
+	}
+	val, _, rest, err = nextYarnrcToken(rest, false)
+	if err != nil {
+		return "", "", false, err
+	}
+	rest = strings.TrimLeft(rest, " \t")
+	if rest != "" && rest[0] != '#' {
+		return "", "", false, errors.New("unexpected trailing token")
+	}
+	return key, val, true, nil
+}
+
+func nextYarnrcToken(s string, key bool) (tok string, quoted bool, rest string, err error) {
+	if s == "" {
+		return "", false, "", errors.New("unexpected end of line")
+	}
+	switch s[0] {
+	case '"':
+		escaped := false
+		for i := 1; i < len(s); i++ {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if s[i] == '\\' {
+				escaped = true
+				continue
+			}
+			if s[i] == '"' {
+				rest = s[i+1:]
+				if rest != "" && rest[0] != ' ' && rest[0] != '\t' && rest[0] != '#' && !(key && rest[0] == ':') {
+					return "", false, "", errors.New("unexpected character after quoted string")
+				}
+				if err := json.Unmarshal([]byte(s[:i+1]), &tok); err != nil {
+					return "", false, "", err
+				}
+				return tok, true, rest, nil
+			}
+		}
+		return "", false, "", errors.New("unterminated quoted string")
+	case '\'':
+		var b strings.Builder
+		escaped := false
+		for i := 1; i < len(s); i++ {
+			if escaped {
+				if s[i] != '\'' && s[i] != '\\' {
+					b.WriteByte('\\')
+				}
+				b.WriteByte(s[i])
+				escaped = false
+				continue
+			}
+			if s[i] == '\\' {
+				escaped = true
+				continue
+			}
+			if s[i] == '\'' {
+				rest = s[i+1:]
+				if rest != "" && rest[0] != ' ' && rest[0] != '\t' && rest[0] != '#' && !(key && rest[0] == ':') {
+					return "", false, "", errors.New("unexpected character after quoted string")
+				}
+				return b.String(), true, rest, nil
+			}
+			b.WriteByte(s[i])
+		}
+		return "", false, "", errors.New("unterminated quoted string")
+	default:
+		end := strings.IndexAny(s, " \t")
+		if key && s[0] != '@' {
+			end = strings.IndexAny(s, " \t:")
+		}
+		if end < 0 {
+			tok = s
+		} else {
+			tok, rest = s[:end], s[end:]
+		}
+		if strings.ContainsAny(tok, "\"'") {
+			return "", false, "", errors.New("unexpected quote in unquoted token")
+		}
+		return tok, false, rest, nil
+	}
 }
 
 func (s *npmSettings) pnpmWorkspace(raw []byte) error {
