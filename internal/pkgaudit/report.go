@@ -193,7 +193,9 @@ func (t *audit) print() {
 		line("Release age: %s", t.Lines.Release)
 	}
 	line("Blocklist:   %s", t.Lines.Block)
-	if t.custom {
+	if where := t.q.selection.npmProblem; where != "" {
+		line("\n[safe audit] could not read or parse %s. The package registry is unknown", where)
+	} else if t.custom {
 		line("\n[safe audit] custom source: %s — advisory evidence covers the public registry identity only",
 			audittool.Clean(strings.Join(t.q.sources, " ")))
 	}

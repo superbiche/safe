@@ -78,7 +78,16 @@ func (g *Gate) check(spec, ecosystem string, consent bool) int {
 			return 0
 		}
 		if !operator {
-			return refuse("REFUSED_WARN", host.Policy, "safe: BLOCKED %s of %s — safe audit verdict WARN; %s", label, spec, AllowHint(spec, ecosystem))
+			hint := AllowHint(spec, ecosystem)
+			if sources, ok := strings.CutPrefix(result.Source, "explicit:"); ok && CanonicalEcosystem(ecosystem) == "npm" {
+				for _, source := range strings.Fields(sources) {
+					if strings.HasPrefix(source, "unreadable:") {
+						hint = "repair the registry configuration reported above and retry"
+						break
+					}
+				}
+			}
+			return refuse("REFUSED_WARN", host.Policy, "safe: BLOCKED %s of %s — safe audit verdict WARN; %s", label, spec, hint)
 		}
 		switch g.ConfirmWarn(spec, ecosystem) {
 		case Yes:
