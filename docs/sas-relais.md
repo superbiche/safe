@@ -1065,8 +1065,48 @@ when no scripts will run. Record this one plan on all targets.
 jq --slurpfile scripts scripts.json 'map(.scripts = $scripts[0])' targets.json > review.json
 safe audit relais campaign "${inputs[@]}" --policy review.json \
   --candidate /srv/isolated-candidate > checked.json
-jq '{holds, targets: [.targets[] | {name, reasons, recheck}]}' checked.json
+jq '{holds, constraint_issues, targets: [.targets[] | {name, reasons, recheck}]}' checked.json
 ```
+
+For a Renovate comparison, keep the original selection output outside
+the repository. Take the candidate manifest and lock from the same
+revision of the bot's change. Run the same command with the extra file.
+
+```bash
+safe audit relais campaign "${inputs[@]}" --policy review.json \
+  --candidate /srv/isolated-candidate --renovate-selection selection.json > bot-check.json
+jq '{holds, renovate, targets: [.targets[] | {name, baseline, reasons,
+    status: .recheck.status, recheck_reasons: .recheck.reasons}]}' bot-check.json
+```
+
+`renovate.selection_sha256` identifies the bytes supplied. `reproduced` means
+the fresh selection matches that report, including the signed snapshot,
+the installed project and the proposed resolver inputs. It can also
+mean both selections made **no** request. `changed` adds the batch hold
+`renovate_selection_changed` and removes any credit for an early update.
+Repeat selection and lookup. `unavailable` means a hold already prevented
+the comparison. A malformed file or a recheck supplied as a selection
+is a command error. The saved document cannot supply a policy or authorize
+a request.
+
+Run lookup and recheck within the same six-hour snapshot lifetime.
+An expired snapshot makes the comparison unavailable. A refreshed one
+changes the digest even if the selected versions stay the same. If the
+comparison reads `changed`, check the snapshot digest, the target order,
+the candidate list and the `--pins` setting before repeating selection
+and lookup. Keep the full reports private. The local recheck can name
+other packages, including the actual name behind a lockfile alias.
+
+Each target has a route (`pin` for a manifest edit, `range` for a direct
+dependency within its range, `transitive`, or `no_request`). Compare
+`selected` with `locked` and `occurrences`. `selected_version` means only
+that every copy has that version. A different source or integrity can
+still prevent the update. `changed_without_request` calls out a bot change
+outside the proposal. `other_changes` counts added, changed and removed
+lock entries outside the targets without printing their names.
+`script_packages` counts the supplied script plan. Keep the actual review
+of those scripts, the rest of the lock, CI and service checks separate.
+This command runs neither Renovate nor a package manager.
 
 The recheck repeats selection from trusted inputs. It never accepts a
 prior report as a grant. Supply both the manifest and lock in the candidate
@@ -1076,8 +1116,45 @@ target without a proposal must keep its original occurrences. If it moves,
 `unselected_target_changed` appears in its reasons and the batch's `holds`.
 The same hold applies when a new requirement or conflict makes that
 target incompatible, even if a different constraint was already unknown.
-The resolver must check the complete graph, including unnamed packages.
-Any such mismatch invalidates readiness across the same candidate lock. Inspect
+This includes a newly required target missing from both locks.
+Relais also checks changed occurrences outside the target list and new
+restrictions on unchanged copies. It follows each npm parent to its
+visible copy. A nested version need not satisfy the root's constraint
+on a different copy. Composer requirements and conflicts apply to the
+locked name. An existing gap on an unchanged copy does not stop another
+fix. Three batch holds distinguish the outcomes.
+
+* `unnamed_constraint_mismatch` means a supported requirement excludes
+  the version, or a supported conflict includes it.
+* `unnamed_constraint_unverified` means the relationship cannot be
+  established, for example when a new range is unsupported.
+* `unnamed_required_missing` means a required edge has newly lost its
+  target. A removed requirement or an already missing, unchanged one
+  does not count. An absent optional dependency or peer is not evidence
+  of a missing required npm package. Composer platform requirements and
+  names supplied by a provider or replacement are not missing entries.
+
+These holds remove readiness and early age credit across the candidate.
+Existing blocks stand. For each affected location, `constraint_issues`
+gives a reason and a one-based `entry` in the sorted candidate lock.
+For a missing package, `entry` names the parent (zero for the project)
+and `section` identifies where to inspect its requirements. List those
+positions locally using the same lock as the recheck. Keep this output
+private, since it can include names outside the campaign.
+
+```bash
+jq -r '.packages | keys[] | select(. != "")' package-lock.json | nl -ba
+jq -r '["packages", "packages-dev"][] as $s |
+  .[$s][]? | "\($s)/\(.name | ascii_downcase)"' composer.lock | LC_ALL=C sort | nl -ba
+```
+
+Regenerate stale locks with the real resolver and repeat the recheck.
+A resolver may accept a peer conflict or a range outside the supported
+grammar. Changing the affected copy still requires fresh evidence for
+early credit. If the hold persists, keep the ordinary guarded workflow.
+The resolver remains responsible for the complete solution, including
+virtual and platform requirements.
+The report grants no exception and adds no install prompt. Inspect
 `recheck.target`, `changes`, `script_reviews` and `coverage_gaps`. Each
 security policy applies only to its own change. A mixed comparison always
 retains `partial_graph_scope`. Keep the usual install gate, CI, review

@@ -29,6 +29,7 @@ type selection struct {
 	projectDir   string
 	userConfig   string // the file npm's --userconfig names
 	globalConfig string
+	npmProblem   string // display location only, separate from the source identity
 }
 
 func (s selection) home() string { return s.caller.Get("HOME") }
@@ -120,43 +121,6 @@ func sourceSet(sources []string) []string {
 	return set
 }
 
-// npmFiles are the configuration files npm reads, the strongest first. bun
-// reads only two, and has its own place for the second.
-func (s selection) npmFiles() []string {
-	if s.installer == "bun" {
-		user := s.home()
-		if config := s.caller.Get("XDG_CONFIG_HOME"); config != "" {
-			user = config
-		}
-		return []string{s.project(".npmrc"), user + "/.npmrc"}
-	}
-	files := []string{s.project(".npmrc"), s.home() + "/.npmrc"}
-	if user := cmp.Or(s.userConfig, s.first("npm_config_userconfig", "NPM_CONFIG_USERCONFIG")); user != "" {
-		files[1] = user
-	}
-	if global := cmp.Or(s.globalConfig, s.first("npm_config_globalconfig", "NPM_CONFIG_GLOBALCONFIG")); global != "" {
-		files = append(files, global)
-	}
-	return files
-}
-
-// npmSetting is the last value of a key in the first file that has it.
-func npmSetting(files []string, key string) string {
-	for _, file := range files {
-		value, found := "", false
-		scanLines(file, func(line string) {
-			name, rest, ok := strings.Cut(line, "=")
-			if ok && strings.TrimSpace(name) == key {
-				value, found = strings.TrimSpace(rest), true
-			}
-		})
-		if found {
-			return value
-		}
-	}
-	return ""
-}
-
 func scanLines(file string, line func(string)) {
 	raw, err := jsonfile.ReadRegular(file)
 	if err != nil {
@@ -167,48 +131,165 @@ func scanLines(file string, line func(string)) {
 	}
 }
 
-// npmManagerSettings reads the non-.npmrc registry settings files of pnpm,
-// Yarn and Bun from the project directory upward and from the caller's home.
-// unreadable is the base name of the first existing file that could not be read
-// or parsed.
-func (s selection) npmManagerSettings() (settings npmSettings, unreadable string) {
+// npm ignores a member's .npmrc. Without running workspace discovery we can
+// only give a project precedence when no ancestor could own it.
+func standaloneNpmProject(dirs []string) bool {
+	for i, dir := range dirs {
+		raw, err := jsonfile.ReadRegular(filepath.Join(dir, "package.json"))
+		if i != 0 && errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false
+		}
+		doc, err := decode(raw)
+		manifest, ok := doc.(map[string]any)
+		if err != nil || !ok {
+			return false
+		}
+		if _, workspace := manifest["workspaces"]; i != 0 && workspace {
+			return false
+		}
+	}
+	return true
+}
+
+// npmConfigSettings reads all registry settings files of npm, pnpm, Yarn and
+// Bun from the project directory upward, along with user, home, XDG and global
+// config files. unreadable is the base name of the first existing file that
+// could not be read or parsed.
+func (s *selection) npmConfigSettings() (settings npmSettings, unreadable string) {
 	home := s.home()
+	if home != "" {
+		home = absOrClean(home)
+	}
 	xdg := s.caller.Get("XDG_CONFIG_HOME")
+	if xdg != "" {
+		xdg = absOrClean(xdg)
+	}
+	var userNpmrc, globalNpmrc string
+	if s.installer == "bun" {
+		if xdg != "" {
+			userNpmrc = filepath.Join(xdg, ".npmrc")
+		}
+	} else {
+		if u := cmp.Or(s.userConfig, s.first("npm_config_userconfig", "NPM_CONFIG_USERCONFIG")); u != "" {
+			userNpmrc = absOrClean(u)
+		}
+		if g := cmp.Or(s.globalConfig, s.first("npm_config_globalconfig", "NPM_CONFIG_GLOBALCONFIG")); g != "" {
+			globalNpmrc = absOrClean(g)
+		}
+	}
+
+	// Keep the diagnostic location separate from the path. Explicit config
+	// paths and the contents of any file can contain sensitive data.
+	type candidate struct {
+		npmConfigFile
+		label string
+	}
+	var files []candidate
 	seen := map[string]bool{}
-	var files []npmConfigFile
-	add := func(path string, read func([]byte) error) {
-		path = filepath.Clean(path)
+	add := func(path, label string, read func([]byte) error) {
 		if !seen[path] {
 			seen[path] = true
-			files = append(files, npmConfigFile{path, read})
+			files = append(files, candidate{npmConfigFile{path, read}, label})
 		}
 	}
-	for _, d := range npmConfigDirs(s.projectDir, home) {
-		switch s.installer {
-		case "yarn":
-			add(d+"/.yarnrc.yml", settings.yarnrc)
-			add(d+"/pnpm-workspace.yaml", settings.pnpmWorkspace)
-			add(d+"/bunfig.toml", settings.bunfig)
-			add(d+"/.bunfig.toml", settings.bunfig)
-		case "bun":
-			add(d+"/bunfig.toml", settings.bunfig)
-			add(d+"/.bunfig.toml", settings.bunfig)
-			add(d+"/pnpm-workspace.yaml", settings.pnpmWorkspace)
-			add(d+"/.yarnrc.yml", settings.yarnrc)
-		default:
-			add(d+"/pnpm-workspace.yaml", settings.pnpmWorkspace)
-			add(d+"/.yarnrc.yml", settings.yarnrc)
-			add(d+"/bunfig.toml", settings.bunfig)
-			add(d+"/.bunfig.toml", settings.bunfig)
+
+	// Only npm with an identified project has project-over-user precedence.
+	// Keep looking for other scopes, ancestor/workspace settings, manager files
+	// and read errors. A lockfile alone cannot establish this precedence.
+	ancestors := ancestorDirs(s.projectDir)
+	var overrides npmSettings
+	projectFile := func(raw []byte) error {
+		if s.installer != "npm" || s.projectDir == "" || !standaloneNpmProject(ancestors) {
+			return settings.npmrc(raw)
 		}
+		if err := overrides.npmrc(raw); err != nil {
+			return err
+		}
+		settings.mergeNpmrc(overrides, npmSettings{})
+		return nil
+	}
+	fallback := func(raw []byte) error {
+		var file npmSettings
+		if err := file.npmrc(raw); err != nil {
+			return err
+		}
+		settings.mergeNpmrc(file, overrides)
+		return nil
+	}
+	addDir := func(dir, label string, npmrc func([]byte) error) {
+		file := func(name string, read func([]byte) error) {
+			add(filepath.Join(dir, name), label+"/"+name, read)
+		}
+		yarn := func() {
+			file(".yarnrc.yml", settings.yarnrc)
+			file(".yarnrc", settings.yarnrcClassic)
+		}
+		bun := func() {
+			file("bunfig.toml", settings.bunfig)
+			file(".bunfig.toml", settings.bunfig)
+		}
+		if s.installer == "yarn" {
+			yarn()
+		}
+		if s.installer == "bun" {
+			bun()
+		}
+		if npmrc != nil {
+			file(".npmrc", npmrc)
+		}
+		file("pnpm-workspace.yaml", settings.pnpmWorkspace)
+		if s.installer != "yarn" {
+			yarn()
+		}
+		if s.installer != "bun" {
+			bun()
+		}
+	}
+
+	addUser := func() {
+		if s.installer == "bun" && xdg != "" {
+			add(filepath.Join(xdg, ".bunfig.toml"), "$XDG_CONFIG_HOME/.bunfig.toml", settings.bunfig)
+		}
+		if userNpmrc != "" {
+			add(userNpmrc, "npm userconfig", fallback)
+		}
+	}
+	homeFile := fallback
+	if userNpmrc != "" {
+		homeFile = nil
+	}
+	for i, dir := range ancestors {
+		switch {
+		case i == 0:
+			addDir(dir, "project", projectFile)
+		case dir == home:
+			addUser()
+			// Yarn Classic also visits every ancestor independently of its userconfig.
+			if s.installer == "yarn" {
+				homeFile = settings.npmrc
+			}
+			addDir(dir, "~", homeFile)
+		default:
+			addDir(dir, "project"+strings.Repeat("/..", i), settings.npmrc)
+		}
+	}
+	addUser()
+	if home != "" && !slices.Contains(ancestors, home) {
+		addDir(home, "~", homeFile)
 	}
 	if xdg != "" {
-		add(xdg+"/.bunfig.toml", settings.bunfig)
-		add(xdg+"/pnpm/rc", settings.npmrc)
+		add(filepath.Join(xdg, ".bunfig.toml"), "$XDG_CONFIG_HOME/.bunfig.toml", settings.bunfig)
+		add(filepath.Join(xdg, "pnpm", "rc"), "$XDG_CONFIG_HOME/pnpm/rc", settings.npmrc)
 	}
 	if home != "" {
-		add(home+"/.config/.bunfig.toml", settings.bunfig)
-		add(home+"/.config/pnpm/rc", settings.npmrc)
+		add(filepath.Join(home, ".config", ".bunfig.toml"), "~/.config/.bunfig.toml", settings.bunfig)
+		add(filepath.Join(home, ".config", "pnpm", "rc"), "~/.config/pnpm/rc", settings.npmrc)
+	}
+	if globalNpmrc != "" {
+		add(globalNpmrc, "npm globalconfig", fallback)
 	}
 	for _, f := range files {
 		raw, err := os.ReadFile(f.path)
@@ -218,24 +299,26 @@ func (s selection) npmManagerSettings() (settings npmSettings, unreadable string
 		if err == nil {
 			err = f.read(raw)
 		}
-		if err != nil && unreadable == "" {
-			unreadable = filepath.Base(f.path)
+		if err != nil {
+			s.npmProblem = f.label
+			return settings, filepath.Base(f.path)
 		}
 	}
-	return settings, unreadable
+	return settings, ""
 }
 
 // npmRegistry is the registry npm, pnpm, yarn, or bun takes a package from.
 // It can hold a credential: only the request may use it.
-func (s selection) npmRegistry(name string) string {
+func (s *selection) npmRegistry(name string) string {
+	s.npmProblem = ""
 	bun := s.installer == "bun"
-	var mgr npmSettings
-	var mgrUnreadable string
-	var mgrLoaded bool
-	loadMgr := func() {
-		if !mgrLoaded {
-			mgr, mgrUnreadable = s.npmManagerSettings()
-			mgrLoaded = true
+	var cfg npmSettings
+	var cfgUnreadable string
+	var cfgLoaded bool
+	loadCfg := func() {
+		if !cfgLoaded {
+			cfg, cfgUnreadable = s.npmConfigSettings()
+			cfgLoaded = true
 		}
 	}
 
@@ -257,25 +340,15 @@ func (s selection) npmRegistry(name string) string {
 				return strings.TrimRight(url, "/")
 			}
 		}
-		npmrcURL := strings.TrimRight(npmSetting(s.npmFiles(), key), "/")
-		if npmrcURL != "" && !publicNpmRegistry(npmrcURL) {
-			return npmrcURL
+		loadCfg()
+		if cfgUnreadable != "" {
+			return "unreadable:" + cfgUnreadable
 		}
-		loadMgr()
-		if mgrURL, set := mgr.registryForScope(scope); set && !publicNpmRegistry(mgrURL) {
-			if mgrURL == "" {
-				return "unreadable:" + cmp.Or(mgrUnreadable, "npm-config")
+		if cfgURL, set := cfg.registryForScope(scope); set {
+			if cfgURL == "" {
+				return "unreadable:npm-config"
 			}
-			return strings.TrimRight(mgrURL, "/")
-		}
-		if mgrUnreadable != "" {
-			return "unreadable:" + mgrUnreadable
-		}
-		if npmrcURL != "" {
-			return npmrcURL
-		}
-		if mgrURL, set := mgr.registryForScope(scope); set && mgrURL != "" {
-			return strings.TrimRight(mgrURL, "/")
+			return strings.TrimRight(cfgURL, "/")
 		}
 	}
 	for _, source := range slices.Backward(s.registry) {
@@ -293,25 +366,15 @@ func (s selection) npmRegistry(name string) string {
 	} else if url := s.first("npm_config_registry", "NPM_CONFIG_REGISTRY"); url != "" {
 		return strings.TrimRight(url, "/")
 	}
-	npmrcURL := strings.TrimRight(npmSetting(s.npmFiles(), "registry"), "/")
-	if npmrcURL != "" && !publicNpmRegistry(npmrcURL) {
-		return npmrcURL
+	loadCfg()
+	if cfgUnreadable != "" {
+		return "unreadable:" + cfgUnreadable
 	}
-	loadMgr()
-	if mgrURL, set := mgr.registryDefault(); set && !publicNpmRegistry(mgrURL) {
-		if mgrURL == "" {
-			return "unreadable:" + cmp.Or(mgrUnreadable, "npm-config")
+	if cfgURL, set := cfg.registryDefault(); set {
+		if cfgURL == "" {
+			return "unreadable:npm-config"
 		}
-		return strings.TrimRight(mgrURL, "/")
-	}
-	if mgrUnreadable != "" {
-		return "unreadable:" + mgrUnreadable
-	}
-	if npmrcURL != "" {
-		return npmrcURL
-	}
-	if mgrURL, set := mgr.registryDefault(); set && mgrURL != "" {
-		return strings.TrimRight(mgrURL, "/")
+		return strings.TrimRight(cfgURL, "/")
 	}
 	return publicNpm
 }
@@ -559,7 +622,7 @@ func (s selection) composerSources() []string {
 
 // sources are where a package of an ecosystem can come from, besides the
 // ecosystem's public default: empty when nothing selects another place.
-func (s selection) sources(ecosystem, name string) []string {
+func (s *selection) sources(ecosystem, name string) []string {
 	set := sourceSet(s.registry)
 	var more []string
 	switch ecosystem {

@@ -18,7 +18,7 @@ sig = "01581b4deae62659"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "share/completions/safe.bash"
-sig = "1a6446fa543ed904"
+sig = "ef67e26bf8e4b002"
 
 [[bindings]]
 doc = "docs/configuration.md"
@@ -48,7 +48,7 @@ sig = "01581b4deae62659"
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "internal/gate/check.go"
-sig = "0503041e5fbee53f"
+sig = "93d6efc8460e4d29"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
@@ -78,7 +78,7 @@ sig = "01581b4deae62659"
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "internal/gate/check.go"
-sig = "0503041e5fbee53f"
+sig = "93d6efc8460e4d29"
 
 [[bindings]]
 doc = "docs/operations.md"

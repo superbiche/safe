@@ -81,6 +81,9 @@ Flow:
    Package count alone does not require an operator terminal; normal audits apply.
 2. If the current directory looks like an npm project, it runs `safe audit repo-audit .`.
 3. It extracts package specs and runs `safe audit package-audit <pkg> --ecosystem npm --gate install`.
+   Registry selection includes ancestor and Yarn Classic settings. If a
+   registry file is unreadable, public lookup stops and the agent gets a
+   repair hint with the audit warning.
 4. Only a passing gate or applicable deliberate operator override proceeds.
    A fresh npm/Python release inside the Socket window asks the operator
    first (gate-only exit 13: Y runs the behavioral check, n proceeds without

@@ -1017,7 +1017,21 @@ that exact version's affected ranges.
 - An unpinned npm spec resolves through the registry packument: dist-tag for
   installs, and with `--op update` the **in-range** target derived from the
   project's `package.json` and lockfile ranges (what `npm update` would
-  install, not the dist-tag).
+  install, not the dist-tag). Registry selection reads CLI flags, environment
+  selectors, and `.npmrc`, `pnpm-workspace.yaml`, `.yarnrc.yml`, `.yarnrc`, and
+  `bunfig.toml` / `.bunfig.toml` from the project directory upward plus
+  user, home, XDG and global locations. For npm with an explicit project
+  directory, a readable `package.json` and no possible ancestor workspace,
+  the project's `.npmrc` takes precedence over matching user and global keys.
+  An ancestor declaring workspaces or an unreadable ancestor manifest keeps
+  private user and global settings in consideration. Other scopes, ancestor settings and
+  other managers' registries still count. A private entry wins where the
+  manager or workspace is ambiguous. An alternate userconfig does not replace
+  a project's own `.npmrc`, even when the project is the home directory.
+  An unreadable or malformed file stops public resolution. The warning
+  identifies the file relative to the project, home or config selector.
+  Repair that file and retry. `${VAR}` registry values are never expanded and
+  stay non-public. The wrapper refuses `bun --config=<file>`.
 - pip/uv, cargo, composer, and go unpinned specs resolve to the registry's
   latest release. A go spec does so only where `GOPROXY` starts with the public
   proxy, as it does by default: with `direct`, `off` or another proxy first, the
@@ -1403,12 +1417,17 @@ Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
 - **What never leaves.** A name under a registered private namespace, and a
   package that the lockfile does not take from npm's public registry or PyPI.
   pnpm, Yarn Berry and Bun leave the registry out of the lockfile when it comes
-  from their settings. safe then reads the `.npmrc`, `.yarnrc.yml`,
+  from their settings. safe then reads the `.npmrc`, `.yarnrc.yml`, `.yarnrc`,
   `pnpm-workspace.yaml` and `bunfig.toml` of the project, of the directories above
   it and of the home, and `~/.config/pnpm/rc`. A scope that one of them sends to
   another registry stays out, and so does the whole lockfile when one of these
-  files cannot be read. A registry that only an environment variable names is not
-  seen: register its namespace (`safe run private-registry add`).
+  files cannot be read or parsed, including empty or malformed registry entries.
+  Both readers accept Yarn Classic `key value`, `key: value` and `key:value` scalar entries in
+  `.yarnrc`. Nested blocks and `=` assignments are unsupported. `${VAR}`
+  placeholders in a registry URL are not
+  expanded and stay non-public. A registry that only an environment variable
+  names is not seen by lockfile prefetch: register its namespace
+  (`safe run private-registry add`).
 - **What it says.** One line of counts. A rate limit or an outage is part of that
   line, and the exit status stays 0. It asks nothing. A package that Socket knows
   as malware is named with the lockfiles that hold it and its page on socket.dev,

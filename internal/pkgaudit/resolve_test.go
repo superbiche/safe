@@ -275,6 +275,77 @@ func TestCredentialsInRegistryURLsNeverLeakToOutputFilesOrCurlArgv(t *testing.T)
 	}
 }
 
+func TestNpmMemberDoesNotOverrideWorkspaceUserRegistry(t *testing.T) {
+	for _, key := range []string{"registry", "@inner:registry"} {
+		for _, ancestor := range []string{
+			`{"workspaces":["packages/*"]}`,
+			`{"workspaces":{"packages":["packages/*"]}}`,
+			"not a manifest",
+		} {
+			d := newDesk(t)
+			d.write("root/package.json", ancestor)
+			d.write("root/packages/web/package.json", `{"name":"web"}`)
+			d.write("root/packages/web/.npmrc", key+"="+publicNpm+"/\n")
+			d.write("home/.npmrc", key+"=https://npm.corp.example/\n")
+			q := d.question(t, auditcli.PackageArgs{Spec: "@inner/pkg", Ecosystem: "npm", ProjectDir: d.path("root/packages/web")})
+			if !slices.Equal(q.sources, []string{"https://npm.corp.example"}) {
+				t.Errorf("workspace %q, %s: got %q", ancestor, key, q.sources)
+			}
+		}
+	}
+}
+
+func TestYarnClassicAdjacentSettings(t *testing.T) {
+	d := newDesk(t)
+	d.write("proj/.yarnrc", "network-timeout:600000\nyarn-offline-mirror:\"./cache\"\n\"@inner:registry\":\"https://npm.corp.example/\"\n")
+	q := d.question(t, auditcli.PackageArgs{Spec: "left", Ecosystem: "npm", ProjectDir: d.path("proj")})
+	if len(q.sources) != 0 {
+		t.Errorf("irrelevant settings held a public name: %q", q.sources)
+	}
+	s, err := d.npmSettingsOf(d.path("proj"))
+	if err != nil || !s.public("left") || s.public("@inner/pkg") {
+		t.Fatalf("lock prefetch lost settings: %v %v", s, err)
+	}
+}
+
+func TestNpmProjectAndUserSettings(t *testing.T) {
+	const private = "https://npm.corp.example"
+	for _, tt := range []struct {
+		name, project, pkg, projectKey, userKey, want string
+	}{
+		{"default under home", "home/p", "left", "registry", "registry", publicNpm},
+		{"same scope", "proj", "@open/pkg", "@open:registry", "@open:registry", publicNpm},
+		{"independent scope", "proj", "@inner/pkg", "registry", "@inner:registry", private},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := newDesk(t)
+			d.write(tt.project+"/package.json", "{}")
+			d.write(tt.project+"/.npmrc", tt.projectKey+"="+publicNpm+"/\n")
+			d.write("home/.npmrc", tt.userKey+"="+private+"/\n")
+			q := d.question(t, auditcli.PackageArgs{Spec: tt.pkg, Ecosystem: "npm", ProjectDir: d.path(tt.project)})
+			if got := q.selection.npmRegistry(q.name); got != tt.want || (len(q.sources) == 0) != (tt.want == publicNpm) {
+				t.Fatalf("registry %q, sources %q, want %q", got, q.sources, tt.want)
+			}
+		})
+	}
+	for _, explicit := range []bool{false, true} {
+		d := newDesk(t)
+		d.write("home/package.json", "{}")
+		d.write("home/.npmrc", "registry="+private+"/\n")
+		d.write("other", "registry="+publicNpm+"/\n")
+		args := auditcli.PackageArgs{Spec: "left", Ecosystem: "npm", ProjectDir: d.path("home")}
+		if explicit {
+			args.UserConfig = d.path("other")
+		} else {
+			d.host.Caller.Set("NPM_CONFIG_USERCONFIG", d.path("other"))
+		}
+		q := d.question(t, args)
+		if !slices.Equal(q.sources, []string{private}) {
+			t.Errorf("home project, explicit userconfig %v, got %q", explicit, q.sources)
+		}
+	}
+}
+
 func TestManagerConfigsRouteNpmScopesAndDefaults(t *testing.T) {
 	for _, one := range []struct {
 		name      string
@@ -648,6 +719,424 @@ func TestManagerConfigsRouteNpmScopesAndDefaults(t *testing.T) {
 			wantSrc:   []string{"unreadable:bunfig.toml"},
 			wantAudit: exitWarn,
 		},
+		{
+			name: "Yarn Classic also reads an ancestor home with a userconfig override",
+			spec: "@inner/pkg@1.0.0", project: "home/p",
+			args:    auditcli.PackageArgs{Installer: "yarn"},
+			environ: []string{"npm_config_userconfig={{DESK}}/alt.npmrc"},
+			files: map[string]string{
+				"home/.npmrc": "@inner:registry=https://npm.corp.example/\n",
+				"alt.npmrc":   "registry=https://registry.npmjs.org/\n",
+			},
+			wantReg: "https://npm.corp.example", wantSrc: []string{"https://npm.corp.example"}, wantAudit: exitWarn,
+		},
+		{
+			name:    "Yarn Classic adjacent colon and value",
+			spec:    "left@1.0.0",
+			files:   map[string]string{"proj/.yarnrc": "registry:\"https://npm.corp.example/\"\n"},
+			wantReg: "https://npm.corp.example", wantSrc: []string{"https://npm.corp.example"}, wantAudit: exitWarn,
+		},
+		{
+			name: "npm project override does not hide a different manager",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/package.json": "{}",
+				"proj/.npmrc":       "registry=https://registry.npmjs.org/\n",
+				"home/.npmrc":       "registry=https://user.corp.example/\n",
+				"home/.yarnrc":      "registry \"https://npm.corp.example/\"\n",
+			},
+			wantReg: "https://npm.corp.example", wantSrc: []string{"https://npm.corp.example"}, wantAudit: exitWarn,
+		},
+		{
+			name: "project override still checks malformed user file",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/package.json": "{}",
+				"proj/.npmrc":       "registry=https://registry.npmjs.org/\n",
+				"home/.npmrc":       "registry=\"https://user.corp.example/\n",
+			},
+			wantReg: "unreadable:.npmrc", wantSrc: []string{"unreadable:.npmrc"}, wantAudit: exitWarn,
+		},
+		{
+			name: "Yarn Classic colon separated scalar and quoted scope",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"home/.yarnrc": "registry: \"https://registry.yarnpkg.com\"\n\"@inner:registry\": \"https://npm.corp.example/\" # pinned\n",
+			},
+			wantReg: "https://npm.corp.example", wantSrc: []string{"https://npm.corp.example"}, wantAudit: exitWarn,
+		},
+		{
+			name: "Yarn Classic scalar in a standard home file",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"home/.yarnrc": "# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.\nlastUpdateCheck 123456\nregistry: \"https://registry.yarnpkg.com/\"\n",
+			},
+			wantReg: publicNpm,
+		},
+		{
+			name: "Yarn Classic .yarnrc default registry",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "# Yarn Classic config\nyarn-path \".yarn/releases/yarn-1.22.19.cjs\"\nsave-prefix \"\"\nregistry \"https://yarn1.corp.example/\" # corp mirror\nlastUpdateCheck 1600000000000\n",
+			},
+			wantReg:   "https://yarn1.corp.example",
+			wantSrc:   []string{"https://yarn1.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "Yarn Classic .yarnrc scoped registry",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "\"@inner:registry\" \"https://yarn1-scope.corp.example/\"\n\"//yarn1-scope.corp.example/:_authToken\" \"" + madeUp + "\"\n",
+			},
+			wantReg:   "https://yarn1-scope.corp.example",
+			wantSrc:   []string{"https://yarn1-scope.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "Yarn Classic .yarnrc single-quoted and unquoted entries",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "registry https://default.corp.example/\n'@inner:registry' 'https://single.corp.example/'\n",
+			},
+			wantReg: "https://single.corp.example",
+			wantSrc: []string{"https://single.corp.example"},
+		},
+		{
+			name: "Yarn Classic .yarnrc default yarnpkg registry stays public",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "registry \"https://registry.yarnpkg.com/\"\n\"@inner:registry\" \"https://yarn1-scope.corp.example/\"\n",
+			},
+			wantReg:   publicNpm,
+			wantSrc:   nil,
+			wantAudit: exitLocalApproval,
+		},
+		{
+			name: "Yarn Classic .yarnrc last assignment in same file wins",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "\"@inner:registry\" \"https://first.corp.example/\"\n\"@inner:registry\" \"https://second.corp.example/\"\n",
+			},
+			wantReg: "https://second.corp.example",
+			wantSrc: []string{"https://second.corp.example"},
+		},
+		{
+			name:    "Yarn Classic .yarnrc ancestor applies in nested package",
+			spec:    "@inner/pkg@1.0.0",
+			project: "proj/packages/web",
+			files: map[string]string{
+				"proj/.yarnrc":                   "\"@inner:registry\" \"https://ancestor-yarn1.corp.example/\"\n",
+				"proj/packages/web/package.json": "{}",
+			},
+			wantReg:   "https://ancestor-yarn1.corp.example",
+			wantSrc:   []string{"https://ancestor-yarn1.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "Yarn Classic .yarnrc in home directory",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"home/.yarnrc": "registry \"https://home-yarn1.corp.example/\"\n",
+			},
+			wantReg:   "https://home-yarn1.corp.example",
+			wantSrc:   []string{"https://home-yarn1.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "Yarn Classic .yarnrc precedence: .yarnrc.yml beats .yarnrc in same dir",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc.yml": "npmScopes:\n  inner:\n    npmRegistryServer: https://berry.corp.example/\n",
+				"proj/.yarnrc":     "\"@inner:registry\" \"https://classic.corp.example/\"\n",
+			},
+			args:    auditcli.PackageArgs{Installer: "yarn"},
+			wantReg: "https://berry.corp.example",
+			wantSrc: []string{"https://berry.corp.example"},
+		},
+		{
+			name:    "Yarn Classic .yarnrc precedence: closer .yarnrc beats parent .yarnrc.yml and parent .npmrc",
+			spec:    "@inner/pkg@1.0.0",
+			project: "proj/packages/web",
+			files: map[string]string{
+				"proj/.npmrc":               "@inner:registry=https://parent-npmrc.corp.example/\n",
+				"proj/.yarnrc.yml":          "npmScopes:\n  inner:\n    npmRegistryServer: https://parent-berry.corp.example/\n",
+				"proj/packages/web/.yarnrc": "\"@inner:registry\" \"https://child-classic.corp.example/\"\n",
+			},
+			wantReg: "https://child-classic.corp.example",
+			wantSrc: []string{"https://child-classic.corp.example"},
+		},
+		{
+			name: "Yarn Classic .yarnrc precedence: yarn installer prefers .yarnrc over .npmrc in same dir",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc":  "@inner:registry=https://npmrc.corp.example/\n",
+				"proj/.yarnrc": "\"@inner:registry\" \"https://classic.corp.example/\"\n",
+			},
+			args:    auditcli.PackageArgs{Installer: "yarn"},
+			wantReg: "https://classic.corp.example",
+			wantSrc: []string{"https://classic.corp.example"},
+		},
+		{
+			name: "Yarn Classic .yarnrc precedence: default installer prefers .npmrc over .yarnrc in same dir",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc":  "@inner:registry=https://npmrc.corp.example/\n",
+				"proj/.yarnrc": "\"@inner:registry\" \"https://classic.corp.example/\"\n",
+			},
+			wantReg: "https://npmrc.corp.example",
+			wantSrc: []string{"https://npmrc.corp.example"},
+		},
+		{
+			name: "Yarn Classic .yarnrc precedence: public .npmrc never hides private .yarnrc",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc":  "@inner:registry=https://registry.npmjs.org/\n",
+				"proj/.yarnrc": "\"@inner:registry\" \"https://classic.corp.example/\"\n",
+			},
+			wantReg:   "https://classic.corp.example",
+			wantSrc:   []string{"https://classic.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .yarnrc unterminated quote fails closed",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "registry \"https://yarn1.corp.example/\n",
+			},
+			wantReg:   "unreadable:.yarnrc",
+			wantSrc:   []string{"unreadable:.yarnrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .yarnrc YAML block fails closed",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "npmScopes:\n  inner:\n    npmRegistryServer: https://yarn1.corp.example/\n",
+			},
+			wantReg:   "unreadable:.yarnrc",
+			wantSrc:   []string{"unreadable:.yarnrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .yarnrc empty registry value fails closed",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "registry \"\"\n",
+			},
+			wantReg:   "unreadable:.yarnrc",
+			wantSrc:   []string{"unreadable:.yarnrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .yarnrc npmrc equals syntax fails closed",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "registry=https://yarn1.corp.example/\n",
+			},
+			wantReg:   "unreadable:.yarnrc",
+			wantSrc:   []string{"unreadable:.yarnrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name:    "ancestor .npmrc scoped registry applies in nested workspace package",
+			spec:    "@inner/pkg@1.0.0",
+			project: "proj/packages/web",
+			files: map[string]string{
+				"proj/.npmrc":                    "@inner:registry=https://workspace.corp.example/\n",
+				"proj/packages/web/package.json": "{}",
+			},
+			wantReg:   "https://workspace.corp.example",
+			wantSrc:   []string{"https://workspace.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name:    "ancestor .npmrc default registry applies in nested workspace package",
+			spec:    "left@1.0.0",
+			project: "proj/packages/web",
+			files: map[string]string{
+				"proj/.npmrc":                    "registry=https://workspace-default.corp.example/\n",
+				"proj/packages/web/package.json": "{}",
+			},
+			wantReg:   "https://workspace-default.corp.example",
+			wantSrc:   []string{"https://workspace-default.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name:    "ancestor .npmrc precedence: closer non-public .npmrc beats ancestor .npmrc",
+			spec:    "@inner/pkg@1.0.0",
+			project: "proj/packages/web",
+			files: map[string]string{
+				"proj/.npmrc":              "@inner:registry=https://root.corp.example/\n",
+				"proj/packages/web/.npmrc": "@inner:registry=https://web.corp.example/\n",
+			},
+			wantReg: "https://web.corp.example",
+			wantSrc: []string{"https://web.corp.example"},
+		},
+		{
+			name:    "ancestor .npmrc precedence: public child .npmrc never hides private ancestor .npmrc",
+			spec:    "@inner/pkg@1.0.0",
+			project: "proj/packages/web",
+			files: map[string]string{
+				"proj/.npmrc":              "@inner:registry=https://root.corp.example/\n",
+				"proj/packages/web/.npmrc": "@inner:registry=https://registry.npmjs.org/\n",
+			},
+			wantReg:   "https://root.corp.example",
+			wantSrc:   []string{"https://root.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name:    "ancestor .npmrc beats userconfig and globalconfig",
+			spec:    "left@1.0.0",
+			project: "proj/packages/web",
+			environ: []string{
+				"npm_config_userconfig={{DESK}}/user.npmrc",
+				"npm_config_globalconfig={{DESK}}/global.npmrc",
+			},
+			files: map[string]string{
+				"proj/.npmrc":  "registry=https://ancestor.corp.example/\n",
+				"user.npmrc":   "registry=https://user.corp.example/\n",
+				"global.npmrc": "registry=https://global.corp.example/\n",
+			},
+			wantReg: "https://ancestor.corp.example",
+			wantSrc: []string{"https://ancestor.corp.example"},
+		},
+		{
+			name:    "userconfig replaces home .npmrc even when project is inside home",
+			spec:    "left@1.0.0",
+			project: "home/work/proj",
+			environ: []string{"npm_config_userconfig={{DESK}}/alt.npmrc"},
+			files: map[string]string{
+				"home/.npmrc": "registry=https://home.corp.example/\n",
+				"alt.npmrc":   "registry=https://alt.corp.example/\n",
+			},
+			wantReg: "https://alt.corp.example",
+			wantSrc: []string{"https://alt.corp.example"},
+		},
+		{
+			name: "empty registry= in .npmrc fails closed",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc": "registry=\n",
+			},
+			wantReg:   "unreadable:.npmrc",
+			wantSrc:   []string{"unreadable:.npmrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "empty scoped registry= in .npmrc fails closed",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc": "@inner:registry=\n",
+			},
+			wantReg:   "unreadable:.npmrc",
+			wantSrc:   []string{"unreadable:.npmrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .yarnrc npmrc equals with space after = fails closed",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "registry= https://yarn1.corp.example/\n",
+			},
+			wantReg:   "unreadable:.yarnrc",
+			wantSrc:   []string{"unreadable:.yarnrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .yarnrc scoped npmrc equals with space after = fails closed",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "@inner:registry= https://yarn1.corp.example/\n",
+			},
+			wantReg:   "unreadable:.yarnrc",
+			wantSrc:   []string{"unreadable:.yarnrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .npmrc unterminated quote on public registry fails closed",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc": "registry=\"https://registry.npmjs.org/\n",
+			},
+			wantReg:   "unreadable:.npmrc",
+			wantSrc:   []string{"unreadable:.npmrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "malformed .npmrc mismatched quote on scoped registry fails closed",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc": "@inner:registry=\"https://registry.npmjs.org/'\n",
+			},
+			wantReg:   "unreadable:.npmrc",
+			wantSrc:   []string{"unreadable:.npmrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "NUL byte in .npmrc fails closed",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc": "registry=https://registry.npmjs.org/\x00\n",
+			},
+			wantReg:   "unreadable:.npmrc",
+			wantSrc:   []string{"unreadable:.npmrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "NUL byte in .yarnrc fails closed",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "registry \"https://registry.yarnpkg.com/\"\x00\n",
+			},
+			wantReg:   "unreadable:.yarnrc",
+			wantSrc:   []string{"unreadable:.yarnrc"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "empty and comment-only .npmrc and .yarnrc stay public",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc":  "# empty npmrc\n; comment\n\n",
+				"proj/.yarnrc": "# empty yarnrc\n\n",
+				"home/.npmrc":  "",
+			},
+			wantReg:   publicNpm,
+			wantSrc:   nil,
+			wantAudit: exitLocalApproval,
+		},
+		{
+			name: "standing npm credentials and non-registry settings stay public and do not leak",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"home/.npmrc":  "//registry.npmjs.org/:_authToken=" + madeUp + "\n//npm.corp.example/:_authToken=${CORP_TOKEN}\ninit-author-name=O'Brien\nignore-scripts=true\nsave-exact\n",
+				"proj/.yarnrc": "\"//npm.corp.example/:_authToken\" \"" + madeUp + "\"\nyarn-path \".yarn/releases/yarn-1.22.19.cjs\"\n",
+			},
+			wantReg:   publicNpm,
+			wantSrc:   nil,
+			wantAudit: exitLocalApproval,
+		},
+		{
+			name: "UTF-8 BOM in .npmrc and .yarnrc is stripped before parsing",
+			spec: "@inner/pkg@1.0.0",
+			files: map[string]string{
+				"proj/.npmrc":  "\xef\xbb\xbfregistry=\"https://bom-default.corp.example/\"\n",
+				"proj/.yarnrc": "\xef\xbb\xbf\"@inner:registry\" \"https://bom-scope.corp.example/\"\n",
+			},
+			wantReg:   "https://bom-scope.corp.example",
+			wantSrc:   []string{"https://bom-scope.corp.example"},
+			wantAudit: exitWarn,
+		},
+		{
+			name: "Yarn Classic .yarnrc credentialed registry URL is stripped from sources and output",
+			spec: "left@1.0.0",
+			files: map[string]string{
+				"proj/.yarnrc": "registry \"https://alice@corp.example:" + madeUp + "@yarn1.corp.example/?tok=" + madeUp + "\"\n",
+			},
+			wantReg:   "https://alice@corp.example:" + madeUp + "@yarn1.corp.example/?tok=" + madeUp,
+			wantSrc:   []string{"https://yarn1.corp.example"},
+			wantAudit: exitWarn,
+		},
 	} {
 		t.Run(one.name, func(t *testing.T) {
 			d := newDesk(t, one.environ...)
@@ -708,6 +1197,37 @@ func TestManagerConfigsRouteNpmScopesAndDefaults(t *testing.T) {
 		}
 	}
 
+	// Unversioned scoped package in nested workspace resolves from ancestor .npmrc
+	// and Yarn Classic .yarnrc without touching registry.npmjs.org.
+	dAnc := newDesk(t)
+	dAnc.write("proj/.npmrc", "@inner:registry=https://anc.corp.example/\n")
+	dAnc.write("proj/packages/web/package.json", "{}")
+	dAnc.answers["https://anc.corp.example/@inner%2Fpkg"] = leftPackument
+	dAnc.answers["https://registry.npmjs.org/@inner%2Fpkg"] = leftPackument
+	rAnc := dAnc.resolve(dAnc.question(t, auditcli.PackageArgs{Spec: "@inner/pkg", Ecosystem: "npm", ProjectDir: dAnc.path("proj/packages/web")}))
+	if !rAnc.ok || rAnc.single() != "2.0.0" || rAnc.source != "https://anc.corp.example" {
+		t.Errorf("resolve from ancestor .npmrc: %+v", rAnc)
+	}
+	for _, asked := range dAnc.asked {
+		if strings.Contains(asked, "registry.npmjs.org") {
+			t.Errorf("ancestor .npmrc private scope queried public npm registry: %s", asked)
+		}
+	}
+
+	dYarn1 := newDesk(t)
+	dYarn1.write("proj/.yarnrc", "\"@inner:registry\" \"https://yarn1.corp.example/\"\n")
+	dYarn1.answers["https://yarn1.corp.example/@inner%2Fpkg"] = leftPackument
+	dYarn1.answers["https://registry.npmjs.org/@inner%2Fpkg"] = leftPackument
+	rYarn1 := dYarn1.resolve(dYarn1.question(t, auditcli.PackageArgs{Spec: "@inner/pkg", Ecosystem: "npm", ProjectDir: dYarn1.path("proj")}))
+	if !rYarn1.ok || rYarn1.single() != "2.0.0" || rYarn1.source != "https://yarn1.corp.example" {
+		t.Errorf("resolve from .yarnrc: %+v", rYarn1)
+	}
+	for _, asked := range dYarn1.asked {
+		if strings.Contains(asked, "registry.npmjs.org") {
+			t.Errorf(".yarnrc private scope queried public npm registry: %s", asked)
+		}
+	}
+
 	dBad := newDesk(t)
 	dBad.write("proj/pnpm-workspace.yaml", "registries: {\n")
 	dBad.answers["https://registry.npmjs.org/@inner%2Fpkg"] = leftPackument
@@ -724,4 +1244,156 @@ func TestManagerConfigsRouteNpmScopesAndDefaults(t *testing.T) {
 	if code, _, errOut := dPriv.run(dPriv.Package, "@own/x@1.0.0", "--ecosystem", "npm", "--project-dir", dPriv.path("proj"), "--gate", "install"); code != exitPrivate {
 		t.Errorf("registered private namespace with malformed pnpm-workspace.yaml: exit %d, want %d\n%s", code, exitPrivate, errOut)
 	}
+}
+
+func TestUnreadableNpmrcAndYarnrcFailClosed(t *testing.T) {
+	// A directory named .npmrc or .yarnrc fails os.ReadFile with EISDIR even
+	// when tests run as root.
+	for _, one := range []struct {
+		name      string
+		spec      string
+		dirPath   string // directory created in place of the config file
+		project   string
+		userCfg   string
+		globalCfg string
+		wantBase  string
+	}{
+		{
+			name:     "project .npmrc is a directory",
+			spec:     "left@1.0.0",
+			dirPath:  "proj/.npmrc",
+			project:  "proj",
+			wantBase: ".npmrc",
+		},
+		{
+			name:     "ancestor .npmrc is a directory",
+			spec:     "@inner/pkg@1.0.0",
+			dirPath:  "proj/.npmrc",
+			project:  "proj/packages/web",
+			wantBase: ".npmrc",
+		},
+		{
+			name:     "home .npmrc is a directory",
+			spec:     "left@1.0.0",
+			dirPath:  "home/.npmrc",
+			project:  "proj",
+			wantBase: ".npmrc",
+		},
+		{
+			name:     "userconfig .npmrc is a directory",
+			spec:     "left@1.0.0",
+			dirPath:  "alt.npmrc",
+			project:  "proj",
+			userCfg:  "alt.npmrc",
+			wantBase: "alt.npmrc",
+		},
+		{
+			name:      "globalconfig .npmrc is a directory",
+			spec:      "left@1.0.0",
+			dirPath:   "global.npmrc",
+			project:   "proj",
+			globalCfg: "global.npmrc",
+			wantBase:  "global.npmrc",
+		},
+		{
+			name:     "project .yarnrc is a directory",
+			spec:     "@inner/pkg@1.0.0",
+			dirPath:  "proj/.yarnrc",
+			project:  "proj",
+			wantBase: ".yarnrc",
+		},
+	} {
+		t.Run(one.name, func(t *testing.T) {
+			d := newDesk(t)
+			if err := os.MkdirAll(d.path(one.project), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(d.path(one.dirPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			args := auditcli.PackageArgs{Spec: one.spec, Ecosystem: "npm", ProjectDir: d.path(one.project)}
+			if one.userCfg != "" {
+				args.UserConfig = d.path(one.userCfg)
+			}
+			if one.globalCfg != "" {
+				args.GlobalConfig = d.path(one.globalCfg)
+			}
+			q := d.question(t, args)
+			want := "unreadable:" + one.wantBase
+			if got := q.selection.npmRegistry(q.name); got != want {
+				t.Errorf("npmRegistry(%q) = %q, want %q", q.name, got, want)
+			}
+			if !slices.Equal(q.sources, []string{want}) {
+				t.Errorf("sources = %q, want [%q]", q.sources, want)
+			}
+			// Resolution makes no network request when a config file cannot be read.
+			d.answers["https://registry.npmjs.org/"+strings.ReplaceAll(q.name, "/", "%2F")] = leftPackument
+			unversioned := args
+			unversioned.Spec = q.name
+			if r := d.resolve(d.question(t, unversioned)); r.ok || len(d.asked) != 0 {
+				t.Errorf("unreadable %s resolved %+v or made network calls %q", one.wantBase, r, d.asked)
+			}
+			// Gate fails closed with exitWarn, never GO.
+			cliArgs := []string{one.spec, "--ecosystem", "npm", "--project-dir", d.path(one.project), "--gate", "install"}
+			if one.userCfg != "" {
+				cliArgs = append(cliArgs, "--npm-userconfig", d.path(one.userCfg))
+			}
+			if one.globalCfg != "" {
+				cliArgs = append(cliArgs, "--npm-globalconfig", d.path(one.globalCfg))
+			}
+			code, out, errOut := d.run(d.Package, cliArgs...)
+			if code != exitWarn {
+				t.Errorf("package-audit exit %d, want %d\n%s", code, exitWarn, errOut)
+			}
+			location := map[string]string{
+				"proj/.npmrc": "project/.npmrc", "home/.npmrc": "~/.npmrc",
+				"proj/.yarnrc": "project/.yarnrc", "alt.npmrc": "userconfig", "global.npmrc": "globalconfig",
+			}[one.dirPath]
+			if one.project == "proj/packages/web" {
+				location = "project/../../.npmrc"
+			}
+			if !strings.Contains(errOut, location) || strings.Contains(out+errOut, "trust this source") ||
+				strings.Contains(out+errOut, d.host.Dir) || !strings.Contains(errOut, "retry") {
+				t.Errorf("missing repair hint or unsafe diagnostic for %s\n%s", location, out+errOut)
+			}
+		})
+	}
+
+	t.Run("chmod 000 .npmrc fails closed (EACCES)", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses DAC read permissions")
+		}
+		d := newDesk(t)
+		p := d.write("proj/.npmrc", "registry=https://secret.corp.example/\n")
+		if err := os.Chmod(p, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
+
+		q := d.question(t, auditcli.PackageArgs{Spec: "left@1.0.0", Ecosystem: "npm", ProjectDir: d.path("proj")})
+		if got := q.selection.npmRegistry(q.name); got != "unreadable:.npmrc" {
+			t.Errorf("npmRegistry = %q, want unreadable:.npmrc", got)
+		}
+		if !slices.Equal(q.sources, []string{"unreadable:.npmrc"}) {
+			t.Errorf("sources = %q, want [unreadable:.npmrc]", q.sources)
+		}
+		d.answers["https://registry.npmjs.org/left"] = leftPackument
+		if r := d.resolve(d.question(t, auditcli.PackageArgs{Spec: "left", Ecosystem: "npm", ProjectDir: d.path("proj")})); r.ok || len(d.asked) != 0 {
+			t.Errorf("EACCES .npmrc resolved %+v or made network calls %q", r, d.asked)
+		}
+		if code, _, errOut := d.run(d.Package, "left@1.0.0", "--ecosystem", "npm", "--project-dir", d.path("proj"), "--gate", "install"); code != exitWarn {
+			t.Errorf("package-audit exit %d, want %d\n%s", code, exitWarn, errOut)
+		}
+	})
+
+	t.Run("registered private namespace still routes through private lane when .npmrc is unreadable", func(t *testing.T) {
+		dPriv := managers(t, map[string]string{"npm": "echo https://npm.example/r/"})
+		dPriv.private("npm", "@own/*")
+		if err := os.MkdirAll(dPriv.path("proj/.npmrc"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, errOut := dPriv.run(dPriv.Package, "@own/x@1.0.0", "--ecosystem", "npm", "--project-dir", dPriv.path("proj"), "--gate", "install"); code != exitPrivate {
+			t.Errorf("registered private namespace with unreadable .npmrc: exit %d, want %d\n%s", code, exitPrivate, errOut)
+		}
+	})
 }

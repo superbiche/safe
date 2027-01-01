@@ -150,39 +150,61 @@ func UpdatedPin(eco, expression, version string) string {
 // case check each added restriction separately, so a pre-existing gap
 // cannot hide a new incompatible parent or conflict.
 func ResolvedConstraintGap(eco string, req requirements.Requirements, version string, previous *requirements.Requirements) string {
-	if req.Issue != "" && (previous == nil || previous.Issue != req.Issue) {
-		return req.Issue
+	first, _ := constraintGaps(eco, req, version, previous)
+	return first
+}
+
+// UnnamedConstraintGap reports a batch hold without disclosing names from
+// outside the campaign. Do not label an unsupported range as a conflict.
+func UnnamedConstraintGap(eco string, req requirements.Requirements, version string, previous *requirements.Requirements) string {
+	first, mismatch := constraintGaps(eco, req, version, previous)
+	if mismatch && req.Issue != requirements.IssueOverride {
+		return "unnamed_constraint_mismatch"
 	}
-	if len(req.Root) == 0 && len(req.Require) == 0 &&
-		(previous == nil || len(previous.Root)+len(previous.Require) != 0) {
-		return "no_project_requirement"
+	if first != "" {
+		return "unnamed_constraint_unverified"
 	}
+	return ""
+}
+
+// Preserve the first reason for named targets. Continue past unknown
+// expressions so an independent, provable mismatch remains visible.
+func constraintGaps(eco string, req requirements.Requirements, version string, previous *requirements.Requirements) (first string, mismatch bool) {
 	var old requirements.Requirements
 	if previous != nil {
 		old = *previous
 	}
-	check := func(expression string, conflict bool, prior []string) bool {
-		// The index returns sorted, distinct parent expressions.
-		if _, found := slices.BinarySearch(prior, expression); found {
-			return true
-		}
+	if req.Issue != "" && req.Issue != old.Issue {
+		first = req.Issue
+	} else if len(req.Root)+len(req.Require) == 0 &&
+		(previous == nil || len(old.Root)+len(old.Require) != 0) {
+		first = "no_project_requirement"
+	}
+	check := func(expression, reason string, conflict bool) {
 		matches, known := ranges.Match(eco, expression, version)
-		return known && matches != conflict
+		if known && matches != conflict {
+			return
+		}
+		if first == "" {
+			first = reason
+		}
+		mismatch = mismatch || known
 	}
 	for _, root := range req.Root {
-		if !slices.Contains(old.Root, root) && !check(root.Expression, false, nil) {
-			return "resolved_root_constraint_mismatch"
+		if !slices.Contains(old.Root, root) {
+			check(root.Expression, "resolved_root_constraint_mismatch", false)
 		}
 	}
+	// The index returns sorted, distinct parent expressions.
 	for _, expr := range req.Require {
-		if !check(expr, false, old.Require) {
-			return "resolved_parent_constraint_mismatch"
+		if _, seen := slices.BinarySearch(old.Require, expr); !seen {
+			check(expr, "resolved_parent_constraint_mismatch", false)
 		}
 	}
 	for _, expr := range req.Conflict {
-		if !check(expr, true, old.Conflict) {
-			return "resolved_project_conflict"
+		if _, seen := slices.BinarySearch(old.Conflict, expr); !seen {
+			check(expr, "resolved_project_conflict", true)
 		}
 	}
-	return ""
+	return first, mismatch
 }

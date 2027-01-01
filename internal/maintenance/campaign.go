@@ -1,6 +1,7 @@
 package maintenance
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -22,25 +23,36 @@ import (
 // Campaigns sit on both sides of resolution. Never read a previous
 // selection as authority, even when rechecking a lock made from it.
 type campaignReport struct {
-	SchemaVersion      int              `json:"schema_version"`
-	Mode               string           `json:"mode"`
-	Authority          string           `json:"authority"`
-	Prompts            int              `json:"observer_prompts"`
-	State              string           `json:"state"`
-	Stage              string           `json:"stage"`
-	Scope              string           `json:"scope"`
-	Ecosystem          string           `json:"ecosystem"`
-	BaseSHA256         string           `json:"base_sha256,omitempty"`
-	ManifestSHA256     string           `json:"manifest_sha256,omitempty"`
-	CandidatesSHA256   string           `json:"candidates_sha256,omitempty"`
-	HeadSHA256         string           `json:"head_sha256,omitempty"`
-	HeadManifestSHA256 string           `json:"head_manifest_sha256,omitempty"`
-	Snapshot           string           `json:"snapshot_sha256,omitempty"`
-	KeyID              string           `json:"key_id,omitempty"`
-	ExpiresAt          string           `json:"expires_at,omitempty"`
-	Holds              []string         `json:"holds"`
-	Targets            []campaignTarget `json:"targets"`
-	Resolution         *resolution      `json:"resolution,omitempty"`
+	SchemaVersion      int               `json:"schema_version"`
+	Mode               string            `json:"mode"`
+	Authority          string            `json:"authority"`
+	Prompts            int               `json:"observer_prompts"`
+	State              string            `json:"state"`
+	Stage              string            `json:"stage"`
+	Scope              string            `json:"scope"`
+	Ecosystem          string            `json:"ecosystem"`
+	BaseSHA256         string            `json:"base_sha256,omitempty"`
+	ManifestSHA256     string            `json:"manifest_sha256,omitempty"`
+	CandidatesSHA256   string            `json:"candidates_sha256,omitempty"`
+	HeadSHA256         string            `json:"head_sha256,omitempty"`
+	HeadManifestSHA256 string            `json:"head_manifest_sha256,omitempty"`
+	Snapshot           string            `json:"snapshot_sha256,omitempty"`
+	KeyID              string            `json:"key_id,omitempty"`
+	ExpiresAt          string            `json:"expires_at,omitempty"`
+	Holds              []string          `json:"holds"`
+	ConstraintIssues   []constraintIssue `json:"constraint_issues,omitempty"`
+	Targets            []campaignTarget  `json:"targets"`
+	Resolution         *resolution       `json:"resolution,omitempty"`
+	Renovate           *renovateReport   `json:"renovate,omitempty"`
+}
+
+// A one-based location in the candidate lock, without package names, paths
+// or raw requirements. For a missing dependency the entry is its parent
+// (zero for the project) and section identifies the parent's declarations.
+type constraintIssue struct {
+	Reason  string `json:"reason"`
+	Entry   int    `json:"entry"`
+	Section string `json:"section,omitempty"`
 }
 
 type campaignTarget struct {
@@ -165,7 +177,15 @@ func (r Runner) campaign(ctx context.Context, o options) (campaignReport, error)
 			requests = append(requests, *request)
 		}
 	}
+	if file := o["renovate-selection"]; file != "" {
+		if err := a.compareRenovate(file, requests, len(policies[0].Scripts)); err != nil {
+			return campaignReport{}, err
+		}
+	}
 	if len(a.Holds) == 0 && a.Stage == "recheck" {
+		if a.Renovate != nil && a.Renovate.Selection == "changed" {
+			a.Holds = append(a.Holds, "renovate_selection_changed")
+		}
 		if !manifestMatches(a.base.manifest, a.head.manifest, requests) {
 			a.Holds = append(a.Holds, "candidate_manifest_mismatch")
 		}
@@ -174,7 +194,7 @@ func (r Runner) campaign(ctx context.Context, o options) (campaignReport, error)
 		}
 	}
 	if len(a.Holds) == 0 && a.Stage == "selection" && len(requests) > 0 {
-		a.Resolution = &resolution{RecheckRequired: true, Requests: requests, Renovate: lookupRules(eco, requests)}
+		a.Resolution = resolverInput(eco, requests)
 	}
 	if ctx.Err() != nil {
 		return campaignReport{}, ctx.Err()
@@ -421,6 +441,13 @@ func (a *campaignRun) unselectedChange(ctx context.Context, o options, name stri
 		return "unselected_target_changed"
 	}
 	if len(old) == 0 {
+		// A stale campaign row may name a package absent from both
+		// inventories. It can still be newly required by this update.
+		for _, missing := range a.head.index.MissingSince(a.base.index) {
+			if missing.Name == name {
+				return requirements.IssueParentMissing
+			}
+		}
 		return ""
 	}
 	// If there is no single version, do not infer compatibility with
@@ -437,10 +464,65 @@ func (a *campaignRun) unselectedChange(ctx context.Context, o options, name stri
 	return relais.ResolvedConstraintGap(a.Ecosystem, current, version, &previous)
 }
 
+// An otherwise eligible fix can share a stale or hand-combined lock
+// with an incompatible transitive update. Compare physical copies, not
+// a union of every parent's ranges for all versions of the same name.
+func (a *campaignRun) checkUnnamed(ctx context.Context, o options, named map[string]bool) {
+	base := make(map[string]cidelta.Archive, len(a.base.entries))
+	for _, entry := range a.base.entries {
+		base[entry.Path] = entry
+	}
+	for i, entry := range a.head.entries {
+		if named[entry.Name] || named[entry.Alias] {
+			continue
+		}
+		current := a.head.index.ForOccurrence(entry.Name, entry.Path)
+		var previous *requirements.Requirements
+		if base[entry.Path] == entry {
+			old := a.base.index.ForOccurrence(entry.Name, entry.Path)
+			previous = &old
+		} else if current.Issue == requirements.IssueProvides {
+			current = a.constraints(ctx, o, a.head, entry.Name, entry.Version)
+		}
+		if gap := relais.UnnamedConstraintGap(a.Ecosystem, current, entry.Version, previous); gap != "" {
+			a.Holds = append(a.Holds, gap)
+			a.ConstraintIssues = append(a.ConstraintIssues, constraintIssue{Reason: gap, Entry: i + 1})
+		}
+	}
+	// A required copy may have disappeared entirely. It cannot be found by
+	// scanning the surviving entries, even if the parent is itself selected.
+	missing := a.head.index.MissingSince(a.base.index)
+	if len(missing) == 0 {
+		return
+	}
+	parent := make(map[string]int, len(a.head.entries))
+	for i, entry := range a.head.entries {
+		key := entry.Path
+		if a.Ecosystem == cidelta.EcosystemComposer {
+			key = entry.Name
+		}
+		parent[key] = i + 1
+	}
+	for _, m := range missing {
+		if named[m.Name] {
+			continue
+		}
+		const gap = "unnamed_required_missing"
+		a.Holds = append(a.Holds, gap)
+		a.ConstraintIssues = append(a.ConstraintIssues, constraintIssue{gap, parent[m.Parent], m.Section})
+	}
+	slices.SortFunc(a.ConstraintIssues, func(l, r constraintIssue) int {
+		return cmp.Or(cmp.Compare(l.Entry, r.Entry), strings.Compare(l.Reason, r.Reason), strings.Compare(l.Section, r.Section))
+	})
+	a.ConstraintIssues = slices.Compact(a.ConstraintIssues)
+}
+
 func (a *campaignRun) checkResolved(ctx context.Context, r Runner, o options, policies []relais.Policy) error {
 	o = maps.Clone(o)
 	o["head"] = filepath.Join(o["candidate"], lockName(a.Ecosystem))
+	named := make(map[string]bool, len(policies))
 	for i, p := range policies {
+		named[p.Name] = true
 		t := &a.Targets[i]
 		p.To = t.Choice.Selected()
 		if p.To == "" {
@@ -477,6 +559,10 @@ func (a *campaignRun) checkResolved(ctx context.Context, r Runner, o options, po
 			a.Holds = append(a.Holds, "selected_target_mismatch")
 		}
 		t.Recheck = &d
+	}
+	a.checkUnnamed(ctx, o, named)
+	if a.Renovate != nil {
+		a.Renovate.OtherChanges = a.otherChanges(named)
 	}
 	if len(a.Holds) == 0 {
 		return nil
