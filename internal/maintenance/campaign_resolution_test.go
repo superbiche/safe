@@ -1,0 +1,187 @@
+package maintenance
+
+import (
+	"encoding/json"
+	"os"
+	"runtime"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/superbiche/safe/internal/relais"
+	"github.com/superbiche/safe/internal/sas"
+)
+
+func TestCampaignRechecksRefusedTarget(t *testing.T) {
+	for _, mode := range []string{
+		"major", "removed", "added copy", "different integrity", "outside shortlist",
+		"incompatible parent", "compatible parent", "untouched", "omitted selection",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			e := setup(t)
+			args := e.npmCampaign()
+			another := map[string]any{
+				"tier": "routine", "ecosystem": "npm", "name": "resident", "from": "1.0.0", "scripts": []string{},
+			}
+			batch := []map[string]any{e.policy, another}
+			watch := sas.Watch{SchemaVersion: 1, Ecosystem: "npm", Platform: runtime.GOOS + "/" + runtime.GOARCH, Public: []sas.Target{
+				{Name: "fix", Version: "1.0.0"},
+				{Name: "fix", Version: "1.1.0", DisclosedAt: "2026-12-30T09:30:00Z"},
+				{Name: "resident", Version: "1.0.0"}, {Name: "resident", Version: "1.2.0"}, {Name: "resident", Version: "2.0.0"},
+			}}
+			w := e.write("public.json", watch)
+			obs := e.run("sas collect", "--watch", w)
+			signed := e.run("sas sign", "--watch", w, "--input", e.write("obs.json", obs), "--key", e.dir+"/keys/private.pem")
+			e.write("signed.json", signed)
+			shortlist := `[{"name":"fix","version":"1.1.0"},{"name":"resident","version":"2.0.0"}]`
+			want := 1
+			if mode == "omitted selection" {
+				shortlist = `[{"name":"fix","version":"1.1.0"},{"name":"resident","version":"1.2.0"}]`
+				want = 2
+			}
+			versions := e.write("shortlist.json", shortlist)
+			args = append(args, "--candidates", versions)
+			before := e.campaignRun(args, batch)
+			if before.Resolution == nil || len(before.Resolution.Requests) != want {
+				t.Fatal("bad fixture")
+			}
+			candidate := npmLock("1.1.0")
+			rows := candidate["packages"].(map[string]any)
+			key := "node_modules/resident"
+			change := func(version string) map[string]any {
+				return map[string]any{"version": version, "resolved": archive("resident", version), "integrity": sri(version)}
+			}
+			switch mode {
+			case "major":
+				rows[key] = change("2.0.0")
+			case "removed":
+				delete(rows, key)
+			case "added copy":
+				rows["node_modules/fix/node_modules/resident"] = change("1.0.0")
+			case "different integrity":
+				rows[key].(map[string]any)["integrity"] = sri("1.2.0")
+			case "outside shortlist":
+				rows[key] = change("1.2.0")
+			case "incompatible parent":
+				rows["node_modules/fix"].(map[string]any)["dependencies"] = map[string]string{"resident": "^2"}
+			case "compatible parent":
+				rows["node_modules/fix"].(map[string]any)["dependencies"] = map[string]string{"resident": "^1"}
+			case "omitted selection":
+				root := rows[""].(map[string]any)
+				root["dependencies"].(map[string]string)["resident"] = "1.2.0"
+				e.write("candidate/package.json", root)
+			}
+			e.write("candidate/package-lock.json", candidate)
+			after := e.campaignRun(args, batch, "--candidate", e.dir+"/candidate")
+			d := after.Targets[0].Recheck
+			if d == nil {
+				t.Fatal(after)
+			}
+			if mode == "untouched" || mode == "compatible parent" {
+				if len(after.Holds) != 0 || d.Status != relais.StatusReady {
+					t.Fatal("unchanged resident blocked")
+				}
+				return
+			}
+			hold, reason := "unselected_target_changed", "unselected_target_changed"
+			switch mode {
+			case "omitted selection":
+				hold, reason = "selected_target_mismatch", "selected_target_not_verified"
+			case "incompatible parent":
+				hold, reason = "unselected_target_changed", "resolved_parent_constraint_mismatch"
+			}
+			if !slices.Contains(after.Holds, hold) || !slices.Contains(after.Targets[1].Reasons, reason) ||
+				d.Status == relais.StatusReady || len(d.Exception.Covers) != 0 {
+				t.Fatal(after.Holds, after.Targets[1].Reasons, d.Status, d.Exception.Covers)
+			}
+		})
+	}
+}
+
+func TestCampaignKeepsRangedNPMRoot(t *testing.T) {
+	e := setup(t)
+	args := e.npmCampaign()
+	for dir, version := range map[string]string{"installed": "1.0.0", "candidate": "1.1.0"} {
+		lock := npmLock(version)
+		manifest := lock["packages"].(map[string]any)[""].(map[string]any)
+		manifest["dependencies"].(map[string]string)["fix"] = "^1.0.0"
+		e.write(dir+"/package.json", manifest)
+		e.write(dir+"/package-lock.json", lock)
+	}
+	e.write("deployment.json", e.run("relais inventory", "--project", e.args["project"], "--ecosystem", "npm"))
+	before := e.campaignRun(args, e.policy)
+	if before.Resolution == nil || len(before.Resolution.Requests) != 1 || before.Resolution.Renovate != nil {
+		t.Fatal(before)
+	}
+	r := before.Resolution.Requests[0]
+	if !r.Direct || r.Operand != "" || r.To != "1.1.0" || len(r.Edits) != 0 {
+		t.Fatal(r)
+	}
+	after := e.campaignRun(args, e.policy, "--candidate", e.dir+"/candidate")
+	if d := after.Targets[0].Recheck; d == nil || d.Status != relais.StatusReady || len(after.Holds) != 0 {
+		t.Fatal(after)
+	}
+}
+
+func TestCampaignRechecksUnselectedComposerTarget(t *testing.T) {
+	c := composerCase(t)
+	for _, v := range []string{"1.0.0", "1.2.0"} {
+		c.write(v+"/composer.json", `{"require":{"acme/lib":"^1.0"}}`)
+	}
+	args := append(slices.Clone(c.args), "--scope", "subset", "--candidates", c.write("empty.json", `[]`))
+	for _, v := range []string{"1.0.0", "1.2.0"} {
+		changed := v != "1.0.0"
+		out := c.campaignRun(args, c.policy, "--candidate", c.dir+"/"+v)
+		if slices.Contains(out.Holds, "unselected_target_changed") != changed ||
+			slices.Contains(out.Targets[0].Reasons, "unselected_target_changed") != changed ||
+			out.Targets[0].Recheck != nil {
+			t.Fatal(out)
+		}
+	}
+}
+
+func TestCampaignRanksOnlyStagedComposerReleases(t *testing.T) {
+	c := composerCase(t)
+	c.write("1.0.0/composer.json", `{"require":{"acme/lib":"^1"}}`)
+	// Drop the path package to exercise a complete deployment inventory.
+	for _, file := range []string{"composer.lock", "vendor/composer/installed.json"} {
+		path := c.dir + "/1.0.0/" + file
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data map[string]any
+		if err := json.Unmarshal(b, &data); err != nil {
+			t.Fatal(err)
+		}
+		data["packages"] = data["packages"].([]any)[:1]
+		if file != "composer.lock" {
+			data["dev"] = true
+		}
+		c.write(path, data)
+	}
+	c.write("1.0.0/vendor/autoload.php", "")
+	c.write("1.0.0/vendor/composer/autoload_real.php", "")
+	c.now = c.now.Add(9 * 24 * time.Hour)
+	w := c.dir + "/composer-watch.json"
+	obs := c.run("sas collect", "--watch", w).(sas.Snapshot)
+	signed := c.run("sas sign", "--watch", w, "--input", c.write("older.json", obs), "--key", c.dir+"/keys/private.pem")
+	c.write("composer-signed.json", signed)
+	inv := c.run("relais inventory", "--project", c.dir+"/1.0.0", "--ecosystem", "composer")
+	args := append(slices.Clone(c.args), "--baseline", c.write("inventory.json", inv))
+	routine := map[string]any{"ecosystem": "composer", "name": "acme/lib", "from": "1.0.0", "tier": "routine", "scripts": []string{}}
+	before := c.campaignRun(args, routine)
+	if before.Resolution == nil || before.Targets[0].Choice.Normal != "1.2.0" {
+		t.Fatal(before.Targets[0])
+	}
+	c.write("archives/"+c.archive["1.2.0"].SHA256+".zip", "changed")
+	after := c.campaignRun(args, routine)
+	if after.Resolution == nil || after.Targets[0].Choice.Normal != "1.1.0" ||
+		after.Resolution.Requests[0].To != "1.1.0" || !slices.Contains(after.Targets[0].Choice.Options[0].Excluded, "unverified_staged_archives") {
+		t.Fatal(after.Targets[0])
+	}
+	c.write("archives/"+c.archive["1.0.0"].SHA256+".zip", "changed")
+	if current := c.campaignRun(args, routine); current.Resolution != nil || current.Targets[0].Choice.Selected() != "" {
+		t.Fatal(current.Targets[0])
+	}
+}

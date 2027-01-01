@@ -1007,10 +1007,19 @@ project and snapshot digests, signer and expiry. Each request includes
 the exact `from`, `to`, source, integrity and archive digest. Resolve in
 an isolated checkout of that same base. For a root pin, first apply
 the proposed `edits` only if the expected old value still matches.
-Keep changes in that checkout. For a Composer partial update the
-`operand` is the package and exact version joined by a colon. Never add
-a transitive npm package as a root. Such a request deliberately omits
-`operand` and supplies the exact target for a lock-only resolution.
+Keep changes in that checkout.
+
+* **Composer** supplies the [partial update operand](https://getcomposer.org/doc/03-cli.md#update-u-upgrade),
+  the package and exact version joined by a colon. An exact constraint
+  must fit the root requirement after the proposed pin edits. When staged
+  archives are required, only verified versions take part in the choice.
+* **npm** supplies an `operand` only when changing an exact root pin.
+  Keep the original dependency section and exact spelling in `edits`.
+  [npm's default save behaviour](https://docs.npmjs.com/cli/v11/commands/npm-install/#save-exact)
+  can introduce a range. For an existing range or an indirect dependency,
+  pass `name` and `to` to the campaign's lock-only resolver. Keep
+  `package.json` unchanged. If the resolver cannot target that version
+  without adding a root or changing a range, leave the item open.
 
 For direct pins the report also contains a [self-hosted Renovate lookup](https://docs.renovatebot.com/self-hosted-configuration/#dryrun).
 This fragment is for one isolated global dry run on the original project.
@@ -1025,9 +1034,23 @@ registries even during lookup. Use only its approved environment.
 jq -e '.resolution.renovate_lookup' selection.json > lookup.json
 ```
 
-The preview preserves the runner's age policy. If the bot omits a young
-security fix, keep the exact proposal for separate isolated resolution
-and review. A proposal grants no exception.
+The preview preserves the runner's age policy. A young fix can still be
+absent or have `pendingChecks` in the lookup. A proposal grants no exception.
+Inspect only the requested names and versions. Other packages can appear
+in a normal lookup.
+
+Resolve each early fix separately. In a combined lock, an unrelated
+routine change still has to wait for the young release. To isolate one
+early fix, take its exact pair from the proposal and use the resulting
+file as `--candidates` for both a fresh selection and its recheck. Keep
+the other policies in the batch so an unexpected change stays visible.
+
+```bash
+jq -e --arg target example/client '
+  [.resolution.requests[] | select(.name == $target and .before_cooldown)
+   | {name, version: .to}] | select(length == 1)
+' selection.json > incident-versions.json
+```
 
 #### Recheck the result
 
@@ -1045,7 +1068,10 @@ jq '{holds, targets: [.targets[] | {name, reasons, recheck}]}' checked.json
 The recheck repeats selection from trusted inputs. It never accepts a
 prior report as a grant. Supply both the manifest and lock in the candidate
 directory. A different pin, an unexpected manifest change, a new incompatible
-parent constraint or an unverified artifact keeps the result open. Inspect
+parent constraint or an unverified artifact keeps the result open. A named
+target without a proposal must keep its original occurrences. If it moves,
+`unselected_target_changed` appears in its reasons and the batch's `holds`.
+Any such mismatch invalidates readiness across the same candidate lock. Inspect
 `recheck.target`, `changes`, `script_reviews` and `coverage_gaps`. Each
 security policy applies only to its own change. A mixed comparison always
 retains `partial_graph_scope`. Keep the usual install gate, CI, review

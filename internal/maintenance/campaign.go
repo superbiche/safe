@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -149,7 +150,7 @@ func (r Runner) campaign(ctx context.Context, o options) (campaignReport, error)
 			a.Holds = append(a.Holds, "policy_ecosystem_mismatch")
 		}
 	}
-	a.checkBlocks(r.Blocked)
+	a.inspectInventory(r.Blocked)
 	var requests []resolutionRequest
 	for _, p := range policies {
 		if ctx.Err() != nil {
@@ -195,14 +196,15 @@ func (r Runner) campaign(ctx context.Context, o options) (campaignReport, error)
 // An adverse advisory already in the installation does not hold a
 // different upgrade. Known malicious artifacts and local name blocks do,
 // even if they are outside the target or the observation is incomplete.
-func (a *campaignRun) checkBlocks(blocked sas.LocalBlock) {
+func (a *campaignRun) inspectInventory(blocked sas.LocalBlock) {
 	known := map[projectlane.Identity]bool{}
 	for _, c := range a.feed.Candidates {
 		if c.Checks == "blocked" {
 			known[projectlane.Identity{Name: c.Name, Version: c.Version}] = true
 		}
 	}
-	for _, raw := range [][]byte{a.base.lock, a.head.lock} {
+	for _, project := range []*campaignProject{&a.base, &a.head} {
+		raw := project.lock
 		if raw == nil {
 			continue
 		}
@@ -222,6 +224,7 @@ func (a *campaignRun) checkBlocks(blocked sas.LocalBlock) {
 				a.Holds = append(a.Holds, "unsupported_inventory")
 			}
 		}
+		project.entries = entries
 		for _, e := range entries {
 			if known[projectlane.Identity{Name: e.Name, Version: e.Version}] {
 				a.Holds = append(a.Holds, "blocked_artifact")
@@ -298,11 +301,28 @@ func (a *campaignRun) choose(ctx context.Context, r Runner, o options, p relais.
 	if contracts {
 		req = a.contracts(ctx, o, a.base.index, p.Name, p.From)
 	}
+	// A full Composer inventory can have no dist.shasum. Check the
+	// installed archive once and each candidate before ranking so a
+	// missing release cannot hide another verifiable fix.
+	var archives *os.Root
+	if needsArchives {
+		if root, err := openPrivateDirectory(o["archives"], "staged archives"); err == nil {
+			defer root.Close()
+			if stagedArchive(root, a.release(p.Name, p.From)) {
+				archives = root
+			}
+		}
+	}
 	options := make([]relais.Option, 0, len(candidates))
 	for _, c := range candidates {
+		if ctx.Err() != nil {
+			return t, nil, ctx.Err()
+		}
 		option := relais.Option{Screening: c.Screening, Version: c.Version}
 		if a.shortlist != nil && !a.shortlist[p.Name][c.Version] {
 			option.Excluded = []string{"outside_campaign"}
+		} else if needsArchives && !stagedArchive(archives, a.release(p.Name, c.Version)) {
+			option.Excluded = []string{"unverified_staged_archives"}
 		} else if contracts && req.Issue == "" {
 			if why := a.contracts(ctx, o, a.base.index, p.Name, c.Version).Issue; why != "" {
 				option.Excluded = []string{why}
@@ -323,11 +343,6 @@ func (a *campaignRun) choose(ctx context.Context, r Runner, o options, p relais.
 		artifact := a.release(p.Name, selected)
 		if artifact == nil || artifact.SHA256 != c.SHA256 || artifact.Source != c.Source {
 			return t, nil, errors.New("selection did not match the observed release")
-		}
-		if needsArchives && !stagedPair(o["archives"], a.release(p.Name, p.From), artifact) {
-			t.Reasons = append(t.Reasons, "unverified_staged_archives")
-			t.Choice.Normal, t.Choice.Expedited = "", ""
-			return t, nil, nil
 		}
 		request := resolutionFor(p, req, c, artifact.Integrity)
 		return t, &request, nil
@@ -362,16 +377,8 @@ func (a *campaignRun) contracts(ctx context.Context, o options, project *require
 	return project.ForDistribution(name, manifest)
 }
 
-func stagedPair(dir string, old, next *sas.Artifact) bool {
-	if dir == "" || old == nil || next == nil {
-		return false
-	}
-	root, err := openPrivateDirectory(dir, "staged archives")
-	if err != nil {
-		return false
-	}
-	defer root.Close()
-	return catalog.CheckArchive(root, catalog.Release(*old)) == nil && catalog.CheckArchive(root, catalog.Release(*next)) == nil
+func stagedArchive(root *os.Root, artifact *sas.Artifact) bool {
+	return root != nil && artifact != nil && catalog.CheckArchive(root, catalog.Release(*artifact)) == nil
 }
 
 func resolutionFor(p relais.Policy, req requirements.Requirements, c candidate, integrity string) resolutionRequest {
@@ -384,12 +391,36 @@ func resolutionFor(p relais.Policy, req requirements.Requirements, c candidate, 
 	}
 	if p.Ecosystem == cidelta.EcosystemComposer {
 		out.Operand = p.Name + ":" + strings.TrimPrefix(c.Version, "v")
-	} else if out.Direct {
-		// An npm install operand for a transitive package would promote it to
-		// a direct dependency. Leave the pin to the existing resolver instead.
+	} else if len(out.Edits) > 0 {
+		// A named npm install can raise a range or add a transitive
+		// dependency as a project root. Only offer exact pin changes.
 		out.Operand = p.Name + "@" + c.Version
 	}
 	return out
+}
+
+func (a *campaignRun) constraintGap(ctx context.Context, o options, project campaignProject, name, version string) string {
+	req := project.index.For(name)
+	if a.base.index.HasContracts(name) || a.head.index.HasContracts(name) {
+		req = a.contracts(ctx, o, project.index, name, version)
+	}
+	return relais.ResolvedConstraintGap(a.Ecosystem, req, version)
+}
+
+func (a *campaignRun) unselectedChange(ctx context.Context, o options, name string) string {
+	// Compare with the actual base, even if the policy's from is stale.
+	if !slices.Equal(a.base.occurrences(name), a.head.occurrences(name)) {
+		return "unselected_target_changed"
+	}
+	// An upgraded parent can require a different version of an unchanged
+	// target. Do not turn a pre-existing constraint gap into a new hold.
+	if version := a.base.index.Version(name); version != "" {
+		if why := a.constraintGap(ctx, o, a.head, name, version); why != "" &&
+			a.constraintGap(ctx, o, a.base, name, version) == "" {
+			return why
+		}
+	}
+	return ""
 }
 
 func (a *campaignRun) checkResolved(ctx context.Context, r Runner, o options, policies []relais.Policy) error {
@@ -399,6 +430,10 @@ func (a *campaignRun) checkResolved(ctx context.Context, r Runner, o options, po
 		t := &a.Targets[i]
 		p.To = t.Choice.Selected()
 		if p.To == "" {
+			if why := a.unselectedChange(ctx, o, p.Name); why != "" {
+				t.Reasons = append(t.Reasons, why)
+				a.Holds = append(a.Holds, "unselected_target_changed")
+			}
 			continue
 		}
 		var d decision
@@ -420,27 +455,37 @@ func (a *campaignRun) checkResolved(ctx context.Context, r Runner, o options, po
 		if a.head.index.Version(p.Name) != p.To || d.Target.Status != relais.TargetPresent {
 			t.Reasons = append(t.Reasons, "selected_target_not_verified")
 		}
-		resolved := a.head.index.For(p.Name)
-		if a.base.index.HasContracts(p.Name) || a.head.index.HasContracts(p.Name) {
-			resolved = a.contracts(ctx, o, a.head.index, p.Name, p.To)
-		}
-		if why := relais.ResolvedConstraintGap(p.Ecosystem, resolved, p.To); why != "" {
+		if why := a.constraintGap(ctx, o, a.head, p.Name, p.To); why != "" {
 			t.Reasons = append(t.Reasons, why)
 		}
-		// An unrelated manifest change can alter the scripts, strategy or
-		// installation profile. Do not retain a ready plan on stale premises.
-		if d.Status != relais.StatusBlocked && (len(a.Holds) > 0 || len(t.Reasons) > 0) {
-			d.Coverage = append(d.Coverage, d.Reasons...)
-			d.Report, err = relais.Incomplete(p, r.Origin.Clock(), "resolved_project_mismatch")
-			if err != nil {
-				return err
-			}
-			d.Measurements, err = relais.Measure(d.Report, d.BaseSHA256, nil)
-			if err != nil {
-				return err
-			}
+		if len(t.Reasons) > 0 {
+			a.Holds = append(a.Holds, "selected_target_mismatch")
 		}
 		t.Recheck = &d
+	}
+	if len(a.Holds) == 0 {
+		return nil
+	}
+	slices.Sort(a.Holds)
+	a.Holds = slices.Compact(a.Holds)
+	// All rows describe the same candidate. A mismatch on the last row
+	// must also invalidate the first row's readiness and any age credit.
+	for i, p := range policies {
+		d := a.Targets[i].Recheck
+		if d == nil || d.Status == relais.StatusBlocked {
+			continue
+		}
+		p.To = a.Targets[i].Choice.Selected()
+		d.Coverage = append(d.Coverage, d.Reasons...)
+		var err error
+		d.Report, err = relais.Incomplete(p, r.Origin.Clock(), "resolved_project_mismatch")
+		if err != nil {
+			return err
+		}
+		d.Measurements, err = relais.Measure(d.Report, d.BaseSHA256, nil)
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

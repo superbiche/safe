@@ -126,7 +126,20 @@ func (r Runner) campaignPolicies(o options) ([]relais.Policy, error) {
 type campaignProject struct {
 	manifest, lock []byte
 	index          *requirements.Index
+	entries        []cidelta.Archive
 	gap            string
+}
+
+// Both inventory readers order physical occurrences by path. Retain the
+// source, integrity, alias and location even if the version did not change.
+func (p campaignProject) occurrences(name string) []cidelta.Archive {
+	var matches []cidelta.Archive
+	for _, entry := range p.entries {
+		if entry.Name == name || entry.Alias == name {
+			matches = append(matches, entry)
+		}
+	}
+	return matches
 }
 
 func readProject(dir, eco string) campaignProject {
