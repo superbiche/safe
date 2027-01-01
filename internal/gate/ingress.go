@@ -31,8 +31,9 @@ func asksHelp(args []string) bool {
 	return (Flags{}).has(args, "-h", "--help")
 }
 
-func (g *Gate) isSet(name string) bool {
-	value := strings.ToLower(g.Host.Caller.Get(name))
+// isOn reads the value of a switch in the environment.
+func isOn(value string) bool {
+	value = strings.ToLower(value)
 	return value != "" && value != "0" && value != "false" && value != "no" && value != "off" && value != "n" && value != "f"
 }
 
@@ -310,8 +311,8 @@ func (g *Gate) vpResident(manager, version string) bool {
 	}
 	env := g.Host.Caller
 	homes := []string{env.Get("HOME") + "/.vite-plus", g.dataHome() + "/vite-plus"}
-	for _, name := range words("VP_HOME VITE_PLUS_HOME VP_DATA_DIR") {
-		if home := env.Get(name); home != "" {
+	for _, home := range []string{env.Get("VP_HOME"), env.Get("VITE_PLUS_HOME"), env.Get("VP_DATA_DIR")} {
+		if home != "" {
 			homes = append(homes, home)
 		}
 	}
@@ -361,7 +362,7 @@ func (g *Gate) uvOffline(args []string) bool {
 	if slices.Contains(args, "--no-offline") {
 		return false
 	}
-	return slices.Contains(args, "--offline") || g.isSet("UV_OFFLINE")
+	return slices.Contains(args, "--offline") || isOn(g.Host.Caller.Get("UV_OFFLINE"))
 }
 
 // sayComposerSelf: Composer takes its releases from getcomposer.org. name can

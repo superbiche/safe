@@ -296,7 +296,7 @@ func (g *Gate) uvFrozen(args []string) bool {
 	if slices.Contains(args, "--check-exists") || slices.Contains(args, "--frozen") {
 		return true
 	}
-	return g.isSet("UV_FROZEN") && !slices.Contains(args, "--no-frozen")
+	return isOn(g.Host.Caller.Get("UV_FROZEN")) && !slices.Contains(args, "--no-frozen")
 }
 
 // relocks are options that can make uv choose again what a lockfile holds.
