@@ -101,7 +101,9 @@ func (t *audit) hints(pin string, fixes []string) {
 		say("safe audit: Socket has no record of this package — an absence of behavioral data, NOT an outage; advisories, blocklist and release age still applied")
 		either("socket_not_found", " (the only lane for ecosystems Socket cannot host-allow, e.g. go, cargo)")
 	}
-	if has("custom_source") {
+	if where := t.q.selection.npmProblem; where != "" {
+		say("safe audit: could not read or parse %s. Check the file permissions and registry syntax, then retry", where)
+	} else if has("custom_source") {
 		say("safe audit: custom package source — public advisory evidence cannot vouch for a private artifact")
 		say("safe audit: to trust this source permanently: add it to install.trusted_registries in ~/.config/safe/run/config.json (operator)")
 	}

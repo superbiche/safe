@@ -28,6 +28,7 @@ type selection struct {
 	projectDir   string
 	userConfig   string // the file npm's --userconfig names
 	globalConfig string
+	npmProblem   string // display location only, separate from the source identity
 }
 
 func (s selection) home() string { return s.caller.Get("HOME") }
@@ -133,7 +134,7 @@ func scanLines(file string, line func(string)) {
 // Bun from the project directory upward, along with user, home, XDG and global
 // config files. unreadable is the base name of the first existing file that
 // could not be read or parsed.
-func (s selection) npmConfigSettings() (settings npmSettings, unreadable string) {
+func (s *selection) npmConfigSettings() (settings npmSettings, unreadable string) {
 	home := s.home()
 	if home != "" {
 		home = absOrClean(home)
@@ -156,83 +157,115 @@ func (s selection) npmConfigSettings() (settings npmSettings, unreadable string)
 		}
 	}
 
+	// Keep the diagnostic location separate from the path. Explicit config
+	// paths and the contents of any file can contain sensitive data.
+	type candidate struct {
+		npmConfigFile
+		label string
+	}
+	var files []candidate
 	seen := map[string]bool{}
-	var files []npmConfigFile
-	add := func(path string, read func([]byte) error) {
-		path = absOrClean(path)
+	add := func(path, label string, read func([]byte) error) {
 		if !seen[path] {
 			seen[path] = true
-			files = append(files, npmConfigFile{path, read})
-		}
-	}
-	addDir := func(d string, includeNpmrc bool) {
-		switch s.installer {
-		case "yarn":
-			add(filepath.Join(d, ".yarnrc.yml"), settings.yarnrc)
-			add(filepath.Join(d, ".yarnrc"), settings.yarnrcClassic)
-			if includeNpmrc {
-				add(filepath.Join(d, ".npmrc"), settings.npmrc)
-			}
-			add(filepath.Join(d, "pnpm-workspace.yaml"), settings.pnpmWorkspace)
-			add(filepath.Join(d, "bunfig.toml"), settings.bunfig)
-			add(filepath.Join(d, ".bunfig.toml"), settings.bunfig)
-		case "bun":
-			add(filepath.Join(d, "bunfig.toml"), settings.bunfig)
-			add(filepath.Join(d, ".bunfig.toml"), settings.bunfig)
-			if includeNpmrc {
-				add(filepath.Join(d, ".npmrc"), settings.npmrc)
-			}
-			add(filepath.Join(d, "pnpm-workspace.yaml"), settings.pnpmWorkspace)
-			add(filepath.Join(d, ".yarnrc.yml"), settings.yarnrc)
-			add(filepath.Join(d, ".yarnrc"), settings.yarnrcClassic)
-		default:
-			if includeNpmrc {
-				add(filepath.Join(d, ".npmrc"), settings.npmrc)
-			}
-			add(filepath.Join(d, "pnpm-workspace.yaml"), settings.pnpmWorkspace)
-			add(filepath.Join(d, ".yarnrc.yml"), settings.yarnrc)
-			add(filepath.Join(d, ".yarnrc"), settings.yarnrcClassic)
-			add(filepath.Join(d, "bunfig.toml"), settings.bunfig)
-			add(filepath.Join(d, ".bunfig.toml"), settings.bunfig)
+			files = append(files, candidate{npmConfigFile{path, read}, label})
 		}
 	}
 
-	ancestors := ancestorDirs(s.projectDir)
-	userAdded := false
-	addUser := func() {
-		if userAdded {
-			return
+	// Only npm with an identified project has project-over-user precedence.
+	// Keep looking for other scopes, ancestor/workspace settings, manager files
+	// and read errors. A lockfile alone cannot establish this precedence.
+	var overrides npmSettings
+	projectFile := func(raw []byte) error {
+		if s.installer != "npm" || s.projectDir == "" || readJSON(s.project("package.json")) == nil {
+			return settings.npmrc(raw)
 		}
+		if err := overrides.npmrc(raw); err != nil {
+			return err
+		}
+		settings.mergeNpmrc(overrides, npmSettings{})
+		return nil
+	}
+	fallback := func(raw []byte) error {
+		var file npmSettings
+		if err := file.npmrc(raw); err != nil {
+			return err
+		}
+		settings.mergeNpmrc(file, overrides)
+		return nil
+	}
+	addDir := func(dir, label string, npmrc func([]byte) error) {
+		file := func(name string, read func([]byte) error) {
+			add(filepath.Join(dir, name), label+"/"+name, read)
+		}
+		yarn := func() {
+			file(".yarnrc.yml", settings.yarnrc)
+			file(".yarnrc", settings.yarnrcClassic)
+		}
+		bun := func() {
+			file("bunfig.toml", settings.bunfig)
+			file(".bunfig.toml", settings.bunfig)
+		}
+		if s.installer == "yarn" {
+			yarn()
+		}
+		if s.installer == "bun" {
+			bun()
+		}
+		if npmrc != nil {
+			file(".npmrc", npmrc)
+		}
+		file("pnpm-workspace.yaml", settings.pnpmWorkspace)
+		if s.installer != "yarn" {
+			yarn()
+		}
+		if s.installer != "bun" {
+			bun()
+		}
+	}
+
+	addUser := func() {
 		if s.installer == "bun" && xdg != "" {
-			add(filepath.Join(xdg, ".bunfig.toml"), settings.bunfig)
+			add(filepath.Join(xdg, ".bunfig.toml"), "$XDG_CONFIG_HOME/.bunfig.toml", settings.bunfig)
 		}
 		if userNpmrc != "" {
-			add(userNpmrc, settings.npmrc)
+			add(userNpmrc, "npm userconfig", fallback)
 		}
-		userAdded = true
 	}
-	for _, d := range ancestors {
-		if home != "" && d == home && userNpmrc != "" {
+	homeFile := fallback
+	if userNpmrc != "" {
+		homeFile = nil
+	}
+	ancestors := ancestorDirs(s.projectDir)
+	for i, dir := range ancestors {
+		switch {
+		case i == 0:
+			addDir(dir, "project", projectFile)
+		case dir == home:
 			addUser()
-			addDir(d, false)
-			continue
+			// Yarn Classic also visits every ancestor independently of its userconfig.
+			if s.installer == "yarn" {
+				homeFile = settings.npmrc
+			}
+			addDir(dir, "~", homeFile)
+		default:
+			addDir(dir, "project"+strings.Repeat("/..", i), settings.npmrc)
 		}
-		addDir(d, true)
 	}
 	addUser()
 	if home != "" && !slices.Contains(ancestors, home) {
-		addDir(home, userNpmrc == "")
+		addDir(home, "~", homeFile)
 	}
 	if xdg != "" {
-		add(filepath.Join(xdg, ".bunfig.toml"), settings.bunfig)
-		add(filepath.Join(xdg, "pnpm", "rc"), settings.npmrc)
+		add(filepath.Join(xdg, ".bunfig.toml"), "$XDG_CONFIG_HOME/.bunfig.toml", settings.bunfig)
+		add(filepath.Join(xdg, "pnpm", "rc"), "$XDG_CONFIG_HOME/pnpm/rc", settings.npmrc)
 	}
 	if home != "" {
-		add(filepath.Join(home, ".config", ".bunfig.toml"), settings.bunfig)
-		add(filepath.Join(home, ".config", "pnpm", "rc"), settings.npmrc)
+		add(filepath.Join(home, ".config", ".bunfig.toml"), "~/.config/.bunfig.toml", settings.bunfig)
+		add(filepath.Join(home, ".config", "pnpm", "rc"), "~/.config/pnpm/rc", settings.npmrc)
 	}
 	if globalNpmrc != "" {
-		add(globalNpmrc, settings.npmrc)
+		add(globalNpmrc, "npm globalconfig", fallback)
 	}
 	for _, f := range files {
 		raw, err := os.ReadFile(f.path)
@@ -243,6 +276,7 @@ func (s selection) npmConfigSettings() (settings npmSettings, unreadable string)
 			err = f.read(raw)
 		}
 		if err != nil {
+			s.npmProblem = f.label
 			return settings, filepath.Base(f.path)
 		}
 	}
@@ -251,7 +285,8 @@ func (s selection) npmConfigSettings() (settings npmSettings, unreadable string)
 
 // npmRegistry is the registry npm, pnpm, yarn, or bun takes a package from.
 // It can hold a credential: only the request may use it.
-func (s selection) npmRegistry(name string) string {
+func (s *selection) npmRegistry(name string) string {
+	s.npmProblem = ""
 	bun := s.installer == "bun"
 	var cfg npmSettings
 	var cfgUnreadable string
@@ -563,7 +598,7 @@ func (s selection) composerSources() []string {
 
 // sources are where a package of an ecosystem can come from, besides the
 // ecosystem's public default: empty when nothing selects another place.
-func (s selection) sources(ecosystem, name string) []string {
+func (s *selection) sources(ecosystem, name string) []string {
 	set := sourceSet(s.registry)
 	var more []string
 	switch ecosystem {

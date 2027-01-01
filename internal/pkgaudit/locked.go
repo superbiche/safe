@@ -166,6 +166,17 @@ func (s *npmSettings) set(scope, address string) {
 	}
 }
 
+func (s *npmSettings) mergeNpmrc(file, shadowed npmSettings) {
+	if file.defaultSet && !shadowed.defaultSet {
+		s.set("", file.defaultURL)
+	}
+	for scope, addr := range file.scopes {
+		if _, found := shadowed.scopes[scope]; !found {
+			s.set(scope, addr)
+		}
+	}
+}
+
 type npmConfigFile struct {
 	path string
 	read func([]byte) error
@@ -382,7 +393,7 @@ func (s *npmSettings) yarnrc(raw []byte) error {
 	return nil
 }
 
-// yarnrcClassic reads a Yarn Classic (v1) .yarnrc file ("key value" lines,
+// yarnrcClassic reads a Yarn Classic (v1) .yarnrc file (scalar entries,
 // with quoted or unquoted strings and # comments). Within a single file, the
 // last assignment of a key wins.
 func (s *npmSettings) yarnrcClassic(raw []byte) error {
@@ -431,24 +442,28 @@ func parseYarnrcClassicLine(line string) (key, val string, ok bool, err error) {
 		return "", "", false, nil
 	}
 	var keyQuoted bool
-	key, keyQuoted, rest, err = nextYarnrcToken(rest)
+	key, keyQuoted, rest, err = nextYarnrcToken(rest, true)
 	if err != nil {
 		return "", "", false, err
 	}
 	if key == "" {
 		return "", "", false, errors.New("empty key")
 	}
-	if !keyQuoted && strings.HasSuffix(key, ":") {
-		return "", "", false, errors.New("unexpected YAML-style key")
-	}
 	if !keyQuoted && strings.Contains(key, "=") {
 		return "", "", false, errors.New("unexpected '=' in key")
 	}
 	rest = strings.TrimLeft(rest, " \t")
-	if rest == "" || rest[0] == '#' {
+	// Classic permits an optional colon before a scalar value. Only a
+	// separator outside the key's quotes is punctuation.
+	if !keyQuoted && strings.HasSuffix(key, ":") {
+		key = strings.TrimSuffix(key, ":")
+	} else if after, found := strings.CutPrefix(rest, ":"); found {
+		rest = strings.TrimLeft(after, " \t")
+	}
+	if key == "" || rest == "" || rest[0] == '#' || rest[0] == ':' {
 		return "", "", false, errors.New("missing value")
 	}
-	val, _, rest, err = nextYarnrcToken(rest)
+	val, _, rest, err = nextYarnrcToken(rest, false)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -459,9 +474,12 @@ func parseYarnrcClassicLine(line string) (key, val string, ok bool, err error) {
 	return key, val, true, nil
 }
 
-func nextYarnrcToken(s string) (tok string, quoted bool, rest string, err error) {
+func nextYarnrcToken(s string, key bool) (tok string, quoted bool, rest string, err error) {
 	if s == "" {
 		return "", false, "", errors.New("unexpected end of line")
+	}
+	if key && strings.HasPrefix(s, "registry:") {
+		return "registry", false, s[len("registry"):], nil
 	}
 	switch s[0] {
 	case '"':
@@ -477,7 +495,7 @@ func nextYarnrcToken(s string) (tok string, quoted bool, rest string, err error)
 			}
 			if s[i] == '"' {
 				rest = s[i+1:]
-				if rest != "" && rest[0] != ' ' && rest[0] != '\t' && rest[0] != '#' {
+				if rest != "" && rest[0] != ' ' && rest[0] != '\t' && rest[0] != '#' && !(key && rest[0] == ':') {
 					return "", false, "", errors.New("unexpected character after quoted string")
 				}
 				if err := json.Unmarshal([]byte(s[:i+1]), &tok); err != nil {
@@ -505,7 +523,7 @@ func nextYarnrcToken(s string) (tok string, quoted bool, rest string, err error)
 			}
 			if s[i] == '\'' {
 				rest = s[i+1:]
-				if rest != "" && rest[0] != ' ' && rest[0] != '\t' && rest[0] != '#' {
+				if rest != "" && rest[0] != ' ' && rest[0] != '\t' && rest[0] != '#' && !(key && rest[0] == ':') {
 					return "", false, "", errors.New("unexpected character after quoted string")
 				}
 				return b.String(), true, rest, nil

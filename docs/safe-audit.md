@@ -1020,11 +1020,16 @@ that exact version's affected ranges.
   install, not the dist-tag). Registry selection reads CLI flags, environment
   selectors, and `.npmrc`, `pnpm-workspace.yaml`, `.yarnrc.yml`, `.yarnrc`, and
   `bunfig.toml` / `.bunfig.toml` from the project directory upward plus
-  user/home/XDG/global locations; unreadable or malformed config files fail
-  closed without querying the public npm registry (`${VAR}` registry values are
-  not expanded and stay non-public, `.yarnrc` accepts Yarn Classic `key value`
-  lines only, and `bun --config=<file>` is refused by the wrapper rather than
-  read here).
+  user, home, XDG and global locations. For npm with an explicit project
+  directory and readable `package.json`, the project's `.npmrc` takes precedence
+  over matching user and global keys. Other scopes, ancestor settings and
+  other managers' registries still count. A private entry wins where the
+  manager or workspace is ambiguous. An alternate userconfig does not replace
+  a project's own `.npmrc`, even when the project is the home directory.
+  An unreadable or malformed file stops public resolution. The warning
+  identifies the file relative to the project, home or config selector.
+  Repair that file and retry. `${VAR}` registry values are never expanded and
+  stay non-public. The wrapper refuses `bun --config=<file>`.
 - pip/uv, cargo, composer, and go unpinned specs resolve to the registry's
   latest release. A go spec does so only where `GOPROXY` starts with the public
   proxy, as it does by default: with `direct`, `off` or another proxy first, the
@@ -1414,9 +1419,10 @@ Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
   `pnpm-workspace.yaml` and `bunfig.toml` of the project, of the directories above
   it and of the home, and `~/.config/pnpm/rc`. A scope that one of them sends to
   another registry stays out, and so does the whole lockfile when one of these
-  files cannot be read or parsed (including empty or malformed registry entries;
-  `.yarnrc` is read as Yarn Classic `key value` lines and fails closed on YAML
-  blocks or `=` syntax). `${VAR}` placeholders in a registry URL are not
+  files cannot be read or parsed, including empty or malformed registry entries.
+  Both readers accept Yarn Classic `key value` and `key: value` scalar entries in
+  `.yarnrc`. Nested blocks and `=` assignments are unsupported. `${VAR}`
+  placeholders in a registry URL are not
   expanded and stay non-public. A registry that only an environment variable
   names is not seen by lockfile prefetch: register its namespace
   (`safe run private-registry add`).

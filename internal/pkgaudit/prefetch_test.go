@@ -63,6 +63,7 @@ func TestOnlyPublicPackagesOfALockfileAreAskedAbout(t *testing.T) {
 		"pnpm, yarn classic .yarnrc default":    {map[string]string{"p/.yarnrc": "registry \"https://npm.corp.example/\"\n"}, pnpmLock("plain"), ""},
 		"pnpm, yarn classic ancestor .yarnrc":   {map[string]string{".yarnrc": "\"@inner:registry\" \"https://npm.corp.example/\"\n", "p/.npmrc": "@inner:registry=https://registry.npmjs.org/\n"}, pnpmLock("@inner/x", "plain"), "plain"},
 		"pnpm, yarn classic home .yarnrc":       {map[string]string{"home/.yarnrc": "\"@inner:registry\" \"https://npm.corp.example/\"\n"}, pnpmLock("@inner/x", "plain"), "plain"},
+		"pnpm, yarn classic scalar colon":       {map[string]string{"p/.yarnrc": "registry: \"https://registry.yarnpkg.com/\"\n\"@inner:registry\": \"https://npm.corp.example/\"\n"}, pnpmLock("@inner/x", "plain"), "plain"},
 		"pnpm, malformed .yarnrc":               {map[string]string{"p/.yarnrc": "registry \"https://npm.corp.example/\n"}, pnpmLock("plain"), "error: which can name a private registry"},
 		"pnpm, malformed .yarnrc equals space":  {map[string]string{"p/.yarnrc": "registry= https://npm.corp.example/\n"}, pnpmLock("plain"), "error: which can name a private registry"},
 		"pnpm, empty registry= in .npmrc":       {map[string]string{"p/.npmrc": "registry=\n"}, pnpmLock("plain"), "error: which can name a private registry"},
