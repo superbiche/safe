@@ -91,17 +91,29 @@ type standIn struct {
 }
 
 type locked struct {
-	version string
-	dev     bool
+	version  string
+	dev      bool
+	multiple bool // distinct versions under the same npm install name
+}
+
+// Missing is a required edge with no visible target. Parent is the npm
+// installation path or the canonical Composer name (empty at the root).
+// Treat a changed expression as a new requirement on the same parent.
+type Missing struct {
+	Name, Parent, Section string
+	expression            string
 }
 
 // Index holds the relationships of one manifest and lock. It keeps no
 // reference to the input bytes and is safe for concurrent reads.
 type Index struct {
 	edges    map[string][]edge
+	npmAt    map[string][]edge // incoming edges grouped by resolved installation path
 	locked   map[string]locked
 	standIns map[string][]standIn
 	issues   map[string]string
+	missing  map[Missing]bool
+	supplied map[string]bool // Composer root, replacements and virtual packages
 }
 
 // Parse reads a composer.json with its composer.lock, or a package.json with
@@ -123,6 +135,7 @@ func Parse(eco string, manifest, lock []byte) (*Index, error) {
 		locked:   map[string]locked{},
 		standIns: map[string][]standIn{},
 		issues:   map[string]string{},
+		missing:  map[Missing]bool{},
 	}
 	var err error
 	if eco == Composer {
@@ -139,7 +152,26 @@ func Parse(eco string, manifest, lock []byte) (*Index, error) {
 // For returns the restrictions on a name already canonicalized by the caller.
 // The result shares no memory with the index.
 func (x *Index) For(name string) Requirements {
-	return x.restrictions(name, false)
+	return x.restrictions(name, "", false)
+}
+
+// ForOccurrence returns restrictions for a physical lock entry. Unlike
+// choosing a version by name, checking an npm lock can distinguish an
+// ancestor's copy from a nested copy. Composer locks one copy per name.
+func (x *Index) ForOccurrence(name, path string) Requirements {
+	return x.restrictions(name, path, false)
+}
+
+// MissingSince returns only newly unresolved edges. The caller must not
+// publish their names, paths or expressions. Order is unspecified.
+func (x *Index) MissingSince(base *Index) []Missing {
+	var out []Missing
+	for edge := range x.missing {
+		if !base.missing[edge] {
+			out = append(out, edge)
+		}
+	}
+	return out
 }
 
 // HasContracts reports Composer names provided or replaced by this package.
@@ -185,10 +217,10 @@ func (x *Index) ForDistribution(name string, manifest []byte) Requirements {
 	if len(expected) != 0 {
 		return mismatch
 	}
-	return x.restrictions(name, true)
+	return x.restrictions(name, "", true)
 }
 
-func (x *Index) restrictions(name string, authenticated bool) Requirements {
+func (x *Index) restrictions(name, path string, authenticated bool) Requirements {
 	if x == nil {
 		return Requirements{Issue: IssueAbsent}
 	}
@@ -196,7 +228,13 @@ func (x *Index) restrictions(name string, authenticated bool) Requirements {
 	issue := x.issues[name]
 	hold := func(code string) { issue = first(issue, code) }
 	target, present := x.locked[name]
-	for _, e := range x.edges[name] {
+	edges := x.edges[name]
+	if x.npmAt != nil && path != "" {
+		edges = x.npmAt[path]
+	} else if target.multiple {
+		hold(IssueVersions)
+	}
+	for _, e := range edges {
 		if e.parent == name {
 			if e.kind == kindRequire {
 				hold(IssueSelf)
@@ -288,6 +326,7 @@ var (
 )
 
 func (x *Index) composer(manifest, lock object) error {
+	x.supplied = map[string]bool{}
 	if !manifest.exact(composerFields...) {
 		return ErrManifest
 	}
@@ -297,6 +336,7 @@ func (x *Index) composer(manifest, lock object) error {
 	}
 	if name != "" {
 		x.flag(strings.ToLower(name), IssueProject)
+		x.supplied[strings.ToLower(name)] = true
 	}
 	if !x.composerLinks(manifest, "", "require", kindRoot, true) ||
 		!x.composerLinks(manifest, "", "require-dev", kindRoot, false) ||
@@ -331,6 +371,18 @@ func (x *Index) composer(manifest, lock object) error {
 			x.flag(strings.ToLower(name), IssueAlias)
 		}
 	}
+	// All providers must be known before checking requirements. Platform
+	// requirements (php, ext-*, etc.) are not packages in the lock.
+	for name, edges := range x.edges {
+		if _, ok := x.locked[name]; ok || x.supplied[name] || !strings.Contains(name, "/") {
+			continue
+		}
+		for _, e := range edges {
+			if e.kind != kindConflict {
+				x.missing[Missing{name, e.parent, e.section, e.expression}] = true
+			}
+		}
+	}
 	return nil
 }
 
@@ -349,7 +401,7 @@ func (x *Index) composerPackage(entry object, dev bool) bool {
 	if _, duplicate := x.locked[name]; duplicate {
 		return false
 	}
-	x.locked[name] = locked{version, dev}
+	x.locked[name] = locked{version: version, dev: dev}
 	for _, field := range []string{"dist", "source"} {
 		raw, found := entry[field]
 		if !found || isNull(raw) {
@@ -410,6 +462,7 @@ func (x *Index) composerRelations(from object, parent string) bool {
 				continue
 			}
 			x.flag(name, relation.issue)
+			x.supplied[name] = true
 			// Names without a vendor are platform packages such as ext-mbstring.
 			if parent != "" && strings.Contains(name, "/") {
 				x.standIns[parent] = append(x.standIns[parent], standIn{
@@ -439,6 +492,7 @@ var (
 )
 
 func (x *Index) npm(manifest, lock object) error {
+	x.npmAt = make(map[string][]edge)
 	if !manifest.exact(npmFields...) {
 		return ErrManifest
 	}
@@ -487,6 +541,7 @@ func (x *Index) npm(manifest, lock object) error {
 
 func (x *Index) npmRoot(manifest, lockRoot object, packages map[string]object) error {
 	direct := map[string]bool{}
+	optional, _ := manifest.links("optionalDependencies", false) // validated below
 	for _, section := range npmSections {
 		declared, ok := manifest.links(section, false)
 		if !ok {
@@ -514,7 +569,8 @@ func (x *Index) npmRoot(manifest, lockRoot object, packages map[string]object) e
 				}
 				direct[name] = true
 			}
-			required := section == "dependencies" || section == "devDependencies"
+			_, overridden := optional[name]
+			required := section == "dependencies" && !overridden || section == "devDependencies"
 			x.npmEdge(name, edge{kind: k, section: section, expression: expression}, "", required, packages)
 		}
 	}
@@ -549,17 +605,18 @@ func (x *Index) npmPackage(path string, entry object, packages map[string]object
 	if bundled || insideShrinkwrap(path, packages) {
 		x.flag(name, IssueBundled)
 	}
-	if previous, found := x.locked[name]; !link && (version == "" || found && previous.version != version) {
+	if !link && version == "" {
 		x.flag(name, IssueVersions)
 	}
-	if _, found := x.locked[name]; !found || !link {
-		x.locked[name] = locked{version: version}
+	if previous, found := x.locked[name]; !found || !link {
+		x.locked[name] = locked{version: version, multiple: previous.multiple || found && previous.version != version}
 	}
 
 	parent := name
 	if declared != "" {
 		parent = declared
 	}
+	optional, _ := entry.links("optionalDependencies", false) // validated below
 	for _, section := range npmSections {
 		links, ok := entry.links(section, false)
 		if !ok {
@@ -572,8 +629,9 @@ func (x *Index) npmPackage(path string, entry object, packages map[string]object
 			if !installed {
 				x.flag(dependency, IssueLocalParent)
 			}
+			_, overridden := optional[dependency]
 			x.npmEdge(dependency, edge{kind: kindRequire, parent: parent, section: section, expression: expression},
-				path, section == "dependencies", packages)
+				path, section == "dependencies" && !overridden, packages)
 		}
 	}
 	return true
@@ -589,19 +647,20 @@ func (x *Index) npmEdge(name string, e edge, from string, required bool, package
 	} else if strings.ContainsAny(e.expression, `:/\`) {
 		x.flag(name, IssueUnsupportedURL)
 	}
-	if !required {
-		return
-	}
 	for directory := from; ; directory = parentDirectory(directory) {
 		candidate := "node_modules/" + name
 		if directory != "" {
 			candidate = directory + "/" + candidate
 		}
 		if _, found := packages[candidate]; found {
+			x.npmAt[candidate] = append(x.npmAt[candidate], e)
 			return
 		}
 		if directory == "" {
-			x.flag(name, IssueParentMissing)
+			if required {
+				x.flag(name, IssueParentMissing)
+				x.missing[Missing{name, from, e.section, e.expression}] = true
+			}
 			return
 		}
 	}

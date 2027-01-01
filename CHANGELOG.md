@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Relais now checks the parent constraints of indirect npm and Composer
+  changes when rechecking a campaign. A conflicting lock, a newly missing
+  requirement or an unverifiable change can no longer leave another target
+  ready for early review. The report locates the affected lock entries
+  without adding package names outside the campaign.
+
 ## 2.4.0 - 2027-01-01
 
 - Added `safe audit relais campaign` to choose exact Composer and npm
