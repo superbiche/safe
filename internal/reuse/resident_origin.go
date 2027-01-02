@@ -11,6 +11,17 @@ import (
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
+// Composer passes a package's extra data to its consumers unchanged. For
+// example, Laravel aliases PDF and Pdf can coexist. Only keys within those
+// maps are case-sensitive. The package fields and dist identity still fold.
+func composerExtra(path []any) bool {
+	if len(path) < 3 || (path[0] != "packages" && path[0] != "packages-dev") || path[2] != "extra" {
+		return false
+	}
+	_, indexed := path[1].(int)
+	return indexed
+}
+
 // A full npm tree can predate the hidden lock. If npm did write it, any
 // contradiction matters. Production observations need it to check omissions.
 func installationRecord(tree, eco, profile string) (string, []byte, error) {
@@ -37,10 +48,11 @@ func installationRecord(tree, eco, profile string) (string, []byte, error) {
 	if err != nil || int64(len(raw)) > limit {
 		return "", nil, unreadable
 	}
-	if strictjson.RejectRepeatedMembers(raw) != nil || strictjson.ExactDocument(raw) != nil {
-		if eco == "composer" {
+	if eco == "composer" {
+		if strictjson.FoldedDocument(raw, composerExtra) != nil {
 			return "", nil, errors.New("ambiguous_composer_inventory")
 		}
+	} else if strictjson.RejectRepeatedMembers(raw) != nil || strictjson.ExactDocument(raw) != nil {
 		return "", nil, unreadable
 	}
 	return rel, raw, nil
@@ -67,7 +79,7 @@ func (o *packageOrigin) UnmarshalJSON(raw []byte) error {
 // lower-level inventory usable for a tree with no dist in either document.
 func checkVendorOrigins(lock, record []byte, profile string) error {
 	var prod, dev, installed []packageOrigin
-	if strictjson.RejectRepeatedMembers(lock) != nil || exactMembers(lock, map[string]any{"packages": &prod, "packages-dev": &dev}) != nil {
+	if strictjson.FoldedDocument(lock, composerExtra) != nil || exactMembers(lock, map[string]any{"packages": &prod, "packages-dev": &dev}) != nil {
 		return errors.New("ambiguous_composer_lockfile")
 	}
 	if exactMembers(record, map[string]any{"packages": &installed}) != nil {

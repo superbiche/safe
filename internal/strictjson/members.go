@@ -28,26 +28,55 @@ import (
 //     "Case" are two names, as they are to jq, and "a" and "a" are one;
 //   - exactly one document: trailing data is an error.
 func RepeatedMemberPaths(raw []byte) ([][]any, error) {
-	if !json.Valid(raw) {
-		return nil, errors.New("not a single valid JSON document")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
 	found := [][]any{}
-	token, err := decoder.Token()
+	err := walkDocument(raw, memberRules{repeat: func(path []any) error {
+		found = append(found, path)
+		return nil
+	}})
 	if err != nil {
-		return nil, fmt.Errorf("read: %w", err)
-	}
-	if err := walkPaths(decoder, token, nil, &found); err != nil {
-		return nil, fmt.Errorf("read: %w", err)
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, errors.New("read: data after the document")
+		return nil, err
 	}
 	return found, nil
 }
 
-func walkPaths(decoder *json.Decoder, token json.Token, path []any, found *[][]any) error {
+// FoldedDocument validates one document and rejects the first repeated key.
+// Struct fields match by FoldName. Callers can identify case-sensitive maps
+// by the path to the object, using exact member names and integer indexes.
+// Even there, reusing an identical key after JSON unescaping is an error.
+func FoldedDocument(raw []byte, exactMap func(path []any) bool) error {
+	return walkDocument(raw, memberRules{
+		fold: func(path []any) bool { return exactMap == nil || !exactMap(path) },
+		repeat: func(path []any) error {
+			return fmt.Errorf("member %v is given more than once", path)
+		},
+	})
+}
+
+type memberRules struct {
+	fold   func([]any) bool
+	repeat func([]any) error
+}
+
+func walkDocument(raw []byte, rules memberRules) error {
+	if !json.Valid(raw) {
+		return errors.New("not a single valid JSON document")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	token, err := decoder.Token()
+	if err != nil {
+		return fmt.Errorf("read: %w", err)
+	}
+	if err := walkPaths(decoder, token, nil, rules); err != nil {
+		return fmt.Errorf("read: %w", err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("read: data after the document")
+	}
+	return nil
+}
+
+func walkPaths(decoder *json.Decoder, token json.Token, path []any, rules memberRules) error {
 	delim, ok := token.(json.Delim)
 	if !ok {
 		return nil
@@ -55,6 +84,7 @@ func walkPaths(decoder *json.Decoder, token json.Token, path []any, found *[][]a
 	switch delim {
 	case '{':
 		seen := map[string]struct{}{}
+		fold := rules.fold != nil && rules.fold(path)
 		for {
 			keyToken, err := decoder.Token()
 			if err != nil {
@@ -68,15 +98,20 @@ func walkPaths(decoder *json.Decoder, token json.Token, path []any, found *[][]a
 				return errors.New("object member name is not a string")
 			}
 			here := append(append([]any{}, path...), key)
+			if fold {
+				key = FoldName(key)
+			}
 			if _, dup := seen[key]; dup {
-				*found = append(*found, here)
+				if err := rules.repeat(here); err != nil {
+					return err
+				}
 			}
 			seen[key] = struct{}{}
 			valueToken, err := decoder.Token()
 			if err != nil {
 				return err
 			}
-			if err := walkPaths(decoder, valueToken, here, found); err != nil {
+			if err := walkPaths(decoder, valueToken, here, rules); err != nil {
 				return err
 			}
 		}
@@ -90,7 +125,7 @@ func walkPaths(decoder *json.Decoder, token json.Token, path []any, found *[][]a
 				return nil
 			}
 			here := append(append([]any{}, path...), index)
-			if err := walkPaths(decoder, elementToken, here, found); err != nil {
+			if err := walkPaths(decoder, elementToken, here, rules); err != nil {
 				return err
 			}
 		}

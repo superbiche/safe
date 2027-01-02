@@ -63,7 +63,7 @@ func (p *project) checkProductionVendor(c contents, lock, raw []byte) error {
 		Bin  binaries `json:"bin"`
 	}
 	var production, development []locked
-	if strictjson.RejectRepeatedMembers(lock) != nil || exactMembers(lock, map[string]any{"packages": &production, "packages-dev": &development}) != nil || production == nil || development == nil {
+	if strictjson.FoldedDocument(lock, composerExtra) != nil || exactMembers(lock, map[string]any{"packages": &production, "packages-dev": &development}) != nil || production == nil || development == nil {
 		return errors.New("ambiguous_composer_lockfile")
 	}
 	names := map[string]bool{}
