@@ -8,6 +8,32 @@ import (
 	"unicode/utf8"
 )
 
+func TestFoldedDocument(t *testing.T) {
+	exact := func(path []any) bool {
+		return len(path) == 3 && path[0] == "items" && path[1] == 0 && path[2] == "data"
+	}
+	for _, tc := range []struct {
+		raw string
+		ok  bool
+	}{
+		{`{"items":[{"data":{"A":1e400,"a":2}}]}`, true},
+		{`{"items":[{"data":{"A":1,"\u0041":2}}]}`, false},
+		{`{"items":[{"data":{"A":1,"a":2},"Data":{}}]}`, false},
+		{`{"items":[{},{"data":{"A":1,"a":2}}]}`, false},
+		{`{"items.0.data":{"A":1,"a":2}}`, false},
+		{`{"items":[{"data":{},"key":1,"\u212aey":2}]}`, false},
+		{`{"items":[{"data":{"A":1,"a":2}}]} {}`, false},
+		{`{"items":[{"data":{"A":1,"a":2}`, false},
+	} {
+		if err := FoldedDocument([]byte(tc.raw), exact); (err == nil) != tc.ok {
+			t.Errorf("FoldedDocument(%s) = %v, want valid=%t", tc.raw, err, tc.ok)
+		}
+	}
+	if FoldedDocument([]byte(`{"Key":1,"key":2}`), nil) == nil {
+		t.Fatal("nil predicate must still fold")
+	}
+}
+
 func TestRejectRepeatedMembers(t *testing.T) {
 	cases := []struct {
 		name    string

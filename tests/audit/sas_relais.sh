@@ -56,6 +56,17 @@ for version in 1.0.0 1.1.0; do
   relais inventory --project "$version" --ecosystem composer > "$version.inventory"
 done
 
+# Package extensions can declare distinct case-sensitive aliases. Exercise
+# both files through the CLI and retain the original bytes in the inventory.
+cp -R 1.0.0 aliases
+for file in composer.lock vendor/composer/installed.json; do
+  jq '.packages[0].extra.laravel.aliases = {PDF:"Fixture", Pdf:"Fixture"}' "1.0.0/$file" > "aliases/$file"
+done
+relais inventory --project aliases --ecosystem composer > aliases.inventory
+jq -e --slurpfile before 1.0.0.inventory \
+  '.packages==1 and .manifest_sha256!=$before[0].manifest_sha256 and .lock_sha256!=$before[0].lock_sha256' aliases.inventory >/dev/null
+echo "ok - Composer package aliases retain distinct names and measured bytes"
+
 jq --slurpfile before 1.0.0/artifact.json --slurpfile after 1.1.0/artifact.json '
   (now - 2 | floor) as $at |
   . + {policy_version:"public-archive-v1",started_at:($at|todateiso8601),
@@ -304,6 +315,7 @@ for version in 1.0.0 1.1.0; do
   cp -R "$version" "$app"
   jq --slurpfile obs production.observation '."packages-dev"=[
     ($obs[0].results[2].artifact | {name,version,"notification-url":"https://packagist.org/downloads/",
+      extra:{laravel:{aliases:{PDF:"Fixture", Pdf:"Fixture"}}},
       dist:{type:"zip",url:.source,reference:(.source|split("/")|last),shasum:""}})]' "$version/composer.lock" > "$app/composer.lock"
   jq '.dev=false | ."dev-package-names"=[]' "$version/vendor/composer/installed.json" > "$app/vendor/composer/installed.json"
   reject relais inventory --project "$app" --ecosystem composer

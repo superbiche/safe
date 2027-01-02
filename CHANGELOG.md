@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Relais can measure a Composer installation when a package declares
+  case-sensitive keys such as Laravel aliases `PDF` and `Pdf` in its `extra` data.
+  Duplicate keys and ambiguous package or archive fields still fail validation.
+
 - `pnpm store add` now audits the packages it names. `uv lock`, `uv export` and
   `uv tree` with `--script` audit the packages the script names when uv has to
   resolve them. The requirements, constraints, editables and groups that

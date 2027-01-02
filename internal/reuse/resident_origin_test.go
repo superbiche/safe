@@ -37,6 +37,40 @@ func TestObserveComposerRequiresLockedDist(t *testing.T) {
 	}
 }
 
+func TestComposerInventoryExtensionKeys(t *testing.T) {
+	const extra = `"extra":{"laravel":{"aliases":{"PDF":"App","Pdf":"App"}}},`
+	const pkg = `"name":"acme/lib","version":"1.0.0"`
+	const lock = `{"packages":[{` + pkg + `}],"packages-dev":[]}`
+	const installed = `{"packages":[{` + pkg + `,"install-path":"../acme/lib"}],"dev":false}`
+	for _, profile := range []string{"", Production} {
+		for _, tc := range []struct {
+			name, inLock, inRecord string
+			valid                  bool
+		}{
+			{"lock", extra, "", true},
+			{"record", "", extra, true},
+			{"both", extra, extra, true},
+			{"escaped duplicate", extra, `"extra":{"aliases":{"PDF":1,"P\u0044F":2}},`, false},
+			{"duplicate in lock", `"extra":{"aliases":{"PDF":1,"PDF":2}},`, extra, false},
+			{"two extension fields", extra + `"Extra":{},`, "", false},
+			{"ambiguous package", extra, extra + `"Name":"acme/lib",`, false},
+			{"nested outside extra", extra + `"metadata":{"extra":{"A":0,"a":1}},`, extra, false},
+		} {
+			t.Run(profile+"/"+tc.name, func(t *testing.T) {
+				raw := strings.Replace(lock, pkg, tc.inLock+pkg, 1)
+				dir := tree(t, map[string]string{
+					"composer.lock": raw, "vendor/composer/installed.json": strings.Replace(installed, pkg, tc.inRecord+pkg, 1),
+					"vendor/autoload.php": "generated", "vendor/composer/autoload_real.php": "generated", "vendor/acme/lib/file": "actual",
+				})
+				got, err := ObserveInstallation(t.TempDir(), dir, "composer", profile, []byte(raw))
+				if (err == nil) != tc.valid || tc.valid && got.Packages != 1 {
+					t.Fatalf("got %+v, %v", got, err)
+				}
+			})
+		}
+	}
+}
+
 func TestFullNPMDoesNotIgnoreContradictoryInstallRecord(t *testing.T) {
 	const lock = `{"name":"project","lockfileVersion":3,"packages":{"":{"name":"project","dependencies":{"lib":"1.0.0"}},"node_modules/lib":{"version":"1.0.0","resolved":"https://registry.npmjs.org/lib/-/lib-1.0.0.tgz","integrity":"sha512-example"}}}`
 	hidden := record(t, lock, "lib")
